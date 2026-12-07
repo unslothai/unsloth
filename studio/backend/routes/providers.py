@@ -1543,6 +1543,11 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     return [name for name in values if isinstance(name, str) and name]
 
 
+def _ollama_embedding_only(model: dict) -> bool:
+    names = _model_capability_names(model) or []
+    return "embedding" in names and "completion" not in names
+
+
 async def _catalog_window(row: dict, model: str, request: Optional[Request]) -> Optional[int]:
     # A hosted listing needs the key: same gate as the chat path (UI session or the `unsloth start` key).
     from routes.inference import _request_may_use_saved_provider_key
@@ -1735,6 +1740,8 @@ async def list_provider_models(
             denylist = info.get("model_id_denylist")
             if denylist is not None:
                 models = [m for m in models if not denylist.search(m.get("id", ""))]
+        if payload.provider_type == "ollama":
+            models = [m for m in models if not _ollama_embedding_only(m)]
         if shared_models is not None:
             models = [m for m in models if m.get("id", "") in shared_models]
         limit = info.get("model_id_limit")

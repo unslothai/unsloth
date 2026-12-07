@@ -53,6 +53,9 @@ export const NumericValueInput = forwardRef<
     size?: number;
     disabled?: boolean;
     fixedWidth?: boolean;
+    // Focus opens an empty editor (showing placeholder) instead of String(value): value is only a stand-in.
+    emptyOnFocus?: boolean;
+    placeholder?: string;
   }
 >(function NumericValueInput(
   {
@@ -68,6 +71,8 @@ export const NumericValueInput = forwardRef<
     size: sizeAttr,
     disabled = false,
     fixedWidth = false,
+    emptyOnFocus = false,
+    placeholder,
   },
   ref,
 ) {
@@ -156,12 +161,13 @@ export const NumericValueInput = forwardRef<
             }
       }
       value={displayed}
+      placeholder={placeholder}
       aria-label={ariaLabel}
       onFocus={(e) => {
         cancelBlurCommitRef.current = false;
         dirtyRef.current = false;
         lastBlurCommittedRef.current = null;
-        const next = String(value);
+        const next = emptyOnFocus ? "" : String(value);
         draftRef.current = next;
         setDraft(next);
         setFocused(true);
@@ -204,7 +210,7 @@ export const NumericValueInput = forwardRef<
           cancelBlurCommitRef.current = true;
           dirtyRef.current = false;
           lastBlurCommittedRef.current = null;
-          const next = String(value);
+          const next = emptyOnFocus ? "" : String(value);
           draftRef.current = next;
           setDraft(next);
           e.currentTarget.blur();

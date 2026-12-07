@@ -784,33 +784,69 @@ def _act_quant_op() -> Any:
     return getattr(getattr(torch.ops, _OP_NAMESPACE), _OP_NAME_ACTQ)
 
 
+# Bump when a device check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION, "min_triton": list(_MIN_TRITON)}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("int8_fused", ("diffusion_int8_fused.py",), extra = _persist_extra)
+
+
+# The device checks' verdicts per card across processes (card, driver, torch, Triton, torchao, env and this file
+# in the key): a returning process skips their compiles and host syncs.
+_STORE = _store()
+
+
+def _stored_check(index: int, slot: str, check: Any) -> bool:
+    """A stored bool verdict, else ``check(index)``: its finished answer is stored, an error never is (the stock
+    path runs and the next process checks again)."""
+    found = _STORE.get(index, slot)
+    if isinstance(found, bool):
+        return found
+    try:
+        ok = bool(check(index))
+    except Exception:  # noqa: BLE001 - any build / launch failure keeps the stock path
+        return False
+    _STORE.put(index, slot, ok)
+    return ok
+
+
 @lru_cache(maxsize = 8)
 def _act_quant_device_ok(index: int) -> bool:
     """The per-row act quant kernel must equal torchao's quant bit for bit on this device and torchao: outlier
     channels, a zero row, huge values, one-pass and looped widths, ragged M."""
     try:
-        import torch
-
         if _kernels() is None or _act_quant_op() is None:
             return False
-        dev = torch.device("cuda", index)
-        g = torch.Generator(device = "cpu").manual_seed(4)
-        for m, k in ((33, 3840), (257, 10240), (17, 2560), (130, 256 * 7), (19, 4096), (5, 4097)):
-            x = torch.randn(m, k, generator = g) * (torch.rand(1, k, generator = g) * 4)
-            x[:, :5] *= 60
-            x[1] = 0
-            x[2, 3] = 3e4
-            x = x.to(torch.bfloat16).to(dev)
-            q, s = _launch_act_quant(x)
-            rq, rs = reference_act_quant(x)
-            if not (torch.equal(q, rq) and s.dtype == rs.dtype and torch.equal(s, rs)):
-                return False
-        from .diffusion_cuda_graph import synchronize_outside_capture
-
-        synchronize_outside_capture(dev)
-        return True
-    except Exception:  # noqa: BLE001 - any failure keeps torchao's quant
+    except Exception:  # noqa: BLE001
         return False
+    return _stored_check(index, "act_quant", _act_quant_check)
+
+
+def _act_quant_check(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(4)
+    for m, k in ((33, 3840), (257, 10240), (17, 2560), (130, 256 * 7), (19, 4096), (5, 4097)):
+        x = torch.randn(m, k, generator = g) * (torch.rand(1, k, generator = g) * 4)
+        x[:, :5] *= 60
+        x[1] = 0
+        x[2, 3] = 3e4
+        x = x.to(torch.bfloat16).to(dev)
+        q, s = _launch_act_quant(x)
+        rq, rs = reference_act_quant(x)
+        if not (torch.equal(q, rq) and s.dtype == rs.dtype and torch.equal(s, rs)):
+            return False
+    from .diffusion_cuda_graph import synchronize_outside_capture
+
+    synchronize_outside_capture(dev)
+    return True
 
 
 def _fast_act_quant(x2d: Any, weight: Any) -> tuple:
@@ -854,33 +890,34 @@ def _device_ok(index: int) -> bool:
         or _op() is None
     ):
         return False
-    try:
-        dev = torch.device("cuda", index)
-        g = torch.Generator(device = "cpu").manual_seed(0)
-        c = torch.randint(-(2**20), 2**20, (33, 200), generator = g, dtype = torch.int32)
-        c[1:5] = _bf16_tie_ints((4, 200), g)
-        c = c.to(dev)
-        xs = (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(torch.bfloat16)
-        xs[1:5] *= 2**-10
-        ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
-        bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
-        for x_scale in (xs.float().to(dev), xs.to(dev)):
-            for w_scale in (ws, ws.to(torch.bfloat16), ws.to(torch.float16)):
-                q, s = _launch(c, x_scale, w_scale, bias, None)
-                q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
-                if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
-                    return False
-                q, s = _launch_swiglu(c, x_scale, w_scale, bias, 104, 0, 96)
-                q_ref, s_ref = reference_dq_swiglu_quant(c, x_scale, w_scale, bias, 104, 0, 96)
-                if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
-                    return False
-        return (
-            _act_quant_contract_ok(dev)
-            and _gelu_matches_aten(dev)
-            and _epilogue_matches_torchao(dev)
-        )
-    except Exception:  # noqa: BLE001 - any build / launch failure keeps the stock path
-        return False
+    return _stored_check(index, "fused_mlp", _device_check)
+
+
+def _device_check(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(0)
+    c = torch.randint(-(2**20), 2**20, (33, 200), generator = g, dtype = torch.int32)
+    c[1:5] = _bf16_tie_ints((4, 200), g)
+    c = c.to(dev)
+    xs = (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(torch.bfloat16)
+    xs[1:5] *= 2**-10
+    ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
+    bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+    for x_scale in (xs.float().to(dev), xs.to(dev)):
+        for w_scale in (ws, ws.to(torch.bfloat16), ws.to(torch.float16)):
+            q, s = _launch(c, x_scale, w_scale, bias, None)
+            q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
+            if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
+                return False
+            q, s = _launch_swiglu(c, x_scale, w_scale, bias, 104, 0, 96)
+            q_ref, s_ref = reference_dq_swiglu_quant(c, x_scale, w_scale, bias, 104, 0, 96)
+            if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
+                return False
+    return (
+        _act_quant_contract_ok(dev) and _gelu_matches_aten(dev) and _epilogue_matches_torchao(dev)
+    )
 
 
 def _bf16_tie_ints(shape: tuple, generator: Any) -> Any:

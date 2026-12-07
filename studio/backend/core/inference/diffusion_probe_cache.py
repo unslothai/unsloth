@@ -533,3 +533,44 @@ class Namespace:
 
     def forget(self) -> None:
         self._tables.clear()
+
+
+class CardStore:
+    """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
+    fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
+    and ``put`` a skipped write on any error: a check is then run as if nothing were stored."""
+
+    def __init__(
+        self,
+        name: str,
+        sources: tuple,
+        extra: Optional[Any] = None,
+    ) -> None:
+        self._args = (str(name), tuple(sources), extra)
+        self._ns: list = []  # [Namespace or None]
+
+    def _namespace(self) -> Optional[Namespace]:
+        if not self._ns:
+            try:
+                name, sources, extra = self._args
+                self._ns.append(Namespace(name, sources, extra = extra))
+            except Exception:  # noqa: BLE001
+                self._ns.append(None)
+        return self._ns[0]
+
+    def get(self, index: Any, slot: str) -> Any:
+        try:
+            ns = self._namespace()
+            return None if ns is None else ns.get(f"cuda:{int(index)}", str(slot))
+        except Exception:  # noqa: BLE001 - a miss, never an error
+            return None
+
+    def put(self, index: Any, slot: str, value: Any) -> bool:
+        try:
+            ns = self._namespace()
+            return bool(ns is not None and ns.put(f"cuda:{int(index)}", str(slot), value))
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            return False
+
+    def forget(self) -> None:
+        self._ns.clear()

@@ -145,6 +145,7 @@ def test_mlx_studio_optimizer_aliases_are_explicit(monkeypatch):
         "paged_lion_8bit",
         "ademamix_8bit",
         "paged_ademamix_8bit",
+        "muon_8bit",
     ),
 )
 def test_mlx_studio_runs_cuda_only_ui_optimizers_as_adamw(monkeypatch, name):

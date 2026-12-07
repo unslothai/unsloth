@@ -262,8 +262,10 @@ def candidates(
     base_repo: Optional[str] = None,
     logger: Any = None,
     narrow: bool = False,
+    budget: bool = True,
 ) -> list:
-    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
+    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -347,7 +349,7 @@ def candidates(
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"candidates skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return []
-    return _fit_budget(out, logger)
+    return _fit_budget(out, logger) if budget else out
 
 
 def cached_components(cands: list) -> list:
@@ -531,10 +533,17 @@ def _tied_keys(module: Any) -> set:
     return keys
 
 
+def _tree_lock() -> Any:
+    """Held while the render swaps a block list (guidance pairing); reads by module path wait for it."""
+    from .diffusion_cfg_pair import SWAP_LOCK
+    return SWAP_LOCK
+
+
 def _resolve_ref(module: Any, name: str) -> Any:
     """The Parameter / buffer itself (offload groups key host copies by it)."""
     parent_name, _, leaf = name.rpartition(".")
-    parent = module.get_submodule(parent_name) if parent_name else module
+    with _tree_lock():
+        parent = module.get_submodule(parent_name) if parent_name else module
     tensor = (
         parent._parameters.get(leaf) if leaf in parent._parameters else parent._buffers.get(leaf)
     )
@@ -572,7 +581,9 @@ def _state_names(module: Any) -> Optional[list]:
     tied = _tied_keys(module)
     seen: dict = {}
     out = []
-    for name, tensor in module.state_dict(keep_vars = True).items():
+    with _tree_lock():
+        state = module.state_dict(keep_vars = True)
+    for name, tensor in state.items():
         if type(tensor) not in (torch.Tensor, torch.nn.Parameter) or tensor.device.type == "meta":
             return None
         ident = (tensor.data_ptr(), tensor.dtype, tuple(tensor.shape), tensor.device)
@@ -691,16 +702,16 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import device_read_outside_capture
 
-        # The write runs beside the first render: a device sync inside its CUDA graph capture would invalidate it.
-        synchronize_outside_capture(tensor.device)
-        stream = self.streams.get(tensor.device.index)
-        if stream is None:
-            stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
-        with torch.cuda.stream(stream):
-            host = tensor.to("cpu", non_blocking = False)
-        stream.synchronize()
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
+        with device_read_outside_capture(tensor.device):
+            stream = self.streams.get(tensor.device.index)
+            if stream is None:
+                stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
+            with torch.cuda.stream(stream):
+                host = tensor.to("cpu", non_blocking = False)
+            stream.synchronize()
         return host
 
 

@@ -22,7 +22,7 @@ import os
 import sys
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -1908,12 +1908,57 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         model.forward = types.MethodType(forward_with_varlen, model)
         model._unsloth_varlen_forward_wrapped = True
 
+    _install_compression_mask_varlen(model)
     _wrap_generate_clears_varlen(model, hybrid_modules)
     model._unsloth_hybrid_opt_in_device = (
         None if torch_varlen_only else _hybrid_opt_in_device(hybrid_modules)
     )
     HYBRID_PACKING_STATS["patched"] += 1
     return True
+
+
+@lru_cache(maxsize = None)
+def _builds_compression_mask(cls) -> bool:
+    try:
+        source = inspect.getsource(cls.forward)
+    except (OSError, TypeError):
+        return False
+    return "create_compression_mask(" in source
+
+
+def _install_compression_mask_varlen(model) -> None:
+    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
+    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
+    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    for module in model.modules():
+        if getattr(module, "_unsloth_compression_varlen_hook", False):
+            continue
+        if not _builds_compression_mask(type(module)):
+            continue
+
+        def pre_hook(mod, args, kwargs):
+            varlen = _PACKED[0]
+            if varlen is None or kwargs.get("cu_seq_lens_q") is not None:
+                return None
+            embeds = kwargs.get("inputs_embeds")
+            ids = kwargs.get("input_ids")
+            if ids is None and args:
+                ids = args[0]
+            row = embeds if embeds is not None else ids
+            if not isinstance(row, torch.Tensor) or row.shape[0] != 1:
+                return None
+            cu_seqlens = varlen[0].to(row.device)
+            total = row.shape[1]
+            if int(cu_seqlens[-1]) > total:
+                return None
+            if int(cu_seqlens[-1]) < total:
+                # A pad_to_multiple_of tail is its own segment.
+                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_full((1,), total)])
+            kwargs["cu_seq_lens_q"] = cu_seqlens
+            return args, kwargs
+
+        module.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        module._unsloth_compression_varlen_hook = True
 
 
 def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:

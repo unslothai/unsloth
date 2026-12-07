@@ -131,6 +131,10 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    lanGrant: {
+      title: "Izinkan situs jaringan pribadi ini?",
+      description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+    },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",
       description:
@@ -833,8 +837,6 @@ export const id = {
       "Perintah disalin. Jalankan di terminal pada komputer yang menjalankan Unsloth, lalu beralih ke Tinggi.",
     ownerOnly:
       "Hanya pemilik yang dapat menginstalnya, dari komputer yang menjalankan Unsloth.",
-    windowsNote:
-      "Memerlukan langkah administrator setiap kali komputer dimulai ulang. MXC adalah pratinjau, bukan batas keamanan.",
     running:
       "Menyiapkan. Setujui permintaan kata sandi atau izin administrator di komputer yang menjalankan Unsloth…",
     succeeded: "Sandbox OS siap. Sandbox Tinggi aktif.",
@@ -1540,7 +1542,7 @@ export const id = {
       personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
-      data: "Data",
+      data: "Data & Arsip",
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
@@ -3061,6 +3063,14 @@ export const id = {
         autoOpenDescription: "Membuka panel kecil saat ada lalu lintas API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Beban prosesor di semua inti.",
+        ramHint: "Memori sistem yang terpakai, dari total.",
+        swapHint: "Memori yang dipindahkan ke disk karena RAM kurang. Pemakaian berat memperlambat model.",
+        vramHint: "Memori GPU yang terpakai, dari total.",
+        gpuLoadHint: "Seberapa sibuk GPU.",
+        temperatureHint: "Suhu GPU. Kartu melambat saat terlalu panas.",
+        powerHint: "Daya yang ditarik GPU, dibanding batasnya.",
         disk: "Disk",
         modelsDisk: "Disk model",
         vram: "VRAM",
@@ -3781,6 +3791,16 @@ export const id = {
       sourceUpToDate: "Percakapan {source} sudah yang terbaru.",
       importedSourcePartial:
         "Beberapa percakapan {source} tidak dapat diimpor.",
+      importFromUnsloth: "Impor dari instalasi Unsloth lain",
+      importFromUnslothDescription:
+        "Gabungkan obrolan dan proyek dari instalasi Unsloth lain, misalnya yang lebih lama atau salinan dari komputer lain.",
+      importFromUnslothDialogDescription:
+        "Obrolan dan proyek disalin berdampingan dengan milik Anda. Mengimpor folder yang sama lagi hanya menambahkan yang baru.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder yang berisi studio.db, biasanya .unsloth/studio di folder beranda instalasi lain tersebut.",
+      importFromUnslothFound: "Ditemukan di komputer ini",
+      importFromUnslothChatCount: "{count} obrolan",
       clearHistory: "Hapus riwayat chat",
       clearHistoryDescription: "Hapus riwayat chat dari perangkat ini.",
       clearAction: "Hapus",
@@ -3901,7 +3921,7 @@ export const id = {
           "{count} chat yang diarsipkan dan pesannya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
         deleting: "Menghapus...",
       },
-      title: "Data",
+      title: "Data & Arsip",
       backToData: "Kembali ke Data",
       exportFailed: "Tidak dapat mengekspor chat",
       description:
@@ -4554,6 +4574,7 @@ export const id = {
       advancedSettings: "Pengaturan lanjutan",
       defaultAdvancedSettings: "Default",
       nonDefaultAdvancedSettings: "{count} bukan default",
+      ggufQuant: "Kuantisasi GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4900,6 +4921,8 @@ export const id = {
       drafterDraftSteps: "Token draf",
       maxSteps: "Langkah Maks",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Pengaturan yang direkomendasikan untuk {model} diterapkan. Diganti: {fields}.",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
       stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",
@@ -4967,6 +4990,7 @@ export const id = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -5005,6 +5029,20 @@ export const id = {
         "Simpan lapisan decoder di RAM sistem dan alirkan masing-masing ke GPU tepat sebelum dijalankan, sehingga model yang lebih besar dari VRAM Anda dapat dilatih dengan LoRA. Otomatis meng-offload sesedikit mungkin agar muat; jumlah tertentu meng-offload tepat sebanyak itu. Memerlukan gradient checkpointing.",
       offloadOff: "Nonaktif",
       offloadAuto: "Otomatis",
+      ggufInt8Base: "Basis int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Pada satu GPU, bobot GGUF dipindah ke RAM sistem selama pelatihan, sehingga GPU menyimpan sekitar 1 byte per bobot sebagai gantinya; dengan beberapa GPU, atau RAM kosong yang terlalu sedikit, memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
+      ggufInt8On: "Aktif",
+      loraBasePrecision: "Presisi basis LoRA",
+      loraBasePrecisionTooltip: "Mengkuantisasi bobot basis yang dibekukan saat model 16-bit dimuat, sebagai ganti QLoRA 4-bit. FP8 LoRA mempertahankan basis 16-bit dan menjalankan perkalian matriksnya dalam FP8 (NVIDIA L4 / RTX 40 atau lebih baru). FP8 dan FP8 block menyimpan bobot dalam FP8 (H100 atau lebih baru). NVFP4 dan MXFP4 menyimpannya dalam 4 bit. Hanya LoRA; mematikan QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Pelatihan sadar kuantisasi: menyimulasikan format terkuantisasi ini selama pelatihan agar model tetap akurat setelah diekspor dalam format itu. Berlatih pada basis 16-bit, jadi memakai VRAM lebih banyak daripada QLoRA.",
+      fullFinetuningPrecision: "Presisi fine-tuning penuh",
+      fullFinetuningPrecisionTooltip: "Hanya fine-tuning penuh. INT8 menjalankan sebagian besar perkalian matriks lapisan linear dalam INT8, bukan 16-bit; bobot, optimizer, dan model yang disimpan tetap 16-bit dan penggunaan memori tidak berubah. Terukur sekitar 1,3x lebih cepat per langkah di RTX 3090 dan RTX 5090, dengan loss evaluasi dalam kisaran sekitar 0,2%; GPU lain belum diukur. Paling berguna di GPU tanpa FP8, seperti RTX 30. Hanya NVIDIA; mematikan QAT.",
+      precisionDefault: "Bawaan",
+      offloadOptimizerState: "Pindahkan status optimizer",
+      offloadOptimizerStateTooltip: "Simpan status optimizer di RAM sistem dan alirkan ke GPU di setiap langkah. Membebaskan sebagian besar VRAM optimizer, paling membantu untuk fine-tuning penuh. Memakai lebih banyak RAM sistem dan membuat setiap langkah sedikit lebih lambat.",
+      asyncCheckpoint: "Simpan checkpoint di latar belakang",
+      asyncCheckpointTooltip: "Tulis checkpoint di latar belakang sementara pelatihan berlanjut, sehingga setiap penyimpanan hanya menjeda pelatihan sebentar. Memakai RAM sistem tambahan untuk salinannya. Run FSDP2, tensor, pipeline, dan expert parallel menyimpan seperti biasa dan menolak pengaturan ini.",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5389,6 +5427,8 @@ export const id = {
     sectionBundled: "Bawaan",
     sectionBundledHint: "Disertakan dengan Unsloth. Hanya-baca.",
     linked: "Tautan",
+    agentOnly: "Khusus agen",
+    agentOnlyHint: "user-invocable: false. Model dapat memuat skill ini, tetapi skill ini tidak ditawarkan di menu @.",
     discardTitle: "Buang perubahan?",
     discardDescription:
       "Pengeditan pada {name} yang belum disimpan akan hilang.",
@@ -6226,7 +6266,8 @@ export const id = {
     monitor: {
       dragHandleLabel:
         "Pindahkan pemantau langsung. Tombol panah menggesernya sedikit, klik dua kali untuk mengatur ulang.",
-      resizeHint: "Seret sisi atau sudut untuk mengubah lebar. Klik dua kali untuk mengatur ulang.",
+      dragHint: "Seret untuk memindahkan. Klik dua kali untuk mengatur ulang posisi.",
+      resizeHint: "Seret sisi atau sudut untuk mengubah ukuran. Klik dua kali untuk mengatur ulang.",
       reconnecting: "Menyambungkan kembali...",
     },
   },

@@ -24,6 +24,8 @@ NAMES = (
     "_ASYNC_DISTILL_MM_OUT_DTYPE",
     "_async_distill_bf16_fp32_gemm",
     "_async_distill_fast_head",
+    "_async_distill_autocast_available",
+    "_ASYNC_DISTILL_AUTOCAST_AVAILABLE",
     "_async_distill_autocast_off",
     "_async_distill_head_logits",
     "_ASYNC_DISTILL_FP32_HEAD",

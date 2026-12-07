@@ -258,6 +258,24 @@ def test_config_table_is_consistent(N):
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
 
 
+# Tile shapes are not arch specific: every shipped config runs here, not only the one tuned for this GPU.
+@pytest.mark.parametrize("M", [1, 3, 8])
+@pytest.mark.parametrize("N_out, K", [(200, 336), (1024, 2048)])
+def test_every_table_config_matches_the_fp64_oracle(N, live_env, monkeypatch, M, N_out, K):
+    dtype = _dtypes()[0]
+    buckets = list(N._GEMV_CFG.values()) + [N._GEMV_DEFAULT]
+    packed, scale, gs = _random_nvfp4(N_out, K, seed = M + K)
+    X = torch.randn(M, K, device = "cuda", dtype = dtype)
+    ref = X.double() @ N.nvfp4_dequantize(packed, scale, gs, dtype).double().t()
+    D = _dense(N, X, packed, scale, gs, monkeypatch, live_env)
+    err_dense = ((D.double() - ref).abs().max() / ref.abs().max()).item()
+    for cfg in sorted({cfg for bucket in buckets for _, cfg in bucket}):
+        monkeypatch.setattr(N, "_gemv_config", lambda rows, device: cfg)
+        Y = _gemv(N, X, packed, scale, gs)
+        err = ((Y.double() - ref).abs().max() / ref.abs().max()).item()
+        assert err <= max(2 * err_dense, torch.finfo(dtype).eps), (cfg, err, err_dense)
+
+
 @pytest.mark.parametrize("dtype", _dtypes())
 @pytest.mark.parametrize("M", [1, 2, 4])
 def test_negative_view_reads_its_logical_values(N, dtype, M):
@@ -296,6 +314,29 @@ def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypat
     assert torch.equal(
         N.nvfp4_dequantize(packed, scale, gs, torch.bfloat16), W.to(torch.bfloat16)
     )  # the dense decode rounds once, whichever path stores it
+
+
+def test_launch_refused_by_the_driver_falls_back_to_main_route(N, live_env, monkeypatch):
+    # CUDA 701 refuses the launch before anything ran: keep main's route for this tile.
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class Refused:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("Triton Error [CUDA]: too many resources requested for launch")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Refused())
+    before = N._GEMV_CALLS["fwd"]
+    got = N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    assert N._GEMV_BROKEN and N._GEMV_CALLS["fwd"] == before
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "0")
+    live_env()
+    assert torch.equal(got, N._nvfp4_matmul_fwd(X, packed, scale, gs))
 
 
 def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, monkeypatch):

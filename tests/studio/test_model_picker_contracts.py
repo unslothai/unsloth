@@ -257,15 +257,15 @@ def test_model_config_page_floors_the_context_ceiling():
     assert "normalizeMaxSeqLength(modelMaxPosition.maxPositionEmbeddings)" not in src
 
 
-def test_auto_offload_context_matches_picker_custom_seed():
-    """Custom's safe seed must track the backend Auto offload context."""
+def test_the_auto_editor_seeds_no_guessed_offload_context():
+    """Before a load the backend has not fitted Auto, so the editor must not seed a stand-in like 8192."""
     frontend = _read("features/model-picker/components/model-config-page.tsx")
     backend = _read_backend("core/inference/llama_cpp.py")
-    frontend_value = re.search(r"\bAUTO_OFFLOAD_CONTEXT_LENGTH\s*=\s*(\d+)", frontend)
-    backend_value = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
-    assert frontend_value is not None
-    assert backend_value is not None
-    assert frontend_value.group(1) == backend_value.group(1)
+    offload = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
+    assert offload is not None
+    assert "AUTO_OFFLOAD_CONTEXT_LENGTH" not in frontend
+    assert not re.search(rf"\b{offload.group(1)}\b", frontend)
+    assert re.search(r"activeLoadedContext != null\s*\?[^:]*:\s*null", frontend)
 
 
 def test_ui_safe_zone_anchor_tracks_the_auto_offload_context():
@@ -641,7 +641,7 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "isVision: meta?.isVision" in page
     assert "isKnownTextOnlySelection(" in page
     assert "selection,\n                contextKey:" in page
-    assert "{ ...pending.selection, isDownloaded: true }" in page
+    assert "{ ...pending.selection, isDownloaded: true, engramStaged: true }" in page
 
 
 def test_local_picker_rows_require_chat_capability():

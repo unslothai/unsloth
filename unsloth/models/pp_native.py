@@ -167,8 +167,8 @@ class PPConfig:
     activation_dtype: Optional[torch.dtype] = None
     # Broadcast trainable parameters from pp rank 0 before splitting (every stage must start from one adapter).
     sync_trainable: bool = True
-    # (micro-batch size, sequence length) shapes whose stage / schedule stay built.
-    max_cached_shapes: int = 4
+    # (micro-batch, seq) shapes kept built; each built schedule holds its stages' P2P receive buffers.
+    max_cached_shapes: int = 1
     # Stages per rank for multi-stage schedules (interleaved1f1b, loopedbfs, ...); None = the schedule's
     # default (1 for gpipe / 1f1b, 2 otherwise). The decoder is cut into pp x stages_per_rank stages.
     stages_per_rank: Optional[int] = None
@@ -260,6 +260,137 @@ def pipeline_stage_of(model):
         if stage is not None:
             return stage
     return None
+
+
+_SHAPE_HISTORY = 64
+
+
+class _DroppedSchedule:
+    def __init__(self, schedule):
+        self.pipeline_order = getattr(schedule, "pipeline_order", None)
+        self.schedule_name = getattr(schedule, "schedule_name", type(schedule).__name__)
+
+
+PP_FREE_SENT_STATS = {"freed": 0, "bytes": 0}
+
+
+def _free_sent_outputs_enabled():
+    return os.environ.get("UNSLOTH_PP_FREE_SENT_OUTPUTS", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+class _SentOutput(torch.autograd.Function):
+    """Identity over a new tensor (same storage) that no autograd node saves: safe to drop its data after the send."""
+
+    @staticmethod
+    def forward(ctx, x):
+        return x.detach()
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad
+
+
+@functools.lru_cache(maxsize = None)
+def _freeing_stage_class():
+    """PipelineStage that frees non-last forward outputs once sent, keeping their shape for autograd's check."""
+    from torch.distributed.pipelining import PipelineStage
+
+    def stand_in(t):
+        return torch.empty((1,), dtype = t.dtype, device = t.device).expand(t.shape)
+
+    class _FreeingStage(PipelineStage):
+        def forward_maybe_with_nosync(self, *args, **kwargs):
+            out = super().forward_maybe_with_nosync(*args, **kwargs)
+            if self.is_last or not self.has_backward or not torch.is_grad_enabled():
+                return out
+
+            def wrap(t):
+                if isinstance(t, torch.Tensor) and t.requires_grad and t.is_floating_point():
+                    t = _SentOutput.apply(t)
+                    t._unsloth_pp_sent = True
+                return t
+
+            return tuple(wrap(t) for t in out) if isinstance(out, tuple) else wrap(out)
+
+        def get_fwd_send_ops(self, fwd_chunk_id):
+            ops = super().get_fwd_send_ops(fwd_chunk_id)
+            if not ops or not self.has_backward:
+                return ops
+            cache = self.__dict__.get("fwd_cache")
+            if not isinstance(cache, dict) or fwd_chunk_id not in cache:
+                return ops  # not torch's 2.10 - 2.14 layout: keep the outputs
+            outputs = cache[fwd_chunk_id][0]
+            sending = self.__dict__.setdefault("_unsloth_pp_sending", [])
+            for t in outputs:
+                if not getattr(t, "_unsloth_pp_sent", False) or t.dim() == 0:
+                    continue
+                if t.untyped_storage().nbytes() <= t.element_size():
+                    continue
+                ptr = t.untyped_storage().data_ptr()
+                for op in ops:
+                    if op.tensor.untyped_storage().data_ptr() == ptr:
+                        # Own handle on the bytes, since t is emptied below.
+                        op.tensor = op.tensor.detach()
+                        sending.append(op.tensor)
+                t.data = stand_in(t)
+                PP_FREE_SENT_STATS["freed"] += 1
+            return ops
+
+        def _release_sent(self):
+            sending = self.__dict__.get("_unsloth_pp_sending")
+            while sending:
+                alias = sending.pop()
+                PP_FREE_SENT_STATS["bytes"] += alias.untyped_storage().nbytes()
+                alias.data = stand_in(alias)
+
+        def backward_one_chunk(self, *args, **kwargs):
+            # Every send fired so far has been waited (GPipe after its forwards, 1F1B before each backward).
+            self._release_sent()
+            return super().backward_one_chunk(*args, **kwargs)
+
+        def clear_runtime_states(self):
+            self._release_sent()
+            return super().clear_runtime_states()
+
+    return _FreeingStage
+
+
+@functools.lru_cache(maxsize = None)
+def _torch_keeps_sent_outputs():
+    """True on the PipelineStage layout _FreeingStage relies on (torch 2.10 - 2.14): forward outputs kept in
+    fwd_cache until their backward. torch 2.15 frees sent outputs itself (release_fwd_send_outputs) and has no
+    fwd_cache; any other layout keeps torch's own stage."""
+    from torch.distributed.pipelining import PipelineStage
+
+    if hasattr(PipelineStage, "release_fwd_send_outputs"):
+        return False
+    for cls in PipelineStage.__mro__:
+        init = cls.__dict__.get("__init__")
+        code = getattr(init, "__code__", None)
+        if code is not None and "fwd_cache" in code.co_names:
+            return True
+    return False
+
+
+def _stage_class(adjacent, train, schedule_cls):
+    from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleGPipe
+
+    # Multi-stage schedules wait their sends at step end, so only GPipe / 1F1B free.
+    free = (
+        train
+        and not adjacent
+        and schedule_cls in (ScheduleGPipe, Schedule1F1B)
+        and _free_sent_outputs_enabled()
+        and _torch_keeps_sent_outputs()
+    )
+    if free:
+        return _freeing_stage_class()
+    return _adjacent_stage_class(not train) if adjacent else PipelineStage
 
 
 @functools.lru_cache(maxsize = None)
@@ -2746,11 +2877,9 @@ class PipelineParallel:
         n_microbatches = None,
         train = True,
     ):
-        from torch.distributed.pipelining import PipelineStage
-
         m = int(n_microbatches or self.n_microbatches)
         key = self._shape_key(mb, seq, m, train)
-        if key in self._shapes:
+        if self._built(key):
             self._shapes.move_to_end(key)
             return self._shapes[key]
         device = self.device
@@ -2783,7 +2912,11 @@ class PipelineParallel:
 
         # Adjacent stages on this rank (V schedules, loop schedules at pp 1): see _adjacent_stage_class.
         adjacent = any(k + 1 in self.local_stages for k in self.local_stages)
-        stage_cls = _adjacent_stage_class(not train) if adjacent else PipelineStage
+        cls = torch_schedule_class(self.spec)
+        if not self.spec.multi and (not train or self.step_schedule(m) == "gpipe"):
+            from torch.distributed.pipelining import ScheduleGPipe
+            cls = ScheduleGPipe
+        stage_cls = _stage_class(adjacent, train, cls)
         for index, module in zip(self.local_stages, self.stage_modules):
             if index == 0:
                 example_in = torch.empty((mb, seq), dtype = torch.long, device = "meta")
@@ -2826,12 +2959,6 @@ class PipelineParallel:
                     group = self.group,
                 )
             )
-        cls = torch_schedule_class(self.spec)
-        if not self.spec.multi and (not train or self.step_schedule(m) == "gpipe"):
-            from torch.distributed.pipelining import ScheduleGPipe
-
-            # Forward-only (eval_loss) and 1F1B with m < stages run as GPipe.
-            cls = ScheduleGPipe
         schedule = cls(
             stages if self.spec.multi else stages[0],
             m,
@@ -2839,7 +2966,12 @@ class PipelineParallel:
             scale_grads = False,
         )
         self._shapes[key] = schedule
-        while len(self._shapes) > max(1, int(self.config.max_cached_shapes)):
+        self._shapes.move_to_end(key)
+        # Older schedules are dropped (freeing their receive buffers); their keys stay for in_flight_profile.
+        built = [k for k, v in self._shapes.items() if not isinstance(v, _DroppedSchedule)]
+        for k in built[: max(0, len(built) - max(1, int(self.config.max_cached_shapes)))]:
+            self._shapes[k] = _DroppedSchedule(self._shapes[k])
+        while len(self._shapes) > _SHAPE_HISTORY:
             self._shapes.popitem(last = False)
         return schedule
 
@@ -2937,7 +3069,7 @@ class PipelineParallel:
         num_items_in_batch = max(num_items_in_batch, 1)
         # FSDP2 / DDP-style dp average the gradients over dp: dp x (this replica's token loss sum / global tokens).
         self._loss_multiplier = (dp_mesh.size() if dp_mesh is not None else 1) * float(loss_scale)
-        fresh = self._shape_key(bsz // m, seq, m, True) not in self._shapes
+        fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
         schedule = self._schedule_for(bsz // m, seq, m)
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "step")
         step_kwargs["labels"] = labels.to(device)
@@ -3023,6 +3155,9 @@ class PipelineParallel:
             return bool(_router_aux_coef(moe))
         except AttributeError:
             return True
+
+    def _built(self, key):
+        return key in self._shapes and not isinstance(self._shapes[key], _DroppedSchedule)
 
     def _shape_key(self, mb, seq, m, train):
         # The schedule class depends on the step (GPipe for a whole-batch router aux loss), not on the shape alone.
