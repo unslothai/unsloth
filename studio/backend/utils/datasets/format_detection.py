@@ -1148,10 +1148,10 @@ def detect_vlm_dataset_structure(dataset):
         if not has_image_placeholder:
             continue
         image_col = None
-        for col in column_names:
+        # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
+        for col in sample:
             if col == chat_col:
                 continue
-            # `images` too: the word-boundary match does not read the plural as `image`.
             if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
                 image_col = col
                 break
