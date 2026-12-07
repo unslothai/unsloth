@@ -19,6 +19,7 @@ __all__ = ["patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
+_MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
 
 
@@ -43,6 +44,8 @@ def _fp8_scale_name(module):
 
 
 def _merge_dtype(lora_layer, base):
+    if _MODEL_DTYPE.get() is not None:
+        return _MODEL_DTYPE.get()
     bias = base._parameters.get("bias")
     for t in [bias] + list(lora_layer.lora_A.parameters()):
         if t is not None and t.dtype in _HALF:
@@ -118,6 +121,28 @@ def _plain_weight(base):
     return weight
 
 
+def _model_dtype(model):
+    # PEFT upcasts adapters to float32, so they do not tell the activation dtype.
+    try:
+        from .loader_utils import _fp8_dequant_target_dtype
+        return _fp8_dequant_target_dtype(model)
+    except Exception:
+        return None
+
+
+def _mark_dense_in_quant_config(model, names):
+    # A save_pretrained of the merged model must not reload these as FP8 layers missing their scales.
+    config = getattr(getattr(model, "config", None), "quantization_config", None)
+    if not names or config is None:
+        return
+    if isinstance(config, dict):
+        skip = list(config.get("modules_to_not_convert") or [])
+        config["modules_to_not_convert"] = skip + [n for n in names if n not in skip]
+    elif hasattr(config, "modules_to_not_convert"):
+        skip = list(config.modules_to_not_convert or [])
+        config.modules_to_not_convert = skip + [n for n in names if n not in skip]
+
+
 def patch_peft_lora_merge() -> bool:
     try:
         from peft.tuners.lora.layer import Linear as LoraLinear
@@ -129,6 +154,7 @@ def patch_peft_lora_merge() -> bool:
     original_merge = LoraLinear.merge
     original_unmerge = LoraLinear.unmerge
     original_unload = BaseTuner._unload_and_optionally_merge
+    original_merge_adapter = BaseTuner.merge_adapter
 
     @functools.wraps(original_merge)
     def merge(self, *args, **kwargs):
@@ -193,18 +219,32 @@ def patch_peft_lora_merge() -> bool:
         if merging:
             names = {id(m): n for n, m in self.model.named_modules() if isinstance(m, LoraLinear)}
             token = _FINAL_MERGE.set(names)
+        dtype_token = _MODEL_DTYPE.set(_model_dtype(self.model))
         try:
             model = original_unload(self, *args, **kwargs)
         finally:
+            _MODEL_DTYPE.reset(dtype_token)
             if token is not None:
                 _FINAL_MERGE.reset(token)
-        for module in model.modules():
-            module.__dict__.pop(_FP8_MERGE_STATE, None)
+        dense = []
+        for name, module in model.named_modules():
+            if module.__dict__.pop(_FP8_MERGE_STATE, None) is not None:
+                dense.append(name)
+        _mark_dense_in_quant_config(model, dense)
         return model
 
-    for fn in (merge, unmerge, _unload_and_optionally_merge):
+    @functools.wraps(original_merge_adapter)
+    def merge_adapter(self, *args, **kwargs):
+        token = _MODEL_DTYPE.set(_model_dtype(self.model))
+        try:
+            return original_merge_adapter(self, *args, **kwargs)
+        finally:
+            _MODEL_DTYPE.reset(token)
+
+    for fn in (merge, unmerge, _unload_and_optionally_merge, merge_adapter):
         fn._unsloth_lora_merge_patched = True
     LoraLinear.merge = merge
     LoraLinear.unmerge = unmerge
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
+    BaseTuner.merge_adapter = merge_adapter
     return True

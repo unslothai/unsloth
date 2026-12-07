@@ -210,3 +210,26 @@ def test_stochastic_safe_merge_keeps_lora_bias_dtype(monkeypatch):
     merged = model.merge_and_unload(safe_merge = True)[0]
     assert merged.weight.dtype == merged.bias.dtype == torch.bfloat16
     merged(torch.randn(2, 64, dtype = torch.bfloat16))
+
+
+def test_fp8_merge_follows_model_dtype_and_marks_dense_layers():
+    from transformers import PretrainedConfig
+
+    model = _peft((128, 128), False)
+    tiny = model.base_model.model
+    tiny.config = PretrainedConfig(torch_dtype = torch.float16)
+    tiny.config.quantization_config = {"quant_method": "fp8", "modules_to_not_convert": ["lm_head"]}
+    for p in model.parameters():
+        if p.requires_grad:
+            p.data = p.data.float()
+    model.merge_adapter()
+    assert tiny.q_proj.get_base_layer().weight.dtype == torch.float16
+    model.unmerge_adapter()
+    merged = model.merge_and_unload()
+    assert merged.q_proj.weight.dtype == merged.o_proj.weight.dtype == torch.float16
+    merged.q_proj(torch.randn(2, merged.q_proj.in_features, dtype = torch.float16))
+    assert merged.config.quantization_config["modules_to_not_convert"] == [
+        "lm_head",
+        "q_proj",
+        "o_proj",
+    ]
