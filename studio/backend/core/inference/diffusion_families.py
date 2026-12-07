@@ -369,6 +369,15 @@ _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 1.365 vs 1.418 s/step against compiled "
     "weight-only int8 on gfx1151 (1024^2, 16 steps), LPIPS 0.012 vs bf16"
 )
+# The base runs the same DiT, so an explicit int8 pick there takes the same W8A8 build instead of weight-only int8
+# (rotate + widen + bf16 GEMM per call). Per GEMM at its 4176-row calls (AMD CI, Linux): W8A8 incl. the act quant
+# 0.85-1.07x the TunableOp-tuned bf16 GEMM, weight-only 1.34-1.49x. End to end (AMD CI gfx1151, 1024^2, 50 steps, CFG
+# 3.5, two rounds per state): Linux 2.685-2.697 -> 2.612-2.614 s/step (bf16 2.616), Windows 2.865-2.972 -> 2.720-2.732
+# (bf16 2.867); LPIPS vs bf16 0.079 -> 0.080 Linux, 0.027 -> 0.030 Windows; peak memory 16.0 GiB (bf16 23.3).
+_FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 with one shared act quant per block, as FLUX.3 Klein: weight-only int8 measured slower than "
+    "bf16 on gfx1151"
+)
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.
 _FLUX3_FP16_INCOMPATIBLE = (
     os.environ.get("UNSLOTH_STUDIO_FLUX3_FP16") or ""
@@ -738,6 +747,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.3 Klein Base",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX3_KLEIN_BASE_TURING_AUTO_INT8,
+            rdna_explicit_w8a8 = _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8,
             int8_convrot = ConvRotSpec(group = 256, suffixes = _FLUX3_CONVROT_SUFFIXES, default_on = True),
             # Left dense for EVERY transformer-quant scheme: per-token modulations, timestep embedders, norm_out, the
             # text-stream per-mode blocks and the 20480-wide text projection. Measured on B200 against bf16 (11-case

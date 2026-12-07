@@ -225,9 +225,23 @@ def test_explicit_w8a8_unreadable_arch_stays_weight_only(rocm, monkeypatch):
 
 
 def test_explicit_w8a8_ships_for_the_measured_families_only():
-    assert set(tq._FAMILY_RDNA_EXPLICIT_W8A8) == {"flux.3-klein", "ltx-2.5"}
+    assert set(tq._FAMILY_RDNA_EXPLICIT_W8A8) == {"flux.3-klein", "flux.3-klein-base", "ltx-2.5"}
     assert "flux.3-klein" not in tq._FAMILY_RDNA_AUTO_W8A8
+    assert "flux.3-klein-base" not in tq._FAMILY_RDNA_AUTO_W8A8
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
+
+
+def test_klein_base_explicit_int8_runs_w8a8_on_gfx1151(rocm, monkeypatch):
+    # Same DiT as the distilled klein: an explicit int8 pick on gfx1151 runs W8A8 with the shared act quant instead of
+    # weight-only int8 (rotate + widen + bf16 GEMM per call, slower than bf16 there). AUTO is unchanged (bf16).
+    assert tq.rdna_explicit_w8a8_reason(_target(), "flux.3-klein-base")
+    assert tq.rdna_explicit_w8a8_reason(_target(), "FLUX.3-Klein-Base ")
+    assert tq.rdna_auto_w8a8_reason(_target(), "flux.3-klein-base") is None
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1100")
+    assert tq.rdna_explicit_w8a8_reason(_target(), "flux.3-klein-base") is None
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
+    monkeypatch.setenv(nq.NATIVE_INT8_ACT_ENV, "0")
+    assert tq.rdna_explicit_w8a8_reason(_target(), "flux.3-klein-base") is None
 
 
 def test_explicit_w8a8_reason_follows_the_explicit_compile_gates(rocm, monkeypatch):

@@ -243,3 +243,46 @@ def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monk
     layer = nq.native_linear_class()(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
     assert layer._rdna is False and layer._rdna_rocm is False
     assert layer._rdna_on(_operand(1)) is False
+
+
+@pytest.mark.parametrize(
+    "version, warps",
+    [
+        ("3.8.0.post29", 8),
+        ("3.8.0", 8),
+        ("3.9.1", 8),
+        ("3.6.0", 4),
+        ("3.7.1", 4),
+        ("3.2.0", 4),
+        ("", 4),
+    ],
+)
+def test_rotq_warps_follow_the_triton_release(monkeypatch, version, warps):
+    # gfx1151: Triton 3.8 (triton-windows 3.8.0.post29) runs the rotate + quant kernel 16-34% faster at 8 warps than
+    # at 4 (codes and scales bit-identical); Triton 3.6 (Linux ROCm 7.13) is 3-13% slower at 8, so it keeps 4.
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
+    assert rdna._rotq_warps(version) == warps
+
+
+def test_rotq_warps_keep_an_explicit_tile_override(monkeypatch):
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", True)
+    monkeypatch.setitem(rdna._CFG, "rotq", (64, 32, 2, 1))
+    assert rdna._rotq_warps("3.8.0") == 2
+    assert rdna._rotq_warps("3.6.0") == 2
+
+
+def test_rotq_launch_uses_the_release_warps(monkeypatch):
+    seen = {}
+
+    def fake_launch(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages):
+        seen["warps"], seen["bm"], seen["bk"] = warps, bm, bk
+
+    monkeypatch.setattr(rdna, "_launch_rotq", fake_launch)
+    monkeypatch.setattr(rdna, "_kernels", lambda: types.SimpleNamespace(triton = None))
+    monkeypatch.setattr(rdna, "_rotq_warps", lambda version = None: 8)
+    monkeypatch.setattr(
+        rdna, "_STATE", {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
+    )
+    x = torch.zeros(4, 512, dtype = torch.float16)
+    rdna._rotq_launch(x, 0)
+    assert seen == {"warps": 8, "bm": 64, "bk": rdna._CFG["rotq"][1]}
