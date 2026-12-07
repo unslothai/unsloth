@@ -16,6 +16,7 @@ import collections
 import weakref
 import contextlib
 import contextvars
+import copy
 import ctypes
 import errno
 import functools
@@ -2455,6 +2456,138 @@ def _finalize_reasoning_only_cumulative(
         else ""
     )
     return cumulative + "</think>" + visible_fallback
+
+
+# #22104: the client rebuilds a tool turn from what it displayed, which loses what the loop kept for
+# the model only (reasoning streamed after a call began, a hidden nudge, a no-op's inlined thought),
+# so the next turn's prompt left llama-server's cache at that turn's first token. Each tool-loop
+# request records what it last sent; a later request on the thread whose replayed turn has the same
+# prefix and tool result ids gets that turn back as sent. UNSLOTH_STUDIO_EXACT_TOOL_REPLAY=0 turns it off.
+_LIVE_TOOL_TURNS_LOCK = threading.Lock()
+_LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
+_LIVE_TOOL_TURN_THREADS = 32
+_LIVE_TOOL_TURNS_PER_THREAD = 64
+
+
+def _exact_tool_replay_enabled() -> bool:
+    value = os.environ.get("UNSLOTH_STUDIO_EXACT_TOOL_REPLAY", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _message_digest(message: Any) -> str:
+    try:
+        raw = json.dumps(message, sort_keys = True, ensure_ascii = False, default = str)
+    except (TypeError, ValueError):
+        raw = repr(message)
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+def _tool_result_ids(messages: list) -> Optional[collections.Counter]:
+    """The turn's tool result ids; None when one has no id, so an unmatched result never splices."""
+    ids: collections.Counter = collections.Counter()
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "tool":
+            call_id = message.get("tool_call_id")
+            if not isinstance(call_id, str) or not call_id:
+                return None
+            ids[call_id] += 1
+    return ids or None
+
+
+def _open_live_tool_turn(
+    thread_id: Optional[str], incoming: Optional[list[str]], conversation: list, model_key: Any
+) -> Optional[dict]:
+    """Registers this request's turn; the loop stores each prompt it sends in ``sent``."""
+    if not thread_id or incoming is None:
+        return None
+    turn = {
+        "prefix": tuple(incoming),
+        "start": tuple(_message_digest(message) for message in conversation),
+        "model": model_key,
+        "sent": None,
+    }
+    with _LIVE_TOOL_TURNS_LOCK:
+        turns = _LIVE_TOOL_TURNS.pop(thread_id, None) or {}
+        # Same prefix length: a retry or an edit of this turn replaces it.
+        turns.pop(len(incoming), None)
+        turns[len(incoming)] = turn
+        while len(turns) > _LIVE_TOOL_TURNS_PER_THREAD:
+            turns.pop(next(iter(turns)))
+        _LIVE_TOOL_TURNS[thread_id] = turns
+        while len(_LIVE_TOOL_TURNS) > _LIVE_TOOL_TURN_THREADS:
+            _LIVE_TOOL_TURNS.popitem(last = False)
+    return turn
+
+
+def _live_tool_turn_tail(turn: dict) -> Optional[list]:
+    """What the turn's last prompt added after the request's own messages, or None if unknown."""
+    sent, start = turn.get("sent"), turn["start"]
+    if not sent or len(sent) <= len(start):
+        return None
+    if tuple(_message_digest(message) for message in sent[: len(start)]) != start:
+        return None  # compacted or fitted: the sent prompt no longer extends the request
+    tail = sent[len(start) :]
+    last = tail[-1]
+    if not isinstance(last, dict) or (
+        last.get("role") == "assistant" and not last.get("tool_calls")
+    ):
+        return None  # ends in a continued answer the client holds as its final message
+    return tail
+
+
+def _splice_live_tool_turns(
+    thread_id: Optional[str], messages: list, incoming: list[str], model_key: Any
+) -> list:
+    """Each replayed earlier tool turn whose prefix and tool result ids match a recorded one goes
+    back to the messages that turn last sent; its final answer and everything else stay as sent."""
+    if not thread_id:
+        return messages
+    with _LIVE_TOOL_TURNS_LOCK:
+        turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
+    plans = []
+    for turn in turns:
+        prefix = turn["prefix"]
+        start = len(prefix)
+        if turn["model"] != model_key or start >= len(messages):
+            continue
+        if tuple(incoming[:start]) != prefix:
+            continue
+        user_at = next(
+            (
+                index
+                for index in range(start, len(messages))
+                if isinstance(messages[index], dict) and messages[index].get("role") == "user"
+            ),
+            None,
+        )
+        # No later user turn: this request is that turn again (retry or continue).
+        if user_at is None or user_at - 1 <= start:
+            continue
+        final = messages[user_at - 1]
+        if (
+            not isinstance(final, dict)
+            or final.get("role") != "assistant"
+            or final.get("tool_calls")
+        ):
+            continue
+        tail = _live_tool_turn_tail(turn)
+        if tail is None:
+            continue
+        ids = _tool_result_ids(tail)
+        if ids is None or ids != _tool_result_ids(messages[start : user_at - 1]):
+            continue
+        plans.append((start, user_at - 1, tail))
+    if not plans:
+        return messages
+    spliced = list(messages)
+    # From the back, so an earlier turn's indices still hold.
+    for start, stop, tail in sorted(plans, key = lambda plan: plan[0], reverse = True):
+        spliced[start:stop] = copy.deepcopy(tail)
+    logger.info(
+        "Replaying %d earlier tool turn(s) as sent, so the prompt cache prefix holds",
+        len(plans),
+    )
+    return spliced
 
 
 def _single_text(content: Any) -> Optional[str]:
@@ -46535,6 +46668,14 @@ class LlamaCppBackend:
           {"type": "content", "text": "token"}            -- streamed content tokens (cumulative)
           {"type": "reasoning", "text": "token"}          -- streamed reasoning tokens (cumulative)
         """
+        _model_key = getattr(self, "_model_identifier", None)
+        _incoming_digests = (
+            [_message_digest(message) for message in messages]
+            if thread_id and _exact_tool_replay_enabled()
+            else None
+        )
+        if _incoming_digests is not None:
+            messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
@@ -46593,6 +46734,7 @@ class LlamaCppBackend:
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
         conversation = restore_replayed_tool_results(messages)
+        _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
         # Recall once per request, or each refit stacks more recalled turns.
@@ -47007,6 +47149,8 @@ class LlamaCppBackend:
         _markup_cache = _sweep_cache()
 
         def _sendable(messages, markup_cache):
+            if _live_turn is not None:
+                _live_turn["sent"] = list(messages)
             return neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
