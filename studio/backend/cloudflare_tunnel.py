@@ -1088,16 +1088,19 @@ def _restore_displaced_tunnel(tunnel) -> None:
         tunnel.stop()
         return
     if not restored:
-        _schedule_handoff_close(tunnel)
+        _schedule_handoff_close(tunnel, from_detached = False)
         return
     # it may have exited while detached, when its exit callback ignored it
     if hasattr(tunnel, "is_running") and not tunnel.is_running():
         _active_tunnel_exited(tunnel)
 
 
-def _schedule_handoff_close(tunnel) -> None:
+def _schedule_handoff_close(tunnel, *, from_detached: bool = True) -> None:
     with _active_lock:
-        if tunnel in _detached_tunnels:
+        if from_detached:
+            if tunnel not in _detached_tunnels:
+                # a Stop already took it and stops it
+                return
             _detached_tunnels.remove(tunnel)
         if tunnel not in _retiring_tunnels:
             _retiring_tunnels.append(tunnel)
@@ -1105,12 +1108,12 @@ def _schedule_handoff_close(tunnel) -> None:
 
     def _close() -> None:
         time.sleep(grace)
-        try:
-            tunnel.stop()
-        finally:
-            with _active_lock:
-                if tunnel in _retiring_tunnels:
-                    _retiring_tunnels.remove(tunnel)
+        # claimed under the lock: CloudflareTunnel.stop() is not safe against a concurrent Stop
+        with _active_lock:
+            if tunnel not in _retiring_tunnels:
+                return
+            _retiring_tunnels.remove(tunnel)
+        tunnel.stop()
 
     threading.Thread(target = _close, name = "cloudflared-handoff-close", daemon = True).start()
 

@@ -1004,3 +1004,24 @@ def test_a_stop_while_stopping_also_stops_a_connector_set_aside_by_a_handoff(tun
     cloudflare_tunnel.stop_studio_tunnel()
     assert aside.stopped.is_set()
     assert cloudflare_tunnel._detached_tunnels == []
+
+
+def test_a_stop_that_claimed_a_retiring_connector_is_the_only_one_to_stop_it(
+    tunnel_globals, monkeypatch
+):
+    calls = []
+
+    class Connector(_LiveConnector):
+        def stop(self):
+            calls.append(self.url)
+            return super().stop()
+
+    retiring = Connector("http://old")
+    cloudflare_tunnel._active_tunnel = None
+    cloudflare_tunnel._tunnel_state = "off"
+    cloudflare_tunnel._detached_tunnels.append(retiring)
+    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.3)
+    cloudflare_tunnel._schedule_handoff_close(retiring)
+    cloudflare_tunnel.stop_studio_tunnel()
+    time.sleep(0.6)
+    assert calls == ["http://old"]
