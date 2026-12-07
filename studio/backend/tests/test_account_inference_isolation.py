@@ -994,7 +994,9 @@ def test_a_load_overtaken_by_another_records_no_owner(monkeypatch):
     assert "vad" not in access._resident_accounts
 
 
-@pytest.mark.parametrize("error, status", [("SttAudioDecodeError", 400), ("SttAudioTooLongError", 413)])
+@pytest.mark.parametrize(
+    "error, status", [("SttAudioDecodeError", 400), ("SttAudioTooLongError", 413)]
+)
 def test_a_bad_clip_is_the_callers_error_not_a_500(monkeypatch, error, status):
     from core.inference import stt_sidecar
 
