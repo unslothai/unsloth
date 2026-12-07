@@ -326,6 +326,37 @@ test("an installation-wide Enable all finishing after a saved chat opens leaves 
   assert.equal(enabledMap(app.skillsApi).alpha, false, "the chat's own override still shows");
 });
 
+test("a first send from a Full access New chat still saves the chat's starting skills", async () => {
+  storageData.clear();
+  storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  threadRows.reset();
+  skillsServer.reset(BASE_DISK_SKILLS);
+
+  const app = await boot("draft-full-access-skills");
+  let currentDraftId: string | null = "__LOCALID_full_draft";
+  const unregisterDraft = app.runtime.registerDraftThreadIdSource(() => currentDraftId);
+  try {
+    app.state().setActiveThreadId("__LOCALID_full_draft");
+    app.state().applyThreadScopedSettings(null, null);
+    app.sw.useSkillsSwitchStore.getState().setOn(false);
+    app.state().setPermissionMode("full");
+    assert.equal(app.state().permissionMode, "full");
+
+    currentDraftId = "__LOCALID_next";
+    app.state().adoptDefaultThreadRun("created-full");
+    app.state().setActiveThreadId("created-full");
+    await settleWrites(app.runtime);
+    const row = threadRows.rows.get("created-full") ?? null;
+    app.state().applyThreadScopedSettings("created-full", row && sanitizeThreadScopedSettings(row));
+    await settleWrites(app.runtime);
+
+    assert.equal(threadRows.rows.get("created-full")?.fullAccess, true);
+    assert.equal(threadRows.rows.get("created-full")?.skillsOn, false, "starting Skills switch saved");
+  } finally {
+    unregisterDraft();
+  }
+});
+
 test("non-queued preflight race preserves captured skillsOn and skillOverrides across switch and switch flips", async () => {
   storageData.clear();
   storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");

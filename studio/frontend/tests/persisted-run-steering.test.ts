@@ -64,6 +64,7 @@ function pendingRun(hasReservation = true) {
     cancelReplyFinishedNotification: () => {
       cancels += 1;
     },
+    rememberStateAtSend: () => {},
   };
   const factory = new Function(
     ...Object.keys(deps),

@@ -336,7 +336,7 @@ test("a send keeps its own chat's state when another chat opens during its prefl
 
   const { readFileSync } = await import("node:fs");
   const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
-  const before = adapter.indexOf("const stateBeforePreflight = useChatRuntimeStore.getState();");
+  const before = adapter.indexOf("const stateBeforePreflight =");
   const hydrate = adapter.indexOf("await useChatRuntimeStore.getState().hydratePersistedSettings();");
   assert.ok(before >= 0 && before < hydrate, "snapshot taken before the first preflight await");
   assert.match(
@@ -344,4 +344,23 @@ test("a send keeps its own chat's state when another chat opens during its prefl
     /let runtime = useChatRuntimeStore\.getState\(\);\s*(?:\/\/[^\n]*\n\s*)*const preflightRuntime = runStateAfterPreflight\(runtime, stateBeforePreflight, runThreadId\);/,
   );
   assert.match(adapter, /runtime = preflightRuntime;/);
+  assert.match(
+    adapter,
+    /const stateBeforePreflight =\s*takeStateAtSend<ChatRuntimeState>\(unstable_threadId\) \?\? useChatRuntimeStore\.getState\(\);/,
+  );
+  // The history write the provider awaits comes first, so the provider takes the send-time state.
+  const provider = readFileSync(new URL("../src/features/chat/runtime-provider.tsx", import.meta.url), "utf8");
+  const record = provider.indexOf("rememberStateAtSend(options.unstable_threadId, useChatRuntimeStore.getState());");
+  assert.ok(record > 0 && record < provider.indexOf("await waitForRunStartHistoryAppend("));
+});
+
+test("the send-time state is handed over once, per chat", async () => {
+  const { rememberStateAtSend, takeStateAtSend } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
+  const a = { activeThreadId: "a" };
+  rememberStateAtSend("a", a);
+  rememberStateAtSend(undefined, { activeThreadId: "x" });
+  assert.equal(takeStateAtSend("b"), undefined);
+  assert.equal(takeStateAtSend("a"), a);
+  assert.equal(takeStateAtSend("a"), undefined, "consumed");
+  assert.equal(takeStateAtSend(undefined), undefined);
 });

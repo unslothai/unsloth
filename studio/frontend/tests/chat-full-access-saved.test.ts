@@ -394,6 +394,11 @@ test("a chat saved without Full access stays out of an installation-wide Full ac
   assert.equal(state().permissionMode, "full", "the installation default applies again");
   assert.equal(state().bypassPermissions, true);
 
+  open(state, OTHER);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().permissionMode, "full", "New chat gets the installation default back too");
+
   const restarted = await start("install-full-opt-out-restart");
   open(restarted, OTHER);
   assert.equal(restarted().permissionMode, "ask", "after a restart too");

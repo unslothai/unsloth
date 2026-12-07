@@ -183,6 +183,7 @@ import {
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
 import {
   runStateAfterPreflight,
+  takeStateAtSend,
   withRunThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
@@ -4838,7 +4839,8 @@ export function createOpenAIStreamAdapter(
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
-      const stateBeforePreflight = useChatRuntimeStore.getState();
+      const stateBeforePreflight =
+        takeStateAtSend<ChatRuntimeState>(unstable_threadId) ?? useChatRuntimeStore.getState();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)

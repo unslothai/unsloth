@@ -1703,6 +1703,9 @@ function restoreChatOwnedValues(
 /** Full access saved with each chat, as last read from or written to its row. */
 const savedChatFullAccess = new Map<string, boolean>();
 const SAVED_GRANT_PREFIX = "saved:";
+/** New chats whose first row write was the Full access they carried over; their starting snapshot is still owed. */
+const draftPromotedThreads = new Set<string>();
+
 /** Chats whose Full access was granted or left here since they were opened: that beats a row read meanwhile. */
 const chatFullAccessDecidedSinceOpen = new Set<string>();
 
@@ -5983,6 +5986,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return Object.keys(moved).length > 0 ? moved : state;
     });
     if (adoptedDraft && getFullAccessAllowed()) {
+      draftPromotedThreads.add(threadId);
       saveChatFullAccess(threadId, true, false, draftUnderlying);
     }
   },
@@ -6320,7 +6324,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       explicitlyEditedThreadFields.clear();
       for (const field of heldFields) explicitlyEditedThreadFields.add(field);
       constraintSuppressedThreadFields.clear();
-      const stored = hasThreadScopedSettings(settings)
+      // A row holding only the Full access a New chat carried over is still a new chat's row.
+      const promotedOnly =
+        threadId !== null &&
+        draftPromotedThreads.has(threadId) &&
+        Object.keys(settings ?? {}).every((key) => key === "permissionMode" || key === "fullAccess");
+      if (threadId !== null) draftPromotedThreads.delete(threadId);
+      const stored = hasThreadScopedSettings(settings) && !promotedOnly
         ? (settings as ThreadScopedSettings)
         : null;
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
@@ -6581,9 +6591,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             : null,
         );
       }
-      // Leaving an opted-out chat: the installation-wide Full access applies again.
+      // Leaving an opted-out chat, for a saved chat or New chat: the installation-wide Full access applies again.
       if (
-        threadId !== null &&
         state.permissionMode !== "full" &&
         stored?.fullAccess !== false &&
         !heldFields.has("permissionMode") &&

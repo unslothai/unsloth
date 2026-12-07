@@ -306,7 +306,10 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
-import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
+import {
+  rememberStateAtSend,
+  sanitizeThreadScopedSettings,
+} from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
@@ -2457,6 +2460,7 @@ function createPersistedRunAdapter(
     ...adapter,
     async *run(options) {
       cancelReplyFinishedNotification();
+      rememberStateAtSend(options.unstable_threadId, useChatRuntimeStore.getState());
       const trackedRunStartThreadIds = runStartThreadIdsForMessages(
         options.messages,
       );

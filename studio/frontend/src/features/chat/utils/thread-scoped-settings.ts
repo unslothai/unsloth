@@ -336,3 +336,17 @@ export function runStateAfterPreflight<
   }
   return beforePreflight.threadScopedSettingsPending ? null : beforePreflight;
 }
+
+const stateAtSendByThread = new Map<string, unknown>();
+
+/** The store as the user sent, taken before the send's history write: a chat opened during that write refills the store. */
+export function rememberStateAtSend(threadId: string | null | undefined, state: unknown): void {
+  if (threadId) stateAtSendByThread.set(threadId, state);
+}
+
+export function takeStateAtSend<S>(threadId: string | null | undefined): S | undefined {
+  if (!threadId) return undefined;
+  const state = stateAtSendByThread.get(threadId) as S | undefined;
+  stateAtSendByThread.delete(threadId);
+  return state;
+}
