@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import tomllib
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +16,13 @@ from typing import Callable, Optional
 from core import agents_md
 from core.external_import import sources
 
+try:
+    import tomllib  # novermin
+except ImportError:  # Python < 3.11: Codex servers need tomli, else they are skipped.
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ImportError:
+        tomllib = None
 _MAX_CONFIG_BYTES = 4 << 20
 
 
@@ -88,6 +94,8 @@ def _claude_servers() -> list[McpServer]:
 
 
 def _codex_servers() -> list[McpServer]:
+    if tomllib is None:
+        return []
     try:
         with (sources()["codex"].home() / "config.toml").open("rb") as handle:
             servers = tomllib.load(handle).get("mcp_servers")

@@ -415,6 +415,16 @@ export function ImportExportTab() {
               names: result.unreadable.slice(0, 3).join(", "),
             },
           ),
+        result.partial.length > 0 &&
+          t(
+            result.partial.length === 1
+              ? "settings.importExport.batchPartialOne"
+              : "settings.importExport.batchPartial",
+            {
+              count: result.partial.length,
+              names: result.partial.slice(0, 3).join(", "),
+            },
+          ),
       ]
         .filter(Boolean)
         .join(" ");

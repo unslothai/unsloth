@@ -450,6 +450,23 @@ def test_gemini_reimport_picks_up_a_rewound_answer(monkeypatch, tmp_path):
     )
 
 
+def test_gemini_reimport_picks_up_a_patched_answer(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
+    path = home / "tmp" / "app" / "chats" / "session-2026-08-01T10-00-abcd1234.jsonl"
+    path.parent.mkdir(parents = True)
+    records = [
+        {"sessionId": "abcd1234", "startTime": "2026-08-01T10:00:00Z", "kind": "main"},
+        {"id": "u1", "timestamp": "2026-08-01T10:00:01Z", "type": "user", "content": "Hi"},
+        {"id": "g1", "timestamp": "2026-08-01T10:00:02Z", "type": "gemini", "content": "Partial"},
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    _write(path, [*records, {"$patch": {"id": "g1", "content": "Complete answer"}}])
+    run_import(gemini.SOURCE)
+    texts = _texts(_chat(gemini.SOURCE, "session-2026-08-01T10-00-abcd1234")[1])
+    assert "Complete answer" in texts and "Partial" not in texts
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     (home / "tmp" / "app").mkdir(parents = True)

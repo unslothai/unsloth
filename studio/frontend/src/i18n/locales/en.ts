@@ -1485,6 +1485,8 @@ export const en = {
       batchEmptyFilesOne: "1 file had no conversations.",
       batchUnreadable: "{count} files could not be read ({names}).",
       batchUnreadableOne: "1 file could not be read ({names}).",
+      batchPartial: "{count} files stopped partway; chats before that point were imported ({names}).",
+      batchPartialOne: "1 file stopped partway; chats before that point were imported ({names}).",
       exportSection: "Export",
       exportChoose: "Choose what to export",
       exportChooseDescription: "Pick projects, archived chats, a time range and a format.",

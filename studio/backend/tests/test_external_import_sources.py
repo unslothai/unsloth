@@ -735,3 +735,19 @@ def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(claude
         and "## From Codex" in memory
         and "Prefer small diffs." in memory
     )
+
+
+def test_setup_imports_without_tomllib(tmp_path):
+    # Python < 3.11 has no tomllib; with no tomli either, the backend must still start.
+    import subprocess
+    import sys
+
+    (tmp_path / "config.toml").write_text('[mcp_servers.repl]\ncommand = "node"\n')
+    code = (
+        "import sys; sys.modules['tomllib'] = sys.modules['tomli'] = None\n"
+        "from core.external_import import setup\n"
+        "assert setup.tomllib is None and setup.MCP_READERS['codex']() == []\n"
+    )
+    env = {**os.environ, "CODEX_HOME": str(tmp_path)}
+    cwd = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)

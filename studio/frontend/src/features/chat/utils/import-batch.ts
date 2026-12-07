@@ -28,6 +28,8 @@ export interface ImportBatchResult {
   empty: number;
   /** Files that could not be read at all, by name. */
   unreadable: string[];
+  /** Files that stopped partway after saving some chats, by name. */
+  partial: string[];
 }
 
 /** Picked files or a picked folder (webkitRelativePath), filtered to chat exports, in path order. */
@@ -55,6 +57,7 @@ export async function importChatBatch(
     files: items.length,
     empty: 0,
     unreadable: [],
+    partial: [],
   };
   for (const [index, item] of items.entries()) {
     onProgress?.({
@@ -62,26 +65,32 @@ export async function importChatBatch(
       files: items.length,
       imported: result.imported,
     });
+    // A file that throws partway keeps what it saved: its last progress is the count.
+    let latest = { imported: 0, failed: 0 };
     try {
       const before = result.imported;
-      const { imported, failed } = await importConversationsFromSource(
+      latest = await importConversationsFromSource(
         await item.open(),
         projectId,
         {
-          onProgress: ({ imported: done }) =>
+          onProgress: ({ imported, failed }) => {
+            latest = { imported, failed };
             onProgress?.({
               file: index + 1,
               files: items.length,
-              imported: before + done,
-            }),
+              imported: before + imported,
+            });
+          },
         },
       );
-      result.imported += imported;
-      result.failed += failed;
-      if (imported === 0 && failed === 0) result.empty += 1;
+      if (latest.imported === 0 && latest.failed === 0) result.empty += 1;
     } catch {
-      result.unreadable.push(item.name);
+      (latest.imported > 0 ? result.partial : result.unreadable).push(
+        item.name,
+      );
     }
+    result.imported += latest.imported;
+    result.failed += latest.failed;
   }
   return result;
 }

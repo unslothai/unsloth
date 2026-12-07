@@ -49,7 +49,8 @@ def _project_folders(home: Path) -> dict[str, str]:
 
 
 def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
-    """(meta, messages, rewrites, ids kept by the last rewrite): a rewrite replaces the tail."""
+    """(meta, messages, rewrites, ids no rewrite touched): rewinds, removals and content patches
+    rewrite the tail, so a re-import replays everything past the untouched prefix."""
     if path.suffix == ".json":
         data = json.loads(path.read_text(encoding = "utf-8"))
         data = data if isinstance(data, dict) else {}
@@ -57,27 +58,42 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
     meta: dict = {}
     messages: dict[str, dict] = {}
     rewrites, kept = 0, set()
+
+    def rewrite(untouched: set[str]) -> None:
+        nonlocal rewrites, kept
+        kept = untouched if rewrites == 0 else kept & untouched
+        rewrites += 1
+
     for record in read_jsonl(path):
         if "$rewindTo" in record:
             ids = list(messages)
             target = record["$rewindTo"]
             for stale in ids[ids.index(target) :] if target in messages else ids:
                 messages.pop(stale)
-            rewrites, kept = rewrites + 1, set(messages)
+            rewrite(set(messages))
         elif isinstance(record.get("$set"), dict):
             update = record["$set"]
             if isinstance(update.get("messages"), list):
                 messages = {str(m.get("id")): m for m in update["messages"] if isinstance(m, dict)}
-                rewrites, kept = rewrites + 1, set()
+                rewrite(set())
             meta.update({k: v for k, v in update.items() if k != "messages"})
         elif isinstance(record.get("$patch"), dict):
             patch = record["$patch"]
-            for removed in patch.get("removeIds") or []:
-                messages.pop(str(removed), None)
+            ids = list(messages)
+            touched = [str(r) for r in patch.get("removeIds") or [] if str(r) in messages]
+            for removed in touched:
+                messages.pop(removed)
             target = messages.get(str(patch.get("id")))
+            if (
+                target is not None
+                and "content" in patch
+                and patch["content"] != target.get("content")
+            ):
+                target["content"] = patch["content"]
+                touched.append(str(patch.get("id")))
+            if touched:
+                rewrite(set(ids[: min(ids.index(t) for t in touched)]))
             if target is not None:
-                if "content" in patch:
-                    target["content"] = patch["content"]
                 results = {
                     str(c.get("id")): c.get("result")
                     for c in patch.get("toolCalls") or []
