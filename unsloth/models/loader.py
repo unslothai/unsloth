@@ -47,6 +47,7 @@ from .float8_training import (
     convert_model_to_float8_training,
     INT8_TRAINING_RECIPE,
     mark_fp8_lora,
+    refuse_int8_training_in_float32,
     resolve_float8_training,
     resolve_fp8_lora,
     int8_lora_from_env,
@@ -2753,6 +2754,9 @@ class FastModel(FastBaseModel):
             dtype = torch.float16
         assert dtype in (torch.float16, torch.bfloat16, torch.float32)
         assert load_in_fp8 in (True, False, "block")
+        refuse_int8_training_in_float32(
+            float8_training, supports_bfloat16 = SUPPORTS_BFLOAT16, user_float32 = user_float32
+        )
 
         patch_compiled_autograd()
         # Same best-effort wrapper as the FastLanguageModel path: unsloth_zoo's patch imports bitsandbytes unconditionally, so on a host without it this raised before the capability fallback could take the 16bit path.
@@ -3597,6 +3601,12 @@ class FastModel(FastBaseModel):
                 do_forced_float32 = True
                 dtype = torch.bfloat16  # Change to bfloat16 loading
                 break
+        refuse_int8_training_in_float32(
+            float8_training,
+            supports_bfloat16 = SUPPORTS_BFLOAT16,
+            forced_float32 = do_forced_float32,
+            model_type = model_type_arch,
+        )
         # A bf16 load of this family would otherwise drop to fp16 when vLLM refuses bf16 (forced float32 is caught in FastBaseModel).
         if (
             not do_forced_float32
