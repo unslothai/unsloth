@@ -221,12 +221,25 @@ _PYTHON_PROSE = (
 )
 
 
-def test_reported_python_heredoc_scans_without_a_dot_command():
-    command = "python3 - <<'PY'\n" + _PYTHON_PROSE.replace("print(", "rep(") + "\nPY"
+@pytest.mark.parametrize(
+    "body",
+    [
+        _PYTHON_PROSE.replace("print(", "rep("),
+        "source = 'a'\nprint(source)",
+        "def kill(x):\n    return x\nkill(1)",
+        "rm = 3\nprint(rm)",
+    ],
+)
+def test_python_heredoc_body_is_not_read_as_shell_words(body):
+    command = f"python3 - <<'PY'\n{body}\nPY"
+    assert tools._scan_blocked_shell_words(command, posix = True)
     assert tools._find_blocked_commands(command, posix = True) == set()
-    assert tools._find_blocked_commands(". ./setup.sh", posix = True) == {"."}
-    assert tools._find_blocked_commands(command + "\n. ./setup.sh", posix = True) == {"."}
-    assert tools._find_blocked_commands(command + "\nsudo --version", posix = True) == {".", "sudo"}
+    assert tools._find_blocked_commands(f"python3 - <<PY\n{body}\nPY", posix = True)
+    assert tools._find_blocked_commands(command, posix = False) == tools._scan_blocked_shell_words(
+        command, posix = False
+    )
+    assert "." in tools._find_blocked_commands(command + "\n. ./setup.sh", posix = True)
+    assert "sudo" in tools._find_blocked_commands(command + "\nsudo --version", posix = True)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
@@ -249,12 +262,16 @@ def test_python_heredoc_prose_runs_with_software_safeguards(header, closing):
         ". ./setup.sh",
         "python3 - <<PY\n{}\nPY",
         "bash <<'PY'\n{}\nPY",
-        "python3 - <<'PY'\n{}",
+        "python3 - <<'PY'\n{}\nprint(1)",
         "python3 - <<'PY'\n{}\nPY\n. ./setup.sh",
-        "python3 - <<-'PY'\n{}\n\tPY\n. ./setup.sh\nPY",
+        "python3 - <<'PY'\n{}\nPY\nsource = 1\nPY",
+        "python3 - <<-'PY'\nx = '''\n\tPY\n. ./setup.sh\n'''\n{}\nPY",
+        "python3 - <<'PY'\n{}\n\tPY",
+        "python3 - <<'PY'\nx = '\ud800'\n{}\nPY",
         "python3 - <<'PY' | cat\n{}\nPY",
         "python3 - <<'PY'\n{}\ninvalid python syntax\nPY",
         "python3 - <<'PY'\n# coding: unknown\n{}\nPY",
+        "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['sudo', 'true'])\n{}\nPY",
     ],
 )
 def test_only_a_complete_standalone_quoted_python_heredoc_qualifies(template):

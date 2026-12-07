@@ -2024,11 +2024,10 @@ def _join_escaped_newlines(text: str) -> str:
 
 
 def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str]:
-    """Screen a complete command in the shell dialect that will execute it."""
     posix = _shell_is_posix() if posix is None else posix
     blocked = _scan_blocked_shell_words(command, posix = posix)
-    # Only Python receives the quoted body. Its punctuation can look like a shell dot builtin.
-    if posix and blocked == {"."} and _is_screened_python_heredoc(command):
+    # The shell runs only python here; the inert body was screened as Python instead of as shell words.
+    if posix and blocked and _is_screened_python_heredoc(command):
         return set()
     return blocked
 
@@ -7569,7 +7568,7 @@ def _python_heredoc_is_high_risk(body: list[str]) -> bool:
 
 
 def _is_screened_python_heredoc(command: str) -> bool:
-    """A standalone Python stdin invocation whose entire quoted body passes Python screening."""
+    """`python3 - <<'EOF'` alone, with its quoted body ending at the last line and passing Python screening."""
     if len(command) > _MAX_TERMINAL_SCAN_CHARS or "\r" in command or "\0" in command:
         return False
     header, _, rest = command.partition("\n")
@@ -7577,14 +7576,14 @@ def _is_screened_python_heredoc(command: str) -> bool:
     if not match:
         return False
     lines = rest.rstrip("\n").split("\n")
-    if match["strip_tabs"]:  # Bash strips leading tabs for <<-, including on the closing delimiter.
+    if match["strip_tabs"]:
         lines = [line.lstrip("\t") for line in lines]
-    # The first terminator ends Python input. Anything after it would be shell code.
+    # Bash ends the body at the first terminator line and runs what follows as shell.
     if lines[-1] != match["delimiter"] or match["delimiter"] in lines[:-1]:
         return False
     try:
         return not _python_heredoc_is_high_risk(lines[:-1])
-    except RecursionError:
+    except (RecursionError, ValueError):
         return False
 
 
