@@ -76,6 +76,7 @@ import {
 } from "@/features/hub";
 import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
 import {
+  checkpointQuantFormat,
   hasMlxCardTag,
   isMlxId,
   localRowIsMlx,
@@ -131,6 +132,7 @@ import {
   usePinnedConnectedModelsStore,
   usePinnedModelsStore,
   usePinnedRowDrag,
+  useCheckpointEngineInstalled,
 } from "@/features/model-picker";
 import {
   isChatGgufTask,
@@ -296,6 +298,7 @@ function cachedMeta(row: Row): ModelSelectorChangeMeta {
 }
 
 const EXT_PREFIX = "ext:";
+const FP8_NVFP4 = new Set(["fp8", "nvfp4"]);
 const QUANT_READ_WORKERS = 6;
 const QUANT_FLUSH_MS = 100;
 const MAKER_PREFIX = "maker:";
@@ -2007,6 +2010,7 @@ export function ComposerModelPicker({
   const hidesCheckpoints = usePlatformStore(
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
   );
+  const checkpointEngine = useCheckpointEngineInstalled(open);
   const recommended = useMemo<ModelOption[]>(() => {
     // The header picker's runtime gate; vLLM loads compressed-tensors checkpoints the gate refuses.
     const supported = (r: (typeof hubResults)[number]) =>
@@ -2046,11 +2050,14 @@ export function ComposerModelPicker({
                 quantFormats,
                 !hubQuery,
               ))) &&
-          // Browsing All lists only GGUF and MLX; the Safetensors filter and a typed search reach the rest.
+          // Browsing All lists GGUF and MLX, plus FP8 / NVFP4 once vLLM or SGLang is installed to load them;
+          // the Safetensors filter and a typed search reach the rest.
           (formatFilter !== "all" ||
             Boolean(hubQuery) ||
             r.isGguf ||
-            isMlxId(r.id, hasMlxCardTag(r))) &&
+            isMlxId(r.id, hasMlxCardTag(r)) ||
+            (checkpointEngine &&
+              FP8_NVFP4.has(checkpointQuantFormat(r) ?? ""))) &&
           isChatTask(r.pipelineTag) &&
           !isMediaCatalogRepo(r.id) &&
           !isHiddenModelId(r.id) &&
@@ -2081,6 +2088,7 @@ export function ComposerModelPicker({
     chatOnly,
     servesMlx,
     chatOnlyKnown,
+    checkpointEngine,
   ]);
   // Hub results marked MLX only by their card, which the ModelOption rows drop.
   const mlxTaggedHub = useMemo(

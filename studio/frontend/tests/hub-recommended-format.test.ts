@@ -319,12 +319,22 @@ test("the Hub widens Recommended on an MLX host and passes it to the rule", asyn
   );
 });
 
-test("the chat picker's Discover All lists only GGUF and MLX while browsing", async () => {
+test("the chat picker's Discover All lists GGUF and MLX, and FP8 / NVFP4 with vLLM or SGLang", async () => {
   const picker = await readSrcAsync(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.match(
     picker,
-    /\(formatFilter !== "all" \|\|\s*Boolean\(hubQuery\) \|\|\s*r\.isGguf \|\|\s*isMlxId\(r\.id, hasMlxCardTag\(r\)\)\)/,
+    /\(formatFilter !== "all" \|\|\s*Boolean\(hubQuery\) \|\|\s*r\.isGguf \|\|\s*isMlxId\(r\.id, hasMlxCardTag\(r\)\) \|\|\s*\(checkpointEngine &&\s*FP8_NVFP4\.has\(checkpointQuantFormat\(r\) \?\? ""\)\)\)/,
   );
+  // FP8 / NVFP4 join All only with vLLM or SGLang installed, read only while the picker is open.
+  assert.match(picker, /const checkpointEngine = useCheckpointEngineInstalled\(open\);/);
+  const engines = await readSrcAsync(
+    "features/model-picker/hooks/use-vllm-available.ts",
+  );
+  assert.match(
+    engines,
+    /\(engine\.engine === "vllm" \|\| engine\.engine === "sglang"\) &&\s*engine\.installed &&\s*engine\.unsupported_reason === null/,
+  );
+  assert.match(engines, /enabled \? subscribe : noSubscription/);
 });
