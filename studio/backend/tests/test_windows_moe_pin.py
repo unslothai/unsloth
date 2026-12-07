@@ -190,10 +190,6 @@ def test_cache_sizing_is_untouched_for_a_dense_model(backend, monkeypatch):
     assert got == 13312
 
 
-# Linux ROCm (unsloth#21549): a memory-mapped expert spill is evicted and re-read from disk every token,
-# so the same rule applies there; CUDA, Vulkan, dense models and the switch keep the share cap.
-
-
 def _linux_build(
     monkeypatch,
     tmp_path,
@@ -226,17 +222,16 @@ _VULKAN = ["libggml-base.so", "libggml-cpu.so", "libggml-vulkan.so"]
     [
         (_ROCM, False, True),
         (_CUDA, False, False),
-        (_CUDA, True, False),  # a ROCm torch beside a CUDA build does not make it ROCm
+        (_CUDA, True, False),
         (_VULKAN, False, False),
         (_VULKAN, True, False),
         (["libggml-base.so", "libggml-cpu.so"], False, False),
         (["libggml-base.so", "libggml-cpu.so"], True, False),
-        ([], False, True),  # a static build on an AMD-only host
+        ([], False, True),
     ],
 )
 def test_linux_the_build_decides(monkeypatch, tmp_path, libs, torch_rocm, pins):
     _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm)
-    # Every case runs on an AMD-only host, so only the build decides.
     import utils.llama_cpp_path_settings as path_settings
 
     monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda *a, **k: {"amd"})
@@ -244,7 +239,6 @@ def test_linux_the_build_decides(monkeypatch, tmp_path, libs, torch_rocm, pins):
     b._n_experts = 256
     assert b._rocm_moe_pin_ignores_share([(0, 30000)]) is pins
     assert b._moe_pin_ignores_share([(0, 30000)]) is pins
-    # The Windows rule stays Windows-only.
     assert not b._win_moe_pin_ignores_share()
 
 
@@ -299,23 +293,21 @@ def _linux_guarded(
     return _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
 
 
-# (build, experts, total GiB, available GiB, pinned GiB) -> load mode none (True) or mmap (False).
-# 32 GiB host: the share cap is 16 GiB; the rule pins while max(6 GiB, 15%) = 6 GiB plus the 4 GiB load
-# margin stays free.
+# True = load mode none (pinned): it pins only if max(6 GiB, 15% of RAM) + 4 GiB stay free.
 @pytest.mark.parametrize(
     "libs, n_experts, total_gib, avail_gib, need_gib, pins",
     [
-        (_ROCM, 256, 32, 28, 18, True),  # past the 50% share, 10 GiB left free
-        (_ROCM, 256, 32, 28, 19, False),  # would leave 9 GiB, under 6 + 4: keep mmap
-        (_ROCM, 256, 32, 20, 18, False),  # RAM-tight: keep mmap
-        (_ROCM, 256, 32, 28, 12, True),  # under the share: unchanged
-        (_ROCM, 256, 64, 60, 46, True),  # 15% of 64 GiB = 9.6 GiB floor + 4 GiB
+        (_ROCM, 256, 32, 28, 18, True),
+        (_ROCM, 256, 32, 28, 19, False),
+        (_ROCM, 256, 32, 20, 18, False),
+        (_ROCM, 256, 32, 28, 12, True),
+        (_ROCM, 256, 64, 60, 46, True),
         (_ROCM, 256, 64, 60, 47, False),
-        (_ROCM, 256, 16, 15, 9, False),  # a 16 GiB host keeps the share cap
-        (_ROCM, 0, 32, 28, 18, False),  # dense: share cap
-        (_CUDA, 256, 32, 28, 18, False),  # Linux CUDA: share cap
+        (_ROCM, 256, 16, 15, 9, False),
+        (_ROCM, 0, 32, 28, 18, False),
+        (_CUDA, 256, 32, 28, 18, False),
         (_CUDA, 0, 32, 28, 18, False),
-        (_VULKAN, 256, 32, 28, 18, False),  # Vulkan: share cap
+        (_VULKAN, 256, 32, 28, 18, False),
         (_VULKAN, 0, 32, 28, 18, False),
     ],
 )
@@ -378,12 +370,10 @@ def _past_share_flag(monkeypatch, tmp_path, libs, platform, *, need_gib):
 
 
 def test_a_rocm_pin_past_the_share_is_flagged_for_the_cache_check(monkeypatch, tmp_path):
-    # Admitted only by the ROCm rule: the caller keeps it only together with the expert cache.
     assert _past_share_flag(monkeypatch, tmp_path, _ROCM, "linux", need_gib = 18) == (True, True)
 
 
 def test_a_rocm_pin_under_the_share_is_not_flagged(monkeypatch, tmp_path):
-    # Main's share cap admits it on its own: no cache needed, as before.
     assert _past_share_flag(monkeypatch, tmp_path, _ROCM, "linux", need_gib = 12) == (True, False)
 
 

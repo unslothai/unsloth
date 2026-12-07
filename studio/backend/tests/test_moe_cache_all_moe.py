@@ -220,8 +220,7 @@ def test_the_completed_raise_is_priced_on_the_host(
     assert placement._ubatch_values(cmd) == [expected], cmd
 
 
-# unsloth#21549: on ROCm a spilled MoE is pinned past the RAM share cap only together with the expert
-# cache (measured +36% decode with it; without it, no faster than mmap and the host swapped).
+# unsloth#21549: a ROCm spill is pinned past the RAM share only together with the expert cache.
 
 
 def _rocm_pin(monkeypatch, *, past_share):
@@ -247,8 +246,6 @@ def _rocm_pin(monkeypatch, *, past_share):
 def test_a_rocm_pin_past_the_share_without_the_cache_keeps_mmap(
     tmp_path, _moe_cache_host, monkeypatch, arch, ident
 ):
-    # No expert cache for this load (switched off here; on the 32 GB R9700 run RAM could not hold it),
-    # so the pin past the share is dropped and the load stays memory-mapped.
     _rocm_pin(monkeypatch, past_share = True)
     monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
     _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
@@ -269,7 +266,6 @@ def test_a_rocm_pin_past_the_share_with_the_cache_pins(
 
 
 def test_a_rocm_pin_within_the_share_needs_no_cache(tmp_path, _moe_cache_host, monkeypatch):
-    # Main's rule (under half of RAM) is untouched: pinned with the cache off, as before.
     _rocm_pin(monkeypatch, past_share = False)
     monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
     _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
@@ -278,8 +274,7 @@ def test_a_rocm_pin_within_the_share_needs_no_cache(tmp_path, _moe_cache_host, m
 
 
 def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_host, monkeypatch):
-    # The first check prices the --fit spill; with the cache more experts move to the host, so the
-    # pin is priced again at the cached plan. Refused there, the load stays memory-mapped.
+    # The cached plan moves more experts to the host, so the pin is priced again there and refused.
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
     calls = []
 
@@ -298,14 +293,12 @@ def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_h
     _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
     assert _flag(cmd, "--load-mode") != "none", cmd
     assert not placement._has_moe_cache(cmd), cmd
-    # The second pricing carries the cached plan's host experts.
     assert len(calls) >= 2 and calls[1] > calls[0], calls
 
 
 def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # The cached plan with the table resident is refused, the same plan with the table read lazily fits.
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
     calls = []
 

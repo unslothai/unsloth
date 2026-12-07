@@ -8873,13 +8873,9 @@ _WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
 _WIN_MOE_PIN_FREE_MIB = 6 * 1024
 _WIN_MOE_PIN_FREE_FRAC = 0.15
 _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
-# The same rule for a Linux ROCm build (discrete cards): a memory-mapped expert spill keeps the GPU-copied
-# pages mapped, so the host experts are evicted and re-read from disk every token (RX 9060 XT: 14 tok/s mmap
-# vs 50.9 pinned). "off" keeps the share cap.
+# Linux ROCm too: mmap'd expert pages get evicted and re-read from disk every token (14 tok/s mmap, 50.9 pinned).
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
-# On top of that floor the ROCm rule keeps 4 GiB free for the load itself, a cushion rather than a measured
-# term: on an R9700 (Qwen4-35B-A3B with the expert cache) the load held about 34 GB against Studio's 35.5-43.5 GB
-# estimate, but loads right after an mmap load of the same file pushed other memory to swap.
+# A cushion, not a measured term: a load right after an mmap load of the same file pushed other memory to swap.
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
@@ -19477,7 +19473,6 @@ class LlamaCppBackend:
         )
 
     def _rocm_moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
-        """Linux ROCm build, a MoE model, no APU among the cards and the switch not off."""
         if not (
             sys.platform.startswith("linux")
             and (getattr(self, "_n_experts", None) or 0) > 1
@@ -19485,21 +19480,19 @@ class LlamaCppBackend:
         ):
             return False
         try:
-            # Only an unscanned (static) build falls back to the host probe; a ROCm torch or an AMD
-            # host beside a CUDA, Vulkan, SYCL or CPU-only build does not make it HIP.
+            # Only a static build probes the host; a ROCm torch or AMD host does not make another build HIP.
             backends = LlamaCppBackend._installed_ggml_backends()
             if backends and "hip" not in backends:
                 return False
             if not LlamaCppBackend._llama_server_runs_on_rocm():
                 return False
             ids = {row[0] for row in gpus or ()}
-            # An APU's VRAM is host RAM already: its loads stay with the unified-memory paths.
+            # APU VRAM is host RAM already: its loads keep the share cap.
             return not (ids and ids & set(LlamaCppBackend._rocm_unified_memory_gpu_ids()))
-        except Exception:  # noqa: BLE001 - an unknown build keeps the share cap
+        except Exception:  # noqa: BLE001
             return False
 
     def _moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
-        """A spilled MoE may pin past the share cap: Windows CUDA or Linux ROCm."""
         return LlamaCppBackend._win_moe_pin_ignores_share(
             self
         ) or LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus)
@@ -19539,7 +19532,6 @@ class LlamaCppBackend:
     def _pin_within_share(
         self, fit_kwargs: Mapping[str, Any], growth_bytes: int, total: int
     ) -> bool:
-        """The pinned host weights plus the growth stay under the safe share of total RAM."""
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         return (
             self._fit_derived_load_mode(
@@ -19614,7 +19606,6 @@ class LlamaCppBackend:
                 == self._FIT_LOAD_MODE
             ):
                 if rocm_rule and not self._pin_within_share(fit_kwargs, growth_bytes, total):
-                    # Admitted past the share only for the expert cache; the caller keeps mmap without it.
                     self._rocm_pin_past_share = True
                 return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
@@ -35218,9 +35209,7 @@ class LlamaCppBackend:
                                 "pinned load; launching without --moe-cache-mib."
                             )
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
-                        # The pin was priced before the cache moved more experts to the host; price
-                        # what the cached load really pins, with the lookup table read lazily if a
-                        # resident one does not fit beside it.
+                        # The pin was priced before the cache moved experts to the host; re-price the cached load.
                         def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
                             _table = _moe_table_bytes if lazy_table else 0
                             return self._pinned_load_mode_keeps(
@@ -35256,8 +35245,7 @@ class LlamaCppBackend:
                     if _rocm_pin_for_cache_only and not (
                         _moe_cache_candidate and _moe_cache_ram_ok
                     ):
-                        # ROCm pins past the share only for the expert cache: without it, a pinned
-                        # spill decoded no faster than mmap and pushed the host into swap.
+                        # Without the expert cache, a pin past the share is no faster than mmap and the host swaps.
                         _fit_load_mode = None
                         _pin_refused = True
                         _moe_cache_ram_ok = _moe_cache_lazy_table = False
