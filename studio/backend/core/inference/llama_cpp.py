@@ -4595,6 +4595,19 @@ _APPLE_AUTO_CTX = 65536
 # within this share of total RAM (the rest is the OS, the prompt cache and other apps).
 _CPU_AUTO_RAM_SHARE = 0.5
 
+
+def _blind_plan_ctx_cap_enabled() -> bool:
+    """Whether Auto sizes the context to host RAM when no GPU could be enumerated (a Chat only
+    install on a ROCm host has no torch to list it, #21554); UNSLOTH_BLIND_PLAN_CTX_CAP=off restores
+    the unsized native window."""
+    return os.environ.get("UNSLOTH_BLIND_PLAN_CTX_CAP", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 # Must stay >= fit search floor or the Auto re-check flips --fit off (test pins it). amd-smi vs HIP VRAM totals differing over 10% are different scopes.
 _AMD_SMI_TOTAL_TOLERANCE = 0.10
 
@@ -18286,7 +18299,9 @@ class LlamaCppBackend:
         need_mib = model_size_bytes / (1024 * 1024)
         if need_mib <= avail_mib - headroom_mib:
             return None
-        free_hint = " (on WSL, raise the memory limit in .wslconfig)" if part == "APU" else ""
+        free_hint = (
+            " (raise the WSL memory limit in .wslconfig)" if part == "APU" and _is_wsl() else ""
+        )
         return (
             f"This model needs about {need_mib / 1024:.0f} GB but only about "
             f"{avail_mib / 1024:.0f} GB of memory is available. On a unified-memory "
@@ -26632,11 +26647,11 @@ class LlamaCppBackend:
                     log_path,
                     secrets,
                 )
+            wsl_hint = " (raise the WSL memory limit in .wslconfig)" if _is_wsl() else ""
             return (
                 "llama-server was stopped by the operating system (signal 9), "
                 "most likely out of memory. Try a smaller or more quantized "
-                "GGUF, lower the context length, or free memory (on WSL, raise "
-                "the memory limit in .wslconfig)."
+                f"GGUF, lower the context length, or free memory{wsl_hint}."
             )
         # SIGTERM is also how unload/cancel stops the server; report neutrally.
         if returncode == -15:
@@ -31962,6 +31977,18 @@ class LlamaCppBackend:
                                 )
 
                     _qwen4_ctx_policy = False
+                    # Nothing enumerated (same test as the empty-probe warning): the
+                    # GTT of an APU reads as VRAM to --fit, so an unsized native window lands in host RAM.
+                    _blind_plan_host_ctx = bool(
+                        not gpus
+                        and not _detected_gpus
+                        and not gpu_ids
+                        and gpu_memory_mode != "manual"
+                        and not _metal_capable_host()
+                        and _blind_plan_ctx_cap_enabled()
+                        and not self._is_sycl_only_backend(binary)
+                    )
+                    _blind_host_ctx_sized = False
                     if tensor_parallel and tp_gpus:
                         # Tensor-parallel allocation; see _plan_tensor_parallel.
                         target_ctx = (
@@ -33311,13 +33338,20 @@ class LlamaCppBackend:
                             _arch_gate_forced_cpu
                             or self._binary_ships_no_gpu_backend(binary)
                             or self._vulkan_only_build_lists_no_gpu(binary)
+                            or _blind_plan_host_ctx
                         )
                         and not (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
                         and not str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
                     ):
                         # -c is emitted, so --fit cannot shrink it to host RAM. An empty probe is not
-                        # CPU-only (SYCL is never probed), and --rpc places KV on remote devices.
+                        # CPU-only, but host RAM is the only budget it can price (SYCL is never probed
+                        # and keeps the unsized launch); --rpc places KV on remote devices.
                         _cpu_native_ctx = effective_ctx
+                        _blind_host_ctx_sized = _blind_plan_host_ctx and not (
+                            _arch_gate_forced_cpu
+                            or self._binary_ships_no_gpu_backend(binary)
+                            or self._vulkan_only_build_lists_no_gpu(binary)
+                        )
                         effective_ctx = min(
                             effective_ctx,
                             _APPLE_AUTO_CTX if self._can_estimate_kv() else _FIT_MIN_CTX,
@@ -33351,10 +33385,12 @@ class LlamaCppBackend:
                             # Weights over budget come back unfitted at the requested size.
                             if model_size_fit >= _host_budget_mib * 1024 * 1024:
                                 effective_ctx = min(effective_ctx, _FIT_MIN_CTX)
-                            # Past the 65536 floor only while weights + KV + compute fit a share of total RAM.
+                            # Past the 65536 floor only while weights + KV + compute fit a share of total RAM;
+                            # never on a blind plan, whose KV may sit on a device RAM does not describe.
                             _host_total_mib = self._host_memory_capacity_mib()
                             if (
-                                self._can_estimate_kv()
+                                not _blind_host_ctx_sized
+                                and self._can_estimate_kv()
                                 and _cpu_native_ctx > effective_ctx
                                 and effective_ctx >= _APPLE_AUTO_CTX
                                 and _host_total_mib
@@ -33367,6 +33403,14 @@ class LlamaCppBackend:
                                         effective_ctx,
                                         _fit_host(_cpu_native_ctx, _share_budget_mib),
                                     )
+                        if _blind_host_ctx_sized and effective_ctx < _cpu_native_ctx:
+                            logger.info(
+                                "Auto: no GPU could be enumerated, so the context is sized to host "
+                                "RAM: %d -> %d. Set the context length to override, or "
+                                "UNSLOTH_BLIND_PLAN_CTX_CAP=off to keep the native window.",
+                                _cpu_native_ctx,
+                                effective_ctx,
+                            )
 
                     # Prefer fewer serving slots on GPU over --fit on offload: extra --parallel
                     # slots past the pin budget make llama-server offload layers to host, collapsing
@@ -33789,7 +33833,17 @@ class LlamaCppBackend:
                         and not tensor_parallel
                     )
                     _reasoning_slot_floor = bool(
-                        _reasoning_spill_floor
+                        (
+                            _reasoning_spill_floor
+                            # A blind plan sized to host RAM keeps the GPU path's per-slot floor.
+                            or (
+                                _blind_host_ctx_sized
+                                and self._supports_reasoning
+                                and not explicit_ctx
+                                and not intent.cpu_fallback
+                                and not tensor_parallel
+                            )
+                        )
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
