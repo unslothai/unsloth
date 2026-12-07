@@ -31,6 +31,15 @@ _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 
 
 @triton.jit
+def _sqrt_rn(x):
+    # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
+    # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
+    tiny = x < 1.1754943508222875e-38
+    y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
+    return tl.where(tiny, y * 2.3283064365386963e-10, y)
+
+
+@triton.jit
 def _hash(idx, seed):
     # Must match _hash in optimizers/adamw_4bit.py: the torch path draws the same bits.
     x = idx.to(tl.uint32) ^ (seed.to(tl.uint32) * 0x9E3779B9)
@@ -51,9 +60,22 @@ def _round_store(
     seed,
     IS_BF16: tl.constexpr,  # stochastic rounding to bf16
 ):
+    _round_store_at(p_ptr, offs, offs, x, mask, seed, IS_BF16)
+
+
+@triton.jit
+def _round_store_at(
+    p_ptr,
+    offs,
+    idx,  # the elements' rounding index: offs plus the range's offset in its weight
+    x,
+    mask,
+    seed,
+    IS_BF16: tl.constexpr,  # stochastic rounding to bf16
+):
     if IS_BF16:
         # stochastic rounding: add 16 random bits below the bfloat16 mantissa, then truncate
-        r = (_hash(offs, seed) & 0xFFFF).to(tl.int32)
+        r = (_hash(idx, seed) & 0xFFFF).to(tl.int32)
         bits = (x.to(tl.int32, bitcast = True) + r) & -65536
         tl.store(p_ptr + offs, bits.to(tl.float32, bitcast = True).to(tl.bfloat16), mask = mask)
     else:
@@ -97,8 +119,8 @@ def _new_sqrt_v(g_ptr, vc_ptr, vs_ptr, col_ptr, tab_ptr, blk, bmask, cols, b2, o
     sq1 = tl.load(tab_ptr + 32 + (cv >> 4)) * n1
     g0 = tl.load(g_ptr + off0, mask = mask, other = 0.0).to(tl.float32)
     g1 = tl.load(g_ptr + off1, mask = mask, other = 0.0).to(tl.float32)
-    s0 = tl.sqrt_rn(b2 * (sq0 * sq0) + omb2 * (g0 * g0))
-    s1 = tl.sqrt_rn(b2 * (sq1 * sq1) + omb2 * (g1 * g1))
+    s0 = _sqrt_rn(b2 * (sq0 * sq0) + omb2 * (g0 * g0))
+    s1 = _sqrt_rn(b2 * (sq1 * sq1) + omb2 * (g1 * g1))
     return sq0, sq1, g0, g1, s0, s1, c0
 
 
@@ -238,7 +260,7 @@ def _colcopy_kernel(
 
 @triton.jit(do_not_specialize = ["n", "seed"])
 def _adamw32_sr_kernel(
-    p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed,
+    p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, base,
     IS_BF16: tl.constexpr, E: tl.constexpr,  # stochastic rounding to bf16; elements per program
 ):  # fmt: skip
     offs = tl.program_id(0).to(tl.int64) * E + tl.arange(0, E).to(tl.int64)
@@ -249,20 +271,33 @@ def _adamw32_sr_kernel(
     tl.store(m_ptr + offs, m, mask = mask)
     tl.store(v_ptr + offs, v, mask = mask)
     p = tl.load(p_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
-    p = p * wd_factor - step_size * tl.div_rn(m, tl.sqrt_rn(v) * inv_sqrt_bc2 + eps)
-    _round_store(p_ptr, offs, p, mask, seed, IS_BF16)
+    p = p * wd_factor - step_size * tl.div_rn(m, _sqrt_rn(v) * inv_sqrt_bc2 + eps)
+    _round_store_at(p_ptr, offs, offs + base, p, mask, seed, IS_BF16)
 
 
 tag_compile_cache(__file__)
 
 
-def adamw_32bit_sr_step(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+def adamw_32bit_sr_step(
+    p,
+    g,
+    m,
+    v,
+    b1,
+    b2,
+    eps,
+    wd_factor,
+    step_size,
+    inv_sqrt_bc2,
+    seed,
+    base = 0,
+):
     n = p.numel()
     with torch.cuda.device(p.device):
         _run(
             _adamw32_sr_kernel,
             (-(n // -_E32),),
-            (p, g, m, v, n, b1, b2, 1.0 - b1, 1.0 - b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed),
+            (p, g, m, v, n, b1, b2, 1.0 - b1, 1.0 - b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, base),
             IS_BF16 = p.dtype == torch.bfloat16,
             E = _E32,
             num_warps = 4,

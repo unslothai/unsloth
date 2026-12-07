@@ -3,10 +3,17 @@
 
 from __future__ import annotations
 
+import sys
 import types
 from pathlib import Path
 
 import pytest
+
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
 
 from core.inference import diffusion_multigpu as mg
 from core.inference import sd_cpp_multigpu as smg
@@ -32,7 +39,7 @@ def _clean_env(monkeypatch):
 
 def _sparse(path: Path, mib: int) -> str:
     with open(path, "wb") as f:
-        f.truncate(int(mib) * MIB)
+        extend_sparse(f, int(mib) * MIB)
     return str(path)
 
 
@@ -139,6 +146,14 @@ def test_no_selection_or_multi_gpu_off_is_the_one_card_load_unchanged(tmp_path, 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MULTIGPU_ALL", "0")
     with mg.selection_scope(_automatic()):
         assert smg.h3_split_for_load(files, **kw) == (None, None)
+
+
+def test_the_fake_checkpoints_stay_sparse_on_windows(tmp_path, monkeypatch):
+    # A bare truncate allocates on NTFS: these ~24 GB per test filled the windows-latest runner.
+    sizes = []
+    monkeypatch.setattr(sys.modules[__name__], "extend_sparse", lambda fh, size: sizes.append(size))
+    _files(tmp_path)
+    assert sizes == [n * MIB for n in (Q2_DIT, Q2_TE, VIDEO_VAE, AUDIO_VAE)]
 
 
 def test_a_split_for_another_primary_is_not_taken(tmp_path):

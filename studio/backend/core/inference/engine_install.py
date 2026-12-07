@@ -1252,6 +1252,10 @@ def install_environment() -> dict[str, str]:
             "TMPDIR",
             "USERPROFILE",
             "WINDIR",
+            # Windows installers read the CPU architecture and resolve tools such as tar.exe.
+            "PROCESSOR_ARCHITECTURE",
+            "PROCESSOR_ARCHITEW6432",
+            "PATHEXT",
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
             "HTTPS_PROXY",

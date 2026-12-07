@@ -196,7 +196,8 @@ def _priced_at(tmp_path, model_id, n):
     return charged
 
 
-def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path):
+def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     depth, charged = _launched_and_priced(tmp_path / "default", Q4)
     assert depth == QWEN4_N
     assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
@@ -263,3 +264,100 @@ def test_memory_estimate_uses_the_qwen4_default(monkeypatch, gpu_count):
     assert est("org/qwen3.5-35b-a3b-gguf") == platform
     assert est(Q4, requested = 3) == 3
     assert est(Q4, extras = ["--spec-draft-n-max", "3"]) == 3
+
+
+# Split across GPUs: one drafted token.
+
+
+def test_split_depth_is_one():
+    assert lc._QWEN4_SPLIT_MTP_DRAFT_N_MAX == 1
+
+
+def _split_flags(
+    monkeypatch,
+    model_id,
+    *,
+    split,
+    spec_draft_n_max = None,
+):
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    backend._nextn_predict_layers = 1
+    flags = backend._build_speculative_flags(
+        speculative_type = "mtp",
+        spec_draft_n_max = spec_draft_n_max,
+        extra_args = None,
+        model_identifier = model_id,
+        model_path = None,
+        gpus = True,
+        binary = "/fake/llama-server",
+        split_across_gpus = split,
+    )
+    return backend, flags
+
+
+@pytest.mark.parametrize("split,expected", [(True, 1), (False, QWEN4_N)])
+def test_qwen4_drafts_one_token_when_split_across_gpus(monkeypatch, split, expected):
+    _backend, flags = _split_flags(monkeypatch, Q4, split = split)
+    assert _depth(flags) == expected
+
+
+@pytest.mark.parametrize("model_id", [FLASH, "org/qwen3.5-35b-a3b-gguf", "org/some-model"])
+def test_other_models_keep_their_depth_when_split(monkeypatch, model_id):
+    _backend, flags = _split_flags(monkeypatch, model_id, split = True)
+    assert _depth(flags) == 2
+
+
+def test_a_user_depth_wins_over_the_split_depth(monkeypatch):
+    backend, flags = _split_flags(monkeypatch, Q4, split = True, spec_draft_n_max = 3)
+    assert _depth(flags) == 3
+    assert backend.spec_draft_n_max == 3
+
+
+def _two_gpu_launch_depth(
+    tmp_path,
+    model_id,
+    gpus,
+    *,
+    vulkan = False,
+    **load_kwargs,
+):
+    backend, gguf = _qwen4_reserve_backend(tmp_path, ())
+    if vulkan:
+        backend._is_vulkan_backend = lambda _binary = None: True
+    backend._select_gpus = lambda *args, **kwargs: (list(gpus), False)
+    backend._select_gpus_split_aware = lambda *args, **kwargs: (list(gpus), False)
+    import test_llama_cpp_placement as placement
+
+    cmd = placement._launch(
+        backend,
+        gguf,
+        model_identifier = model_id,
+        n_ctx = 8192,
+        n_parallel = 4,
+        speculative_type = "mtp",
+        **load_kwargs,
+    )["cmd"]
+    return int(cmd[len(cmd) - 1 - cmd[::-1].index("--spec-draft-n-max") + 1])
+
+
+@pytest.mark.parametrize(
+    "model_id,gpus,expected",
+    [(Q4, (0, 1), 1), (Q4, (0,), QWEN4_N), (FLASH, (0, 1), 2)],
+    ids = ["qwen4_two_gpus", "qwen4_one_gpu", "flash_next_two_gpus"],
+)
+def test_the_launch_drafts_one_token_only_for_a_split_qwen4(tmp_path, model_id, gpus, expected):
+    assert _two_gpu_launch_depth(tmp_path, model_id, gpus) == expected
+
+
+def test_a_user_depth_wins_on_a_split_launch(tmp_path):
+    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), spec_draft_n_max = 3) == 3
+
+
+def test_a_rocm_split_launch_drafts_one_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1)) == 1
+
+
+def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
+    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N

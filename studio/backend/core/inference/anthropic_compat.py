@@ -1180,7 +1180,7 @@ class AnthropicPassthroughEmitter:
         self._reasoning_text_open = False
         self.block_index: int = -1
         self._current_block_type: Optional[str] = None
-        self._tool_call_states: dict = {}  # delta index -> {block_index, id, name}
+        self._tool_call_states: dict = {}
         self._usage: dict = {}
         self._stop_reason: str = "end_turn"
         self._stop_sequence: Optional[str] = None
@@ -1316,8 +1316,7 @@ class AnthropicPassthroughEmitter:
                 self._current_block_type = "tool_use"
                 self._tool_call_states[tc_idx] = {
                     "block_index": self.block_index,
-                    "id": tc_id,
-                    "name": tc_name,
+                    "argument_parts": [],
                 }
                 events.append(
                     build_anthropic_sse_event(
@@ -1337,12 +1336,14 @@ class AnthropicPassthroughEmitter:
 
             args_delta = fn.get("arguments", "")
             if args_delta:
+                state = self._tool_call_states[tc_idx]
+                state["argument_parts"].append(args_delta)
                 events.append(
                     build_anthropic_sse_event(
                         "content_block_delta",
                         {
                             "type": "content_block_delta",
-                            "index": self._tool_call_states[tc_idx]["block_index"],
+                            "index": state["block_index"],
                             "delta": {
                                 "type": "input_json_delta",
                                 "partial_json": args_delta,
@@ -1352,9 +1353,21 @@ class AnthropicPassthroughEmitter:
                 )
 
         if finish_reason:
-            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason)
+            had_tool_calls = finish_reason == "stop" and self._has_complete_tool_calls()
+            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason, had_tool_calls)
 
         return events
+
+    def _has_complete_tool_calls(self) -> bool:
+        if not self._tool_call_states:
+            return False
+        try:
+            return all(
+                isinstance(json.loads("".join(state["argument_parts"])), dict)
+                for state in self._tool_call_states.values()
+            )
+        except (ValueError, RecursionError):
+            return False
 
     def finish(self) -> list[str]:
         events: list[str] = []

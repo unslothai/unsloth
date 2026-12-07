@@ -39,6 +39,7 @@ import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
+  replacedModelDefaultEdits,
   trainingConfigPatchTouchesModelDefaults,
 } from "../lib/model-defaults-edit-policy";
 import {
@@ -143,6 +144,16 @@ const _loraParamEditGenerations: Record<LoraParamKey, number> = {
   loraAlpha: 0,
   loraVariant: 0,
 };
+// Defaults the last model pick applied, so the next pick can tell which values the user changed.
+let _lastAppliedModelDefaults: Partial<TrainingConfigState> | null = null;
+const MODEL_DEFAULT_NOTICE_LABELS = {
+  maxSteps: "studio.params.maxSteps",
+  epochs: "studio.params.epochs",
+  batchSize: "studio.params.batchSize",
+  gradientAccumulation: "studio.params.gradAccum",
+  contextLength: "studio.params.contextLength",
+  learningRate: "studio.params.learningRate",
+} as const;
 let _modelDefaultsEditBaseline: {
   modelName: string;
   editGeneration: number;
@@ -267,6 +278,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           applyTrainingDefaults?: boolean;
           keepModelSubfolder?: boolean;
           fillMethodProvenance?: boolean;
+          // The model picked before this one: its defaults tell edited values from untouched ones.
+          previousDefaults?: Partial<TrainingConfigState> | null;
         },
       ) => {
         const applyTrainingDefaults = options?.applyTrainingDefaults ?? true;
@@ -639,6 +652,29 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               settingsBeforeDecision?.datasetStreaming === true &&
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
+
+            const appliedDefaults = { ...patch, ...cptOverrides };
+            const replacedEdits = shouldApplyTrainingDefaults
+              ? replacedModelDefaultEdits(
+                  options?.previousDefaults ?? null,
+                  get(),
+                  appliedDefaults,
+                )
+              : [];
+            if (shouldApplyTrainingDefaults) {
+              _lastAppliedModelDefaults = appliedDefaults;
+            }
+            if (replacedEdits.length > 0) {
+              toast.info(
+                translate("studio.params.modelDefaultsReplacedEdits", {
+                  // A repo id or a local folder: the last segment, not a long host path.
+                  model: modelName.split(/[\\/]/).filter(Boolean).pop() ?? modelName,
+                  fields: replacedEdits
+                    .map((key) => translate(MODEL_DEFAULT_NOTICE_LABELS[key]))
+                    .join(", "),
+                }),
+              );
+            }
 
             set({
               ...patch,
@@ -1212,7 +1248,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         const shouldLoadDefaults =
           selectionChanged || get().modelDefaultsAppliedFor !== selectedModel;
         if (shouldLoadDefaults) {
-          void loadAndApplyModelDefaults(selectedModel);
+          void loadAndApplyModelDefaults(selectedModel, {
+            previousDefaults:
+              selectionChanged && previousModel ? _lastAppliedModelDefaults : null,
+          });
         }
       };
 
@@ -1718,6 +1757,32 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
+        setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setLoraBasePrecision: (loraBasePrecision) =>
+          setUserEdit(
+            loraBasePrecision === "default"
+              ? { loraBasePrecision }
+              : { loraBasePrecision, qatScheme: "none" },
+          ),
+        setQatScheme: (qatScheme) =>
+          setUserEdit(
+            qatScheme === "none"
+              ? { qatScheme }
+              : {
+                  qatScheme,
+                  loraBasePrecision: "default",
+                  fullFinetuningPrecision: "default",
+                },
+          ),
+        setFullFinetuningPrecision: (fullFinetuningPrecision) =>
+          setUserEdit(
+            fullFinetuningPrecision === "default"
+              ? { fullFinetuningPrecision }
+              : { fullFinetuningPrecision, qatScheme: "none" },
+          ),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>

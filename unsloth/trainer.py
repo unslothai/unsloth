@@ -1451,6 +1451,7 @@ class UnslothTrainingArguments(TrainingArguments):
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
+            is_muon_8bit,
             is_muon_marked,
             mark_muon,
             unmark_muon,
@@ -1470,6 +1471,7 @@ class UnslothTrainingArguments(TrainingArguments):
         if adamw_4bit:
             kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         # Not fields of the pristine SFTConfig captured at import.
@@ -1494,7 +1496,7 @@ class UnslothTrainingArguments(TrainingArguments):
         else:
             unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
-            mark_muon(self)
+            mark_muon(self, eight_bit = muon_8bit)
         else:
             unmark_muon(self)
         self.embedding_learning_rate = embedding_learning_rate

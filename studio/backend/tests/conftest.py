@@ -232,6 +232,12 @@ def _no_vae_structural_verdict_cache(monkeypatch):
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_vae_decode_plans(monkeypatch):
+    """Kept Wan decode plans persist in Studio's cache root; tests opt in with their own file."""
+    monkeypatch.setenv("UNSLOTH_VIDEO_VAE_PLAN_STORE", "0")
+
+
 def _cuda_device_info_from_the_test_torch():
     """The devices the test's fake torch describes; none for the real torch (never this host's driver)."""
     torch = sys.modules.get("torch")
