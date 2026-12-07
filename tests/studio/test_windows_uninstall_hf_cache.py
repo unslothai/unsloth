@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compile the uninstall hooks with makensis; run the uninstaller on Windows only."""
-
 import os
 import shutil
 import subprocess
@@ -155,7 +153,6 @@ def test_uninstall_removes_hf_cache_only_when_ticked(harness, tmp_path, flags, d
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
-    # huggingface_hub would expand $USERNAME, so this literal folder is not the real cache.
     home, _ = _seed(tmp_path / "$USERNAME")
     _run(harness, str(home), "/TICK")
     assert (home / "hub" / "models--a" / "f").exists()
@@ -164,7 +161,6 @@ def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 def test_uninstall_default_cache_follows_userprofile(harness, tmp_path) -> None:
-    # Path.home() reads USERPROFILE, not the known-folder profile NSIS calls $PROFILE.
     home, _ = _seed(tmp_path, tmp_path / ".cache" / "huggingface")
     _run(harness, None, "/TICK", profile = tmp_path)
     assert not (home / "hub" / "models--a").exists()
