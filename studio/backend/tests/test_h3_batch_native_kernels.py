@@ -258,6 +258,47 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
     assert Q.STATS["fused"] == 3 and Q.STATS["stock"] == 0
 
 
+@pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
+def test_a_failed_batched_launch_is_latched_off(monkeypatch, rounding):
+    """A non-OOM batched-launch failure is not retried on every later q / k call: the key is latched off."""
+    monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
+    launched = _record_launches(monkeypatch)
+    monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused" if x.shape[0] == 1 else None)
+    monkeypatch.setattr(Q, "batch_verdict", lambda *a, **k: True)
+    real = Q._launch
+    batched = []
+
+    def launch(x, *a, **k):
+        if x.shape[0] > 1:
+            batched.append(int(x.shape[0]))
+            raise RuntimeError("no batched kernel")
+        return real(x, *a, **k)
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    x, w, cos, sin = _batch()
+    want = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, rounding)
+    for _ in range(3):
+        assert torch.equal(Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding), want)
+    assert batched == [3]  # tried once, then the per-row launches only
+    assert launched == [(1, True)] * 9
+    assert list(Q._BATCH_VERDICTS.values()) == [False]
+
+
+def test_an_oom_in_the_batched_launch_is_not_latched(monkeypatch):
+    monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
+    monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused" if x.shape[0] == 1 else None)
+    monkeypatch.setattr(Q, "batch_verdict", lambda *a, **k: True)
+
+    def launch(x, *a, **k):
+        raise torch.OutOfMemoryError("out of memory")
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    x, w, cos, sin = _batch()
+    with pytest.raises(torch.OutOfMemoryError):
+        Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5)
+    assert Q._BATCH_VERDICTS == {}
+
+
 def test_batch_one_never_asks_the_batch_check(monkeypatch):
     launched = _record_launches(monkeypatch)
     monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused")

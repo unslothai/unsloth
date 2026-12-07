@@ -762,6 +762,16 @@ def _check_batch(device: Any, dtype: Any, dim: int, rot: int, form: str, roundin
     return ran > 0
 
 
+def _batch_key(x: Any, rot: int, form: str, rounding: str) -> tuple:
+    """``_BATCH_VERDICTS``' key: (device index, dtype, head dim, rotary dim, rounding, form)."""
+    import torch
+
+    index = x.device.index
+    if index is None:
+        index = torch.cuda.current_device() if x.device.type == "cuda" else -1
+    return (index, x.dtype, int(x.shape[-1]), int(rot), rounding, form)
+
+
 def batch_verdict(
     x: Any,
     rot: int,
@@ -774,8 +784,7 @@ def batch_verdict(
 
     if getattr(x.device, "type", None) != "cuda":
         return None
-    index = x.device.index if x.device.index is not None else torch.cuda.current_device()
-    key = (index, x.dtype, int(x.shape[-1]), int(rot), rounding, form)
+    key = _batch_key(x, rot, form, rounding)
     found = _BATCH_VERDICTS.get(key)
     if found is not None:
         return found
@@ -805,6 +814,9 @@ def _batch_mode(
         return None
     mode = _mode(x[:1], weight, cos, rounding)
     if mode is None:
+        return None
+    # a batched launch that failed here before (latched by qk_norm_rope_impl) keeps the per-row launches
+    if _BATCH_VERDICTS.get(_batch_key(x, int(cos.shape[-1]), mode, rounding)) is False:
         return None
     try:
         proven = batch_verdict(x, int(cos.shape[-1]), mode, rounding)
@@ -879,6 +891,10 @@ def qk_norm_rope_impl(
             if out is not None:
                 STATS[("once_" if rounding == ROUNDING_ONCE else "") + mode] += int(x.shape[0])
                 return out
+            # a non-OOM launch failure (OOM re-raises in _launch_form, transient): latch this key off, else every
+            # later q / k call of the batch retries the failing launch before its per-row fallback
+            with _LOCK:
+                _BATCH_VERDICTS[_batch_key(x, int(cos.shape[-1]), mode, rounding)] = False
         if _mode(x[:1], weight, cos, rounding) is not None:
             return torch.cat(
                 [
