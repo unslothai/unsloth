@@ -343,6 +343,24 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
     )
 
 
+@pytest.mark.parametrize("random_seed, expected", [(0, 0), (7, 7), (None, 3407)])
+def test_phase_trains_with_the_fine_tunes_seed(fake_zoo, tmp_path, monkeypatch, random_seed, expected):
+    drafter, trainer = fake_zoo
+    (tmp_path / "adapter_config.json").write_text("{}")
+    seen = []
+    original = _FakeDrafterTrainer.__init__
+
+    def spy(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        seen.append(self.args.seed)
+
+    monkeypatch.setattr(_FakeDrafterTrainer, "__init__", spy)
+    config = _config()
+    config["random_seed"] = random_seed
+    drafter.run_drafter_phase(trainer, config, str(tmp_path), _Queue(), lambda eq, m: None)
+    assert seen == [expected]
+
+
 @pytest.mark.parametrize("strategy, label", [("mtp", "MTP head"), ("eagle3", "EAGLE-3")])
 def test_legacy_worker_step_survives_its_followup_status(strategy, label):
     from core.training.training import TrainingBackend
