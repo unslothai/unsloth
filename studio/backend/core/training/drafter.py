@@ -450,6 +450,7 @@ def regenerate_examples(
     batch_size: int = 8,
     should_stop: Callable[[], bool] = lambda: False,
     max_seq_length: Optional[int] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
     each stays within its prompt's own budget."""
@@ -468,6 +469,15 @@ def regenerate_examples(
             max_seq_length is None or end < max_seq_length
         ):  # needs a prompt and room to answer
             prompts.append(ex["input_ids"][:end])
+    if not prompts and examples:
+        logger.warning(
+            "Drafter regenerate found no usable prompts: markers=%s first row ids=%s labels=%s",
+            markers,
+            examples[0]["input_ids"][:48],
+            examples[0]["labels"][:48],
+        )
+    if on_progress and prompts:
+        on_progress(0, len(prompts))
     budgets = [
         max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
         for p in prompts
@@ -505,6 +515,8 @@ def regenerate_examples(
         for index, row in zip(indices, gen[:, width:].tolist()):
             stop = next((i for i, t in enumerate(row) if t in eos_ids), None)
             answers[index] = row[: new_tokens if stop is None else min(stop + 1, new_tokens)]
+        if on_progress:
+            on_progress(len(answers), len(prompts))
     out = []
     for index, prompt in enumerate(prompts):
         row = answers.get(index)
@@ -514,6 +526,17 @@ def regenerate_examples(
 
 
 # ---------------------------------------------------------------- phase
+
+
+def drafter_step_message(strategy: str, step: int, total: int) -> str:
+    return f"Training drafter ({_LABEL.get(strategy, strategy)}): step {step}/{total}"
+
+
+def _send_counted_progress(event_queue, message: str, **metrics):
+    ts = time.time()
+    event_queue.put({"type": "drafter_progress", "message": message, "ts": ts, **metrics})
+    # Older servers read status text only from a separate status event.
+    event_queue.put({"type": "status", "message": message, "ts": ts})
 
 
 def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], bool]):
@@ -529,24 +552,15 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
             top1 = logs.get(
                 "mtp_top1_0", logs.get("eagle3_acc_0", logs.get("top1", logs.get("acc_0")))
             )
-            event_queue.put(
-                {
-                    "type": "drafter_progress",
-                    "strategy": strategy,
-                    "step": state.global_step,
-                    "total_steps": state.max_steps,
-                    "loss": loss,
-                    "top1": top1,
-                    "state": "training",
-                    "ts": time.time(),
-                }
-            )
-            event_queue.put(
-                {
-                    "type": "status",
-                    "ts": time.time(),
-                    "message": f"Training drafter ({_LABEL[strategy]}): step {state.global_step}/{state.max_steps}",
-                }
+            _send_counted_progress(
+                event_queue,
+                drafter_step_message(strategy, state.global_step, state.max_steps),
+                strategy = strategy,
+                state = "training",
+                step = state.global_step,
+                total_steps = state.max_steps,
+                loss = loss,
+                top1 = top1,
             )
 
         def on_train_begin(self, args, state, control, **kwargs):
@@ -690,23 +704,27 @@ def run_drafter_phase(
             p.requires_grad_(False)
         data_source = "dataset"
         if cfg.get("data_source") == "regenerate":
-            markers = _response_markers(tokenizer)
-            found = sum(
-                bool(_prompt_end(ex["input_ids"], ex["labels"], markers)) for ex in examples
-            )
-            if not found and examples:
-                logger.warning(
-                    "Drafter regenerate found no prompts: markers=%s first row ids=%s labels=%s",
-                    markers,
-                    examples[0]["input_ids"][:48],
-                    examples[0]["labels"][:48],
+
+            def report_generation(completed: int, total: int):
+                _send_counted_progress(
+                    event_queue,
+                    f"Training drafter ({_LABEL[strategy]}): generating answers ({completed}/{total} prompts)",
+                    strategy = strategy,
+                    state = "generating",
+                    # Older servers forward only step and total_steps from a drafter event.
+                    step = completed,
+                    total_steps = total,
+                    completed_prompts = completed,
+                    total_prompts = total,
                 )
-            send_status(
-                event_queue,
-                f"Training drafter ({_LABEL[strategy]}): generating the model's answers to {found} prompts",
-            )
+
             regenerated = regenerate_examples(
-                model, tokenizer, examples, should_stop = should_stop, max_seq_length = max_len
+                model,
+                tokenizer,
+                examples,
+                should_stop = should_stop,
+                max_seq_length = max_len,
+                on_progress = report_generation,
             )
             if regenerated:
                 examples = regenerated

@@ -3399,7 +3399,13 @@ class TrainingBackend:
                     db_action = "persist_output_dir"
 
             elif etype == "status":
-                self._progress.status_message = event.get("message", "")
+                message = event.get("message") or ""
+                if (
+                    message.startswith("Training drafter")
+                    and message != self._progress.status_message
+                ):
+                    self._progress.drafter = None
+                self._progress.status_message = message
                 self._progress.is_training = True
 
             elif etype == "drafter_progress":
@@ -3407,6 +3413,20 @@ class TrainingBackend:
                     k: event.get(k)
                     for k in ("strategy", "step", "total_steps", "loss", "top1", "state")
                 }
+                if event.get("state") == "generating":
+                    info.update(
+                        completed_prompts = event["completed_prompts"],
+                        total_prompts = event["total_prompts"],
+                    )
+                message = event.get("message")
+                if not message and info["state"] == "training":
+                    # Match the text legacy workers send next, or that status event clears the drafter.
+                    from core.training.drafter import drafter_step_message
+                    message = drafter_step_message(
+                        info["strategy"], info["step"], info["total_steps"]
+                    )
+                if message:
+                    self._progress.status_message = message
                 self._progress.drafter = info
                 self._progress.is_training = True
 
