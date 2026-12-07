@@ -194,8 +194,9 @@ REPROMPT_MAX_CHARS = 2000
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 
-# Closing on a question ("Green light? 🚦") hands the turn back to the user; trailing emoji, quotes and markdown are allowed.
-_ENDS_WITH_QUESTION = re.compile(r"[?？][^\w?？.!。！]*\Z")
+# Closing on a question ("Green light? 🚦") hands the turn back to the user; emoji and markdown may trail it.
+# A "?" closed by a quote, backtick or bracket is a query the model is about to run ('Let me search "why 502?"').
+_ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 
 
 def is_short_intent_without_action(text: str) -> bool:
