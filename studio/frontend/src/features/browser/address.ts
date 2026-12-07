@@ -74,7 +74,6 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
-/** RFC 1918 and IPv6 unique-local literals. A hostname never earns a grant through DNS. */
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);

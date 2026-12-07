@@ -287,7 +287,6 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
     }
     if (expired && !result.ok) result = { ok: false, error: EXPIRED };
     if (agentChat(chat).stoppedRun === context.runKey) result = { ok: false, error: STOPPED };
-    // Only the tab that actually ran the action can vouch for a private page.
     if (result.ok && result.url && isPrivateLanUrl(result.url)) {
       const tab = agentTab(context);
       if (tab && localOriginGranted(tab.id, result.url)) {

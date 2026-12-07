@@ -572,8 +572,7 @@ fn content_rules_json(local: Option<&url::Origin>) -> String {
         filters.push(format!("^[a-z]+://[^/@]*@{prefix}"));
     }
     if matches!(local, Some(url::Origin::Tuple(_, host, _)) if is_private_lan_literal(host)) {
-        // WebKit can bypass its proxy for local requests. Match the LAN proxy's
-        // single-origin policy even for subresources before adding the exception below.
+        // WebKit can bypass the proxy for local requests: block all web subresources before the exception below.
         filters.push("^https?://".into());
         filters.push("^wss?://".into());
     }

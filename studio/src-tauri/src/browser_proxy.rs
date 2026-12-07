@@ -886,8 +886,7 @@ async fn serve(client: TcpStream, proxies: Proxies) {
     serve_with_local(client, proxies, None).await;
 }
 
-/// The same computer can serve Studio on its LAN interface at a custom port. A
-/// nonlocal address cannot be bound; recheck each connection as interfaces change.
+/// A LAN address this machine cannot bind belongs to another device; recheck each connection as interfaces change.
 pub(crate) fn remote_lan_host(host: &Host) -> bool {
     let ip = match host {
         Host::Ipv4(ip) => IpAddr::V4(*ip),
@@ -910,8 +909,8 @@ async fn tunnel_matches_scheme(client: &TcpStream, buffered: &[u8], scheme: &str
         },
     };
     match scheme {
-        "https" => first == 0x16, // TLS handshake record
-        "http" => first.is_ascii_uppercase(), // HTTP method
+        "https" => first == 0x16,
+        "http" => first.is_ascii_uppercase(),
         _ => false,
     }
 }
@@ -927,13 +926,11 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
     let (mut rest, mut established) = (rest, false);
     if let Some(url::Origin::Tuple(scheme, host, port)) = local {
         if is_private_lan_literal(host) {
-            // No DNS, PAC or system proxy fallback for subresources in a LAN tab.
             if request.port != *port || request.host != host.to_string() || !remote_lan_host(host) {
                 let _ = reply(&mut client, "403 Forbidden").await;
                 return;
             }
             if request.forward.is_none() {
-                // WebKit can tunnel plain HTTP too. Peek before dialing the device.
                 if client.write_all(ESTABLISHED).await.is_err() {
                     return;
                 }
