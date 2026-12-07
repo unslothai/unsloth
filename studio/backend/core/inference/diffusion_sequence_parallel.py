@@ -517,7 +517,38 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         n = int(kwargs[tail[0]].shape[1])
         if not torch.is_tensor(ids) or ids.dim() not in (2, 3) or int(ids.shape[-2]) != n:
             return f"image_cond_ids does not hold one row per {tail[0]} token"
+        # Only the measured edit splits: one reference of at most the image's tokens (a 1024 edit with one 1024
+        # reference on 2x T4: the replica card peaked 295 MiB over a text-to-image split, NVML 15.0 of 15.4 GB).
+        refs = reference_count(ids)
+        if refs != 1:
+            return f"an edit with {refs} references (only one-reference edits split)"
+        image = int(kwargs["hidden_states"].shape[1])
+        if n > image:
+            return f"{n} reference tokens, over the image's {image}"
     return None
+
+
+def tail_call(module: Any, kwargs: dict) -> bool:
+    """A joint call that sets its class's trailing run (a FLUX.3 edit's reference tokens)."""
+    tail = SP_JOINT_TAIL.get(type(module).__name__)
+    return tail is not None and kwargs.get(tail[0]) is not None
+
+
+# (id, weakref, count) of the last few id tensors read: a render passes the same ids every step, read once
+_REF_COUNTS: list = []
+
+
+def reference_count(ids: Any) -> int:
+    """References in FLUX.3 reference ids: diffusers gives reference ``i`` its own last-axis coordinate ``-(1 + i)``."""
+    for key, ref, count in _REF_COUNTS:
+        if key == id(ids) and ref() is ids:
+            return count
+    rows = ids[0] if ids.dim() == 3 else ids
+    count = int(_torch().unique(rows[:, -1]).numel())
+    with contextlib.suppress(TypeError):
+        _REF_COUNTS.append((id(ids), weakref.ref(ids), count))
+        del _REF_COUNTS[:-4]
+    return count
 
 
 def keyword_call(module: Any, args: tuple, kwargs: dict) -> tuple:

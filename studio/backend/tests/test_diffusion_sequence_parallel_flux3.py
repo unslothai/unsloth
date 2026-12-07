@@ -286,6 +286,12 @@ def _edit(
     }
 
 
+def _warm(model):
+    """Studio builds the replica at load; here a two-step text-to-image render builds it (an edit never does)."""
+    _loop(model, steps = 2)
+    assert model.forward.replica is not None
+
+
 def _forward(kind):
     model = _model(compact = kind != "stock")
     if kind == "span":
@@ -384,13 +390,15 @@ def test_an_edit_splits_by_tokens_and_matches_one_card_bit_for_bit(kind):
     ref = _loop(_forward(kind), extra = extra)
     model = _forward(kind)
     router, built = _router(model)
+    _warm(model)
+    splits, swaps = router.stats["sequence_splits"], sp.STATS["swaps"]
     out = _loop(model, extra = extra)
     _assert_split_matches(out, ref)
-    assert router.stats["sequence_splits"] == STEPS - 1, router.stats
+    assert router.stats["sequence_splits"] - splits == STEPS, router.stats
     assert len(built) == 1
     assert sp.STATS["failures"] == 0, sp.STATS["last_error"]
     # per rank: (text, image and reference per-mode + joint blocks) x (q/k/v + output swap), plus the proj_out gather
-    assert sp.STATS["swaps"] == (STEPS - 1) * 2 * ((3 * LAYERS + SINGLE) * 2 + 1)
+    assert sp.STATS["swaps"] - swaps == STEPS * 2 * ((3 * LAYERS + SINGLE) * 2 + 1)
 
 
 def test_edits_and_text_to_image_steps_alternate_on_one_replica():
@@ -398,10 +406,105 @@ def test_edits_and_text_to_image_steps_alternate_on_one_replica():
     ref_edit, ref_t2i = _loop(_model(), extra = extra), _loop(_model())
     model = _model()
     router, built = _router(model)
-    out_edit, out_t2i = _loop(model, extra = extra), _loop(model)
+    out_t2i, out_edit, again = _loop(model), _loop(model, extra = extra), _loop(model)
     _assert_split_matches(out_edit, ref_edit)
     _assert_split_matches(out_t2i, ref_t2i)
-    assert len(built) == 1 and router.stats["sequence_splits"] == 2 * STEPS - 1, router.stats
+    _assert_split_matches(again, ref_t2i)
+    assert len(built) == 1 and router.stats["sequence_splits"] == 3 * STEPS - 1, router.stats
+
+
+def test_an_edit_never_builds_the_replica():
+    extra = _edit()
+    ref = _loop(_model(), extra = extra)
+    model = _model()
+    router, built = _router(model)
+    out = _loop(model, extra = extra)
+    assert torch.equal(out, ref)
+    assert router.stats["sequence_splits"] == 0 and not built and router.disabled_reason is None
+    assert router.stats["sequence_split_skip"] == "an edit split needs the replica built"
+
+
+def _two_references(ref = REF):
+    kw = _edit(ref = 2 * ref)
+    kw["image_cond_ids"][ref:, 3] = -2.0
+    kw["image_cond_ids"][:ref, 3] = -1.0
+    return kw
+
+
+def test_only_a_one_reference_edit_within_the_image_size_splits():
+    model = _model()
+    plain = {
+        "hidden_states": torch.zeros(1, IMG, CH),
+        "encoder_hidden_states": torch.zeros(1, TXT, JOINT),
+    }
+    two = _two_references(ref = 8)
+    assert sp.reference_count(two["image_cond_ids"]) == 2
+    assert sp.reference_count(two["image_cond_ids"][None]) == 2
+    assert sp.call_refusal(model, {**plain, **two}) == (
+        "an edit with 2 references (only one-reference edits split)"
+    )
+    one = _edit()
+    assert sp.reference_count(one["image_cond_ids"]) == 1
+    assert sp.call_refusal(model, {**plain, **one}) is None
+    big = _edit(ref = IMG + 2)
+    assert (
+        sp.call_refusal(model, {**plain, **big})
+        == f"{IMG + 2} reference tokens, over the image's {IMG}"
+    )
+
+
+def test_a_two_reference_edit_runs_whole_and_text_to_image_keeps_splitting():
+    two = _two_references(ref = 8)
+    ref_edit, ref_t2i = _loop(_model(), extra = two), _loop(_model())
+    model = _model()
+    router, built = _router(model)
+    _warm(model)
+    splits = router.stats["sequence_splits"]
+    out = _loop(model, extra = two)
+    assert torch.equal(out, ref_edit)
+    assert router.stats["sequence_splits"] == splits
+    assert (
+        router.stats["sequence_split_skip"]
+        == "an edit with 2 references (only one-reference edits split)"
+    )
+    _assert_split_matches(_loop(model), ref_t2i)
+    assert router.stats["sequence_splits"] == splits + STEPS and router.edit_split_off is None
+
+
+@pytest.mark.parametrize("where", ["replica_block", "input_copy"])
+def test_an_edit_oom_reruns_whole_and_never_stops_the_text_to_image_split(monkeypatch, where):
+    extra = _edit()
+    ref_edit, ref_t2i = _loop(_model(), extra = extra), _loop(_model())
+    model = _model()
+    router, built = _router(model)
+    _warm(model)
+    replica = router.replica
+    splits = router.stats["sequence_splits"]
+    if where == "replica_block":
+        # only the reference blocks run out of memory: a text-to-image call never reaches them
+        target = replica.get_submodule("mode_blocks.image_cond.0")
+        monkeypatch.setattr(target, "forward", _oom)
+    else:
+        stock = router._to_replica
+
+        def copy(kwargs):
+            if kwargs.get("image_cond_hidden_states") is not None:
+                _oom()
+            return stock(kwargs)
+
+        monkeypatch.setattr(router, "_to_replica", copy)
+    out = _loop(model, extra = extra)
+    assert torch.equal(out, ref_edit)
+    assert "OutOfMemoryError" in (router.edit_split_off or ""), router.edit_split_off
+    # the replica, its worker and the text-to-image split all stay
+    assert router.replica is replica and router.disabled_reason is None
+    assert router.sequence_split_off is None and router.stats["replica_failures"] == 0
+    assert router.stats["sequence_splits"] == splits
+    _assert_split_matches(_loop(model), ref_t2i)
+    assert router.stats["sequence_splits"] == splits + STEPS
+    # later edits of this load run whole on the source without trying again
+    assert torch.equal(_loop(model, extra = extra), ref_edit)
+    assert router.stats["sequence_split_skip"] == router.edit_split_off
 
 
 def test_an_odd_reference_token_count_stays_on_one_card():
@@ -502,10 +605,19 @@ def test_a_fast_path_that_attends_without_the_swap_reruns_the_step_on_one_card(b
     ref = _loop(bypassed(), extra = extra)
     model = bypassed()
     router, built = _router(model)
+    if edit:
+        _warm(model)
+    splits = router.stats["sequence_splits"]
     out = _loop(model, extra = extra)
     assert torch.equal(out, ref)
-    assert router.stats["sequence_splits"] == 0
-    assert f"attended without the swap in {block}.attn" in (router.sequence_split_off or "")
+    assert router.stats["sequence_splits"] == splits
+    failed = router.edit_split_off if edit else router.sequence_split_off
+    assert f"attended without the swap in {block}.attn" in (failed or "")
+    if edit:
+        # the failed edit leaves text-to-image splitting on the same replica
+        assert router.sequence_split_off is None and router.replica is not None
+        _assert_split_matches(_loop(model), _loop(bypassed()))
+        assert router.stats["sequence_splits"] == splits + STEPS
 
 
 def test_the_default_request_size_is_the_image_plus_one_text_window():

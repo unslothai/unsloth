@@ -4768,6 +4768,8 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        # why this load's edit calls (reference tokens) are never split, set once one failed; text-to-image still splits
+        self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
@@ -5160,6 +5162,12 @@ class CfgParallelRouter:
             why = "positional or opaque inputs"
         if why is None:
             why = sp.call_refusal(module, kwargs)
+        edit = why is None and sp.tail_call(module, kwargs)
+        if edit and self.edit_split_off is not None:
+            why = self.edit_split_off
+        if edit and self.replica is None:
+            # an edit splits only on a replica already built: it never builds (or fails to build) one, as on main
+            why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
         if why is None:
@@ -5194,6 +5202,9 @@ class CfgParallelRouter:
         try:
             r_kwargs = self._to_replica(kwargs)
         except Exception as exc:  # noqa: BLE001 - e.g. no room on the replica card: this step runs whole
+            if edit:
+                self._edit_split_failed(exc)
+                return None
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
         finally:
@@ -5216,6 +5227,11 @@ class CfgParallelRouter:
         except Exception as exc:  # noqa: BLE001 - the step reruns whole on the source; no later step splits
             from .diffusion_batched import is_oom_error
 
+            if edit:
+                self._edit_split_failed(exc)
+                self.prev_latent = latent
+                self.branch = 0
+                return None
             cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
             shown = cause if cause is not None else exc
             self.sequence_split_off = f"a split call failed ({type(shown).__name__}: {shown})"[:300]
@@ -5248,6 +5264,30 @@ class CfgParallelRouter:
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
         return out
+
+    def _edit_split_failed(self, exc: BaseException) -> None:
+        """A failed edit split: later edits of this load run whole on the source, as on main. The replica and the
+        text-to-image split stay; an OOM only returns the split's cached blocks on both cards before the rerun."""
+        from . import diffusion_sequence_parallel as sp
+        from .diffusion_batched import is_oom_error
+
+        cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
+        shown = cause if cause is not None else exc
+        self.edit_split_off = f"an edit split failed ({type(shown).__name__}: {shown})"[:300]
+        self.stats["sequence_split_skip"] = self.edit_split_off
+        if is_oom_error(exc):
+            with contextlib.suppress(Exception):
+                from .diffusion_cuda_graph import outside_capture
+                for card in (self.secondary, self.primary):
+                    if card.type == "cuda":
+                        with outside_capture(), _device_context(card):
+                            _empty_cache_synced()
+        if self.logger is not None:
+            self.logger.warning(
+                "diffusion.multigpu: an edit split failed (%s); this load's edits run whole on %s",
+                exc,
+                self.primary,
+            )
 
     def run_pair(
         self,
