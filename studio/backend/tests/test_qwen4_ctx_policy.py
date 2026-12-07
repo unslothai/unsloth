@@ -61,3 +61,17 @@ def test_the_spilled_mtp_floor_is_lowered_for_qwen4(monkeypatch):
     assert lc._spill_mtp_below_floor(0.087)
     monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
     assert lc._spill_mtp_below_floor(0.24)
+
+
+@pytest.mark.parametrize("policy", ["auto", "off"])
+def test_the_cached_spill_mtp_floor_truth_table(monkeypatch, policy):
+    # Under --moe-cache-mib an RTX 3060 12 GB lost decode to MTP 1 at a 0.204 share and an RTX 5060 Ti
+    # 16 GB gained at 0.316; the 0.2 floor stays for experts computed on the CPU split.
+    monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, policy)
+    assert lc._QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE == 0.3
+    assert lc._spill_mtp_below_floor(0.25, cached = True)
+    assert lc._spill_mtp_below_floor(0.204, cached = True)
+    assert not lc._spill_mtp_below_floor(0.316, cached = True)
+    assert not lc._spill_mtp_below_floor(None, cached = True)
+    assert lc._spill_mtp_below_floor(0.25) == (policy == "off")
+    assert lc._spill_mtp_below_floor(0.25, cached = False) == (policy == "off")
