@@ -598,11 +598,16 @@ const STREAMDOWN_COMPONENTS = {
   img: MarkdownMedia,
   table: MarkdownTable,
 };
-const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
 const FINISHED_TEXT_STREAMDOWN_REMEND =
   mathSafeRemendOptions(FINISHED_TEXT_REMEND);
-const LITERAL_LINK_STREAMDOWN_REMEND =
-  mathSafeRemendOptions(LITERAL_LINK_REMEND);
+const CUT_REPLY_STREAMDOWN_REMEND = {
+  default: mathSafeRemendOptions(),
+  literalLink: mathSafeRemendOptions(LITERAL_LINK_REMEND),
+};
+const SETTLED_FRAGMENT_STREAMDOWN_REMEND = {
+  default: { htmlTags: false },
+  literalLink: { ...LITERAL_LINK_REMEND, htmlTags: false },
+};
 
 const STREAMDOWN_ALLOWED_TAGS = {
   [SEARCH_IMAGE_TAG]: ["token"],
@@ -1589,6 +1594,7 @@ type MarkdownTextRendererProps = {
   messageTextKey: string;
   precedingText: string;
   cut?: boolean;
+  cutRemend?: typeof CUT_REPLY_STREAMDOWN_REMEND;
   searchImagesKey: string;
   statusType: string;
   text: string;
@@ -1601,6 +1607,7 @@ function MarkdownTextRenderer({
   messageTextKey,
   precedingText,
   cut = !isStreaming,
+  cutRemend = CUT_REPLY_STREAMDOWN_REMEND,
   searchImagesKey,
   statusType,
   text,
@@ -1702,8 +1709,8 @@ function MarkdownTextRenderer({
               !cut
                 ? FINISHED_TEXT_STREAMDOWN_REMEND
                 : hasIncompleteLinkRepair(processedText)
-                  ? LITERAL_LINK_STREAMDOWN_REMEND
-                  : DEFAULT_STREAMDOWN_REMEND
+                  ? cutRemend.literalLink
+                  : cutRemend.default
             }
             parseMarkdownIntoBlocksFn={
               incrementalRender?.parseMarkdownIntoBlocks ??
@@ -1794,6 +1801,7 @@ const MarkdownTextSourceImpl = ({
   streaming,
 }: MarkdownTextSourceProps) => (
   <MarkdownTextRenderer
+    cutRemend={SETTLED_FRAGMENT_STREAMDOWN_REMEND}
     isStreaming={streaming}
     messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
     messageId={messageId}

@@ -918,6 +918,7 @@ export const FINISHED_TEXT_REMEND = {
   inlineCode: false,
   italic: false,
   strikethrough: false,
+  htmlTags: false,
 } as const;
 
 export function repairStreamingMarkdown(source: string): string {

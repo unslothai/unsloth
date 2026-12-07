@@ -3,8 +3,9 @@
 
 import type { RemendHandler, RemendOptions } from "remend";
 
-// remend's htmlTags pass, except a `<` inside math (`x_{<i}`) is passed over instead of cut.
-const TRAILING_TAG_RE = /<[a-zA-Z/][^>]*$/;
+// remend's htmlTags pass, except a `<` inside math (`x_{<i}`) is passed over instead of cut, and
+// only the last line is cut, so a `<` in earlier prose (`a<b`) cannot take whole paragraphs with it.
+const TRAILING_TAG_RE = /<[a-zA-Z/][^>\n]*$/;
 const TAG_START_RE = /<[a-zA-Z/]/g;
 const ATX_HEADING_RE = / {0,3}#{1,6}[ \t]/y;
 const QUOTE_RE = / {0,3}>/y;

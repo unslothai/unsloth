@@ -202,3 +202,62 @@ test("a finished long trace keeps bold across its bounded fragments", async () =
     assert.doesNotMatch(html, /\*\*/);
   }
 });
+
+const RENDER_LONG_TRACE_WITH_LESS_THAN = String.raw`
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  AssistantRuntimeProvider,
+  useLocalRuntime,
+} from "@assistant-ui/react";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  appType: "custom",
+  logLevel: "silent",
+  optimizeDeps: { noDiscovery: true },
+  server: { middlewareMode: true, watch: null },
+});
+const { MarkdownTextSource } = await vite.ssrLoadModule(
+  "/src/components/assistant-ui/markdown-text.tsx",
+);
+const { ReasoningTranscriptIndex } = await vite.ssrLoadModule(
+  "/src/components/assistant-ui/reasoning-transcript-index.ts",
+);
+const text = [
+  ...Array.from({ length: 300 }, (_, i) => "Step " + i + ": check the loop bounds again."),
+  "The loop runs while i<n, so it takes n steps.",
+  "So the **answer** is 42.",
+].join(String.fromCharCode(10, 10));
+const rows = new ReasoningTranscriptIndex().update([text]);
+const adapter = { async *run() {} };
+function Harness({ row }) {
+  const runtime = useLocalRuntime(adapter);
+  return createElement(
+    AssistantRuntimeProvider,
+    { runtime },
+    createElement(MarkdownTextSource, {
+      messageId: "long-trace",
+      sourceText: row.renderText ?? row.text,
+      streaming: false,
+    }),
+  );
+}
+const html = rows.map((row) => renderToStaticMarkup(createElement(Harness, { row })));
+process.stdout.write(JSON.stringify(html.join("")), () => process.exit(0));
+`;
+
+test("a finished long trace keeps the text after an unclosed <", async () => {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["--input-type=module", "--eval", RENDER_LONG_TRACE_WITH_LESS_THAN],
+    {
+      cwd: process.cwd(),
+      maxBuffer: 10_000_000,
+      timeout: RENDER_TIMEOUT_MS,
+    },
+  );
+  const html = JSON.parse(stdout) as string;
+  assert.match(html, /while i&lt;n, so it takes n steps\./);
+  assert.match(html, /data-streamdown="strong"[^>]*>answer</);
+});

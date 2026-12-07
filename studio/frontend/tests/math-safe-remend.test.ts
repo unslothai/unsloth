@@ -137,9 +137,40 @@ test("a streamed formula with < survives the incremental tail repair", () => {
 test("a trailing HTML tag outside math is still stripped", () => {
   for (const [text, expected] of STRIPPED) {
     assert.equal(remendMathSafe(text), expected);
+    assert.equal(repairStreamingMarkdown(text), expected);
+  }
+});
+
+test("a < in an earlier line is not cut from a streamed or stopped reply", () => {
+  for (const text of [
+    "Since a<b and b<c, it follows that a<c.\n\nTherefore the answer is",
+    "The loop runs while i<n\nso it takes n steps",
+  ]) {
+    assert.equal(remendMathSafe(text), text);
+    assert.equal(repairStreamingMarkdown(text), text);
+    const cache = new IncrementalMarkdownCache();
+    let markdown = "";
+    for (let n = 1; n <= text.length; n++) {
+      markdown = cache.update(text.slice(0, n)).markdown;
+    }
+    assert.equal(markdown, text);
+  }
+  assert.equal(
+    remendMathSafe("Since a<b.\n\nSee the box <div cla"),
+    "Since a<b.\n\nSee the box",
+  );
+});
+
+test("a finished reply keeps the text after an unclosed <", () => {
+  for (const text of [
+    "Since a<b and b<c, it follows that a<c.\n\nTherefore the answer is **42**.",
+    "The loop runs while i<n, so it takes n steps.\n\n## Summary\n\nThe total cost is O(n).",
+    "Press Ctrl+C, then type <your name and press Enter.\n\nThat is all.",
+    ...STRIPPED.map(([text]) => text),
+  ]) {
     assert.equal(
       remend(text, mathSafeRemendOptions(FINISHED_TEXT_REMEND)),
-      expected,
+      text,
     );
   }
 });

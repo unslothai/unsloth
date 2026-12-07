@@ -110,6 +110,10 @@ test("finished replies render as written; cut replies are still repaired", async
     stoppedThinking,
     finishedComparison,
     finishedRanges,
+    finishedLessThan,
+    finishedThinkingLessThan,
+    stoppedTag,
+    stoppedLessThan,
   ] = await render([
     message(
       [text("Fields marked with an asterisk (*) are required.")],
@@ -136,6 +140,31 @@ test("finished replies render as written; cut replies are still repaired", async
     ),
     message([text("- >= 16 GB of RAM")], COMPLETE),
     message([text("It takes 5~10 minutes and uses 20~30 GB.")], COMPLETE),
+    message(
+      [
+        text(
+          "Since a<b and b<c, it follows that a<c.\n\nThe answer is **42**.",
+        ),
+      ],
+      COMPLETE,
+    ),
+    message(
+      [
+        reasoning("The loop runs while i<n, so it takes n steps."),
+        text("Done."),
+      ],
+      COMPLETE,
+    ),
+    message(
+      [text("See the box <div cla")],
+      { type: "incomplete", reason: "cancelled" },
+      "cancelled",
+    ),
+    message(
+      [text("Since a<b and b<c, it follows that a<c.\n\nTherefore the answer")],
+      { type: "incomplete", reason: "cancelled" },
+      "cancelled",
+    ),
   ]);
 
   assert.match(finished, /asterisk \(\*\) are required\./);
@@ -154,4 +183,14 @@ test("finished replies render as written; cut replies are still repaired", async
   assert.doesNotMatch(finishedComparison, /blockquote/);
   assert.match(finishedRanges, /5~10 minutes and uses 20~30 GB\./);
   assert.doesNotMatch(finishedRanges, /<del|strikethrough/);
+  assert.match(
+    finishedLessThan,
+    /Since a&lt;b and b&lt;c, it follows that a&lt;c\./,
+  );
+  assert.match(finishedLessThan, /The answer is <span[^>]*>42</);
+  assert.match(finishedThinkingLessThan, /while i&lt;n, so it takes n steps\./);
+  assert.match(stoppedTag, /See the box/);
+  assert.doesNotMatch(stoppedTag, /&lt;div/);
+  assert.match(stoppedLessThan, /it follows that a&lt;c\./);
+  assert.match(stoppedLessThan, /Therefore the answer/);
 });

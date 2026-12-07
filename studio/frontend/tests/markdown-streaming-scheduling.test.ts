@@ -175,8 +175,8 @@ test("streaming reparses only the active Markdown tail", () => {
       "              !cut\n" +
       "                ? FINISHED_TEXT_STREAMDOWN_REMEND\n" +
       "                : hasIncompleteLinkRepair(processedText)\n" +
-      "                  ? LITERAL_LINK_STREAMDOWN_REMEND\n" +
-      "                  : DEFAULT_STREAMDOWN_REMEND\n" +
+      "                  ? cutRemend.literalLink\n" +
+      "                  : cutRemend.default\n" +
       "            }",
   );
   assert.equal(
