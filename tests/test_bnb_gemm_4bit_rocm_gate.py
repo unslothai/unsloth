@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
-by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
+"""bitsandbytes' fused 4-bit matmul for small decode batches: on ROCm only for the measured gfx1151 (2 to 512 rows,
+where bitsandbytes itself fuses), matched by arch name (ROCm reports gfx versions as capabilities), bf16 included,
+UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
 import functools
 import types
@@ -574,3 +575,96 @@ def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
     with pytest.MonkeyPatch.context() as mp:
         test_sm86_follows_bitsandbytes_on_small_shapes(mp, 9728, 2560, 16, True)
     assert ops._gemm_4bit_use_custom_cuda.cache_info().currsize == before
+
+
+def _rocm_rule(
+    monkeypatch,
+    arch,
+    env = None,
+):
+    _device(monkeypatch, True, arch, (11, 5))
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    return U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1151:sramecc-:xnack-"])
+def test_gfx1151_rule_follows_bitsandbytes_up_to_512_rows(monkeypatch, arch):
+    # bitsandbytes 0.51 fuses there and wins up to its 512-row cap; 0.50 fuses only up to 8 and dequantizes slower than
+    # Unsloth above that, so its own choice decides.
+    assert _rocm_rule(monkeypatch, arch) == (512, True, True)
+    assert U._BNB_GEMM_4BIT_MAX_ROWS >= 512
+
+
+def test_gfx1151_forced_fuses_every_shape(monkeypatch):
+    assert _rocm_rule(monkeypatch, "gfx1151", env = "1") == (512, True, False)
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942:sramecc+:xnack-"])
+def test_other_rocm_archs_forced_keep_the_other_rule(monkeypatch, arch):
+    assert (
+        _rocm_rule(monkeypatch, arch, env = "1") == U._BNB_GEMM_4BIT_OTHER_RULE == (16, True, False)
+    )
+
+
+def test_cuda_rules_unchanged_by_the_rocm_rule():
+    assert U._BNB_GEMM_4BIT_ARCH_RULES == {
+        (7, 5): (16, False, False),
+        (8, 6): (16, True, True),
+        (8, 9): (64, True, True),
+        (12, 0): (8, True, True),
+    }
+
+
+@pytest.mark.parametrize(
+    "rows, picks, ok",
+    [
+        (2, True, True),
+        (16, True, True),
+        (17, True, True),  # above the old 16-row limit
+        (512, True, True),
+        (513, True, False),  # above bitsandbytes' own cap: never asked
+        (17, False, False),  # bitsandbytes 0.50 would dequantize: Unsloth does
+        (8, False, False),
+    ],
+)
+def test_gfx1151_rows_and_bitsandbytes_choice(monkeypatch, rows, picks, ok):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    _device(monkeypatch, True, "gfx1151", (11, 5))
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    asked = []
+    monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert (
+            bool(U._bnb_gemm_4bit_ok(_X(rows, 2560, torch.bfloat16), W, _state(9728, 2560))) is ok
+        )
+    assert asked == ([rows] if rows <= 512 else [])
+
+
+def test_bitsandbytes_choice_honours_its_row_cap(monkeypatch):
+    # bitsandbytes 0.50 on ROCm dequantizes above 256 rows whatever its per-arch heuristic says.
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append(M) or True,
+        _gemm_4bit_custom_max_m = 256,
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(9728, 2560)
+    assert U._bnb_picks_fused(_X(256, 2560, torch.bfloat16), q, 256)
+    assert not U._bnb_picks_fused(_X(257, 2560, torch.bfloat16), q, 257)
+    assert calls == [256]
