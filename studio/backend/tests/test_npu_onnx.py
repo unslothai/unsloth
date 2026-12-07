@@ -117,6 +117,23 @@ def test_the_first_onnx_load_installs_ryzenai_server_then_loads_with_lemonds_con
     assert npu.status()["state"] != "installing_onnx"
 
 
+def test_the_npu_stays_ready_while_ryzenai_server_installs(npu, monkeypatch):
+    from core.inference.lemonade_server import LemonadeServer
+
+    list(npu.download("Qwen3-4B-Hybrid"))
+    seen = []
+    real = LemonadeServer.request
+
+    def request(self, method, path, *args, **kwargs):
+        if path == "/v1/install":
+            seen.append(npu.status())
+        return real(self, method, path, *args, **kwargs)
+
+    monkeypatch.setattr(LemonadeServer, "request", request)
+    npu.load("Qwen3-4B-Hybrid")
+    assert [(s["state"], s["ready"]) for s in seen] == [("installing_onnx", True)]
+
+
 def test_a_pinned_context_is_passed_and_held_to_a_reported_limit(npu):
     list(npu.download("Llama-3.2-1B-Instruct-NPU"))
     npu.load("Llama-3.2-1B-Instruct-NPU", 2048)

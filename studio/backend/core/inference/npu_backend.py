@@ -685,7 +685,7 @@ class LemonadeNpuBackend:
         upgrade_pending = self._state == "idle" and self._upgrade_pending(binary)
         installed = binary is not None or upgrade_pending
         ready = (
-            self._state == "ready"
+            self._state in ("ready", "installing_onnx")
             or upgrade_pending
             or (self._state == "idle" and installed and validated == str(binary))
         )
