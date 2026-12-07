@@ -37,7 +37,7 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
-  reasoningEffortOnRecord,
+  reasoningEffortSaved,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -270,7 +270,7 @@ export function applyActiveModelStatusToStore(
           reasoningEffortLevels,
           status.reasoning_effort_default,
           hydratingExistingModel &&
-            (!options.adoptingExistingServerModel || reasoningEffortOnRecord() == null),
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
         )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =

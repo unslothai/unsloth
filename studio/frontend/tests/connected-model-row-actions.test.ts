@@ -340,7 +340,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| reasoningEffortOnRecord\(\) == null\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   // parseInt stops at "e", so 1e5 read as 1.
