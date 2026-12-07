@@ -1267,14 +1267,20 @@ function keepsStoredValueUnderConstraint(
   );
 }
 
-/** A per-model effort pin is shown in the store only when the open thread has no effort of its own. */
-function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
-  if (
+/** Read at send: once another chat opens, the module state describes that chat instead. */
+export function activeThreadOwnsReasoningEffort(): boolean {
+  return (
     threadScopedSettingsThreadId !== null &&
     activeThreadScopedSettings?.reasoningEffort !== undefined
-  ) {
-    return false;
-  }
+  );
+}
+
+/** A per-model effort pin is shown in the store only when the thread has no effort of its own. */
+function pinOwnsLiveReasoningEffort(
+  state: ChatRuntimeStore,
+  threadOwnsEffort: boolean = activeThreadOwnsReasoningEffort(),
+): boolean {
+  if (threadOwnsEffort) return false;
   return (
     externalReasoningTakesEffort(state) &&
     pinnedReasoningEffort(
@@ -2771,12 +2777,16 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
 }
 
 /** `run`, which carries the model `live` just loaded, with what that load sets: pill clamps, its effort pin, Think, unowned sampling. */
-export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
+export function withLoadedModelOverrides<T extends ChatRuntimeStore>(
+  run: T,
+  live: T,
+  runOwnsEffort: boolean = activeThreadOwnsReasoningEffort(),
+): T {
   const next: Record<string, unknown> = { ...run };
   for (const key of CLAMPED_PILL_KEYS) {
     next[key] = run[key] === true && !isPillClampedOff(run, key);
   }
-  if (pinOwnsLiveReasoningEffort(run)) next.reasoningEffort = live.reasoningEffort;
+  if (pinOwnsLiveReasoningEffort(run, runOwnsEffort)) next.reasoningEffort = live.reasoningEffort;
   // Every load writes Think from the model (pin, forced gates, default), not from the chat.
   next.reasoningEnabled = live.reasoningEnabled;
   const loaded = (paramsUnderChatValues?.checkpoint === live.params.checkpoint

@@ -350,6 +350,7 @@ import {
   codeToolsOn,
   withChatOwnedSettings,
   withLoadedModelOverrides,
+  activeThreadOwnsReasoningEffort,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   useChatRuntimeStore,
@@ -5335,6 +5336,7 @@ export function createOpenAIStreamAdapter(
       // The waits below let the user open another chat, whose settings then fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
+      const runOwnsEffortAtSend = activeThreadOwnsReasoningEffort();
       if (runtime.modelLoading) {
         toast.info("Waiting for model to finish loading…");
         try {
@@ -5452,6 +5454,7 @@ export function createOpenAIStreamAdapter(
             : withLoadedModelOverrides(
                 withRunThreadScopedSettings(liveRuntime, chatOwnedAtSend),
                 liveRuntime,
+                runOwnsEffortAtSend,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
       const { params } = runtime;
