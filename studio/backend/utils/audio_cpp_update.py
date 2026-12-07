@@ -32,6 +32,7 @@ _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
+# The idle UI rechecks hourly, so a first read waits for the manifest; slower lookups fail open.
 _MANIFEST_WAIT_SECONDS = 5.0
 _manifests: dict[tuple[str, Optional[str]], dict] = {}
 _manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
@@ -186,6 +187,7 @@ def _host_has_prebuilt(
     tag: Optional[str],
     force_refresh: bool = False,
 ) -> bool:
+    """Unknown names (offline, a pinned tag) count as available: only the installer can answer. An explicit request is never downgraded to CPU, so only it is checked."""
     if not names:
         return True
     installer = _installer()
