@@ -10,6 +10,7 @@ export interface ImportSource {
   name: string;
   size?: number;
   chunks(): AsyncIterable<TextChunk>;
+  bytes?(): AsyncIterable<Uint8Array>;
 }
 
 /** `fatal` rejects invalid UTF-8, which the desktop path requires. */
@@ -44,6 +45,7 @@ export function fileImportSource(file: File): ImportSource {
     name: file.name,
     size: file.size,
     chunks: () => decodeTextChunks(fileBytes(file)),
+    bytes: () => fileBytes(file),
   };
 }
 

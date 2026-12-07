@@ -10,6 +10,7 @@ import {
 import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
+  loadProgressReadsVariant,
   watchCacheMissDownload,
 } from "../lib/cache-miss-download";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
@@ -575,6 +576,7 @@ function toLoraSummary(lora: {
   size_bytes?: number | null;
   audio_type?: string | null;
   gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }): ChatLoraSummary {
   const idTail = lora.adapter_path.split("/").filter(Boolean).at(-1) ?? "";
   const updatedAt =
@@ -590,6 +592,7 @@ function toLoraSummary(lora: {
     sizeBytes: lora.size_bytes ?? null,
     audioType: lora.audio_type ?? null,
     ggufBase: lora.gguf_base ?? null,
+    ggufAdapter: lora.gguf_adapter ?? null,
   };
 }
 
@@ -782,6 +785,13 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
+        // By name only: a file-picked load's quant first arrives in this status read.
+        if (checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState({
+            activeNativePathToken: null,
+            activeNativePathExpiresAtMs: null,
+          });
+        }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
           previousCheckpoint: selectedCheckpoint,
@@ -915,6 +925,9 @@ export function useChatModelRuntime() {
   const setModelsError = useChatRuntimeStore((state) => state.setModelsError);
   const setLastModelLoadError = useChatRuntimeStore(
     (state) => state.setLastModelLoadError,
+  );
+  const setFailedModelLoad = useChatRuntimeStore(
+    (state) => state.setFailedModelLoad,
   );
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
 
@@ -1721,6 +1734,10 @@ export function useChatModelRuntime() {
             }
             // Adopting completes the replacement without a load run; consume the inherited rollback.
             pendingReplacementRollback = null;
+            useChatRuntimeStore.setState({
+              modelsError: null,
+              lastModelLoadError: null,
+            });
 
             void refreshContextUsage({ afterModelLoad: true });
             return;
@@ -1897,6 +1914,7 @@ export function useChatModelRuntime() {
         .join(" ");
       setModelsError(null);
       setLastModelLoadError(null);
+      setFailedModelLoad(null);
       setLoadToastDismissedState(false);
       const loadInfo = {
         id: modelId,
@@ -2564,7 +2582,9 @@ export function useChatModelRuntime() {
                 modelName: modelId,
                 upgrade: validation.transformers_upgrade,
                 // No installable release: custom-code models may fall back to the trust_remote_code gate.
-                trustRemoteCodeFallback: validation.requires_trust_remote_code,
+                trustRemoteCodeFallback:
+                  validation.custom_code_fallback ??
+                  validation.requires_trust_remote_code,
                 // The install refuses while chats generate and has no force flag; pass the confirmed cancel.
                 forceCancelActive,
               });
@@ -3251,6 +3271,14 @@ export function useChatModelRuntime() {
         let activeLoadingDescription = loadingDescription;
         let cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
         let cacheMissDownload = false;
+        // The reading the watch last compared, so a switch of source is not taken for growth.
+        let cacheMissByVariant = false;
+        const readsVariant = () =>
+          loadProgressReadsVariant({
+            ggufVariant,
+            expectedBytes,
+            engramPrecision: progressEngramPrecision,
+          });
 
         const pollDownload = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3260,7 +3288,7 @@ export function useChatModelRuntime() {
           try {
             const progressModelIdsAtRequest = [...progressModelIds];
             const progressResponses =
-              ggufVariant && expectedBytes > 0
+              ggufVariant && readsVariant()
                 ? [
                     await getGgufDownloadProgress(
                       modelId,
@@ -3481,7 +3509,22 @@ export function useChatModelRuntime() {
 
         const cacheMissDownloadStarted = async (): Promise<boolean> => {
           try {
-            const reading = await getDownloadProgress(modelId, hfToken);
+            const byVariant = Boolean(ggufVariant) && readsVariant();
+            if (byVariant !== cacheMissByVariant) {
+              cacheMissByVariant = byVariant;
+              cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
+            }
+            // An Engram switch fetches a table the repo-wide reading cannot see.
+            const reading =
+              byVariant && ggufVariant
+                ? await getGgufDownloadProgress(
+                    modelId,
+                    ggufVariant,
+                    expectedBytes,
+                    hfToken,
+                    progressEngramPrecision,
+                  )
+                : await getDownloadProgress(modelId, hfToken);
               // Re-read after the await: the load can finish or be cancelled in flight.
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return false;
             const verdict = watchCacheMissDownload(cacheMissWatch, reading);
@@ -3603,6 +3646,34 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
+        // A dropped desktop file keeps its own retry chip.
+        if (!isExternalModelId(modelId) && !nativePathToken) {
+          const pickedSource =
+            typeof selection === "string" ? undefined : selection.source;
+          setFailedModelLoad({
+            id: modelId,
+            displayName: model?.name || lora?.name,
+            meta: {
+              source:
+                pickedSource === "hub" ||
+                pickedSource === "lora" ||
+                pickedSource === "exported" ||
+                pickedSource === "local"
+                  ? pickedSource
+                  : isLora
+                    ? "lora"
+                    : isLocal
+                      ? "local"
+                      : "hub",
+              isLora,
+              loadId: loadPath === modelId ? undefined : loadPath,
+              ggufVariant,
+              isGguf,
+              isDiffusion,
+              isDownloaded: isDownloaded || isLocal,
+            },
+          });
+        }
         if (throwOnError) {
           throw error instanceof Error ? error : new Error(message);
         }
@@ -3622,6 +3693,7 @@ export function useChatModelRuntime() {
       setLoadToastDismissedState,
       setModelsError,
       setLastModelLoadError,
+      setFailedModelLoad,
       setParams,
     ],
   );
@@ -3706,6 +3778,7 @@ export function useChatModelRuntime() {
         };
         setModelsError(null);
         setLastModelLoadError(null);
+        setFailedModelLoad(null);
         setLoadingModel(loadInfo);
         loadingModelRef.current = loadInfo;
         useChatRuntimeStore.getState().setLoadingModelPick(pickOf(loadInfo));
@@ -3760,7 +3833,12 @@ export function useChatModelRuntime() {
         markLoadRunSettled();
       }
     },
-    [resetLoadingUiForRun, setLastModelLoadError, setModelsError],
+    [
+      resetLoadingUiForRun,
+      setFailedModelLoad,
+      setLastModelLoadError,
+      setModelsError,
+    ],
   );
 
   const ejectModel = useCallback(async (
