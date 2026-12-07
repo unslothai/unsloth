@@ -92,6 +92,16 @@ def test_a_thin_win_asks_its_price_before_the_sustained_timings(monkeypatch):
     assert calls == [["0", "1", "today"]] and "quick" not in r
 
 
+def test_a_paired_point_prices_both_sustained_passes(monkeypatch):
+    _race_env(monkeypatch, THIN)
+    monkeypatch.setattr(cut, "paired_for", lambda m, index = None: True)
+    asked = []
+    with cut.quick_scope(), cut.race_price(lambda s, w: asked.append(s) or False):
+        with pytest.raises(cut.RaceYield):
+            _race(max(cut._RACE_M))
+    assert asked == [pytest.approx(2 * 2 * cut._SUSTAIN_S * 3)]
+
+
 def test_wide_wins_load_time_races_and_huge_points_never_ask(monkeypatch):
     asked = []
     price = cut.race_price(lambda s, w: asked.append(s) or False)

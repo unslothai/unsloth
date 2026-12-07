@@ -1140,10 +1140,12 @@ def race(
             info = {"sustained": False, "quick": True}
         elif sustained_for(m):
             if quick_on():
-                # ~2 s of back-to-back timing for a win under ``_QUICK_WIN``: a deferred unit prices it first
+                # ~2 s of back-to-back timing for a win under ``_QUICK_WIN`` (twice that with the paired pass): a
+                # deferred unit prices it first
                 base_us = timing.get(base_name) or 0.0
                 win = 1.0 - min(timing[t] for t in top) / base_us if base_us > 0 else 0.0
-                _price_check(2.0 * _SUSTAIN_S * len(fns), win)
+                passes = 2 if paired_for(m, index) else 1
+                _price_check(2.0 * _SUSTAIN_S * len(fns) * passes, win)
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
