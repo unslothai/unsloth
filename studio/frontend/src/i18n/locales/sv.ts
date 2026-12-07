@@ -4333,9 +4333,9 @@ export const sv = {
       title: "Om",
       description:
         "Dokumentation, versionsnyheter, återkoppling och bygginformation.",
-      studioVersion: "Version av Studios backend",
+      studioVersion: "Unsloth-version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Skrivbordsappens version",
+      backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
       llamaCppVersion: "llama.cpp-version",
       audioCppVersion: "audio.cpp-version",

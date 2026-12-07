@@ -4145,9 +4145,9 @@ export const ar = {
     about: {
       title: "حول",
       description: "الوثائق وملاحظات الإصدار والآراء ومعلومات النسخة.",
-      studioVersion: "إصدار الواجهة الخلفية لـ Studio",
+      studioVersion: "إصدار Unsloth",
       packageVersion: "إصدار الحزمة",
-      desktopAppVersion: "إصدار تطبيق سطح المكتب",
+      backendVersion: "إصدار الواجهة الخلفية",
       desktopAppVersionUnavailable: "غير متاح",
       llamaCppVersion: "إصدار llama.cpp",
       audioCppVersion: "إصدار audio.cpp",

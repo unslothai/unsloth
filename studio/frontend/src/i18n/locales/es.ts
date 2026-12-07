@@ -4189,9 +4189,9 @@ export const es = {
       title: "Acerca de",
       description:
         "Documentación, notas de la versión, comentarios e información de compilación.",
-      studioVersion: "Versión del backend de Studio",
+      studioVersion: "Versión de Unsloth",
       packageVersion: "Versión del paquete",
-      desktopAppVersion: "Versión de la app de escritorio",
+      backendVersion: "Versión del backend",
       desktopAppVersionUnavailable: "No disponible",
       llamaCppVersion: "Versión de llama.cpp",
       audioCppVersion: "Versión de audio.cpp",

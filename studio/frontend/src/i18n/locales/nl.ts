@@ -4486,9 +4486,9 @@ export const nl = {
       title: "Over",
       description:
         "Documentatie, releaseopmerkingen, feedback en buildinformatie.",
-      studioVersion: "Versie van de Studio-backend",
+      studioVersion: "Unsloth-versie",
       packageVersion: "Pakketversie",
-      desktopAppVersion: "Versie van desktop-app",
+      backendVersion: "Backendversie",
       desktopAppVersionUnavailable: "Niet beschikbaar",
       llamaCppVersion: "llama.cpp-versie",
       audioCppVersion: "audio.cpp-versie",

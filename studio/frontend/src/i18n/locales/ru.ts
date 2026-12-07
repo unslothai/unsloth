@@ -4159,9 +4159,9 @@ export const ru = {
       title: "О программе",
       description:
         "Документация, заметки о выпусках, обратная связь и сведения о сборке.",
-      studioVersion: "Версия серверной части Studio",
+      studioVersion: "Версия Unsloth",
       packageVersion: "Версия пакета",
-      desktopAppVersion: "Версия настольного приложения",
+      backendVersion: "Версия серверной части",
       desktopAppVersionUnavailable: "Недоступно",
       llamaCppVersion: "Версия llama.cpp",
       audioCppVersion: "Версия audio.cpp",

@@ -45,9 +45,9 @@ test("formats the full About diagnostics snapshot", () => {
   assert.equal(
     text,
     [
-      "Unsloth: 2026.1.0",
+      "Unsloth: 2.0.1",
       "Package: 1.4.0",
-      "Desktop App: 2.0.1",
+      "Backend Version: 2026.1.0",
       "llama.cpp: b7000",
       "whisper.cpp: w1.2",
       "audio.cpp: a2",
@@ -97,7 +97,7 @@ test("omits missing and empty fields", () => {
 
   assert.equal(
     text,
-    ["Unsloth: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
+    ["Backend Version: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
       "\n",
     ),
   );

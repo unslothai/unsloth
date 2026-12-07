@@ -4038,8 +4038,8 @@ export const it = {
       title: "Informazioni",
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
-      studioVersion: "Versione del backend di Studio",
-      desktopAppVersion: "Versione dell'app desktop",
+      studioVersion: "Versione di Unsloth",
+      backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
       llamaCppVersion: "Versione di llama.cpp",

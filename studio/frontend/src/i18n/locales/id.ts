@@ -4441,9 +4441,9 @@ export const id = {
     about: {
       title: "Tentang",
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
-      studioVersion: "Versi backend Studio",
+      studioVersion: "Versi Unsloth",
       packageVersion: "Versi Paket",
-      desktopAppVersion: "Versi Aplikasi Desktop",
+      backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
       llamaCppVersion: "Versi llama.cpp",
       audioCppVersion: "Versi audio.cpp",

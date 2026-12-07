@@ -84,9 +84,10 @@ export function formatAboutDiagnostics(input: AboutDiagnosticsInput): string {
   // A pending or failed read carries placeholders ("Unknown", backend "cpu"), not this host.
   const system = input.system?.status === "ready" ? input.system : null;
 
-  addLine(lines, "Unsloth", input.studioVersion);
+  const desktop = input.desktopAppVersion !== undefined;
+  addLine(lines, "Unsloth", desktop ? input.desktopAppVersion : input.studioVersion);
   addLine(lines, "Package", input.packageVersion);
-  addLine(lines, "Desktop App", input.desktopAppVersion);
+  if (desktop) addLine(lines, "Backend Version", input.studioVersion);
   addLine(
     lines,
     "llama.cpp",

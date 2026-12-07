@@ -4197,9 +4197,9 @@ export const de = {
     about: {
       title: "Info",
       description: "Dokumentation, Versionshinweise, Feedback und Build-Infos.",
-      studioVersion: "Version des Studio-Backends",
+      studioVersion: "Unsloth-Version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Version der Desktop-App",
+      backendVersion: "Backend-Version",
       desktopAppVersionUnavailable: "Nicht verfügbar",
       llamaCppVersion: "llama.cpp-Version",
       audioCppVersion: "audio.cpp-Version",

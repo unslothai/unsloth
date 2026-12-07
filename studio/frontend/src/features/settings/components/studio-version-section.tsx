@@ -68,19 +68,25 @@ export async function fetchStudioVersions(): Promise<StudioVersions> {
 // Shared "Unsloth" version block (General and About); engine builds live in EngineVersionsSection.
 export function StudioVersionSection({
   desktopAppVersion,
+  showBackendVersion = false,
   versions,
   children,
 }: {
-  desktopAppVersion?: string | null;
+  desktopAppVersion: string | null | undefined;
+  showBackendVersion?: boolean;
   // Passed by a parent that already fetched them, so the section skips its own request.
   versions?: StudioVersions;
   children?: ReactNode;
-} = {}) {
+}) {
   const t = useT();
   const [fetched, setFetched] = useState<StudioVersions>(EMPTY_VERSIONS);
   const shown = versions ?? fetched;
   const packageVersion = shown.packageVersion ?? "dev";
   const studioVersion = shown.studioVersion ?? "dev";
+  const unslothVersion =
+    desktopAppVersion === undefined
+      ? studioVersion
+      : desktopAppVersion ?? t("settings.about.desktopAppVersionUnavailable");
   const owned = versions === undefined;
 
   useEffect(() => {
@@ -98,7 +104,7 @@ export function StudioVersionSection({
     <SettingsSection title="Unsloth" hideHeading={true}>
       <SettingsRow label={t("settings.about.studioVersion")}>
         <code className="font-mono text-xs text-muted-foreground">
-          {studioVersion}
+          {unslothVersion}
         </code>
       </SettingsRow>
       <SettingsRow label={t("settings.about.packageVersion")}>
@@ -106,11 +112,10 @@ export function StudioVersionSection({
           {packageVersion}
         </code>
       </SettingsRow>
-      {desktopAppVersion !== undefined ? (
-        <SettingsRow label={t("settings.about.desktopAppVersion")}>
+      {showBackendVersion && desktopAppVersion !== undefined ? (
+        <SettingsRow label={t("settings.about.backendVersion")}>
           <code className="font-mono text-xs text-muted-foreground">
-            {desktopAppVersion ??
-              t("settings.about.desktopAppVersionUnavailable")}
+            {studioVersion}
           </code>
         </SettingsRow>
       ) : null}

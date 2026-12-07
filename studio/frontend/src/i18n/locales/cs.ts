@@ -4459,9 +4459,9 @@ export const cs = {
       title: "O aplikaci",
       description:
         "Dokumentace, poznámky k verzi, zpětná vazba a informace o sestavení.",
-      studioVersion: "Verze backendu Studia",
+      studioVersion: "Verze Unsloth",
       packageVersion: "Verze balíčku",
-      desktopAppVersion: "Verze desktopové aplikace",
+      backendVersion: "Verze backendu",
       desktopAppVersionUnavailable: "Nedostupné",
       llamaCppVersion: "Verze llama.cpp",
       audioCppVersion: "Verze audio.cpp",

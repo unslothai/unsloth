@@ -4118,9 +4118,9 @@ export const ko = {
     about: {
       title: "정보",
       description: "문서, 릴리스 노트, 피드백 및 빌드 정보입니다.",
-      studioVersion: "Studio 백엔드 버전",
+      studioVersion: "Unsloth 버전",
       packageVersion: "패키지 버전",
-      desktopAppVersion: "데스크톱 앱 버전",
+      backendVersion: "백엔드 버전",
       desktopAppVersionUnavailable: "확인할 수 없음",
       llamaCppVersion: "llama.cpp 버전",
       audioCppVersion: "audio.cpp 버전",

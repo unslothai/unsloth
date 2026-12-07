@@ -4161,9 +4161,9 @@ export const en = {
     about: {
       title: "About",
       description: "Docs, release notes, feedback, and build info.",
-      studioVersion: "Studio Backend Version",
+      studioVersion: "Unsloth Version",
       packageVersion: "Package Version",
-      desktopAppVersion: "Desktop App Version",
+      backendVersion: "Backend Version",
       desktopAppVersionUnavailable: "Unavailable",
       llamaCppVersion: "llama.cpp Version",
       audioCppVersion: "audio.cpp Version",

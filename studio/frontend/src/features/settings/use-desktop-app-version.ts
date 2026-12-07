@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { isTauri } from "@/lib/api-base";
+import { useEffect, useState } from "react";
+import { loadDesktopAppVersion } from "./desktop-app-version";
+
+// undefined in the browser, null until the desktop app supplies a version.
+export function useDesktopAppVersion(): string | null | undefined {
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let canceled = false;
+    void loadDesktopAppVersion().then((next) => {
+      if (!canceled) setVersion(next);
+    });
+    return () => {
+      canceled = true;
+    };
+  }, []);
+
+  return isTauri ? version : undefined;
+}

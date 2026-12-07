@@ -4271,9 +4271,9 @@ export const th = {
     about: {
       title: "เกี่ยวกับ",
       description: "เอกสาร บันทึกประจำรุ่น ความคิดเห็น และข้อมูลบิลด์",
-      studioVersion: "เวอร์ชันแบ็กเอนด์ของ Studio",
+      studioVersion: "เวอร์ชัน Unsloth",
       packageVersion: "เวอร์ชันแพ็กเกจ",
-      desktopAppVersion: "เวอร์ชันแอปเดสก์ท็อป",
+      backendVersion: "เวอร์ชันแบ็กเอนด์",
       desktopAppVersionUnavailable: "ไม่พร้อมใช้งาน",
       llamaCppVersion: "เวอร์ชัน llama.cpp",
       audioCppVersion: "เวอร์ชัน audio.cpp",
