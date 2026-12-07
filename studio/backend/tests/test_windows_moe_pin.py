@@ -349,6 +349,30 @@ def test_rocm_prompt_cache_keeps_the_free_floor(monkeypatch, tmp_path):
     assert got == 13312
 
 
+def test_rocm_prices_the_implicit_default_prompt_cache(monkeypatch, tmp_path):
+    # 64 GiB host, 60 GiB free, 44 GiB pinned: the unnamed 8 GiB default would leave 7 GiB free.
+    _linux_build(monkeypatch, tmp_path, _ROCM)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    keep_free = int(65536 * lc._WIN_MOE_PIN_FREE_FRAC) + lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB
+    got = _cache_cap(
+        b, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None
+    )
+    assert got == 61440 - keep_free - 45056 - lc._LLAMA_SERVER_HOST_MIB
+    # A default that keeps the floor stays the default.
+    got = _cache_cap(
+        b, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 20480, planned_mib = None
+    )
+    assert got is None
+
+
+def test_windows_keeps_the_default_prompt_cache(backend, monkeypatch):
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None
+    )
+    assert got is None
+
+
 def test_the_rocm_load_margin_is_measured_not_zero():
     assert lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB == 4 * 1024
 

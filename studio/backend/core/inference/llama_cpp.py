@@ -19502,12 +19502,15 @@ class LlamaCppBackend:
     ) -> Optional[int]:
         """The sized prompt cache, lowered until a pin the Windows MoE rule admitted still keeps it."""
         total = self._host_memory_capacity_mib()
+        gpus = fit_kwargs.get("gpus") or ()
+        # None launches llama.cpp's default: the ROCm rule prices it (its pin check left it out).
+        if planned_mib is None and not LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus):
+            return None
         if (
-            planned_mib is None
-            or not total
+            not total
             or total <= _WIN_MOE_PIN_MIN_TOTAL_MIB
-            or not list(fit_kwargs.get("gpus") or ())
-            or not LlamaCppBackend._moe_pin_ignores_share(self, fit_kwargs.get("gpus") or ())
+            or not list(gpus)
+            or not LlamaCppBackend._moe_pin_ignores_share(self, gpus)
         ):
             return planned_mib
 
@@ -19518,9 +19521,10 @@ class LlamaCppBackend:
                 announce = False,
             )
 
-        if keeps(planned_mib):
+        cap = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else planned_mib
+        if keeps(cap):
             return planned_mib
-        lo, hi = 0, planned_mib - 1
+        lo, hi = 0, cap - 1
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if keeps(mid):
