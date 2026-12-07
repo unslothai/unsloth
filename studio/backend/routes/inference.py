@@ -143,6 +143,7 @@ from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import context_refusal
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.context_window import (
+    _counted_overflow,
     estimate_message_tokens as _estimate_message_tokens,
     estimate_messages_tokens as _estimate_messages_tokens,
     estimate_messages_tokens_dense,
@@ -2607,9 +2608,11 @@ def _count_gguf_admission_prompt(
     cancel_event = None,
     *,
     prepared_body = None,
+    prove_over_budget: bool = False,
 ) -> int:
     """Exact prompt count plus media allowance; the whole pool if counting fails
-    (the character estimate undercounts numeric text, #10671)."""
+    (the character estimate undercounts numeric text, #10671). prove_over_budget: any count past the
+    pool reserves the same, so a newest window counted past it stands in for the whole history (#21257)."""
     from core.inference.chat_template_helpers import trailing_assistant_resume_kind
     from core.inference.marco_reasoning import with_marco_answer_boundary
 
@@ -2646,16 +2649,26 @@ def _count_gguf_admission_prompt(
         ):
             # A streamed Marco reply is sent with its answer-frame instruction; price it here.
             text_messages = with_marco_answer_boundary(text_messages)
-        count = llama_backend.count_chat_tokens(
-            messages_without_unpriced_media(text_messages),
-            tools = tools,
-            strict = True,
-            prefer_native = images == 0,
-            chat_template_kwargs = template_kwargs,
-            continue_final_message = continue_final,
-            **({"template_options": prepared_body} if prepared_body is not None else {}),
-            **({"should_abort": cancel_event.is_set} if cancel_event is not None else {}),
+
+        def _count(countable) -> int:
+            return llama_backend.count_chat_tokens(
+                countable,
+                tools = tools,
+                strict = True,
+                prefer_native = images == 0,
+                chat_template_kwargs = template_kwargs,
+                continue_final_message = continue_final,
+                **({"template_options": prepared_body} if prepared_body is not None else {}),
+                **({"should_abort": cancel_event.is_set} if cancel_event is not None else {}),
+            )
+
+        countable = messages_without_unpriced_media(text_messages)
+        proof = (
+            _counted_overflow(countable, budget, _count, _estimate_message_tokens)
+            if prove_over_budget and budget
+            else None
         )
+        count = proof[2] if proof is not None else _count(countable)
         if type(count) is not int or count <= 0:
             raise ValueError("Invalid prompt token count")
         return count + _openai_llama_admission_media_tokens(
@@ -2709,6 +2722,7 @@ async def _reserve_counted_gguf_chat(
             payload,
             messages,
             injected_tools,
+            prove_over_budget = True,
             **({"prepared_body": prepared_body} if prepared_body is not None else {}),
         )
     if identity != (
@@ -2824,6 +2838,7 @@ def _openai_llama_admission_recost(
                 conversation,
                 injected_tools,
                 cancel_event = cancel_event,
+                prove_over_budget = True,
                 **({"prepared_body": prepared_body} if prepared_body is not None else {}),
             )
             if cancel_event is not None and cancel_event.is_set():

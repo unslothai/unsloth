@@ -1721,3 +1721,28 @@ def test_a_history_that_fits_is_never_cut_by_a_character_guess(turn):
     )
     assert truncation is None
     assert fitted is messages
+
+
+def test_the_rescue_decision_uses_a_real_total_not_an_extrapolated_one(monkeypatch):
+    # Cheap ASCII newest turn, dense CJK prefix: scaling the turn's density under-prices the history.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(3):
+        messages += [
+            {"role": "user", "content": "中" * 20},
+            {"role": "assistant", "content": f"文{index}"},
+        ]
+    messages.append({"role": "user", "content": "w " * 3200})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) * 11 // 64
+            if str(m.get("content", "")).isascii()
+            else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["dropped_messages"] == reference_truncation["dropped_messages"] > 0

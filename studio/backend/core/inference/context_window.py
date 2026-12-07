@@ -1007,6 +1007,12 @@ def fit_rolling_context(
         current_tokens = count_tokens(fitted)
 
     if current_tokens > prompt_target:
+        if proof is not None:
+            # The rescue below keys on the real total; an extrapolated one can flip it.
+            over = _counted_overflow(
+                messages, context_length - 1, count_tokens, estimate_message, protected_message_ids
+            )
+            initial_tokens = max(initial_tokens, over[2]) if over else count_tokens(messages)
         # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.
         reply_floor = min(
             max(1, context_length // _RESCUE_REPLY_FLOOR_DIVISOR),
