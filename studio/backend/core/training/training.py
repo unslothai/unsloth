@@ -372,7 +372,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "lora_dropout": values.get("lora_dropout", 0.0),
         "target_modules": values.get("target_modules"),
         "gradient_checkpointing": values.get("gradient_checkpointing", "unsloth"),
-        "offload_layers": values.get("offload_layers") or 0,
+        # Keep None unset so the loader or worker applies the default.
+        "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
         "prefetch_depth": values.get("prefetch_depth") or 2,
@@ -1910,6 +1911,21 @@ class TrainingBackend:
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
 
+        # A GGUF has no config.json or safetensors to size, so price it from its own header.
+        if config.get("gguf_file"):
+            try:
+                from .parallel_plan import gguf_required_gb
+                gguf_gb = gguf_required_gb(
+                    config["gguf_file"],
+                    gpu_selection_kwargs["batch_size"],
+                    gpu_selection_kwargs["max_seq_length"],
+                )
+            except Exception:  # noqa: BLE001 -- an unreadable header leaves the run unpriced, as before
+                gguf_gb = None
+            if gguf_gb is not None:
+                gpu_selection_kwargs["required_override_gb"] = gguf_gb
+                gpu_selection_kwargs["required_override_source"] = "gguf_file"
+
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
             config["resolved_gpu_ids"] = None
@@ -3399,7 +3415,13 @@ class TrainingBackend:
                     db_action = "persist_output_dir"
 
             elif etype == "status":
-                self._progress.status_message = event.get("message", "")
+                message = event.get("message") or ""
+                if (
+                    message.startswith("Training drafter")
+                    and message != self._progress.status_message
+                ):
+                    self._progress.drafter = None
+                self._progress.status_message = message
                 self._progress.is_training = True
 
             elif etype == "drafter_progress":
@@ -3407,6 +3429,20 @@ class TrainingBackend:
                     k: event.get(k)
                     for k in ("strategy", "step", "total_steps", "loss", "top1", "state")
                 }
+                if event.get("state") == "generating":
+                    info.update(
+                        completed_prompts = event["completed_prompts"],
+                        total_prompts = event["total_prompts"],
+                    )
+                message = event.get("message")
+                if not message and info["state"] == "training":
+                    # Match the text legacy workers send next, or that status event clears the drafter.
+                    from core.training.drafter import drafter_step_message
+                    message = drafter_step_message(
+                        info["strategy"], info["step"], info["total_steps"]
+                    )
+                if message:
+                    self._progress.status_message = message
                 self._progress.drafter = info
                 self._progress.is_training = True
 

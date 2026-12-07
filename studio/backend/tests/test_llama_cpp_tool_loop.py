@@ -2871,6 +2871,67 @@ def test_clarification_request_is_not_nudged(monkeypatch):
     assert content_texts and content_texts[-1] == clarification
 
 
+def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
+    proposal = (
+        "I've read every stack. Here's what I'd change:\n\n"
+        "1. **norish**: the healthcheck points at the wrong port.\n"
+        "2. **Labels**: none of the stacks have homepage labels yet.\n\n"
+        "I'll add `homepage.*` labels to each stack using `http://192.168.1.73:<port>` "
+        "unless you tell me which ones have proper domains. Want me to just discover "
+        "the ports from the stacks myself?\n\nGreen light? \U0001f6a6"
+    )
+    streams = [
+        [_tool_call_sse("web_search", {"query": "stack list"}, "call_stacks"), _done()],
+        [_sse({"content": proposal}), _done()],
+        [_tool_call_sse("web_search", {"query": "update stack"}, "call_update"), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "Stacks: norish, homepage, paperless.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Review my stacks and suggest fixes. Do not edit."}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS not in _status_texts(events)
+    assert len(payloads) == 2
+    assert len(executed) == 1
+    content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
+    assert content_texts and content_texts[-1].endswith("Green light? \U0001f6a6")
+
+
+def test_a_question_left_in_reasoning_is_still_nudged(monkeypatch):
+    streams = [
+        [_sse({"reasoning_content": "Let me check the docs. Is this option supported?"}), _done()],
+        [_tool_call_sse("web_search", {"query": "option docs"}, "call_docs"), _done()],
+        [_sse({"content": "It is supported."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "The option is supported.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Does the docs page list this option?"}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS in _status_texts(events)
+    assert len(executed) == 1
+
+
 def test_nudge_status_absent_when_nudging_is_disabled(monkeypatch):
     backend, payloads = _backend_and_payloads(monkeypatch, _nudge_then_search_streams())
     monkeypatch.setattr(

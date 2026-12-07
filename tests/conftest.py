@@ -66,6 +66,44 @@ os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
 
 
+_TESTS_PACKAGE_BEFORE = pytest.StashKey[tuple]()
+_REPO_TESTS_INIT = os.path.realpath(os.path.join(os.path.dirname(__file__), "__init__.py"))
+
+
+def _tests_package_origin() -> str | None:
+    import importlib.machinery
+    spec = importlib.machinery.PathFinder.find_spec("tests", list(sys.path))
+    return getattr(spec, "origin", None)
+
+
+@pytest.hookimpl(tryfirst = True)
+def pytest_runtest_setup(item):
+    item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
+
+
+@pytest.hookimpl(wrapper = True)
+def pytest_runtest_teardown(item, nextitem):
+    # studio/backend (put first on sys.path by the CLI) holds another `tests` package: left there, later spawn
+    # children in the worker cannot import `tests.<file>`. Checked once monkeypatch has been undone.
+    result = yield
+    before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
+    after = _tests_package_origin()
+    if (
+        before is None
+        or after == origin
+        or after is None
+        or os.path.realpath(after) == _REPO_TESTS_INIT
+    ):
+        return result
+    added = [p for p in sys.path if p not in before]
+    sys.path[:] = [p for p in sys.path if p in before]
+    pytest.fail(
+        f"test left {added} on sys.path, which shadows the repo's tests package for spawned children; "
+        "restore it (monkeypatch.setattr(sys, 'path', list(sys.path)) before the call that adds it)",
+        pytrace = False,
+    )
+
+
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
     """Imported in the body because tests/_shared is added to sys.path further down this file."""
