@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA merges (CPU checks): an FP8 base merges onto its dequantized weight, and merge_and_unload keeps a
-low learning rate delta that round to nearest into bfloat16 would drop."""
+"""LoRA merges (CPU checks): an FP8 base merges onto its dequantized weight, and merge_and_unload with
+UNSLOTH_MERGE_ROUNDING=stochastic keeps a low learning rate delta that round to nearest into bfloat16 drops."""
 
 import pytest
 import torch
@@ -149,7 +149,7 @@ def _nearest(W, delta):
 
 
 def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert merged.dtype == torch.bfloat16
@@ -163,15 +163,19 @@ def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
     assert rows.mean().item() == pytest.approx(1.0, abs = 0.1)
 
 
-def test_merge_and_unload_nearest_opt_out(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+@pytest.mark.parametrize("mode", [None, "nearest"])
+def test_merge_and_unload_rounds_to_nearest_by_default(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert torch.equal(merged, _nearest(W, delta))
 
 
 def test_merge_and_unload_reproducible(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
     a = _small_delta_model()[0].merge_and_unload()[0].weight
     b = _small_delta_model()[0].merge_and_unload()[0].weight
     assert torch.equal(a, b)
@@ -179,7 +183,7 @@ def test_merge_and_unload_reproducible(monkeypatch):
 
 def test_merge_adapter_keeps_peft_rounding(monkeypatch):
     # Only the final merge changes rounding: merge_adapter / unmerge_adapter stay round to nearest.
-    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
     model, W, delta = _small_delta_model()
     model.merge_adapter()
     merged = model.base_model.model[0].base_layer.weight

@@ -7,11 +7,10 @@ PEFT merges as ``base.weight.data + delta``. On an FP8 base (transformers FP8Lin
 raises (float8 has no type promotion) and would ignore the scale anyway: the merge densifies the base into the
 16-bit nn.Linear it decodes to, and unmerging every adapter restores the original codes and scales.
 
-``merge_and_unload`` rounds ``W + delta`` to the 16-bit dtype once per layer. Round to nearest drops every
-element of a low learning rate delta below half a 16-bit ulp of W, which loses a large part of a short run's
-adapter; the merge is computed in float32 and stochastically rounded instead, as save_pretrained_merged
-does (UNSLOTH_MERGE_ROUNDING=nearest restores round to nearest). merge_adapter / unmerge_adapter keep PEFT's
-round to nearest: a stochastic merge then unmerge would random walk the base weights.
+``UNSLOTH_MERGE_ROUNDING=stochastic`` makes ``merge_and_unload`` merge in float32 and stochastically round,
+seeded by the module name: it keeps a delta below half a 16-bit ulp of W that round to nearest drops, but adds
+noise, and across trained Qwen3 adapters it lowered merged-vs-unmerged KL in only 3 of 12 cases, so round to
+nearest stays the default. merge_adapter / unmerge_adapter always round to nearest.
 """
 
 import contextvars
@@ -99,8 +98,8 @@ def _restore_fp8(base):
 
 
 def _round_mode():
-    mode = os.environ.get("UNSLOTH_MERGE_ROUNDING", "stochastic").strip().lower()
-    return "nearest" if mode in ("nearest", "rtn", "round_to_nearest", "") else "stochastic"
+    mode = os.environ.get("UNSLOTH_MERGE_ROUNDING", "").strip().lower()
+    return "stochastic" if mode in ("stochastic", "sr") else "nearest"
 
 
 def _round(W, dtype, key):
