@@ -58,8 +58,7 @@ def _build(lora):
 
     config = transformers.AutoConfig.from_pretrained(TINY)
     torch.manual_seed(0)
-    # The tiny checkpoint's text_config says bfloat16, which from_config keeps for the language model
-    # even with dtype = float32: cast the whole model so both arms compare in float32.
+    # from_config keeps the tiny text_config's bfloat16 even with dtype = float32.
     model = transformers.AutoModelForImageTextToText.from_config(
         config, dtype = torch.float32
     ).float()

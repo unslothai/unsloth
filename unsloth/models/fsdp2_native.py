@@ -1474,9 +1474,7 @@ def _float32_kept_param_ids(model):
 
 
 def _frozen_dtype_mismatch(model, param_dtype):
-    """The frozen floating dtype other than a 16-bit ``param_dtype`` when it holds more than a small minority
-    of the frozen floating elements, else None. Small ones (norms) and _keep_in_fp32_modules weights
-    stay replicated in their own dtype, as in _unify_dtypes."""
+    """Frozen floating dtype other than a 16-bit param_dtype holding over a minority of frozen elements, else None."""
     if param_dtype not in (torch.bfloat16, torch.float16):
         return None
     kept = _float32_kept_param_ids(model)
@@ -2954,8 +2952,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
     mismatched = _frozen_dtype_mismatch(model, param_dtype) if layout.replicate_frozen else None
     if mismatched is not None:
-        # Replicated, frozen weights skip the gather's param_dtype cast: a float32 base would get 16-bit
-        # activations ("mat1 and mat2 must have the same dtype"). Sharded, the gather casts them.
+        # Replicated weights skip the gather's param_dtype cast, so a float32 base meets 16-bit activations.
         if (
             config.shard_frozen is None
             and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not True

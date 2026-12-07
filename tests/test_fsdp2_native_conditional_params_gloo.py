@@ -128,8 +128,7 @@ def _worker(
     ids = ["sharded", "fit", "sharded-fp16", "fit-fp16"],
 )
 def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, half):
-    """The fp16 cases keep the float32 weights under a float16 param_dtype: the fit layout must not
-    replicate the frozen float32 base, which would then see float16 activations."""
+    """fp16 cases: float32 weights under a float16 param_dtype; fit must not replicate the float32 base."""
     pytest.importorskip("transformers")
     path = str(tmp_path / "cond.pt")
     payloads = _spawn(_worker, path, fit, half)
