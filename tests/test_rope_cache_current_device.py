@@ -762,7 +762,13 @@ def test_scaled_config_compiles_without_tracing_config_initialization(rope_type)
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 def test_compiled_gemma_stock_cuda_preserves_cpu_timescale(kind, dtype):
-    ns = _load(LLAMA, list(_HELPERS), {"torch": torch, "get_current_device": lambda: 0})
+    # The eager reference builds its cache on DEVICE_TYPE_TORCH; the CPU-pinned default would
+    # leave it on the host while the compiled path follows x onto the GPU.
+    ns = _load(
+        LLAMA,
+        list(_HELPERS),
+        {"torch": torch, "get_current_device": lambda: 0, "DEVICE_TYPE_TORCH": "cuda"},
+    )
     ns = _load(
         GEMMA,
         ["GemmaFixedRotaryEmbedding", "GemmaFixedLinearScalingRotaryEmbedding"],
