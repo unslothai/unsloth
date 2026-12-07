@@ -130,6 +130,16 @@ def load_bundle() -> dict | None:
         raise NamedTunnelError("configuration_invalid") from None
 
 
+def _load_replaceable_bundle() -> dict | None:
+    # A secret that can no longer be read must not block re-entering the configuration.
+    try:
+        return load_bundle()
+    except NamedTunnelError as exc:
+        if str(exc) in {"credentials_unreadable", "configuration_invalid"}:
+            return None
+        raise
+
+
 def _save_bundle(bundle: dict) -> None:
     from storage.credential_secrets import upsert_secret
     upsert_secret(_SECRET_KIND, _SECRET_SCOPE, json.dumps(bundle))
@@ -152,7 +162,7 @@ def save_token(hostname: str, token: str | None) -> dict:
     hostname = normalize_hostname(hostname)
     lock = _acquire_lock()
     try:
-        bundle = load_bundle()
+        bundle = _load_replaceable_bundle()
         if bundle and (bundle["method"] != "token" or bundle["hostname"] != hostname):
             raise NamedTunnelError("remove_configuration_first")
         if token is None:
@@ -603,7 +613,7 @@ def start_setup(hostname: str, *, reauthenticate: bool = False) -> dict:
             raise NamedTunnelError("server_shutting_down")
         lock = _acquire_lock()
         try:
-            bundle = load_bundle()
+            bundle = _load_replaceable_bundle()
             if bundle and (bundle["method"] != "automatic" or bundle["hostname"] != hostname):
                 raise NamedTunnelError("remove_configuration_first")
             if bundle is None:
@@ -859,15 +869,23 @@ def prepare_connector(binary: str, bundle: dict, origin: str, protocol: str | No
             command += [current["tunnel_id"]]
 
         def cleanup() -> None:
-            directory.cleanup()
-            lock.release()
+            _release_connector(directory, lock)
 
         return command, environment, cleanup
     except Exception:
+        _release_connector(directory, lock)
+        raise
+
+
+def _release_connector(directory, lock: FileLock) -> None:
+    # Windows can pin the temp home briefly after cloudflared exits; never keep the lease for that.
+    try:
         if directory:
             directory.cleanup()
+    except OSError:
+        pass
+    finally:
         lock.release()
-        raise
 
 
 def expected_root_id() -> str | None:

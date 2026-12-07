@@ -108,6 +108,43 @@ def test_unreadable_bundle_fails_closed(named, monkeypatch):
         named.load_bundle()
 
 
+@pytest.mark.parametrize("raw", [None, "not json"])
+def test_unreadable_bundle_can_be_replaced_by_new_token(named, monkeypatch, raw):
+    from storage import credential_secrets
+
+    named.save_token("old.example.com", "old-token")
+    real = credential_secrets.get_secret_with_presence
+    monkeypatch.setattr(credential_secrets, "get_secret_with_presence", lambda *_: (raw, True))
+    with pytest.raises(named.NamedTunnelError):
+        named.load_bundle()
+    calls = []
+
+    def first_unreadable(*args):
+        calls.append(args)
+        return (raw, True) if len(calls) == 1 else real(*args)
+
+    monkeypatch.setattr(credential_secrets, "get_secret_with_presence", first_unreadable)
+    saved = named.save_token("new.example.com", "new-token")
+    assert named.load_bundle()["hostname"] == saved["hostname"] == "new.example.com"
+
+
+def test_connector_cleanup_releases_lease_when_temp_home_is_pinned(named, monkeypatch):
+    import tempfile
+
+    named.set_mode("named")
+    named.save_token("studio.example.com", "token")
+    _, _, cleanup = named.prepare_connector(
+        "cloudflared", named.load_bundle(), "http://localhost:8888", None
+    )
+
+    def pinned(self):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", pinned)
+    cleanup()
+    named._acquire_lock().release()
+
+
 @pytest.fixture
 def provisioner(named, monkeypatch):
     import cloudflare_tunnel
