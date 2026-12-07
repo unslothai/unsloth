@@ -6760,6 +6760,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
     ) -> Optional[str]:
         """Downloads without the lock, honouring the cancel_event of this load; local_files_only must make every resolution a cache lookup."""
+        from core.inference.diffusion_download_pool import download_workers, run_downloads
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
         # Only bytes move; caller keeps the upstream id. Reuse fetch_base when set, so every later fetch agrees with what was staged.
@@ -6767,31 +6768,44 @@ class DiffusionBackend:
         # Callers without a per-load event (tests, direct use) fall back to the current one.
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         # Also try the import-time root, or a cache-folder change breaks cached gated bases.
-        if gguf_filename and not Path(repo_id).expanduser().exists():
-            hf_hub_download_with_xet_fallback(
+        fetch_gguf = bool(gguf_filename) and not Path(repo_id).expanduser().exists()
+
+        def _fetch_gguf(event: threading.Event) -> str:
+            return hf_hub_download_with_xet_fallback(
                 repo_id,
                 gguf_filename,
                 hf_token,
-                cancel_event = cancel,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
                 gguf_header_delta = True,
             )
-        # Base repo (VAE / text-encoder / scheduler); list comes from the estimate.
-        snapshot_root: Optional[str] = None
-        # Files may resolve through different roots; only return a snapshot that holds all of them.
-        roots: set[str] = set()
-        for rfilename in base_files:
-            if cancel.is_set():
-                raise RuntimeError("Cancelled")
-            local = hf_hub_download_with_xet_fallback(
+
+        def _fetch_base_file(rfilename: str, event: threading.Event) -> str:
+            return hf_hub_download_with_xet_fallback(
                 base,
                 rfilename,
                 hf_token,
-                cancel_event = cancel,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
             )
+
+        # The checkpoint and the base repo's files (VAE / text-encoder / scheduler; list from the estimate) download
+        # together, results in this order; cache lookups need no pool.
+        tasks = [_fetch_gguf] if fetch_gguf else []
+        tasks += [functools.partial(_fetch_base_file, rfilename) for rfilename in base_files]
+        fetched = run_downloads(
+            tasks,
+            cancel = cancel,
+            cancelled = lambda: RuntimeError("Cancelled"),
+            workers = 1 if local_files_only else download_workers(len(tasks)),
+        )
+        base_paths = fetched[1:] if fetch_gguf else fetched
+        snapshot_root: Optional[str] = None
+        # Files may resolve through different roots; only return a snapshot that holds all of them.
+        roots: set[str] = set()
+        for rfilename, local in zip(base_files, base_paths):
             try:
                 root = str(Path(local).parents[len(Path(rfilename).parts) - 1])
             except (IndexError, ValueError, OSError):
@@ -6863,15 +6877,28 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        def _resolve_hub(ref: Any) -> str:
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+
+        def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
                 ref.repo_id,
                 ref.filename,
                 hf_token,
-                cancel_event = cancel_event if cancel_event is not None else self._cancel_event,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
+            )
+
+        def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
+            from core.inference.diffusion_download_pool import download_workers, run_downloads
+
+            # The picked encoders and VAE download together, like the base repo's files.
+            return run_downloads(
+                [functools.partial(_resolve_hub, ref) for ref in refs],
+                cancel = cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = 1 if local_files_only else download_workers(len(refs)),
             )
 
         overrides = plan_component_overrides(
@@ -6882,7 +6909,7 @@ class DiffusionBackend:
             family = fam.name,
             trusted_repo = _is_trusted_diffusion_repo,
             hf_token = hf_token,
-            resolve_hub = _resolve_hub if download else None,
+            resolve_hub_all = _resolve_hub_all if download else None,
         )
         if download and overrides is not None:
             # The load path: fit every file to its real class before anything resident is unloaded.
