@@ -15506,6 +15506,15 @@ def _run_code_tool_backgroundable(
             stack.enter_context(using_python_call_analyses(python_analyses))
         return stack
 
+    if isinstance(source, str) and source.strip() and not tool_tasks.background_disabled():
+        # Before the window is chosen: under Max a retry would otherwise run a second copy.
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            return (
+                f"Not started: the same {name} call is already running as background task "
+                f"{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
+                f'{{"task_id": "{duplicate.label}"}}, or stop it first to run it again.'
+            )
     explicit = arguments.get("background") is True
     if effective_timeout is None:
         window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
@@ -15520,14 +15529,6 @@ def _run_code_tool_backgroundable(
         and not tool_tasks.background_disabled()
         and not tool_tasks.sleep_only(name, source)
     )
-    if eligible:
-        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
-        if duplicate is not None:
-            return (
-                f"Not started: the same {name} call is already running as background task "
-                f"{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
-                f'{{"task_id": "{duplicate.label}"}}, or stop it first to run it again.'
-            )
     full = eligible and not tool_tasks.has_room(thread_id)
     if full and explicit:
         # Asked to run in the background: holding the reply for the whole limit would be worse.
@@ -15541,17 +15542,13 @@ def _run_code_tool_backgroundable(
             result = _call(None, effective_timeout, cancel_event, output_callback)
         timed_out = "\nExecution timed out after " in "\n" + result
         if full and timed_out:
-            result = tool_tasks.append_notes(
-                result,
-                "[Not moved to the background: this chat already has the most background tasks "
-                f"running at once. Stop one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first.]",
-            )
+            result = _append_if_fits(result, tool_tasks._CAP_NOTE)[0]
         elif timed_out and any(t.running() for t in tool_tasks.thread_tasks(thread_id)):
-            result = tool_tasks.append_notes(
+            result = _append_if_fits(
                 result,
                 f"[To wait for a background task, use {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
                 'with "action": "wait" instead of sleep.]',
-            )
+            )[0]
     else:
         ceiling = tool_tasks.task_ceiling_s()
         result = tool_tasks.run_backgroundable(
@@ -15566,10 +15563,7 @@ def _run_code_tool_backgroundable(
             card_callback = output_callback,
             enter = _enter,
         )
-    return tool_tasks.append_notes(
-        result,
-        tool_tasks.completion_notes(thread_id, max_chars = tool_tasks.notes_room(result)),
-    )
+    return _with_completion_notes(result, thread_id)
 
 
 def execute_tool(
@@ -15912,13 +15906,7 @@ def execute_tool(
             timeout = effective_timeout,
             output_callback = output_callback,
         )
-        return _fit_result_to_room(
-            tool_tasks.append_notes(
-                result,
-                tool_tasks.completion_notes(thread_id, max_chars = tool_tasks.notes_room(result)),
-            ),
-            name,
-        )
+        return _with_completion_notes(_fit_result_to_room(result, name), thread_id)
     if name in ("python", "terminal") and background_tasks and thread_id:
         backgrounded = _run_code_tool_backgroundable(
             name,
@@ -23412,19 +23400,40 @@ def _truncate(
     return head + common + f" -- continue with:\n  {resume})" + hint
 
 
-def _fit_tail_to_room(text: str, reserve_tokens: float) -> str:
-    """The newest whole lines of `text` that fit the request's priced room after `reserve_tokens`."""
-    if not text or _request_result_room() is None:
-        return text
-    # Measured from the end: the tail is what is kept.
-    limit = _dense_char_limit(text[::-1], len(text), reserve_tokens = reserve_tokens)
-    if limit >= len(text):
-        return text
-    if limit <= 0:
-        return ""
-    tail = text[-limit:]
-    newline = tail.find("\n")
-    return tail[newline + 1 :] if newline != -1 else ""
+def _model_text_fits(text: str) -> bool:
+    """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
+    room = _request_result_room()
+    if room is None:
+        return True
+    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+
+
+def _split_ui_envelope(result: str) -> "tuple[str, str]":
+    """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
+    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    if not starts:
+        return result, ""
+    return result[: min(starts)], result[min(starts) :]
+
+
+def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
+    """`note` after the model-visible text, only if the whole still fits the request's room."""
+    body, envelope = _split_ui_envelope(result)
+    candidate = f"{body.rstrip(chr(10))}\n\n{note}"
+    if not _model_text_fits(candidate):
+        return result, False
+    return candidate + envelope, True
+
+
+def _with_completion_notes(result: str, thread_id: "str | None") -> str:
+    """Each note that fits is added and marked delivered; one that does not waits for a later result."""
+    from . import tool_tasks
+
+    for task, note in tool_tasks.pending_completion_notes(thread_id):
+        result, added = _append_if_fits(result, note)
+        if added:
+            task.end_seen = True
+    return result
 
 
 def _fit_result_to_room(text, name = None):

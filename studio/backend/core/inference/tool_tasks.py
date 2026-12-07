@@ -500,6 +500,10 @@ def run_backgroundable(
         if time.monotonic() >= deadline and not task.exited.is_set():
             break
 
+    if task.done.is_set():
+        return task.result or ""
+    if not handoff_notice_fits(task):
+        return _refused_at_handoff(task, cap = False)
     with task.lock:
         if task.done.is_set():
             return task.result or ""
@@ -515,7 +519,7 @@ def run_backgroundable(
             task.backgrounded_at = time.time()
             task.forward = None
     if not admitted:
-        return _refused_at_handoff(task)
+        return _refused_at_handoff(task, cap = True)
     return handoff_text(task)
 
 
@@ -553,68 +557,84 @@ def _ref(task: ToolTask) -> str:
     return f'{{"task_id": "{task.label}"}}'
 
 
-def _refused_at_handoff(task: ToolTask) -> str:
-    """No room left when the window ended: the call is stopped as it was before this feature."""
+_CAP_NOTE = (
+    "[Not moved to the background, so it was stopped: this chat already has the most background "
+    f"tasks running at once. Stop one with {BACKGROUND_TASK_TOOL_NAME} first.]"
+)
+
+
+def _refused_at_handoff(task: ToolTask, *, cap: bool) -> str:
+    """Stopped at the window as before this feature, with the same result the executor would give.
+
+    The timed-out result is built and fitted by the executor's own helper; the file envelope the
+    executor returned is carried over outside the fitted text; the cap note is added only if it fits.
+    """
+    from .tools import _append_if_fits, _split_ui_envelope, _timed_out_result
+
+    if task.done.is_set() and task.stopped_by is None:
+        return task.result or ""
     task.proc_cancel.set()
     task.done.wait(30)
-    body = _tail_block(task, _HANDOFF_LINES, _HANDOFF_CHARS, heading = "Output so far")
-    status = "" if task.explicit else f"\nExecution timed out after {int(task.window_s)} seconds."
-    return (
-        f"{body}{status}\n[Not moved to the background, so it was stopped: this chat already has "
-        f"the most background tasks running at once. Stop one with {BACKGROUND_TASK_TOOL_NAME} first.]"
-    ) + _ui_envelope(task.result or "")
+    with task.lock:
+        output = "".join(task.ring)
+    result = _timed_out_result(output, int(task.window_s), None, None)
+    result += _split_ui_envelope(task.result or "")[1]
+    if cap:
+        result, _ = _append_if_fits(result, _CAP_NOTE)
+    return result
 
 
-def _ui_envelope(result: str) -> str:
-    """The executor's file and image sentinels, which stay last; the card reads its chips from them."""
-    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
-    return result[min(starts) :] if starts else ""
-
-
-def _estimated_tokens(text: str) -> float:
-    # Conservative: dense output runs near 3 characters a token.
-    return len(text) / 3 + 1
-
-
-def handoff_text(task: ToolTask) -> str:
-    """The task id always survives; the output tail gets what the request's result budget leaves."""
-    from .tools import _fit_tail_to_room, _request_result_room
-
+def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
+    """Largest first. The card recognizes each by its opening and the progress line."""
     if task.explicit:
-        opening = f"Started in the background as task {task.label}, and it keeps running."
+        opening = f"Started in the background as task {label}, and it keeps running."
     else:
         opening = (
             f"Still running after {format_duration(task.window_s)}, so it moved to the "
-            f"background as task {task.label} and keeps running."
+            f"background as task {label} and keeps running."
         )
-    # The card recognizes the handoff by this opening and the progress line, in both forms.
-    compact = (
-        f"[{opening} Do not start it again.\n"
-        f"- See its progress: {BACKGROUND_TASK_TOOL_NAME} with {_ref(task)}]"
-    )
-    status = (
-        f"[{opening} Do not start it again.\n"
-        f"- See its progress: {BACKGROUND_TASK_TOOL_NAME} with {_ref(task)}\n"
-        f'- Wait for it to finish: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{task.label}", "action": "wait"}}\n'
-        f'- Stop it: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{task.label}", "action": "stop"}}\n'
-        "If there is nothing else to do now, tell the user it is running in the background and end your reply.]"
-    )
-    room = _request_result_room()
-    if room is not None and _estimated_tokens(status) * 2 > room:
-        status = compact
+    ref = f'{{"task_id": "{label}"}}'
+    progress = f"- See its progress: {BACKGROUND_TASK_TOOL_NAME} with {ref}"
+    return [
+        f"[{opening} Do not start it again.\n{progress}\n"
+        f'- Wait for it to finish: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "wait"}}\n'
+        f'- Stop it: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "stop"}}\n'
+        "If there is nothing else to do now, tell the user it is running in the background and end your reply.]",
+        f"[{opening} Do not start it again.\n{progress}]",
+        f"[In the background as task {label}. Do not start it again.\n{progress}]",
+    ]
+
+
+def handoff_notice_fits(task: ToolTask) -> bool:
+    """Whether the smallest notice fits the request's room. If not, the call is not moved: a task the
+    model cannot be told about would only be orphaned."""
+    from .tools import _model_text_fits
+    return _model_text_fits(_handoff_statuses(task, "bg-xxxx")[-1])
+
+
+def handoff_text(task: ToolTask) -> str:
+    """The largest notice that fits, then as much of the newest output as still fits before it."""
+    from .tools import _model_text_fits
+
+    statuses = _handoff_statuses(task, task.label)
+    status = next((text for text in statuses if _model_text_fits(text)), statuses[-1])
     rows, total = task.tail(_HANDOFF_LINES, _HANDOFF_CHARS)
-    if not rows:
-        return f"No output yet.\n{status}"
-    text = _defuse("\n".join(rows))
-    heading_reserve = _estimated_tokens("Output so far (last 30 of 100000 lines):")
-    fitted = _fit_tail_to_room(text, _estimated_tokens(status) + heading_reserve)
-    if not fitted:
-        return f"Output so far: left out to fit this chat's room.\n{status}"
-    shown = fitted.count("\n") + 1
-    heading = (
-        f"Output so far (last {shown} of {total} lines):" if total > shown else "Output so far:"
-    )
-    return f"{heading}\n{fitted}\n{status}"
+    while rows:
+        heading = (
+            f"Output so far (last {len(rows)} of {total} lines):"
+            if total > len(rows)
+            else "Output so far:"
+        )
+        text = f"{heading}\n{_defuse(chr(10).join(rows))}\n{status}"
+        if _model_text_fits(text):
+            return text
+        # Drop the older half and measure again.
+        rows = rows[len(rows) // 2 :] if len(rows) > 1 else []
+    if total == 0:
+        no_output = f"No output yet.\n{status}"
+        if _model_text_fits(no_output):
+            return no_output
+    return status
 
 
 def _cpu_limit_s() -> Optional[int]:
@@ -680,56 +700,24 @@ def list_text(thread_id: str) -> str:
     )
 
 
-def completion_notes(
-    thread_id: Optional[str],
-    *,
-    skip: Optional[ToolTask] = None,
-    max_chars: Optional[int] = None,
-) -> str:
-    """One line per task that ended since the model last looked; each is reported once.
-
-    With `max_chars`, a note that does not fit is kept for a later result instead.
-    """
+def pending_completion_notes(thread_id: Optional[str]) -> list[tuple[ToolTask, str]]:
+    """One note per task that ended since the model last looked. The caller marks one delivered
+    (`end_seen`) only once it is actually added to a result."""
     if not thread_id:
-        return ""
-    notes: list[str] = []
-    used = 0
+        return []
+    notes = []
     for task in thread_tasks(thread_id):
-        if task is skip or task.running() or task.end_seen:
+        if task.running() or task.end_seen:
             continue
         state = _state_line(task).removeprefix("State: ")
-        note = (
-            f"[Background task {task.label} ({_first_line(task.command, 80)}) has ended: {state}. "
-            f"See its output with {BACKGROUND_TASK_TOOL_NAME} {_ref(task)}.]"
+        notes.append(
+            (
+                task,
+                f"[Background task {task.label} ({_first_line(task.command, 80)}) has ended: "
+                f"{state}. See its output with {BACKGROUND_TASK_TOOL_NAME} {_ref(task)}.]",
+            )
         )
-        if max_chars is not None and used + len(note) + 2 > max_chars:
-            continue
-        task.end_seen = True
-        used += len(note) + 2
-        notes.append(note)
-    return "\n".join(notes)
-
-
-def notes_room(result: str) -> Optional[int]:
-    """Characters left for completion notes after `result`, or None when the room is not priced."""
-    from .tools import _request_result_room
-
-    room = _request_result_room()
-    if room is None:
-        return None
-    return max(0, int((room - _estimated_tokens(result)) * 3))
-
-
-def append_notes(result: str, notes: str) -> str:
-    """Before the UI sentinels, which must stay last."""
-    if not notes:
-        return result
-    cut = len(result)
-    for marker in ("\n__FILES__:", "\n__IMAGES__:"):
-        index = result.find(marker)
-        if index != -1:
-            cut = min(cut, index)
-    return result[:cut].rstrip("\n") + "\n\n" + notes + result[cut:]
+    return notes
 
 
 def _int_arg(value: Any, default: int, low: int, high: int) -> int:

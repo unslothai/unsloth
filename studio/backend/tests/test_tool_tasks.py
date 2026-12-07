@@ -547,3 +547,82 @@ def test_the_off_switch_also_hides_the_tools(monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_DISABLE_BACKGROUND_TASKS", "1")
     assert tool_tasks.with_background_tools(tools) is tools
     assert not tool_tasks.offers_background_tasks(tool_tasks.with_background_tools(tools))
+
+
+def _fits(text, budget):
+    """Measured the way the executor measures a timed-out result, on what the model is shown."""
+    from core.inference import tools
+
+    cut = [i for i in (text.find("\n__FILES__:"), text.find("\n__IMAGES__:")) if i != -1]
+    body = text[: min(cut)] if cut else text
+    token = tools._REQUEST_RESULT_BUDGET.set(budget)
+    try:
+        cost = tools._text_token_cost(body, tools._window_context_tokens())
+        return cost + tools._appended_by_the_loop(body) <= budget
+    finally:
+        tools._REQUEST_RESULT_BUDGET.reset(token)
+
+
+@posix_only
+def test_every_return_path_fits_the_result_budget(thread_id, monkeypatch):
+    budget = 100
+    # Moved: the notice plus whatever output still fits.
+    moved, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1, result_budget_tokens = budget)
+    _label(moved)
+    assert _fits(moved, budget), moved
+    # Refused at the handoff for lack of a slot: stopped as before, fitted the same way.
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+    monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)  # reach the handoff itself
+    refused, _ = _run(
+        "python", {"code": _DENSE + "# b\n"}, thread_id, timeout = 1, result_budget_tokens = budget
+    )
+    assert "Execution timed out after 1 seconds." in refused
+    assert _fits(refused, budget), refused
+
+
+@posix_only
+def test_no_room_for_even_the_smallest_notice_stops_the_call_as_before(thread_id):
+    result, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1, result_budget_tokens = 12)
+    assert "background" not in result
+    assert "Execution timed out after 1 seconds." in result
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_a_completion_note_that_does_not_fit_waits_for_a_later_result(thread_id):
+    result, _ = _run("terminal", {"command": "echo a; sleep 1.5"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    assert task.done.wait(10)
+    tight, _ = _run(
+        "terminal", {"command": "echo next"}, thread_id, timeout = 30, result_budget_tokens = 20
+    )
+    assert "Background task" not in tight and not task.end_seen
+    roomy, _ = _run("terminal", {"command": "echo later"}, thread_id, timeout = 30)
+    assert f"[Background task {task.label}" in roomy and task.end_seen
+
+
+@posix_only
+def test_a_retry_under_max_does_not_start_a_second_copy(thread_id, monkeypatch):
+    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
+    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
+    first, _ = _run("python", {"code": code, "background": True}, thread_id, timeout = None)
+    label = _label(first)
+    again, elapsed = _run("python", {"code": code}, thread_id, timeout = None)
+    assert again.startswith("Not started: the same python call is already running")
+    assert label in again and elapsed < 5
+
+
+@posix_only
+def test_a_result_with_a_completion_note_still_fits(thread_id):
+    for budget in (40, 60, 80, 100, 130, 160):
+        result, _ = _run("terminal", {"command": "echo a; sleep 1.2"}, thread_id, timeout = 1)
+        assert _task(thread_id, _label(result)).done.wait(10)
+        out, _ = _run(
+            "terminal",
+            {"command": 'python3 -c "import secrets; print(secrets.token_hex(60))"'},
+            thread_id,
+            timeout = 30,
+            result_budget_tokens = budget,
+        )
+        if "[Background task" in out:
+            assert _fits(out, budget), (budget, out)
