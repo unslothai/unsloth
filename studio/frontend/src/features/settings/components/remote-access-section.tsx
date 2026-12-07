@@ -148,12 +148,9 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
       <UrlPill url={url} />
       <span className="text-xs text-muted-foreground leading-snug">
         {multi
-          ? "Anyone with this URL reaches the sign-in page, and every account and API key works here. Signing in as the owner gives full control, including running code on this computer through tools."
-          : "Anyone with this URL reaches the sign-in page. Signing in gives full control, including running code on this computer through tools. API keys also work here."}
-      </span>
-      <span className="text-xs text-muted-foreground leading-snug">
-        While remote access is on, MCP servers that run local commands are
-        paused.
+          ? "Anyone with this URL reaches the sign-in page; any account or API key works. The owner gets full control of this computer."
+          : "Anyone with this URL reaches the sign-in page. Signing in gives full control of this computer; API keys also work."}{" "}
+        MCP servers that run local commands are paused.
       </span>
     </div>
   );
