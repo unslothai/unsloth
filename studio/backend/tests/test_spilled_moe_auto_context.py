@@ -727,8 +727,6 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
 def test_the_spilled_qwen4_mtp_floor_follows_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, pinned
 ):
-    # The MTP stand-down is decided before the cache flags are appended: it prices the cached floor
-    # exactly when the launch carries --moe-cache-mib, and the CPU-split floor when it does not.
     calls = []
     real_floor = lc._spill_mtp_below_floor
 

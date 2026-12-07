@@ -8775,7 +8775,6 @@ def _moe_cache_share_admits(
 
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
-    """``cached``: the spilled experts are served by ``--moe-cache-mib``, not computed on the CPU."""
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
         floor = _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
     elif cached:
@@ -36473,8 +36472,7 @@ class LlamaCppBackend:
                     and _extra_args_spec_draft_n_max(extra_args) is None
                     and _spill_mtp_below_floor(
                         _spill_mtp_share,
-                        # The launch-time cache gate below, less the pinned check: an mmap load
-                        # already dropped _moe_cache_ram_ok above.
+                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
                         cached = bool(
                             _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                         ),
