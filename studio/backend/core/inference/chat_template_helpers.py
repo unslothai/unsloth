@@ -1366,7 +1366,6 @@ def renderer_tool_flags(target) -> Optional[dict]:
             tools = [_RENDERER_PROBE_TOOL],
             tokenize = False,
             add_generation_prompt = True,
-            enable_thinking = True,
         )
     except Exception:
         return None
