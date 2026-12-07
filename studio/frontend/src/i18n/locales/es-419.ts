@@ -132,6 +132,10 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descartar una página con texto escrito?",
       description:
@@ -1550,7 +1554,7 @@ export const es419 = {
       personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
@@ -3102,6 +3106,14 @@ export const es419 = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso hace más lentos los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se vuelve más lenta.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3953,7 +3965,7 @@ export const es419 = {
           "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -5081,8 +5093,19 @@ export const es419 = {
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
       ggufInt8Base: "Base int8 de GGUF",
-      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. Usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. En una sola GPU los pesos GGUF pasan a la RAM del sistema mientras entrena, así que la GPU guarda alrededor de 1 byte por peso en su lugar; con varias GPU, o con poca RAM libre, usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
       ggufInt8On: "Activado",
+      loraBasePrecision: "Precisión de la base LoRA",
+      loraBasePrecisionTooltip: "Cuantiza los pesos base congelados mientras se carga el modelo de 16 bits, en lugar de QLoRA de 4 bits. FP8 LoRA mantiene una base de 16 bits y ejecuta sus multiplicaciones de matrices en FP8 (NVIDIA L4 / RTX 40 o posterior). FP8 y FP8 block guardan los pesos en FP8 (H100 o posterior). NVFP4 y MXFP4 los guardan en 4 bits. Solo LoRA; desactiva QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Entrenamiento consciente de la cuantización: simula este formato cuantizado durante el entrenamiento para que el modelo siga siendo preciso al exportarlo en él. Entrena sobre una base de 16 bits, así que usa más VRAM que QLoRA.",
+      fullFinetuningPrecision: "Precisión del ajuste completo",
+      fullFinetuningPrecisionTooltip: "Solo ajuste fino completo. INT8 ejecuta la mayoría de las multiplicaciones de matrices de las capas lineales en INT8 en lugar de 16 bits; los pesos, el optimizador y el modelo guardado siguen en 16 bits y el uso de memoria no cambia. Medido alrededor de 1,3x más rápido por paso en RTX 3090 y RTX 5090, con la pérdida de evaluación a menos de un 0,2 %; otras GPU todavía no se midieron. Más útil en GPU sin FP8, como las RTX 30. Solo NVIDIA; desactiva QAT.",
+      precisionDefault: "Predeterminado",
+      offloadOptimizerState: "Descargar estado del optimizador",
+      offloadOptimizerStateTooltip: "Mantiene el estado del optimizador en la RAM del sistema y lo transfiere a la GPU en cada paso. Libera la mayor parte de la VRAM del optimizador, lo que ayuda sobre todo en el ajuste fino completo. Usa más RAM del sistema y hace cada paso algo más lento.",
+      asyncCheckpoint: "Guardar checkpoints en segundo plano",
+      asyncCheckpointTooltip: "Escribe los checkpoints en segundo plano mientras el entrenamiento continúa, para que cada guardado lo pause solo un momento. Usa RAM del sistema adicional para la copia. Las ejecuciones FSDP2, tensor, pipeline y expert parallel guardan de forma normal y rechazan este ajuste.",
       offloadCount: "Número",
       offloadVramBudget: "Presupuesto de VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5473,6 +5496,8 @@ export const es419 = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta skill, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription:
       "Los cambios en {name} que no se hayan guardado se perderán.",
@@ -6320,7 +6345,8 @@ export const es419 = {
     monitor: {
       dragHandleLabel:
         "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
-      resizeHint: "Arrastra un borde o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un borde o una esquina para cambiar el tamaño. Doble clic lo restablece.",
       reconnecting: "Reconectando...",
     },
   },

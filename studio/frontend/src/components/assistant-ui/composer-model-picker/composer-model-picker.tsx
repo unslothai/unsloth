@@ -23,6 +23,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { usePlatformStore } from "@/config/env";
 import { audioPickSearch } from "@/features/audio/route-search";
 import { useIsAccountOwner } from "@/features/auth";
@@ -137,6 +138,10 @@ import {
   reconcileGgufPinsAfterDelete,
 } from "@/features/model-picker/components/model-selector/reconcile-gguf-pins";
 import { repinExportedGgufAfterDelete } from "@/features/model-picker/components/model-selector/repin-exported-gguf";
+import {
+  attachedLoraAdapters,
+  loraAdapterLabel,
+} from "@/features/model-picker/model-config/lora-adapter-args";
 import { isCapableCheckpointQuant } from "@/features/model-picker/components/model-selector/recommended-fit";
 import {
   NPU_CATALOG_TAG,
@@ -155,6 +160,7 @@ import {
   interfaceScaleToZoom,
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
+import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
@@ -1019,8 +1025,8 @@ const NPU_QUANT = "Q4NX";
 
 function QuantPill({ quant }: { quant: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center truncate rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      {quant}
+    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
+      <span className="cap-centered min-w-0 truncate">{quant}</span>
     </span>
   );
 }
@@ -3654,12 +3660,16 @@ export function ComposerModelPicker({
 
   const configResident =
     configTarget !== null &&
-    modelConfigTargetIsResident({
-      target: configTarget,
-      selectedId: checkpoint,
-      activeGgufVariant: activeVariant,
-      loaded: source?.loaded ?? false,
-    });
+    [checkpoint, source?.activeModelCheckpoint].some(
+      (selectedId) =>
+        selectedId != null &&
+        modelConfigTargetIsResident({
+          target: configTarget,
+          selectedId,
+          activeGgufVariant: activeVariant,
+          loaded: source?.loaded ?? false,
+        }),
+    );
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openSide, setOpenSide] = useState(side);
@@ -4003,9 +4013,30 @@ export function ComposerModelPicker({
     (!pane || pane.loaded) && loadedModels.length > 1
       ? `${loadedModels.length} models loaded`
       : null;
+  const loadedLlamaExtraArgs = useChatRuntimeStore((s) => s.loadedLlamaExtraArgs);
+  const loraNames =
+    !pane && chosenLoaded && !pending
+      ? attachedLoraAdapters(loadedLlamaExtraArgs).map((a) => loraAdapterLabel(a.path))
+      : [];
+  const attachedLoraDetail =
+    loraNames.length > 0 ? `LoRA: ${loraNames.join(", ")}` : null;
+  const loraChip =
+    loraNames.length > 0 ? (
+      <span
+        className="composer-model-chip-detail shrink-0 rounded-full bg-primary/10 px-1.5 text-ui-11 font-medium text-primary"
+        data-composer-lora-indicator=""
+        aria-label={attachedLoraDetail ?? undefined}
+      >
+        {loraNames.length > 1 ? `+${loraNames.length} LoRA` : "+ LoRA"}
+      </span>
+    ) : null;
   const chipDetail =
-    [formatDetail, loadedDetail].filter(Boolean).join(" · ") || undefined;
+    [formatDetail, loadedDetail, attachedLoraDetail].filter(Boolean).join(" · ") ||
+    undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
+  const modelPickerShortcut = useShortcutLabel("openModelPicker");
+  const effortTip = showEffort && !(modelLoading || pending);
+  const chipTip = effortTip || chipDetail !== undefined;
   // Small icon-only chips use their index.css tooltip, which carries the detail.
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
@@ -4640,7 +4671,12 @@ export function ComposerModelPicker({
                   <ModelRowMenu
                     ariaLabel={`More options for ${row.label}`}
                     cachePath={
-                      row.gguf || row.cached ? { repoId: row.id } : undefined
+                      row.gguf || row.cached
+                        ? {
+                            repoId: row.id,
+                            path: (row.gguf ?? row.cached)?.cache_path,
+                          }
+                        : undefined
                     }
                     onReveal={revealFor(row)}
                     details={
@@ -4959,7 +4995,13 @@ export function ComposerModelPicker({
           <ModelRowMenu
             ariaLabel={`More options for ${row.label} ${variant.quant}`}
             cachePath={
-              row.gguf ? { repoId: row.id, variant: variant.quant } : undefined
+              row.gguf
+                ? {
+                    repoId: row.id,
+                    variant: variant.quant,
+                    path: variant.cache_ref ?? variant.cache_path,
+                  }
+                : undefined
             }
             update={updateFor(row, variant)}
             del={deleteQuantFor(row, variant)}
@@ -5485,172 +5527,105 @@ export function ComposerModelPicker({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      {chipDetail ? (
-        <Tooltip
-          delayDuration={400}
-          open={chipTipOpen}
-          onOpenChange={(next) => setChipTipOpen(next && !chipIconOnly())}
-        >
-          <TooltipTrigger asChild={true}>
-            <PopoverTrigger asChild={true}>
-              <button
-                ref={triggerRef}
-                type="button"
-                onPointerDown={(event) => {
-                  touchPress.current = !open && event.pointerType === "touch";
-                }}
-                className={cn(
-                  "unsloth-thinking-pill composer-model-chip group/chip",
-                  !(chosenName || modelLoading || pending) &&
-                    "composer-model-chip-empty",
-                  monoIcons && "picker-mono",
-                )}
-                data-pill-label={chipLabel}
-                data-pill-detail={chipDetail}
-                data-tour={pane ? undefined : "chat-model-selector"}
-                aria-label={`Model: ${chipLabel}${reasoningChip ? `, ${reasoningChip}` : ""}`}
-              >
-                {modelLoading || pending ? (
-                  <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
-                ) : chosenName && chosenEjectable ? (
-                  <Hint label="Eject model">
-                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse-only shortcut; keyboard and screen readers eject from the panel. */}
-                    <span
-                      aria-hidden={true}
-                      data-eject-hit={true}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (chosen) {
-                          eject(chosen);
-                        } else if (checkpoint) {
-                          source?.eject();
-                        }
-                      }}
-                      className={cn(
-                        "grid h-[calc(18px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] [@media(hover:none)]:pointer-events-none",
-                        // No logo: the eject slot is zero-width until hover (-mr cancels the gap).
-                        hasRowMark(chosenMark)
-                          ? "-m-0.5 w-[calc(18px*var(--ui-space-scale,1))]"
-                          : "-my-0.5 -mr-1.5 w-0 overflow-hidden group-hover/chip:-mx-0.5 group-hover/chip:w-[calc(18px*var(--ui-space-scale,1))]",
-                      )}
-                    >
-                      <span className="col-start-1 row-start-1 grid place-items-center group-hover/chip:invisible">
-                        <span className="composer-chip-mark flex shrink-0">
-                          <RowMark row={chosenMark} />
-                        </span>
+      <Tooltip
+        delayDuration={400}
+        open={chipTipOpen}
+        onOpenChange={(next) =>
+          setChipTipOpen(next && chipTip && !chipIconOnly())
+        }
+      >
+        <TooltipTrigger asChild={true}>
+          <PopoverTrigger asChild={true}>
+            <button
+              ref={triggerRef}
+              type="button"
+              onPointerDown={(event) => {
+                touchPress.current = !open && event.pointerType === "touch";
+              }}
+              className={cn(
+                "unsloth-thinking-pill composer-model-chip group/chip",
+                !(chosenName || modelLoading || pending) &&
+                  "composer-model-chip-empty",
+                monoIcons && "picker-mono",
+              )}
+              data-pill-label={chipLabel}
+              data-pill-detail={chipDetail}
+              data-tour={pane ? undefined : "chat-model-selector"}
+              aria-label={`Model: ${chipLabel}${reasoningChip ? `, ${reasoningChip}` : ""}`}
+            >
+              {modelLoading || pending ? (
+                <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
+              ) : chosenName && chosenEjectable ? (
+                <Hint label="Eject model">
+                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse-only shortcut; keyboard and screen readers eject from the panel. */}
+                  <span
+                    aria-hidden={true}
+                    data-eject-hit={true}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (chosen) {
+                        eject(chosen);
+                      } else if (checkpoint) {
+                        source?.eject();
+                      }
+                    }}
+                    className={cn(
+                      "grid h-[calc(18px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] [@media(hover:none)]:pointer-events-none",
+                      // No logo: the eject slot is zero-width until hover (-mr cancels the gap).
+                      hasRowMark(chosenMark)
+                        ? "-m-0.5 w-[calc(18px*var(--ui-space-scale,1))]"
+                        : "-my-0.5 -mr-1.5 w-0 overflow-hidden group-hover/chip:-mx-0.5 group-hover/chip:w-[calc(18px*var(--ui-space-scale,1))]",
+                    )}
+                  >
+                    <span className="col-start-1 row-start-1 grid place-items-center group-hover/chip:invisible">
+                      <span className="composer-chip-mark flex shrink-0">
+                        <RowMark row={chosenMark} />
                       </span>
-                      <HugeiconsIcon
-                        icon={RemoveCircleIcon}
-                        strokeWidth={1.75}
-                        className="invisible col-start-1 row-start-1 size-[calc(14px*var(--ui-space-scale,1))] composer-eject-tone group-hover/chip:visible"
-                      />
                     </span>
-                  </Hint>
-                ) : chosenName ? (
-                  <span className="composer-chip-mark flex shrink-0">
-                    <RowMark row={chosenMark} />
+                    <HugeiconsIcon
+                      icon={RemoveCircleIcon}
+                      strokeWidth={1.75}
+                      className="invisible col-start-1 row-start-1 size-[calc(14px*var(--ui-space-scale,1))] composer-eject-tone group-hover/chip:visible"
+                    />
                   </span>
-                ) : null}
-                <span className="unsloth-thinking-label composer-model-chip-name truncate">
-                  {chipLabel}
+                </Hint>
+              ) : chosenName ? (
+                <span className="composer-chip-mark flex shrink-0">
+                  <RowMark row={chosenMark} />
                 </span>
-                {(chosenName || modelLoading || pending) && !pane ? null : (
-                  <HugeiconsIcon
-                    icon={ChevronDownStandardIcon}
-                    strokeWidth={1.75}
-                    className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-                  />
-                )}
-                {reasoningChip ? (
-                  <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
-                    {reasoningChip}
-                  </span>
-                ) : null}
-              </button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="tooltip-compact">
-            {chipDetail}
-          </TooltipContent>
-        </Tooltip>
-      ) : (
-        <PopoverTrigger asChild={true}>
-          <button
-            ref={triggerRef}
-            type="button"
-            onPointerDown={(event) => {
-              touchPress.current = !open && event.pointerType === "touch";
-            }}
-            className={cn(
-              "unsloth-thinking-pill composer-model-chip group/chip",
-              !(chosenName || modelLoading || pending) &&
-                "composer-model-chip-empty",
-              monoIcons && "picker-mono",
-            )}
-            data-pill-label={chipLabel}
-            data-tour={pane ? undefined : "chat-model-selector"}
-            aria-label={`Model: ${chipLabel}${reasoningChip ? `, ${reasoningChip}` : ""}`}
-          >
-            {modelLoading || pending ? (
-              <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
-            ) : chosenName && chosenEjectable ? (
-              <Hint label="Eject model">
-                {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse-only shortcut; keyboard and screen readers eject from the panel. */}
-                <span
-                  aria-hidden={true}
-                  data-eject-hit={true}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (chosen) {
-                      eject(chosen);
-                    } else if (checkpoint) {
-                      source?.eject();
-                    }
-                  }}
-                  className={cn(
-                    "grid h-[calc(18px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] [@media(hover:none)]:pointer-events-none",
-                    hasRowMark(chosenMark)
-                      ? "-m-0.5 w-[calc(18px*var(--ui-space-scale,1))]"
-                      : "-my-0.5 -mr-1.5 w-0 overflow-hidden group-hover/chip:-mx-0.5 group-hover/chip:w-[calc(18px*var(--ui-space-scale,1))]",
-                  )}
-                >
-                  <span className="col-start-1 row-start-1 grid place-items-center group-hover/chip:invisible">
-                    <span className="composer-chip-mark flex shrink-0">
-                      <RowMark row={chosenMark} />
-                    </span>
-                  </span>
-                  <HugeiconsIcon
-                    icon={RemoveCircleIcon}
-                    strokeWidth={1.75}
-                    className="invisible col-start-1 row-start-1 size-[calc(14px*var(--ui-space-scale,1))] composer-eject-tone group-hover/chip:visible"
-                  />
+              ) : null}
+              <span className="unsloth-thinking-label composer-model-chip-name truncate">
+                {chipLabel}
+              </span>
+              {(chosenName || modelLoading || pending) && !pane ? null : (
+                <HugeiconsIcon
+                  icon={ChevronDownStandardIcon}
+                  strokeWidth={1.75}
+                  className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+                />
+              )}
+              {loraChip}
+              {reasoningChip ? (
+                <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
+                  {reasoningChip}
                 </span>
-              </Hint>
-            ) : chosenName ? (
-              <span className="composer-chip-mark flex shrink-0">
-                <RowMark row={chosenMark} />
-              </span>
-            ) : null}
-            <span className="unsloth-thinking-label composer-model-chip-name truncate">
-              {chipLabel}
-            </span>
-            {(chosenName || modelLoading || pending) && !pane ? null : (
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                strokeWidth={1.75}
-                className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-              />
-            )}
-            {reasoningChip ? (
-              <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
-                {reasoningChip}
-              </span>
-            ) : null}
-          </button>
-        </PopoverTrigger>
-      )}
+              ) : null}
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent
+          side="top"
+          className="tooltip-compact flex items-center gap-1.5"
+        >
+          {effortTip ? "Select effort" : chipDetail}
+          {effortTip && modelPickerShortcut ? (
+            <ShortcutKbd>
+              {modelPickerShortcut}
+            </ShortcutKbd>
+          ) : null}
+        </TooltipContent>
+      </Tooltip>
       {/* No collision flip: a height change must not move the panel across the composer. */}
       <PopoverContent
         side={openSide}
@@ -6085,7 +6060,7 @@ export function ComposerModelPicker({
               role="listbox"
               tabIndex={-1}
               aria-label={viewedTab?.label}
-              className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(14px*var(--ui-space-scale,1))]"
+              className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(14px*var(--ui-space-scale,1))]"
             >
               {renderList()}
               {viewed === RECOMMENDED_TAB && hubSearch.hasMore ? (
@@ -6197,6 +6172,14 @@ export function ComposerModelPicker({
               <div className="px-3 pt-0.5 pb-1.5">
                 <EffortSlider
                   title="Effort"
+                  hint={
+                    <>
+                      Select effort
+                      {modelPickerShortcut ? (
+                        <ShortcutKbd>{modelPickerShortcut}</ShortcutKbd>
+                      ) : null}
+                    </>
+                  }
                   accessory={
                     reasoning.supportsFast ? (
                       <Hint label="Fast mode">

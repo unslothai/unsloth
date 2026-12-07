@@ -2267,3 +2267,253 @@ def test_stock_load_keeps_8bit_moments_uncast(dtype):
         assert torch.equal(st[key], want[key].to(p.dtype)), key
     for handle in fake._handles:
         handle.remove()
+
+
+def _q4_engine(monkeypatch, m, zoo):
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "4bit")
+    e = _host_engine(m, zoo)
+    assert e.moment_dtype == m.Q4
+    return e
+
+
+def _moment_nbytes(s):
+    return sum(
+        t.nbytes
+        for t in {id(t): t for t in (*_tensors(s.exp_avg), *_tensors(s.exp_avg_sq))}.values()
+    )
+
+
+def _tensors(moment):
+    if isinstance(moment, dict):
+        return tuple(moment.values())
+    return moment if isinstance(moment, tuple) else (moment,)
+
+
+def test_4bit_moments_halve_host_ram_of_8bit(monkeypatch):
+    zoo = _zoo()
+    m = _load()
+    shape = (1024, 1024)
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
+    q8 = _host_engine(m, zoo).slot(torch.zeros(shape, dtype = torch.bfloat16))
+    q4 = _q4_engine(monkeypatch, m, zoo).slot(torch.zeros(shape, dtype = torch.bfloat16))
+    assert m._moment_dtype_of(q4.exp_avg) == m._moment_dtype_of(q4.exp_avg_sq) == m.Q4
+    n = math.prod(shape)
+    b8, b4 = _moment_nbytes(q8) / n, _moment_nbytes(q4) / n
+    assert abs(b8 - m.moment_bytes(m.Q8)) < 1e-3 and abs(b4 - m.moment_bytes(m.Q4)) < 0.01
+    assert 0.45 < 1 - b4 / b8 < 0.5, (b8, b4)
+    assert m.moment_bytes(torch.float32) == 8 and m.moment_bytes(torch.bfloat16) == 4
+    odd = _q4_engine(monkeypatch, m, zoo).slot(torch.zeros(4100, dtype = torch.bfloat16))
+    assert m._moment_dtype_of(odd.exp_avg) == m.Q8
+
+
+def test_auto_fit_prices_cpu_step_moments(monkeypatch):
+    _zoo()
+    m = _load()
+    spec = importlib.util.spec_from_file_location("_g163_opt.auto_fit", PATH.parent / "auto_fit.py")
+    af = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = af
+    spec.loader.exec_module(af)
+    w = torch.nn.Parameter(torch.zeros(1 << 20, dtype = torch.bfloat16))
+    for asked, per in (("8bit", 4 + 2 + 8 / 256), ("4bit", 4 + 1 + 8 / 128), ("bf16", 8)):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", asked)
+        assert af._cpu_step_host_bytes(None, [w]) == int(w.numel() * per), asked
+    odd = torch.nn.Parameter(torch.zeros(4100, dtype = torch.bfloat16))
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "4bit")
+    want = w.numel() * (4 + m.moment_bytes(m.Q4)) + odd.numel() * (4 + m.moment_bytes(m.Q8))
+    assert af._cpu_step_host_bytes(None, [w, odd]) == int(want)
+
+
+def _q4_run(
+    monkeypatch,
+    m,
+    zoo,
+    native,
+    steps,
+    shape = (256, 512),
+    lr = 1e-2,
+    seed = 0,
+):
+    monkeypatch.setenv("UNSLOTH_CPU_ADAMW4BIT_NATIVE", native)
+    e = _q4_engine(monkeypatch, m, zoo)
+    g = torch.Generator().manual_seed(seed)
+    target = torch.randn(shape, generator = g)
+    w = torch.zeros(shape, dtype = torch.bfloat16)
+    s = e.slot(w)
+    hp = dict(lr = lr, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.01)
+    ref = torch.zeros(shape, requires_grad = True)
+    opt = torch.optim.AdamW([ref], lr = lr, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.01)
+    for _ in range(steps):
+        noise = 0.1 * torch.randn(shape, generator = g)
+        grad = (s.master.float() - target + noise).to(torch.bfloat16)
+        e._step_grad(s, grad, hp, None, None)
+        ref.grad = ref.detach() - target + noise
+        opt.step()
+    return e, s, ref.detach(), target
+
+
+@pytest.mark.parametrize("native", ["1", "0"], ids = ["native", "torch"])
+def test_4bit_host_step_tracks_float32_adamw(monkeypatch, native):
+    zoo = _zoo()
+    m = _load()
+    if native == "1":
+        try:
+            from unsloth_zoo.cpu.stochastic_rounding_native import native_adamw4bit_step  # noqa: F401
+        except ImportError:
+            pytest.skip("unsloth_zoo without the native AdamW4bit step")
+    e, s, ref, target = _q4_run(monkeypatch, m, zoo, native, 600)
+    assert e.q4_updates == 600 and e.updates == 600 and e.lowmem_updates == 0
+    if native == "1":
+        assert getattr(e, "q4_native_updates", 0) == 600
+    err = (s.master.float() - target).norm() / target.norm()
+    ref_err = (ref - target).norm() / target.norm()
+    drift = (s.master.float() - ref).norm() / target.norm()
+    assert err < 2 * ref_err + 0.01 and drift < 0.03, (float(err), float(ref_err), float(drift))
+
+
+def test_4bit_native_and_torch_paths_agree(monkeypatch):
+    zoo = _zoo()
+    m = _load()
+    try:
+        from unsloth_zoo.cpu.stochastic_rounding_native import native_adamw4bit_step  # noqa: F401
+    except ImportError:
+        pytest.skip("unsloth_zoo without the native AdamW4bit step")
+    _, a, *_ = _q4_run(monkeypatch, m, zoo, "1", 5)
+    _, b, *_ = _q4_run(monkeypatch, m, zoo, "0", 5)
+    assert _same(a.master, b.master)
+    for key in a.exp_avg:
+        x, y = a.exp_avg[key], b.exp_avg[key]
+        if key.endswith("codes"):
+            assert (x == y).float().mean() > 0.999, key
+        else:
+            assert torch.allclose(x, y, rtol = 1e-5, atol = 0), key
+
+
+def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
+    zoo = _zoo()
+    m = _load()
+    e = _q4_engine(monkeypatch, m, zoo)
+    n = 1 << 16
+    s = e.slot(torch.randn(n, dtype = torch.bfloat16))
+    m._load_q4(s.exp_avg, {"exp_avg": torch.zeros(n), "exp_avg_sq": torch.ones(n)}, (n,), 1e-8)
+    hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    grad = torch.zeros(n, dtype = torch.bfloat16)
+    for _ in range(1000):
+        e._step_grad(s, grad, hp, None, None)
+    saved = e.state_of(s)
+    assert (
+        set(saved) == {"step", "m_codes", "m_scale", "v_codes", "v_scale"}
+        and float(saved["step"]) == 1000
+    )
+    v = m.float_moments(saved, (n,))["exp_avg_sq"]
+    assert v.shape == (n,) and abs(v.mean().item() - 0.999**1000) < 2e-2, v.mean().item()
+    s2 = e.slot(torch.randn(n, dtype = torch.bfloat16), saved)
+    assert (
+        all(torch.equal(s2.exp_avg[k], s.exp_avg[k]) for k in s.exp_avg) and float(s2.step) == 1000
+    )
+    for dtype in (torch.float32, m.Q8):
+        e.moment_dtype = dtype
+        s3 = e.slot(torch.randn(n, dtype = torch.bfloat16), saved)
+        assert m._moment_dtype_of(s3.exp_avg) == dtype
+        got = e.state_of(s3)
+        dense = m.float_moments(got)["exp_avg_sq"].float().reshape(-1)
+        assert torch.allclose(dense, v.reshape(-1), rtol = 0.05, atol = 1e-6)
+        e.moment_dtype = m.Q4
+        s4 = e.slot(torch.randn(n, dtype = torch.bfloat16), got)
+        back = m.float_moments(e.state_of(s4), (n,))["exp_avg_sq"]
+        assert torch.allclose(back, v, rtol = 0.1, atol = 1e-6)
+    # stock torch load casts codes to the weight dtype: still read as codes
+    cast = {k: v if k == "step" else v.to(torch.bfloat16) for k, v in saved.items()}
+    s5 = e.slot(torch.randn(n, dtype = torch.bfloat16), cast)
+    for k in s.exp_avg:
+        if k.endswith("codes"):
+            assert torch.equal(s5.exp_avg[k], s.exp_avg[k]), k
+        else:
+            assert torch.allclose(s5.exp_avg[k], s.exp_avg[k], rtol = 1e-2), k
+    detached = e.detach_state(s, e.state_of(s))
+    assert all(detached[k].data_ptr() != s.exp_avg[k].data_ptr() for k in s.exp_avg)
+
+
+def test_float_moments_of_keeps_4bit_codes_for_adamw4bit(monkeypatch):
+    """A destination that loads 4-bit codes itself (AdamW4bit) gets them packed, others dense."""
+    zoo = _zoo()
+    m = _load()
+    e = _q4_engine(monkeypatch, m, zoo)
+    n = 4096
+    saved = e.state_of(e.slot(torch.randn(n, dtype = torch.bfloat16)))
+    p = torch.nn.Parameter(torch.zeros(64, 64))
+    opt = torch.optim.AdamW([p])
+    sd = {"state": {0: saved}, "param_groups": [{"params": [0], "eps": 1e-8}]}
+    assert m.float_moments_of(opt, sd, keep_4bit = True)[0] is saved
+    dense = m.float_moments_of(opt, sd)[0]
+    assert dense["exp_avg"].shape == (64, 64) and "m_codes" not in dense
+
+
+def test_4bit_load_of_never_stepped_weights_stays_finite(monkeypatch):
+    zoo = _zoo()
+    m = _load()
+    e = _q4_engine(monkeypatch, m, zoo)
+    n = 4096
+    torch.manual_seed(0)
+    exp_avg, exp_avg_sq = torch.randn(n) * 1e-3, torch.rand(n) * 1e-6
+    exp_avg[-128:], exp_avg_sq[-128:] = 0, 0
+    exp_avg[5], exp_avg_sq[5] = 0, 0
+    s = e.slot(
+        torch.randn(n, dtype = torch.bfloat16),
+        {"step": torch.tensor(10.0), "exp_avg": exp_avg, "exp_avg_sq": exp_avg_sq},
+    )
+    assert all(torch.isfinite(t).all() for t in s.exp_avg.values() if t.is_floating_point())
+    dense = m.float_moments(e.state_of(s), (n,))
+    assert torch.isfinite(dense["exp_avg"]).all() and torch.isfinite(dense["exp_avg_sq"]).all()
+    hp = dict(lr = 1e-4, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    e._step_grad(s, torch.randn(n, dtype = torch.bfloat16) * 1e-3, hp, None, None)
+    assert torch.isfinite(s.master.float()).all()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("route", ["wrapped", "stock_first"])
+def test_resume_keeps_4bit_moments_decaying(monkeypatch, route):
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "4bit")
+    m = _load()
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
+    assert all(isinstance(s.exp_avg, m._Q4) for s in wrapper.engine.slots.values())
+    saved = opt.state_dict()
+    weights = [p.detach().clone() for p in model.parameters()]
+    wrapper.close()
+    resumed = _model()
+    with torch.no_grad():
+        for p, w in zip(resumed.parameters(), weights):
+            p.copy_(w)
+    opt2 = _optimizer(resumed)
+    if route == "stock_first":
+        opt2.load_state_dict(saved)
+    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2, seed = SEED)
+    if route == "wrapped":
+        opt2.load_state_dict(saved)
+    for g in opt2.param_groups:
+        g["betas"] = (0.9, 0.999)
+    x, y = _batches(1)[0]
+
+    def v_sum():
+        return sum(
+            m.float_moments(w2.engine.state_of(s))["exp_avg_sq"].double().sum().item()
+            for s in w2.engine.slots.values()
+        )
+
+    def zero_step():
+        (_loss(resumed, x, y) * 0).backward()
+        opt2.step()
+        opt2.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        w2.engine.wait_all()
+
+    zero_step()
+    slots = list(w2.engine.slots.values())
+    assert slots and all(isinstance(s.exp_avg, m._Q4) for s in slots)
+    assert all(float(s.step) == 4 for s in slots)
+    v0 = v_sum()
+    assert v0 > 0
+    for _ in range(50):
+        zero_step()
+    assert abs(v_sum() / v0 - 0.999**50) < 2e-2, v_sum() / v0
+    w2.close()

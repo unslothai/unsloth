@@ -495,8 +495,9 @@ export function FullAccessConfirmContent({
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        Risks include data loss or exposure and prompt injection. You can turn this off
-        anytime.{" "}
+        Terminal commands use a chat-specific home directory. GitHub CLI commands
+        can use your existing login when you ask. Risks include data loss or
+        exposure and prompt injection. You can turn this off anytime.{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"
@@ -635,7 +636,7 @@ export function PermissionModeComposerPill({
           className="composer-pill-btn composer-pill-permissions"
           data-pill-label={active.label}
           aria-label="Permission level for tool calls"
-          title={`${active.label}: ${active.description}`}
+          title="Change permissions"
         >
           <span className="composer-pill-glyph">
             <ActiveIcon className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />

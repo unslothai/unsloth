@@ -1352,3 +1352,121 @@ def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keep
     monkeypatch.delenv(video_batch.SPLIT_ENV)
     monkeypatch.setenv(video_batch.ENV, "force")
     assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+
+
+def _small_defaults(backend):
+    """The tiny load's family with the test canvas's frame count and fps as its defaults."""
+    object.__setattr__(
+        backend._state,
+        "family",
+        dataclasses.replace(backend._state.family, default_num_frames = 5, default_fps = 16),
+    )
+
+
+@pytest.mark.parametrize("lead_first", [False, True])
+@pytest.mark.parametrize(
+    "lead, ride",
+    [
+        ({"num_frames": None}, {"num_frames": 5}),
+        ({"fps": None}, {"fps": 16}),
+        ({"num_frames": 6}, {"num_frames": 5}),
+    ],
+    ids = ["blank_vs_default_frames", "blank_vs_default_fps", "unsnapped_vs_snapped"],
+)
+def test_a_clip_joins_a_batch_on_the_frames_and_fps_it_renders(
+    monkeypatch, saved, lead, ride, lead_first
+):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    a, b = ({**_SHAPE, **lead}, {**_SHAPE, **ride})
+    if not lead_first:
+        a, b = b, a
+    a = {k: v for k, v in a.items() if v is not None}
+    b = {k: v for k, v in b.items() if v is not None}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **a)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **b)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+    assert len(saved["lead"][0]) == len(saved["ride"][0]) == 5
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"num_frames": 9}, {"fps": 24}, {"num_frames": None, "fps": None, "steps": 2}],
+    ids = ["more_frames", "other_fps", "other_steps"],
+)
+def test_clips_that_render_differently_still_never_share_a_batch(monkeypatch, saved, other):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **_SHAPE)
+    ride = {k: v for k, v in {**_SHAPE, **other}.items() if v is not None}
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(prompt = "b", video_id = "ride", join = True, **ride)
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead"}
+
+
+def test_resolved_frames_fps_matches_the_render():
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
+    resolve = video_batch.resolved_frames_fps
+    assert resolve(wan, None, None) == resolve(wan, 121, 24) == (121, 24)
+    assert resolve(wan, 34, 16) == resolve(wan, 33, 16) == (33, 16)
+    assert resolve(wan, 37, None) != resolve(wan, 33, None)
+    # H3 renders its own fps whatever the request sends.
+    assert resolve(h3, None, 30) == resolve(h3, None, None) == (124, h3.default_fps)
+    assert resolve(None, 7, None) == (7, None)
+
+
+def test_auto_shape_judges_a_blank_or_unsnapped_count_on_the_frames_it_renders(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    wan = dataclasses.replace(
+        detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), default_num_frames = 33
+    )
+    for frames in (None, 33, 34):
+        assert (
+            video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = frames, steps = 12)
+            is None
+        ), frames
+    assert video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = 37, steps = 12)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "a, b, together",
+    [
+        ((None, None), (121, 24), True),
+        ((122, 24), (121, 24), True),
+        ((None, 24), (None, None), True),
+        ((None, None), (81, 24), False),
+        ((None, None), (121, 16), False),
+    ],
+    ids = ["blank_vs_default", "unsnapped_vs_snapped", "blank_fps", "other_frames", "other_fps"],
+)
+def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
+    monkeypatch, a, b, together, reverse, kind
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    fam = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    entries = []
+    for name, (frames, fps) in (("h", a), ("m", b)):
+        entry, routes = _entry(name, name, kind = kind, fps = fps)
+        if kind == "api":
+            entry.body = types.SimpleNamespace(
+                last_frame = None, reference_images = None, guidance = 5.0, fps = fps, model = None
+            )
+            entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        resolve = getattr(routes, "_queued_frames_fps", None)
+        key_frames, key_fps = (
+            resolve(fam, frames or fam.default_num_frames, fps) if resolve else (frames, None)
+        )
+        entry.clip_key = (fam.name, 1280, 704, key_frames)
+        entry.batch_fps = key_fps
+        entries.append(entry)
+    head, mate = entries[::-1] if reverse else entries
+    assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])

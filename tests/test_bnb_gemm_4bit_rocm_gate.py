@@ -4,6 +4,7 @@
 """bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
 by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
+import functools
 import types
 
 import pytest
@@ -138,9 +139,37 @@ def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, o
     assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
 
 
-def test_sm120_not_in_the_table(monkeypatch):
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+    ],
+)
+def test_sm120_geforce_only(monkeypatch, name, ok):
     _device(monkeypatch, False, None, (12, 0))
-    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_rule_caps_at_8_rows(monkeypatch):
+    # RTX 5090: +6.6% end to end at batch 8, -1.1% at 16; bitsandbytes' own choice is followed (smaller cards).
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5090")
+    assert _rule(monkeypatch, (12, 0)) == (8, True, True)
+
+
+@pytest.mark.parametrize("capability", [(12, 0), (8, 6)])
+def test_forced_on_non_geforce_gets_the_other_rule(monkeypatch, capability):
+    # UNSLOTH_BNB_GEMM_4BIT=1 on an RTX PRO 6000 / A10: the generic 16-row rule, not the GeForce one.
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_name",
+        lambda *a: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+    )
+    assert _rule(monkeypatch, capability, env = "1") == U._BNB_GEMM_4BIT_OTHER_RULE
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5080")
+    forced = _rule(monkeypatch, capability, env = "1")
+    assert forced == (U._BNB_GEMM_4BIT_ARCH_RULES[capability][0], True, False)
 
 
 def test_t4_rule_unchanged(monkeypatch):
@@ -465,6 +494,16 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))[2]
 
 
+def _bnb_cuda_ops():
+    """bitsandbytes' CUDA backend ops, or skip. importorskip only catches ImportError: on a CPU-only torch the module
+    raises AttributeError (torch._C has no _cuda_getCurrentRawStream) at import."""
+    try:
+        import bitsandbytes.backends.cuda.ops as ops
+    except (ImportError, AttributeError) as exc:
+        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    return ops
+
+
 @pytest.mark.parametrize(
     "N, K, rows, ok",
     [
@@ -474,10 +513,16 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     ],
 )
 def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
-    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    ops = _bnb_cuda_ops()
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip("bitsandbytes without the sm86 heuristic")
     monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
+    # The CUDA heuristic with a cache of its own: the shared one may already hold the host GPU's answers for these
+    # shapes and must not keep the fake RTX 3090's, and a ROCm build binds _gemm_4bit_use_custom_fn to its own.
+    custom_cuda = getattr(
+        ops._gemm_4bit_use_custom_cuda, "__wrapped__", ops._gemm_4bit_use_custom_cuda
+    )
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", functools.cache(custom_cuda))
     _device(monkeypatch, False, None, (8, 6))
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
@@ -486,3 +531,46 @@ def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
     W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
     with torch.no_grad():
         assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
+
+
+@pytest.mark.parametrize(
+    "num_sms, N, K, rows, ok",
+    [
+        (170, 2048, 1024, 8, True),  # RTX 5090: bitsandbytes fuses every shape up to 8 rows
+        (170, 1536, 1536, 5, True),
+        (48, 2048, 1024, 8, False),  # RTX 5070: Qwen3-0.6B q_proj, bitsandbytes would dequantize
+        (36, 1536, 1536, 5, False),  # RTX 5060 Ti: Qwen2.5-1.5B q_proj
+        (30, 9728, 2560, 8, True),  # large weight: fused
+    ],
+)
+def test_sm120_follows_bitsandbytes_on_small_shapes(monkeypatch, num_sms, N, K, rows, ok):
+    ops = _bnb_cuda_ops()
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip("bitsandbytes without the sm120 heuristic")
+    monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (num_sms, 12, 0))
+    custom_cuda = getattr(
+        ops._gemm_4bit_use_custom_cuda, "__wrapped__", ops._gemm_4bit_use_custom_cuda
+    )
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", functools.cache(custom_cuda))
+    _device(monkeypatch, False, None, (12, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5070")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
+
+
+def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
+    """The sm86 case neither reads the shared heuristic (a host GPU's cached answer, or the ROCm heuristic a HIP
+    build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
+    ops = _bnb_cuda_ops()
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip(reason = "bitsandbytes < 0.50 has no sm86 heuristic (_gpu_dispatch_props)")
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)
+    before = ops._gemm_4bit_use_custom_cuda.cache_info().currsize
+    with pytest.MonkeyPatch.context() as mp:
+        test_sm86_follows_bitsandbytes_on_small_shapes(mp, 9728, 2560, 16, True)
+    assert ops._gemm_4bit_use_custom_cuda.cache_info().currsize == before

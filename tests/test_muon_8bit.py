@@ -56,6 +56,11 @@ def _set_grads(params, step):
         p.grad = torch.randn(p.shape, generator = g).to(p.dtype).to(p.device)
 
 
+@pytest.fixture(autouse = True)
+def _quantize_every_weight(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
+
+
 def _opt(params, **kw):
     return M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02, weight_decay = 0.1, **kw)
 
@@ -502,3 +507,96 @@ def test_load_post_hook_sees_the_restored_int8_momentum():
     for p, codes in zip(first, seen[0]):
         assert codes is not None and codes.dtype == torch.int8
         assert torch.equal(codes, opt.state[p]["momentum_q"])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("batched", [True, False])
+def test_small_matrices_keep_full_momentum(monkeypatch, device, batched):
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "1200")
+    small = [i for i, s in enumerate(_SHAPES) if torch.Size(s).numel() < 1200]
+    assert 0 < len(small) < len(_SHAPES)
+    ref, mixed, eight = (_params(torch.float32, device) for _ in range(3))
+    a = _opt(ref, batched = batched)
+    b = _opt(mixed, batched = batched, momentum_8bit = True)
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
+    c = _opt(eight, batched = batched, momentum_8bit = True)
+    for step in range(4):
+        for ps in (ref, mixed, eight):
+            _set_grads(ps, step)
+        a.step()
+        c.step()
+        monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "1200")
+        b.step()
+        monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
+    for i, (p, q, r) in enumerate(zip(ref, mixed, eight)):
+        st = b.state[q]
+        if i in small:
+            assert "momentum_q" not in st and st["momentum_buffer"].dtype == torch.float32
+            assert torch.equal(p, q) and torch.equal(
+                a.state[p]["momentum_buffer"], st["momentum_buffer"]
+            )
+        else:
+            assert "momentum_buffer" not in st and st["momentum_q"].dtype == torch.int8
+            assert torch.equal(q, r) and torch.equal(st["momentum_q"], c.state[r]["momentum_q"])
+
+
+def test_default_floor_keeps_lora_shapes_full(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", raising = False)
+    assert M._muon_8bit_min_numel() == 1 << 20
+    params = [
+        torch.nn.Parameter(torch.randn(16, 4096) * 0.1),
+        torch.nn.Parameter(torch.randn(1024, 1024) * 0.02),
+    ]
+    opt = _opt(params, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(params, step)
+        opt.step()
+    assert opt.state[params[0]]["momentum_buffer"].dtype == torch.float32
+    assert opt.state[params[1]]["momentum_q"].dtype == torch.int8
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "x")
+    with pytest.raises(ValueError, match = "UNSLOTH_MUON_8BIT_MIN_NUMEL"):
+        M._muon_8bit_min_numel()
+
+
+def test_resume_across_floor_change(monkeypatch):
+    params = _params(torch.float32, "cpu")
+    opt = _opt(params, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(params, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    expect = [
+        Q8.q8_dequantize(opt.state[p]["momentum_q"], opt.state[p]["momentum_absmax"])
+        for p in params
+    ]
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "1200")
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    opt2.load_state_dict(saved)
+    momentum = opt2.param_groups[0]["momentum"]
+    _set_grads(resumed, 2)
+    opt2.step()
+    for p, before in zip(resumed, expect):
+        st = opt2.state[p]
+        if p.numel() < 1200:
+            assert torch.allclose(
+                st["momentum_buffer"], before.lerp(p.grad, 1 - momentum), atol = 1e-6
+            )
+        else:
+            assert st["momentum_q"].dtype == torch.int8
+
+
+def test_state_size_prices_small_matrices_full(monkeypatch):
+    import importlib
+
+    monkeypatch.delenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", raising = False)
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_pkg.state_size", os.path.join(_OPT, "state_size.py")
+    )
+    size = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = size
+    spec.loader.exec_module(size)
+    small, large = torch.zeros(16, 4096), torch.zeros(1024, 1024)
+    fn = size.state_bytes_fn("muon", options = {"momentum_8bit": True})
+    assert fn(small) == small.numel() * 4
+    assert fn(large) == large.numel() + 4 * (large.numel() // 256)

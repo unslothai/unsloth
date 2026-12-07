@@ -215,12 +215,26 @@ def _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqr
     return step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, cols)
 
 
-def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+def _step_32bit_torch(
+    p,
+    g,
+    m,
+    v,
+    b1,
+    b2,
+    eps,
+    wd_factor,
+    step_size,
+    inv_sqrt_bc2,
+    seed,
+    base = 0,
+):
     gg = g.float()
     m.mul_(b1).add_(gg, alpha = 1.0 - b1)
     v.mul_(b2).addcmul_(gg, gg, value = 1.0 - b2)
     x = p.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
-    _round_to(p, x, torch.arange(p.numel(), dtype = torch.int64, device = p.device).view(p.shape), seed)
+    idx = torch.arange(base, base + p.numel(), dtype = torch.int64, device = p.device)
+    _round_to(p, x, idx.view(p.shape), seed)
 
 
 def _dtensor_class():
@@ -412,10 +426,11 @@ class AdamW4bit(torch.optim.Optimizer):
         st,
         group,
         full_numel = None,
+        dense = False,
     ):
         st["step"] = torch.zeros((), dtype = torch.float32)
         dev, n = p.device, p.numel()
-        if not self._quantized(p, group, full_numel):
+        if dense or not self._quantized(p, group, full_numel):
             st["exp_avg"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             st["exp_avg_sq"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             return
@@ -438,6 +453,7 @@ class AdamW4bit(torch.optim.Optimizer):
         return lr / (1.0 - b1**t), 1.0 / math.sqrt(1.0 - b2**t), 1.0 - lr * group["weight_decay"]
 
     def _step_one(self, p, g, st, group, index):
+        base = getattr(p, "_unsloth_flat_offset", 0)
         b1, b2 = group["betas"]
         eps = group["eps"]
         step_size, inv_sqrt_bc2, wd_factor = self._scalars(group, float(st["step"]))
@@ -447,7 +463,7 @@ class AdamW4bit(torch.optim.Optimizer):
                 from ..kernels.adamw_4bit import adamw_32bit_sr_step
                 try:
                     adamw_32bit_sr_step(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
-                                        step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+                                        step_size, inv_sqrt_bc2, self._seed(st["step"], index), base)  # fmt: skip
                     done = True
                 except Exception as error:
                     if not _launch_failed(error):
@@ -458,7 +474,7 @@ class AdamW4bit(torch.optim.Optimizer):
                     self._use_triton = False
             if not done:
                 _step_32bit_torch(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
-                                  step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+                                  step_size, inv_sqrt_bc2, self._seed(st["step"], index), base)  # fmt: skip
             return
         table, seed = self._table_on(p.device), self._seed(st["step"], index)
         if p.device.type == "cpu" and _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size,
@@ -514,14 +530,23 @@ class AdamW4bit(torch.optim.Optimizer):
         base = -1
         order = self.__dict__.get("_param_order", {})
         # A shard's seed index moves by a multiple of the weight count: no two weights or shards share one.
-        count = max(len(order), sum(len(g["params"]) for g in self.param_groups))
+        # State offload's element ranges stand in for their weight: count each weight once.
+        count = max(
+            len(order),
+            sum(
+                getattr(p, "_unsloth_flat_offset", 0) == 0
+                for g in self.param_groups
+                for p in g["params"]
+            ),
+        )
         outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
-                base = order.get(id(p), base + 1)
+                origin = getattr(p, "_unsloth_flat_origin", None)
+                base = order.get(id(p if origin is None else origin), base + 1)
                 index = base
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
@@ -540,7 +565,8 @@ class AdamW4bit(torch.optim.Optimizer):
                     index = _seed_index(base, count, p)
                 p, grad = _local(p), _local(grad)
                 if not st:
-                    self._init_state(p, st, group, full_numel)
+                    # Ranges exist only for float32-state weights (_unsloth_tile_state).
+                    self._init_state(p, st, group, full_numel, dense = origin is not None)
                 st["step"] += 1
                 if p.numel() == 0:
                     continue
@@ -588,7 +614,15 @@ class AdamW4bit(torch.optim.Optimizer):
             _bump_versions(outer)
         return loss
 
-    _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
+    _unsloth_per_weight_step = True
+
+    # Float32-state weights step in element ranges (state offload); 4-bit state can't: its scales span the weight.
+    _unsloth_tileable_step = True
+
+    def _unsloth_tile_state(self, p, group):
+        if self._quantized(p, group):
+            return None
+        return [("exp_avg", torch.float32), ("exp_avg_sq", torch.float32)]
 
     def add_param_group(self, param_group):
         super().add_param_group(param_group)

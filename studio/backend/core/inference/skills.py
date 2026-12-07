@@ -527,6 +527,13 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
+    # Claude Code extension, outside the Agent Skills spec: main ignored it, so an
+    # unreadable value falls back to the default rather than invalidating the skill.
+    user_invocable = frontmatter.get("user-invocable")
+    if isinstance(user_invocable, str):
+        user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
+    elif not isinstance(user_invocable, bool):
+        user_invocable = None
 
     parsed = {
         "name": name,
@@ -535,6 +542,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+        **({"user_invocable": user_invocable} if user_invocable is not None else {}),
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
@@ -1240,7 +1248,9 @@ def format_skill_catalog(
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    normalized = resource.replace("\\", "/").strip() or "SKILL.md"
+    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
+    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
         normalized.startswith("/")
