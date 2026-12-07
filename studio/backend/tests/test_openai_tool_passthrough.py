@@ -11966,3 +11966,63 @@ def test_mlx_completion_reports_logprobs_in_llama_server_shape(monkeypatch):
     for off in ({}, {"logprobs": 0}, {"logprobs": False}):
         plain, out = _run_mlx_completion(monkeypatch, {"prompt": [1, 2], **off})
         assert "n_probs" not in plain.call[1] and out["choices"][0]["logprobs"] is None
+
+
+def _weather_turn(*result_ids):
+    cities = {"call_paris": ("Paris", "12 C and rainy"), "call_london": ("London", "1 C and snowy")}
+    return ChatCompletionRequest(
+        messages = [
+            {"role": "user", "content": "Weather in Paris and London?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": json.dumps({"city": cities[call_id][0]}),
+                        },
+                    }
+                    for call_id in ("call_paris", "call_london")
+                ],
+            },
+            *[
+                {"role": "tool", "tool_call_id": call_id, "content": cities[call_id][1]}
+                for call_id in result_ids
+            ],
+        ],
+        tools = [
+            {
+                "type": "function",
+                "function": {"name": "get_weather", "parameters": {"type": "object"}},
+            }
+        ],
+    )
+
+
+def _tool_results(messages):
+    return [
+        (message["tool_call_id"], message["content"])
+        for message in messages
+        if message["role"] == "tool"
+    ]
+
+
+def test_parallel_tool_results_reach_the_model_in_call_order():
+    in_order = [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]
+    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
+        req = _weather_turn(*arrival)
+        body = _build_openai_passthrough_body(req, backend_ctx = 4096)
+        gguf, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
+        _, standard_local, _ = _extract_content_parts(req.messages)
+        assert _tool_results(body["messages"]) == in_order
+        assert _tool_results(gguf) == in_order
+        assert _tool_results(standard_local) == in_order
+
+
+def test_a_partial_tool_result_batch_keeps_its_order():
+    body = _build_openai_passthrough_body(_weather_turn("call_london"), backend_ctx = 4096)
+
+    assert _tool_results(body["messages"]) == [("call_london", "1 C and snowy")]
