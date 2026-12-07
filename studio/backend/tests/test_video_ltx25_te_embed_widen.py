@@ -407,7 +407,9 @@ def _tiny_gemma4_unified():
     transformers = pytest.importorskip("transformers")
     cls = getattr(transformers, "Gemma4UnifiedForConditionalGeneration", None)
     if cls is None:
-        pytest.skip("transformers has no Gemma4UnifiedForConditionalGeneration")
+        pytest.skip(
+            reason = "this transformers has no Gemma4UnifiedForConditionalGeneration, LTX-2.5's encoder class"
+        )
     text = dict(
         hidden_size = WIDTH,
         intermediate_size = 2 * WIDTH,
