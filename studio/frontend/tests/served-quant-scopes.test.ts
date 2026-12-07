@@ -36,6 +36,8 @@ test("the API monitor marks the primary's own quant active, not the first copy o
 
 test("the API monitor lists a local primary once, under the monitor's name, not its path", () => {
   const served = MONITOR.slice(MONITOR.indexOf("function servedModels("));
+  // By checkpoint only when no row carries the monitor's id, so a kept slot never outranks it.
+  assert.match(served, /const named = loaded\.some\(byId\)\s*\?\s*byId/);
   assert.match(served, /checkpointNamesMonitor\(model\.checkpoint \?\? model\.id, activeId\)/);
   assert.match(served, /name: byPath\s*\?\s*activeModel/);
   assert.match(served, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);

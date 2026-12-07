@@ -279,11 +279,13 @@ function servedModels(
 ): ServedModel[] {
   const { id: activeId, ggufVariant: activeQuant } = monitorSelection(activeModel);
   // At most one primary row: two local files can share a public name, and marking both ejected the primary.
-  // A local primary's checkpoint is its path or file name; the monitor names it by the stem.
-  const named = (model: { id: string; checkpoint?: string }): boolean =>
-    Boolean(activeId) &&
-    (modelIdsMatch(model.id, activeId) ||
-      checkpointNamesMonitor(model.checkpoint ?? model.id, activeId));
+  const byId = (model: { id: string }): boolean =>
+    Boolean(activeId) && modelIdsMatch(model.id, activeId);
+  // Only when no row carries the monitor's id: a file-picker primary is listed by its file name.
+  const named = loaded.some(byId)
+    ? byId
+    : (model: { id: string; checkpoint?: string }): boolean =>
+        Boolean(activeId) && checkpointNamesMonitor(model.checkpoint ?? model.id, activeId);
   const byCheckpoint = residentCheckpoint
     ? loaded.findIndex(
         (model) =>

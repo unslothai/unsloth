@@ -222,6 +222,16 @@ test("a model Chat loaded from a local file matches the monitor's file-stem id t
   }
 });
 
+test("a kept HF-cache file of the primary's repo still needs the primary's quant", () => {
+  const resident = {
+    ...GGUF,
+    checkpoint: "/c/models--org--Repo/snapshots/rev/model-Q4_K_M.gguf",
+    ggufVariant: "Q4_K_M",
+  };
+  assert.equal(residentMatchesMonitor(resident, { id: "org/Repo", ggufVariant: "Q8_0" }), false);
+  assert.equal(residentMatchesMonitor(resident, { id: "org/Repo", ggufVariant: "Q4_K_M" }), true);
+});
+
 test("a same-named file elsewhere is not the resident, and a repo id still matches without a path", () => {
   const resident = { ...GGUF, checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf", ggufVariant: null };
   const monitor = { id: "Qwen3-4B-Q4_K_M", ggufVariant: null };

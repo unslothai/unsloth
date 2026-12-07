@@ -148,7 +148,11 @@ export function residentMatchesMonitor(
   if (request === null) {
     return false;
   }
-  const target = modelConfigTarget(request.id, request.meta);
+  // The settings key drops a standalone file's quant; residency still compares the loaded one.
+  const target = modelConfigTarget(request.id, {
+    ...request.meta,
+    ggufVariant: resident?.ggufVariant ?? undefined,
+  });
   const isResident = (selectedId: string): boolean =>
     modelConfigTargetIsResident({
       target,
