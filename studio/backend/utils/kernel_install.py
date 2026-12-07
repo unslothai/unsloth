@@ -677,8 +677,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "kernels",
         nargs = "*",
-        # Checked below, not with choices=: Python < 3.12 argparse checks the empty default against choices,
-        # so a bare `unsloth install-kernels` failed with "invalid choice: []".
+        # Not choices=: Python < 3.12 argparse rejects the empty default as "invalid choice: []".
         metavar = "{" + ",".join(KERNELS) + "}",
         help = "kernels to install (default: all, each skipped when no wheel matches)",
     )
