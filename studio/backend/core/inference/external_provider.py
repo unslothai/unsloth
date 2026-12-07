@@ -8647,11 +8647,16 @@ def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
 
     Replay metadata (signatures, encrypted reasoning, Gemini part echoes) is not generated text.
     """
-    reasoning = _texts_len(delta.get("reasoning_content")) + _texts_len(delta.get("reasoning"))
     details = delta.get("reasoning_details")
-    for part in details if isinstance(details, list) else ():
-        if isinstance(part, dict):
-            reasoning += _texts_len(part.get("text")) + _texts_len(part.get("summary"))
+    detail_chars = sum(
+        _texts_len(part.get("text")) + _texts_len(part.get("summary"))
+        for part in (details if isinstance(details, list) else ())
+        if isinstance(part, dict)
+    )
+    # OpenRouter repeats one thought in `reasoning` and `reasoning_details`: count it once.
+    reasoning = max(
+        _texts_len(delta.get("reasoning_content")), _texts_len(delta.get("reasoning")), detail_chars
+    )
     answer = _texts_len(delta.get("refusal"))
     content = delta.get("content")
     if isinstance(content, str):

@@ -144,6 +144,23 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     assert "prompt_ms" not in t and "prompt_per_second" not in t
 
 
+def test_reasoning_repeated_in_aliases_counts_once(clock):
+    # OpenRouter sends one thought as both `reasoning` and `reasoning_details` text.
+    clock.extend([0.0, 1.0, 2.0])
+    thought = "r" * 160
+    chunks = _run(
+        [
+            _delta(
+                reasoning = thought, reasoning_details = [{"type": "reasoning.text", "text": thought}]
+            ),
+            _delta(content = "a" * 160),
+            _usage(completion_tokens = 80, completion_tokens_details = {"reasoning_tokens": 40}),
+        ]
+    )
+    # Half the reply arrived after the first chunk: 40 tokens over 1 s.
+    assert chunks[-1]["timings"]["predicted_per_second"] == pytest.approx(40.0)
+
+
 def test_generated_image_reply_has_no_generation_rate(clock):
     # A Gemini image model streams a caption, then the image as a tool event; usage counts both.
     clock.extend([0.0, 1.0, 1.1, 1.2])
