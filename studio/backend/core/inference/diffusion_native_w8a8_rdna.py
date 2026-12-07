@@ -62,9 +62,7 @@ def _tile_overrides(raw: Optional[str]) -> dict:
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
 _CFG.update(_OVERRIDES)
 _ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
-# rotq warps by Triton release (gfx1151, AMD CI, 4176 / 8352 rows, K 3072-12288): Triton 3.8 (triton-windows
-# 3.8.0.post29, Windows ROCm 7.14) runs it 16-34% faster at 8 warps than at 4 (K 3072 0.506 -> 0.335 ms, K 9216
-# 1.668 -> 1.403 ms), codes and scales bit-identical; Triton 3.6 (Linux ROCm 7.13) is 3-13% slower at 8, so keeps 4.
+# 8 warps only from Triton 3.8: Triton 3.6 runs rotq 3-13% slower at 8 warps than at 4.
 _ROTQ_WARPS_FROM = ((3, 8), 8)
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
@@ -228,8 +226,7 @@ def _triton_version() -> Optional[str]:
 
 
 def _rotq_warps(version: Optional[str] = None) -> int:
-    """Warps for ``rotq_rows``: an explicit ``UNSLOTH_NATIVE_INT8_RDNA_TILES`` rotq entry wins, else per Triton release
-    (``_ROTQ_WARPS_FROM``). The math per row does not depend on it: same tile, same K loop, bit-identical output."""
+    """Warps for ``rotq_rows``; a speed knob only (same tile and K loop, bit-identical output)."""
     if _ROTQ_OVERRIDDEN:
         return int(_CFG["rotq"][2])
     match = re.match(

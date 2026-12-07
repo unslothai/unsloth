@@ -258,8 +258,6 @@ def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monk
     ],
 )
 def test_rotq_warps_follow_the_triton_release(monkeypatch, version, warps):
-    # gfx1151: Triton 3.8 (triton-windows 3.8.0.post29) runs the rotate + quant kernel 16-34% faster at 8 warps than
-    # at 4 (codes and scales bit-identical); Triton 3.6 (Linux ROCm 7.13) is 3-13% slower at 8, so it keeps 4.
     monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
     assert rdna._rotq_warps(version) == warps
 

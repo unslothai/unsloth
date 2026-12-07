@@ -369,11 +369,7 @@ _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 1.365 vs 1.418 s/step against compiled "
     "weight-only int8 on gfx1151 (1024^2, 16 steps), LPIPS 0.012 vs bf16"
 )
-# The base runs the same DiT, so an explicit int8 pick there takes the same W8A8 build instead of weight-only int8
-# (rotate + widen + bf16 GEMM per call). Per GEMM at its 4176-row calls (AMD CI, Linux): W8A8 incl. the act quant
-# 0.85-1.07x the TunableOp-tuned bf16 GEMM, weight-only 1.34-1.49x. End to end (AMD CI gfx1151, 1024^2, 50 steps, CFG
-# 3.5, two rounds per state): Linux 2.685-2.697 -> 2.612-2.614 s/step (bf16 2.616), Windows 2.865-2.972 -> 2.720-2.732
-# (bf16 2.867); LPIPS vs bf16 0.079 -> 0.080 Linux, 0.027 -> 0.030 Windows; peak memory 16.0 GiB (bf16 23.3).
+# Same DiT as distilled Klein, so explicit int8 takes W8A8, since weight-only redoes rotate + widen + bf16 GEMM per call.
 _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block, as FLUX.3 Klein: weight-only int8 measured slower than "
     "bf16 on gfx1151"

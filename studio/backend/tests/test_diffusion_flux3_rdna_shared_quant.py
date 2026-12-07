@@ -232,8 +232,6 @@ def test_explicit_w8a8_ships_for_the_measured_families_only():
 
 
 def test_klein_base_explicit_int8_runs_w8a8_on_gfx1151(rocm, monkeypatch):
-    # Same DiT as the distilled klein: an explicit int8 pick on gfx1151 runs W8A8 with the shared act quant instead of
-    # weight-only int8 (rotate + widen + bf16 GEMM per call, slower than bf16 there). AUTO is unchanged (bf16).
     assert tq.rdna_explicit_w8a8_reason(_target(), "flux.3-klein-base")
     assert tq.rdna_explicit_w8a8_reason(_target(), "FLUX.3-Klein-Base ")
     assert tq.rdna_auto_w8a8_reason(_target(), "flux.3-klein-base") is None
