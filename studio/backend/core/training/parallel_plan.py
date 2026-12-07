@@ -313,7 +313,7 @@ def model_facts(
     from utils.hardware import hardware as hw
 
     if gguf_file:
-        return _gguf_facts(gguf_file, batch_size, max_seq_length)
+        return _gguf_facts(gguf_file, batch_size, max_seq_length, lora_rank)
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},
@@ -640,9 +640,14 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     return sizes
 
 
-def gguf_required_gb(gguf_file: str, batch_size: int, max_seq_length: int) -> Optional[float]:
+def gguf_required_gb(
+    gguf_file: str,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+) -> Optional[float]:
     """GiB a GGUF LoRA run needs on the card, from the file's own header; None when it cannot be read."""
-    return _gguf_facts(gguf_file, batch_size, max_seq_length)["required_gb"]
+    return _gguf_facts(gguf_file, batch_size, max_seq_length, lora_rank)["required_gb"]
 
 
 @functools.lru_cache(maxsize = 1)
@@ -716,7 +721,12 @@ def _gguf_reserve_bytes(
         return estimate(config, max_seq_length, batch_size, extra_bytes = extra)
 
 
-def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
+def _gguf_facts(
+    gguf_file: str,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+) -> dict:
     """Packed weights plus a LoRA step's reserve (unsloth_zoo's estimate_training_reserve_bytes, as
     offload_layers = "auto" plans) and CUDA overhead; required_gb None when the header cannot be read."""
     facts: dict = {
@@ -739,7 +749,9 @@ def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     if sizes is None:
         return facts
     facts["is_moe"] = sizes["is_moe"]
-    reserve = _gguf_reserve_bytes(gguf_file, sizes, batch_size, max_seq_length)
+    reserve = _gguf_reserve_bytes(
+        gguf_file, sizes, batch_size, max_seq_length, int(lora_rank or 16)
+    )
     if reserve is None:
         # No usable zoo here (a torch-less server): the config-less LoRA rule, 4% LoRA + 15% activations per 4 x 2048.
         dense = sizes["elements"] * 2

@@ -327,3 +327,9 @@ def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
     sizes = pp.gguf_packed_sizes(str(path))
     assert sizes["vocab"] == 100
     assert sizes["lora_in_out"] == experts * ((hidden + 2 * inter) + (inter + hidden))
+
+
+def test_gguf_price_follows_the_requested_lora_rank(sized_gguf):
+    seen = _start_and_capture(gguf_file = "/m/x.gguf", batch_size = 4, max_seq_length = 2048, lora_r = 128)
+    assert seen["required_override_gb"] == pp.gguf_required_gb("/m/x.gguf", 4, 2048, 128)
+    assert seen["required_override_gb"] > pp.gguf_required_gb("/m/x.gguf", 4, 2048)
