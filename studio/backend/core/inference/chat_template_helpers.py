@@ -1358,8 +1358,7 @@ _RENDERER_PROBE_TOOL_TURNS = (
 
 
 def renderer_tool_flags(target) -> Optional[dict]:
-    """Tool support of a renderer with no template text, found by rendering a call and its result;
-    only the XML call format the tool loop parses counts."""
+    """Tool support of a renderer with no template text; only the XML call format the loop parses counts."""
     try:
         out = target.apply_chat_template(
             [dict(m) for m in _RENDERER_PROBE_TOOL_TURNS],

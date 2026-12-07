@@ -52,8 +52,15 @@ def _xml_call(name, arguments):
 class Qwen4LikeRenderer:
     chat_template = None
 
-    def __init__(self, call_xml = True):
+    def __init__(
+        self,
+        call_xml = True,
+        schemas = True,
+        results = True,
+    ):
         self.call_xml = call_xml
+        self.schemas = schemas
+        self.results = results
         self.tools_seen = []
 
     def apply_chat_template(
@@ -66,7 +73,7 @@ class Qwen4LikeRenderer:
     ):
         self.tools_seen.append(copy.deepcopy(tools))
         prompt = ""
-        if tools:
+        if tools and self.schemas:
             prompt += "<|im_start|>system\n<tools>\n"
             prompt += "\n".join(json.dumps(tool) for tool in tools)
             prompt += "\n</tools><|im_end|>\n"
@@ -75,7 +82,8 @@ class Qwen4LikeRenderer:
             prompt += f"<|im_start|>{role}\n"
             if role == "assistant":
                 prompt += f"<think>{message.get('reasoning_content') or ''}</think>"
-            prompt += message.get("content") or ""
+            if role != "tool" or self.results:
+                prompt += message.get("content") or ""
             for call in message.get("tool_calls") or []:
                 function = call["function"]
                 arguments = function["arguments"]
@@ -124,10 +132,12 @@ def _raises(*args, **kwargs):
     "renderer",
     [
         Qwen4LikeRenderer(call_xml = False),
+        Qwen4LikeRenderer(schemas = False),
+        Qwen4LikeRenderer(results = False),
         SimpleNamespace(chat_template = None, apply_chat_template = _ignores_tools),
         SimpleNamespace(chat_template = None, apply_chat_template = _raises),
     ],
-    ids = ["json-calls", "ignores-tools", "raises"],
+    ids = ["json-calls", "no-schemas", "no-results", "ignores-tools", "raises"],
 )
 def test_probe_offers_no_tools_the_loop_cannot_parse(renderer):
     from core.inference.chat_template_helpers import renderer_tool_flags
