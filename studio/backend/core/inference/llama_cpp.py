@@ -6641,6 +6641,13 @@ def _paravirtual_metal_allowed() -> bool:
     )
 
 
+_USE_ALL_GPUS_ENV = "UNSLOTH_GGUF_USE_ALL_GPUS"
+
+
+def _gguf_use_all_gpus() -> bool:
+    return os.environ.get(_USE_ALL_GPUS_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
 def _names_look_virtual(names: str) -> bool:
     # VMM-x86_64 is the Intel-guest hw.model; "virtual" covers Paravirtual and VirtualMac.
     low = names.lower()
@@ -29706,6 +29713,7 @@ class LlamaCppBackend:
                 _host_input_embd = 0
                 # Raised on tensor downgrade; bound before try so --fit-on except path has it.
                 _layer_min_gpus = 1
+                _use_all_gpus_only = False
                 # Reject after the try; raising inside would be swallowed into the --fit-on fallback.
                 _vulkan_explicit_unmatched = False
                 _vulkan_requested_ids: list[int] = []
@@ -30750,6 +30758,14 @@ class LlamaCppBackend:
                     # Run before the probe, which is gated on not tensor_parallel but must answer for any load that ends layer-split, so the downgrades must come first.
                     if preserve_multi_gpu_on_layer:
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
+                    if _gguf_use_all_gpus() and gpu_memory_mode != "manual" and len(gpus) >= 2:
+                        _use_all_gpus_only = not (tensor_parallel or preserve_multi_gpu_on_layer)
+                        _layer_min_gpus = max(_layer_min_gpus, len(gpus))
+                        logger.info(
+                            "%s=1: Auto placement uses all %d usable GPU(s) for the layer split.",
+                            _USE_ALL_GPUS_ENV,
+                            len(gpus),
+                        )
 
                     if tensor_parallel and self._tensor_quant_kv_unsupported_binary(
                         binary, _planned_cache_pair
@@ -36431,8 +36447,23 @@ class LlamaCppBackend:
                     self._auto_tensor_parallel = False
                     # > 1 only when a tensor request was downgraded but kept multi-GPU.
                     self._layer_preserves_tensor_intent = _layer_min_gpus > 1
-                    if _auto_tp_dropped:
+                    # The opt-in floor alone is not a tensor intent; repeats must still reuse.
+                    if _auto_tp_dropped or _use_all_gpus_only:
                         self._layer_preserves_tensor_intent = False
+                    _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
+                    if (
+                        gpu_memory_mode != "manual"
+                        and gpu_indices
+                        and not _gguf_use_all_gpus()
+                        and len(_pool_ids) > len(gpu_indices)
+                    ):
+                        logger.info(
+                            "Auto placement chose %d of %d GPU(s) (the fewest that hold the "
+                            "model and context); set %s=1 or GPU Memory = Manual to use all.",
+                            len(gpu_indices),
+                            len(_pool_ids),
+                            _USE_ALL_GPUS_ENV,
+                        )
 
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
                 _draft_device = (
