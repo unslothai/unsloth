@@ -73,8 +73,9 @@ def _chunk_forward(h, weight, bias, targets, token_weights, softcap):
     valid = targets != -100
     label = targets.clamp_min(0)[:, None]
     picked = z.gather(1, label).squeeze(1)
+    is_label = torch.arange(z.shape[1], device = z.device) == label
     # Label excluded from the normaliser: logsumexp(z) - x rounds to 0 for confident tokens (softmax collapse).
-    others = torch.logsumexp(z.scatter(1, label, torch.finfo(z.dtype).min), dim = -1)
+    others = torch.logsumexp(torch.where(is_label, torch.finfo(z.dtype).min, z), dim = -1)
     ce = torch.where(valid, F.softplus(others - picked), 0.0)
     return (ce * token_weights).sum(), ce.sum(), torch.logaddexp(others, picked), ce
 
@@ -87,9 +88,9 @@ def _chunk_backward(h, weight, bias, targets, token_weights, lse, ce, grad, soft
         z = tanh * softcap
     valid = targets != -100
     scale = torch.where(valid, token_weights * grad, 0.0)
-    dz = torch.exp(z - lse[:, None])
+    is_label = torch.arange(z.shape[1], device = z.device) == targets.clamp_min(0)[:, None]
     # p - 1 as expm1(-ce): exp(z - lse) - 1 rounds to 0 for confident tokens.
-    dz = dz.scatter(1, targets.clamp_min(0)[:, None], torch.expm1(-ce)[:, None])
+    dz = torch.where(is_label, torch.expm1(-ce)[:, None], torch.exp(z - lse[:, None]))
     dz = dz * scale[:, None]
     if softcap is not None:
         dz = dz * (1 - tanh * tanh)
