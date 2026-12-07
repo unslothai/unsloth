@@ -100,7 +100,8 @@ function parseSeedSettings(seedConfigRaw: unknown): Partial<SeedConfig> {
     } else if (seedType === "local") {
       seed_source_type = "local";
       hf_path = sourcePath;
-      local_file_name = sourcePath.split("/").pop() ?? sourcePath;
+      const separator = sourcePath.startsWith("/") ? "/" : /[\\/]/;
+      local_file_name = sourcePath.split(separator).pop() ?? sourcePath;
     } else if (seedType === "unstructured") {
       seed_source_type = "unstructured";
       const paths = Array.isArray(sourceRaw.paths) ? sourceRaw.paths : [];
