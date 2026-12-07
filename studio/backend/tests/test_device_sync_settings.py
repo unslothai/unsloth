@@ -152,6 +152,12 @@ def test_the_global_system_prompt_follows_the_account(client):
     client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})
     client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
     assert client.get("/api/settings/client-preferences").json()["globalSystemPrompt"] == prompt
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"globalSystemPrompt": {"systemPrompt": "Answer briefly."}},
+    )
+    saved = client.get("/api/settings/client-preferences").json()["globalSystemPrompt"]
+    assert saved == {"systemPrompt": "Answer briefly.", "systemVariables": '{"a": 1}'}
 
 
 def test_a_chat_field_edit_keeps_fields_another_device_saved(client):

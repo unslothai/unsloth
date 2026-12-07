@@ -13,7 +13,7 @@ from filelock import FileLock
 
 CLIENT_PREFERENCES_KEY = "client_preferences"
 CHAT_BACKGROUND_KEY = "chat_background"
-FIELD_MERGED_SECTIONS = ("browser", "chat", "plusMenu", "material")
+FIELD_MERGED_SECTIONS = ("browser", "chat", "plusMenu", "material", "globalSystemPrompt")
 MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024
 BACKGROUND_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
 
