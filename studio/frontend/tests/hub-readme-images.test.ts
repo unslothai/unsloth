@@ -103,7 +103,8 @@ test("inline data: image icons in a card render instead of being blocked", () =>
   // LiquidAI/LFM3-1.7B-GGUF draws its API / Try / Docs / Blog icons this way (#21234).
   const icon =
     "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22%3E%3Cpath d=%22m8 6-6 6%22/%3E%3C/svg%3E";
-  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
   for (const markdown of [
     `<p align="center"><a href="https://console.liquid.ai/"><img src="${icon}" width="16" height="16" alt="" aria-hidden="true"><span>API</span></a></p>`,
     `<img src="${png}" alt="dot">`,
