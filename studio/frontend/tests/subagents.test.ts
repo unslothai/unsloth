@@ -147,7 +147,6 @@ test("detail merging keeps the cached record until the transcript or status move
 test("the panel opens by itself for a thread's first subagent only", () => {
   const running = [{ status: "running" as const }];
   const done = [{ status: "completed" as const }];
-  // Polled empty before, now has one: a fresh spawn.
   assert.equal(
     shouldAutoOpenSubagentPanel({
       prevCount: 0,
@@ -156,7 +155,6 @@ test("the panel opens by itself for a thread's first subagent only", () => {
     }),
     true,
   );
-  // Never polled and already finished: an old chat, stays closed.
   assert.equal(
     shouldAutoOpenSubagentPanel({
       prevCount: undefined,
@@ -165,7 +163,6 @@ test("the panel opens by itself for a thread's first subagent only", () => {
     }),
     false,
   );
-  // Never polled but one is still running: the first poll was late.
   assert.equal(
     shouldAutoOpenSubagentPanel({
       prevCount: undefined,
@@ -174,7 +171,6 @@ test("the panel opens by itself for a thread's first subagent only", () => {
     }),
     true,
   );
-  // Later subagents and a closed panel are left alone.
   assert.equal(
     shouldAutoOpenSubagentPanel({
       prevCount: 1,

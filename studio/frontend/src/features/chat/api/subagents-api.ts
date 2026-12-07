@@ -13,7 +13,7 @@ export type {
   SubagentTranscriptItem,
 } from "../types/subagents";
 
-/** Carries the HTTP status so callers can tell "older backend" (404) from a transient failure. */
+/** HTTP status, so callers can tell an older backend (404) from a transient failure. */
 export class SubagentsApiError extends Error {
   readonly status: number;
 
@@ -38,7 +38,6 @@ async function subagentsJson<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-/** Summaries (no transcript) of every subagent the thread has spawned, oldest first. */
 export async function listSubagents(
   parentThreadId: string,
   signal?: AbortSignal,
@@ -51,7 +50,6 @@ export async function listSubagents(
   return Array.isArray(body.subagents) ? body.subagents : [];
 }
 
-/** One subagent with its ordered transcript. */
 export async function getSubagent(
   subagentId: string,
   signal?: AbortSignal,
@@ -73,13 +71,8 @@ export async function cancelSubagent(subagentId: string): Promise<boolean> {
   return body.cancelled === true;
 }
 
-/**
- * Approves or denies a subagent's pending tool call through the same endpoint the main chat
- * uses: the subagent shares the parent's session, so only the approval id differs. With
- * `fullAccess` the server also upgrades the whole running chat, parent and subagents, to Full
- * access, and resolves true only when it granted that. Throws `ToolApprovalGoneError` when the
- * call is no longer pending.
- */
+/** Same endpoint as the main chat. `fullAccess` upgrades the whole chat, and resolves true only
+ * if granted. Throws `ToolApprovalGoneError` when the call is no longer pending. */
 export function resolveSubagentApproval(
   sessionId: string,
   approvalId: string,

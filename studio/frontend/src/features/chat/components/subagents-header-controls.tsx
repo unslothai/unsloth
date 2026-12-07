@@ -12,10 +12,6 @@ import { openSubagentPanel, useSubagentsPolling } from "../hooks/use-subagents";
 import { useSubagentsStore } from "../stores/subagents-store";
 import { anySubagentRunning } from "../utils/subagents";
 
-/**
- * Header slot of a single chat: keeps that thread's subagent list polled and, once it has any,
- * shows the button that toggles the side panel. Renders nothing for a thread without subagents.
- */
 export function SubagentsHeaderControls({
   threadId,
   active,

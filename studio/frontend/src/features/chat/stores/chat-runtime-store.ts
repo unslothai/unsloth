@@ -199,7 +199,7 @@ export const CHAT_ALLOW_ARTIFACT_NETWORK_ACCESS_KEY =
   "unsloth_chat_allow_artifact_network_access";
 export const CHAT_SEARCH_IMAGES_KEY = "unsloth_chat_search_images";
 export const CHAT_MCP_ENABLED_KEY = "unsloth_chat_mcp_enabled";
-// Browser-local like the memory bar: the server does not mirror it, so it never rides a settings patch.
+// Browser-local like the memory bar: it never rides a settings patch.
 export const CHAT_SUBAGENTS_ENABLED_KEY = "unsloth_chat_subagents_enabled";
 export const DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE = 50;
 export const UNLIMITED_TOOL_CALLS = 9999;

@@ -440,9 +440,8 @@ class ToolLoopPolicy:
     deduplicate_tool_calls: bool | None = None
     sandbox_level: str = "high"
     website_policy: dict[str, Any] | None = None
-    # core.inference.subagents.SubagentSpawner; None keeps spawn_subagent unrunnable (children get None).
     subagent_spawner: Any = None
-    # A subagent's loop shares its parent's LiveToolPermissions: a Full access grant in either reaches both.
+    # Subagent loops share the parent's LiveToolPermissions; Full access in either reaches both.
     shared_live_permissions: Any = None
 
 
@@ -1960,7 +1959,6 @@ async def _stream_with_studio_tools(
         turn_executed_real_tool = False
 
         started_fetches.clear()
-        # Subagents of this batch started ahead of their turn, so independent ones run in parallel.
         started_subagents: dict[int, Any] = {}
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
@@ -2263,7 +2261,7 @@ async def _stream_with_studio_tools(
                         parent_cancel = cancel_event,
                         parent_permissions = live_permissions,
                     )
-                # Start this batch's later spawn_subagent calls now; results still return in call order.
+                # Start later spawn_subagent calls now; results still return in call order.
                 for next_index in range(call_index + 1, len(calls)):
                     if not (unlimited or remaining - (next_index - call_index) >= 1):
                         break
@@ -2444,7 +2442,7 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
-        # A subagent started ahead whose call never ran (cancelled batch, spent budget) is stopped.
+        # Stop started subagents whose call never ran (cancelled batch, spent budget).
         for handle in started_subagents.values():
             handle.cancel()
         started_subagents.clear()

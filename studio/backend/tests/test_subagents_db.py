@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Subagent storage and routes (studio/SUBAGENTS.md)."""
-
 import sys
 import types
 
@@ -245,7 +243,6 @@ def test_stale_running_row_is_failed_in_the_list_and_written_back(client, no_liv
     stored = db.get_subagent("sa_1")
     assert (stored["status"], stored["error"]) == ("failed", STOPPED)
     assert stored["finishedAt"] is not None
-    # The correction kept the transcript, closed the open tool card and dropped the status badge.
     assert [item["kind"] for item in stored["transcript"]] == ["text", "tool"]
     assert stored["transcript"][1]["status"] == "done"
     assert db.get_subagent("sa_2")["status"] == "completed"
@@ -257,7 +254,6 @@ def test_stale_running_row_is_failed_in_the_detail(client, no_live):
     assert (detail["status"], detail["error"]) == ("failed", STOPPED)
     assert detail["transcript"][0] == {"kind": "text", "text": "partial"}
     assert db.get_subagent("sa_1")["status"] == "failed"
-    # Settled once: a later read returns the stored correction unchanged.
     first_finished = detail["finishedAt"]
     assert client.get("/api/subagents/sa_1").json()["finishedAt"] == first_finished
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""spawn_subagent: the child runner, the loop branch that starts children in parallel, persistence."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +30,6 @@ def _sse(delta = None, finish = None) -> str:
 
 
 def _tool_turn(*calls) -> list[str]:
-    """One assistant turn with the given (id, name, arguments-dict) tool calls."""
     lines = [
         _sse(
             {
@@ -78,8 +75,6 @@ def _names(tools) -> list[str]:
 
 
 class ScriptedTransport:
-    """Replays scripted turns; after them answers [DONE]. ``delay`` is waited out (cancel-aware) per turn."""
-
     heals_text_tool_calls = False
     sanitizes_provider_frames = True
 
@@ -112,8 +107,6 @@ class ScriptedTransport:
 
 
 class AnsweringTransport(ScriptedTransport):
-    """Answers ``answer for <brief>`` after ``delay``, whatever the brief is."""
-
     def __init__(self, delay = 0.0):
         super().__init__([], delay = delay)
 
@@ -229,7 +222,6 @@ def _tool_messages(transport, request_index = 1) -> list[dict]:
 
 
 def _records() -> dict[str, dict]:
-    """Every stored record by description, full."""
     out = {}
     for run in list(sa._runs.values()):
         full = subagents_db.get_subagent(run.record["id"])
@@ -240,9 +232,6 @@ def _records() -> dict[str, dict]:
 
 def _spawn_args(description, prompt, **extra) -> dict:
     return {"description": description, "prompt": prompt, **extra}
-
-
-# 1 ------------------------------------------------------------------------------------------
 
 
 def test_two_spawns_in_one_turn_run_concurrently_and_return_in_call_order(executed):
@@ -270,7 +259,6 @@ def test_two_spawns_in_one_turn_run_concurrently_and_return_in_call_order(execut
     first, second = sorted(children, key = lambda c: c.started_at)
     assert second.started_at < first.ended_at, "the two children did not overlap"
 
-    # The parent saw spawn_subagent, the children did not (depth 1).
     assert "spawn_subagent" in _names(parent.requests[0]["tools"])
     for child in children:
         assert "spawn_subagent" not in _names(child.requests[0]["tools"])
@@ -317,9 +305,6 @@ def test_model_override_goes_to_make_transport(executed):
     assert _records()["Cheap job"]["model"] == "vendor/small"
 
 
-# 2 ------------------------------------------------------------------------------------------
-
-
 def test_child_tool_call_is_recorded_and_tools_argument_filters(executed):
     parent = ScriptedTransport(
         [
@@ -341,7 +326,6 @@ def test_child_tool_call_is_recorded_and_tools_argument_filters(executed):
     )
     _drive(parent, _spawner(lambda model: child))
 
-    # Only the requested subset, and never spawn_subagent, reached the child.
     assert _names(child.requests[0]["tools"]) == ["web_search"]
     assert executed == [{"name": "web_search", "arguments": {"query": "cats"}}]
     assert _tool_messages(parent)[0]["content"] == "found cats"
@@ -370,9 +354,6 @@ def test_unknown_tools_filter_falls_back_to_all_tools(executed):
     assert _names(child.requests[0]["tools"]) == ["web_search", "python"]
 
 
-# 3 ------------------------------------------------------------------------------------------
-
-
 def test_parent_cancel_stops_the_running_child(executed):
     parent = ScriptedTransport(
         [_tool_turn(("p1", "spawn_subagent", _spawn_args("Slow task", "wait")))]
@@ -381,7 +362,6 @@ def test_parent_cancel_stops_the_running_child(executed):
     cancel = threading.Event()
 
     def on_line(line):
-        # The card the loop emits when it starts the call: the child is running now.
         if '"tool_start"' in line and not cancel.is_set():
             threading.Timer(0.3, cancel.set).start()
 
@@ -411,7 +391,6 @@ def test_cancel_subagent_stops_one_child_and_parent_is_told(executed):
 
             def _cancel():
                 (run,) = sa._runs.values()
-                # Unknown ids and finished runs are refused; a running one is stopped.
                 assert sa.cancel_subagent("sa_unknown") is False
                 results[0] = sa.cancel_subagent(run.record["id"])
 
@@ -425,9 +404,6 @@ def test_cancel_subagent_stops_one_child_and_parent_is_told(executed):
     assert _records()["Stoppable"]["status"] == "cancelled"
     (run,) = sa._runs.values()
     assert sa.cancel_subagent(run.record["id"]) is False
-
-
-# 4 ------------------------------------------------------------------------------------------
 
 
 def test_provider_error_fails_the_child_and_the_parent_gets_an_error_result(executed):
@@ -466,9 +442,6 @@ def test_make_transport_failure_fails_the_child(executed):
     [content] = [m["content"] for m in _tool_messages(parent)]
     assert content.startswith("Error: subagent") and "no connection" in content
     assert _records()["No transport"]["status"] == "failed"
-
-
-# 5 ------------------------------------------------------------------------------------------
 
 
 def _writer():
@@ -526,7 +499,6 @@ def test_transcript_writer_approval_lifecycle_and_final_answer_follows_last_tool
             approval_id = "ap1",
         )
     )
-    # The transient status badge went away when the card began.
     [text, tool] = record["transcript"]
     assert text["kind"] == "text"
     assert tool["status"] == "awaiting_approval" and tool["approvalId"] == "ap1"
@@ -576,9 +548,6 @@ def test_transcript_writer_records_provider_errors():
     assert record["transcript"] == [{"kind": "error", "text": "rate limited"}]
 
 
-# 6 ------------------------------------------------------------------------------------------
-
-
 def test_finished_child_is_persisted_with_transcript_and_archived_chat(executed, caplog):
     parent = ScriptedTransport(
         [
@@ -595,7 +564,7 @@ def test_finished_child_is_persisted_with_transcript_and_archived_chat(executed,
     with caplog.at_level(logging.ERROR):
         _drive(parent, _spawner(lambda model: child))
 
-    # _save_child_chat swallows its own errors into the log; a failure must not pass silently.
+    # _save_child_chat logs its own errors; check the log so failures don't pass silently.
     failures = [r for r in caplog.records if "save_chat_failed" in r.getMessage()]
     assert not failures, [(r.getMessage(), r.exc_info) for r in failures]
     assert not [r for r in caplog.records if "persist_failed" in r.getMessage()]
@@ -647,9 +616,6 @@ def test_registry_is_scoped_to_the_account_and_parent(executed):
     assert run_as(other, sa.cancel_subagent, run.record["id"]) is False
 
 
-# Permission sharing ---------------------------------------------------------------------------
-
-
 def _python_child_turns():
     return [
         _tool_turn(("c1", "python", {"code": "print(1)"})),
@@ -669,7 +635,6 @@ def _spawn_python_child_parent():
 
 @pytest.fixture
 def asking(monkeypatch):
-    """Python is high-risk; every approval prompt is recorded and answered (optionally with Full access)."""
     from state import tool_approvals as approvals
 
     monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", lambda name, args: name == "python")
@@ -687,8 +652,7 @@ def asking(monkeypatch):
 
 
 def _ask_policy(parent_permissions):
-    # "auto" prompts only for what is_high_risk flags (python here). In "ask" the parent's own
-    # spawn_subagent call prompts too, which would answer (and upgrade) before the child asks anything.
+    # In "ask" the parent's own spawn_subagent call prompts first and could upgrade before the child asks.
     return dict(
         permission_mode = "auto",
         confirm_calls = True,
@@ -727,7 +691,6 @@ def test_child_of_a_non_upgraded_parent_asks_for_approval(executed, asking):
         **_ask_policy(parent_permissions),
     )
 
-    # Both calls prompted, and an ordinary Allow upgrades nothing.
     assert len(asking.asks) == 2
     assert [call["name"] for call in executed] == ["python", "python"]
     assert parent_permissions.apply("auto", False) == ("auto", False)
@@ -746,7 +709,6 @@ def test_a_childs_full_access_grant_upgrades_the_parent(executed, asking):
         **_ask_policy(parent_permissions),
     )
 
-    # Asked once; the grant covered the child's later call and now covers the parent too.
     assert len(asking.asks) == 1
     assert [call["name"] for call in executed] == ["python", "python"]
     assert parent_permissions.apply("auto", False) == ("full", True)

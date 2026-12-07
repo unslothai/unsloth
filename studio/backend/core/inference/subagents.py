@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Subagents: a ``spawn_subagent`` call runs a child Studio tool loop and returns its final answer.
-
-The child is the same ``stream_with_studio_tools`` loop the parent runs, on a fresh two-message
-conversation (a fixed system prompt and the parent's brief), through a transport the route builds
-for the same provider connection. It inherits the parent's tool policy minus ``spawn_subagent``
-(depth 1), shares the parent's session id (same sandbox folder; approvals resolve through the
-normal ``/tool-confirm``), and stops when the parent's cancel event fires.
-
-Live state is kept here in memory for the side panel (see studio/SUBAGENTS.md); finished runs are
-saved as an archived chat thread plus a ``storage.subagents_db`` record. This module must not
-import ``studio_tool_loop`` at import time: the loop imports this module.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -98,7 +85,6 @@ _MAX_RESULT_CHARS = 24_000
 _PREVIEW_CHARS = 600
 _TRANSCRIPT_RESULT_CHARS = 4_000
 _TRANSCRIPT_MAX_ITEMS = 2_000
-# Finished runs stay in memory this long for the panel; the stored record serves them afterwards.
 _KEEP_FINISHED_S = 15 * 60
 _CANCEL_POLL_S = 0.1
 
@@ -118,11 +104,6 @@ def _now_ms() -> int:
 
 def subagents_requested(enabled_tools: Optional[list[str]]) -> bool:
     return bool(enabled_tools) and SUBAGENT_TOOL_NAME in enabled_tools
-
-
-# ---------------------------------------------------------------------------------------------
-# Live registry
-# ---------------------------------------------------------------------------------------------
 
 
 @dataclass(eq = False)
@@ -196,11 +177,6 @@ def cancel_subagent(subagent_id: str) -> bool:
             return False
         run.cancel_event.set()
         return True
-
-
-# ---------------------------------------------------------------------------------------------
-# Transcript building from the loop's SSE lines
-# ---------------------------------------------------------------------------------------------
 
 
 def _truncate(text: Any, limit: int) -> Any:
@@ -333,7 +309,6 @@ class _TranscriptWriter:
             self.run.record["pendingApproval"] = None
 
     def final_answer(self) -> str:
-        """The prose after the last tool call: the report. Falls back to all prose."""
         with _lock:
             items = list(self._items)
         tail: list[str] = []
@@ -348,15 +323,8 @@ class _TranscriptWriter:
         return "".join(item["text"] for item in items if item.get("kind") == "text").strip()
 
 
-# ---------------------------------------------------------------------------------------------
-# Spawner: one per parent run, built by the route
-# ---------------------------------------------------------------------------------------------
-
-
 @dataclass(eq = False)
 class SubagentSpawner:
-    """How a parent run makes children: a transport factory for its provider connection."""
-
     # model override (None = parent's model) -> a fresh ToolLoopTransport.
     make_transport: Callable[[Optional[str]], Any]
     parent_model: str
@@ -379,7 +347,6 @@ class SubagentSpawner:
         parent_cancel: threading.Event,
         parent_permissions: Any = None,
     ) -> "SubagentHandle":
-        """Start a child on the running loop now; the returned handle yields its result."""
         description = str(arguments.get("description") or "").strip()[:120] or "Subagent task"
         prompt = str(arguments.get("prompt") or "").strip()
         model_override = arguments.get("model")
@@ -454,6 +421,7 @@ class SubagentSpawner:
         parent_cancel: threading.Event,
         parent_permissions: Any = None,
     ) -> None:
+        # Lazy: studio_tool_loop imports this module.
         from core.inference.studio_tool_loop import ToolLoopRun, stream_with_studio_tools
 
         record = run.record
@@ -481,7 +449,6 @@ class SubagentSpawner:
                     on_withheld_tool_call = None,
                     on_provider_turn_end = None,
                     subagent_spawner = None,
-                    # The parent's live grant (Full access) holds here, and a grant made here reaches the parent.
                     shared_live_permissions = parent_permissions,
                 )
                 child_run = ToolLoopRun(
@@ -522,7 +489,7 @@ class SubagentSpawner:
         except asyncio.CancelledError:
             status = "cancelled"
             run.cancel_event.set()
-        except Exception as exc:  # noqa: BLE001 - reported to the parent as the tool result
+        except Exception as exc:  # noqa: BLE001
             logger.exception("subagent.run_failed id=%s", record["id"])
             status, error = "failed", str(exc) or exc.__class__.__name__
         finally:
@@ -573,8 +540,6 @@ class SubagentHandle:
 
 
 class _SubagentToolStream:
-    """The loop's tool-stream protocol over a running child: heartbeats until it ends, then its result."""
-
     def __init__(self, handle: SubagentHandle) -> None:
         self._handle = handle
         self._finished = False
@@ -593,7 +558,6 @@ class _SubagentToolStream:
         return {"type": "heartbeat"}
 
     def close(self) -> None:
-        # Closed after use as well; only an unfinished child is stopped.
         if not self._handle.run.done_event.is_set():
             self._handle.cancel()
 
@@ -618,11 +582,6 @@ def _result_for_parent(description: str, status: str, answer: str, error: Option
     return f"Error: subagent '{description}' failed: {error or 'unknown error'}{suffix}"
 
 
-# ---------------------------------------------------------------------------------------------
-# Persistence
-# ---------------------------------------------------------------------------------------------
-
-
 async def _persist(record: dict[str, Any]) -> None:
     stored = dict(record)
     stored["pendingApproval"] = None
@@ -632,12 +591,11 @@ async def _persist(record: dict[str, Any]) -> None:
         return
     try:
         await asyncio.to_thread(subagents_db.upsert_subagent, stored)
-    except Exception:  # noqa: BLE001 - the panel falls back to live data
+    except Exception:  # noqa: BLE001
         logger.exception("subagent.persist_failed id=%s", record.get("id"))
 
 
 def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]]) -> None:
-    """Saves the child as an archived chat thread the panel's "Open chat" opens."""
     try:
         from storage import studio_db
 
@@ -728,5 +686,5 @@ def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]])
                 },
             ],
         )
-    except Exception:  # noqa: BLE001 - the record and the parent's result stand without it
+    except Exception:  # noqa: BLE001
         logger.exception("subagent.save_chat_failed id=%s", record.get("id"))

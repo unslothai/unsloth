@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted subagent records (see studio/SUBAGENTS.md) in the account's studio.db."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ def reset_schema_state_for_tests() -> None:
 
 
 def get_connection() -> sqlite3.Connection:
-    """The account's studio.db connection, with the subagents table created once per database file."""
     conn = _studio_connection()
     schema_path = studio_db_path().resolve()
     if schema_path not in _schema_ready:
@@ -71,7 +68,6 @@ def get_connection() -> sqlite3.Connection:
 
 @contextmanager
 def _connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    """One connection: commits what the block wrote, rolls back on any exception."""
     conn = get_connection()
     try:
         if begin:
@@ -114,7 +110,7 @@ def _summary_from_row(row: sqlite3.Row) -> dict:
         "error": row["error"],
         "resultPreview": row["result_preview"],
         "toolCallCount": row["tool_call_count"],
-        # Live only: a stored run has no one waiting on an approval.
+        # Live only: a stored run never has a pending approval.
         "pendingApproval": None,
         "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
@@ -128,7 +124,6 @@ _SUMMARY_COLUMNS = (
 
 
 def upsert_subagent(record: dict) -> None:
-    """Insert or replace by ``record["id"]``; ``pendingApproval`` is never stored."""
     transcript = record.get("transcript")
     with _connect("BEGIN IMMEDIATE") as conn:
         conn.execute(
@@ -160,7 +155,6 @@ def upsert_subagent(record: dict) -> None:
 
 
 def get_subagent(subagent_id: str) -> Optional[dict]:
-    """The full record including ``transcript``, or None."""
     with _connect() as conn:
         row = conn.execute("SELECT * FROM subagents WHERE id = ?", (subagent_id,)).fetchone()
         if row is None:
@@ -172,7 +166,6 @@ def get_subagent(subagent_id: str) -> Optional[dict]:
 
 
 def list_subagents(parent_thread_id: str) -> list[dict]:
-    """Summaries (no ``transcript``) for a parent thread, oldest first."""
     with _connect() as conn:
         rows = conn.execute(
             f"SELECT {_SUMMARY_COLUMNS} FROM subagents WHERE parent_thread_id = ?"

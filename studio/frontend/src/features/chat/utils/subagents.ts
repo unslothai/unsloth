@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure helpers for the subagent panel: polling cadence, list merging, display strings.
-
 import type { SubagentRecord } from "../types/subagents.ts";
 
-/** The model-facing tool the client enables through `enabled_tools`. */
 export const SUBAGENT_TOOL_NAME = "spawn_subagent";
 
 export const SUBAGENT_LIST_POLL_ACTIVE_MS = 1500;
 export const SUBAGENT_LIST_POLL_IDLE_MS = 10_000;
 export const SUBAGENT_DETAIL_POLL_MS = 1000;
-/** An older backend answers 404 for the whole route; asking again every second only adds noise. */
+/** An older backend answers 404 for the whole route; asking again on every poll only adds noise. */
 export const SUBAGENT_LIST_POLL_UNAVAILABLE_MS = 60_000;
 
 export function isSubagentRunning(
@@ -26,7 +23,6 @@ export function anySubagentRunning(
   return records?.some(isSubagentRunning) ?? false;
 }
 
-/** Fast while a subagent runs or the parent turn can still spawn one, slow otherwise. */
 export function subagentListPollInterval(input: {
   anyRunning: boolean;
   threadGenerating: boolean;
@@ -41,7 +37,7 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
-/** Fields a list row renders, so an unchanged poll keeps the old object and skips a re-render. */
+/** Every field a list row renders; a missing one would leave that row stale after a poll. */
 export function sameSubagentSummary(
   a: SubagentRecord,
   b: SubagentRecord,
@@ -62,10 +58,7 @@ export function sameSubagentSummary(
   );
 }
 
-/**
- * The server's list replaces the local one, oldest first. Rows that did not change keep their
- * object, and the returned array is `prev` itself when nothing changed at all.
- */
+/** Sorted oldest first; unchanged rows keep their object, and `prev` is returned if nothing changed. */
 export function mergeSubagentList(
   prev: readonly SubagentRecord[] | undefined,
   next: readonly SubagentRecord[],
@@ -87,10 +80,6 @@ export function mergeSubagentList(
   return merged;
 }
 
-/**
- * A detail read replaces the cached record only when it carries something new, so a poll of a
- * finished subagent does not re-render its transcript.
- */
 export function mergeSubagentDetail(
   prev: SubagentRecord | undefined,
   next: SubagentRecord,
@@ -105,11 +94,7 @@ export function mergeSubagentDetail(
   return next;
 }
 
-/**
- * Opens the panel when a thread gets its first subagent. `prevCount` is what the previous poll
- * saw: undefined for a thread this session never polled, so an old chat that already has
- * subagents stays closed unless one of them is still running.
- */
+/** Auto-opens on a thread's first subagent; never polled (`prevCount` undefined): only if one still runs. */
 export function shouldAutoOpenSubagentPanel(input: {
   prevCount: number | undefined;
   next: readonly Pick<SubagentRecord, "status">[];
@@ -139,7 +124,6 @@ export function formatSubagentDuration(ms: number): string {
   return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** "openai/gpt-5.2" becomes "gpt-5.2": the vendor prefix only takes room in a narrow row. */
 export function shortSubagentModel(model: string | null | undefined): string {
   if (!model) return "";
   const trimmed = model.trim();
@@ -149,7 +133,6 @@ export function shortSubagentModel(model: string | null | undefined): string {
     : trimmed;
 }
 
-/** One line for a tool card: the arguments as key: value pairs, clipped. */
 export function summarizeSubagentArguments(
   args: Record<string, unknown> | null | undefined,
   maxLength = 120,
@@ -173,10 +156,7 @@ export function summarizeSubagentArguments(
     : joined;
 }
 
-/**
- * The subagent a spawn_subagent tool card belongs to. The card knows only its description, so a
- * description used by several subagents is ambiguous and resolves to none.
- */
+/** Tool cards know only the description, so a description shared by several subagents resolves to none. */
 export function subagentForDescription(
   records: readonly SubagentRecord[] | undefined,
   description: string,

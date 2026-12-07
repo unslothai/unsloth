@@ -5,11 +5,9 @@ import { create } from "zustand";
 import type { SubagentRecord } from "../types/subagents";
 import { mergeSubagentDetail, mergeSubagentList } from "../utils/subagents";
 
-/** Subagents the open chats spawned, plus which one the side panel shows. */
 export interface SubagentsState {
   /** Summaries per parent thread, oldest first. Absent until that thread was polled once. */
   byThread: Record<string, readonly SubagentRecord[]>;
-  /** Full records (with transcript) of the subagents whose detail view was opened. */
   detailById: Record<string, SubagentRecord>;
   /** The thread whose panel is open; the panel closes by itself when the chat changes. */
   openThreadId: string | null;
@@ -58,8 +56,7 @@ export const useSubagentsStore = create<SubagentsState>()((set) => ({
   openPanel: (threadId, subagentId) =>
     set((state) => ({
       openThreadId: threadId,
-      // A card asks for one subagent; otherwise the view the user left stays. The panel falls back
-      // to the list when that id does not belong to this thread.
+      // A card asks for one subagent; otherwise the view the user left stays.
       selectedId: subagentId === undefined ? state.selectedId : subagentId,
     })),
   closePanel: () =>

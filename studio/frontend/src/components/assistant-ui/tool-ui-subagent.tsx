@@ -30,7 +30,6 @@ function SubagentIcon({ className }: { className?: string }) {
   return <HugeiconsIcon icon={Robot01Icon} className={className} />;
 }
 
-/** The `spawn_subagent` call, labelled by its description, with a shortcut into the side panel. */
 const SubagentToolUIImpl: ToolCallMessagePartComponent = ({
   args,
   result,

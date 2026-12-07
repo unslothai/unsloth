@@ -118,11 +118,6 @@ function toolCountLabel(t: ReturnType<typeof useT>, count: number): string {
     : t("subagents.toolCalls", { count });
 }
 
-/**
- * Allow / Deny for one pending tool call, answered through the shared tool-confirm endpoint. Like
- * the main chat's approval card it also offers Full Access when the account may use it and the
- * chat is not already on it; a grant covers the whole running chat, subagents included.
- */
 function ApprovalButtons({
   sessionId,
   approvalId,
@@ -709,7 +704,6 @@ export function SubagentsPanel({
     : undefined;
   const runningCount = records.filter(isSubagentRunning).length;
 
-  // A selection from another chat, or a row the server no longer lists, falls back to the list.
   useEffect(() => {
     if (selectedId && !selected && records.length > 0) select(null);
   }, [selectedId, selected, records.length, select]);
@@ -725,7 +719,6 @@ export function SubagentsPanel({
       style={
         variant === "panel"
           ? {
-              // Keep the panel's controls below the absolute chat header.
               height:
                 "calc(100% - var(--studio-content-top-inset, 0px) - var(--studio-chat-header-height, 48px))",
               marginTop:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Subagents spawned by a chat: list, read and stop them (see studio/SUBAGENTS.md)."""
-
 from __future__ import annotations
 
 import time
@@ -20,7 +18,6 @@ _STOPPED = "Studio stopped before this subagent finished."
 
 
 def _live():
-    """The in-memory registry, or None while core.inference.subagents is not available."""
     try:
         from core.inference import subagents as live
     except ImportError:
@@ -33,7 +30,7 @@ def _sort_key(record: dict) -> int:
 
 
 def _settle_stale(stored: dict) -> dict:
-    """A stored run still "running" with no live record died with Studio: fail it, and keep that."""
+    """A stored "running" run with no live record died with Studio: fail and save it."""
     if stored.get("status") != "running":
         return stored
     full = db.get_subagent(stored["id"]) or dict(stored)

@@ -33223,7 +33223,7 @@ async def _proxy_to_external_provider(
         )
     from core.inference.subagents import SUBAGENT_TOOL, subagents_requested
 
-    # Opt-in by name like the browser tools; only a direct provider connection can build a child transport.
+    # Opt-in by name; only a direct provider connection can build a child transport.
     _subagents_on = (
         studio_tool_loop
         and managed is None
@@ -33732,7 +33732,7 @@ async def _proxy_to_external_provider(
             if _subagents_on:
                 from core.inference.subagents import SubagentSpawner
 
-                # Same connection and sampling as the parent; tool healing is probed for its model only.
+                # Same connection as the parent; the probed tool format applies to the parent's model only.
                 def _child_transport(model_override):
                     same_model = model_override is None
                     return OAICompatTransport(

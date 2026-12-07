@@ -42,10 +42,8 @@ export type SubagentRecord = {
   error: string | null;
   resultPreview: string | null;
   toolCallCount: number;
-  /** Live runs only. */
   pendingApproval: SubagentPendingApproval | null;
   startedAt: number;
   finishedAt: number | null;
-  /** Only on detail reads. */
   transcript?: SubagentTranscriptItem[];
 };

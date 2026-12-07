@@ -753,7 +753,6 @@ const SingleContent = memo(function SingleContent({
       openResearchThreadId === (threadId ?? activeThreadId),
   );
   const showResearchPanel = researchMatchesThread && !isMobile;
-  // The subagent panel shares the side pane with research and the browser; research outranks it.
   const subagentOpenThreadId = useSubagentsStore((state) => state.openThreadId);
   const closeSubagentPanel = useSubagentsStore((state) => state.closePanel);
   const subagentPanelThread = threadId ?? activeThreadId ?? null;
@@ -783,7 +782,6 @@ const SingleContent = memo(function SingleContent({
     closeResearchPanel,
     closeSubagentPanel,
   ]);
-  // Opening research takes the side pane from the subagent panel instead of hiding it behind.
   useEffect(() => {
     if (researchMatchesThread && subagentsMatchThread) closeSubagentPanel();
   }, [researchMatchesThread, subagentsMatchThread, closeSubagentPanel]);

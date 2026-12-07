@@ -21,11 +21,6 @@ import {
   subagentListPollInterval,
 } from "../utils/subagents";
 
-/**
- * Keeps the store's subagent list for `threadId` fresh: every 1.5 s while one runs or the thread
- * is generating, every 10 s otherwise. Stops on unmount or when the thread changes. A backend
- * without the route (404) or a dropped connection is not an error worth showing.
- */
 export function useSubagentsPolling(
   threadId: string | null | undefined,
   enabled = true,
@@ -89,7 +84,6 @@ export function useSubagentsPolling(
     };
   }, [threadId, enabled, intervalMs]);
 
-  // The panel belongs to one chat; leaving it must not leave another chat's panel open.
   useEffect(() => {
     const state = useSubagentsStore.getState();
     if (state.openThreadId !== null && state.openThreadId !== threadId) {
@@ -98,10 +92,7 @@ export function useSubagentsPolling(
   }, [threadId]);
 }
 
-/**
- * The full record of one subagent: read once, then every second while it runs, and once more when
- * it stops so the transcript ends on its last item. Failures leave the last good copy in place.
- */
+/** Full record of one subagent: polled while it runs, plus one final read once it stops. */
 export function useSubagentDetailPolling(
   subagentId: string | null,
   running: boolean,
@@ -140,7 +131,6 @@ export function useSubagentDetailPolling(
   return record;
 }
 
-/** Wall clock that ticks once a second while `active`, for elapsed times of running subagents. */
 export function useSubagentClock(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -157,10 +147,7 @@ export function useSubagentClock(active: boolean): number {
   return now;
 }
 
-/**
- * Shows the subagent panel for a thread, optionally on one subagent's detail view. The side pane
- * holds one thing at a time, so this also closes run settings and the research panel.
- */
+/** The side pane holds one thing at a time, so this also closes run settings and the research panel. */
 export function openSubagentPanel(
   threadId: string,
   subagentId?: string | null,
@@ -170,10 +157,6 @@ export function openSubagentPanel(
   useSubagentsStore.getState().openPanel(threadId, subagentId);
 }
 
-/**
- * Opens the panel from a spawn_subagent tool card. The card knows only the description, so an
- * ambiguous one opens the list rather than the wrong subagent.
- */
 export function openSubagentPanelForDescription(
   threadId: string | null | undefined,
   description: string,
