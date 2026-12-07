@@ -133,7 +133,8 @@ def _triton_sass_tools():
         from triton.compiler import ASTSource
     except Exception:  # noqa: BLE001
         pytest.skip("Triton compiler API not available")
-    cuobjdump = Path(triton.__file__).parent / "backends" / "nvidia" / "bin" / "cuobjdump"
+    bin_dir = Path(triton.__file__).parent / "backends" / "nvidia" / "bin"
+    cuobjdump = bin_dir / ("cuobjdump.exe" if sys.platform == "win32" else "cuobjdump")
     if not cuobjdump.exists():
         pytest.skip("Triton has no bundled cuobjdump")
     return triton, GPUTarget, ASTSource, str(cuobjdump)
@@ -174,7 +175,10 @@ def test_flux2_rope_sass_has_no_fma_on_blackwell(arch, x_dtype, freq_dtype, cuda
             target = GPUTarget("cuda", arch, 32),
             options = {"num_warps": 4, "enable_fp_fusion": False},
         )
-    except Exception as exc:  # noqa: BLE001 -- this Triton / ptxas cannot target the arch
+    except Exception as exc:  # noqa: BLE001
+        # skip only when this Triton's ptxas cannot target the arch; a kernel / inline asm error must fail
+        if f"'sm_{arch}" not in str(exc) or "is not defined" not in str(exc):
+            raise
         pytest.skip(f"cannot compile for sm_{arch}: {type(exc).__name__}")
     with tempfile.TemporaryDirectory() as tmp:
         cubin = Path(tmp) / "k.cubin"
