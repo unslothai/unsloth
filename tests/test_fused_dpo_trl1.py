@@ -73,9 +73,7 @@ _TRL_SOURCE = inspect.getsource(DPOTrainer._compute_loss)
 TRL_SEMANTICS = _RR["_dpo_v1_semantics"](_TRL_SOURCE)
 needs_hook = pytest.mark.skipif(TRL_SEMANTICS is None, reason = "the hook does not apply to this TRL")
 
-# TRL 1.0 through 1.17 weight pairs in place, which crashes TRL itself for sft (expanded scalar)
-# and hinge (saved ReLU output); the oracle runs the same source with the out-of-place multiply
-# that TRL 1.18 ships, so the math compared is TRL's own.
+# TRL 1.0-1.17 weight pairs in place, crashing sft and hinge; the oracle uses TRL 1.18's form.
 _INPLACE_WEIGHTING = "per_sequence_loss *= chosen_weights * rejected_weights"
 
 
@@ -169,8 +167,6 @@ CASES = [
     dict(loss_types = ["sigmoid", "sft"], loss_weights = [0.7, 0.3]),
     dict(ld_alpha = 0.5),
     dict(use_weighting = True),
-    # WPO weighting on every objective: sft expands a scalar and hinge saves its ReLU output,
-    # so an in-place pair-weight multiply breaks their autograd graphs.
     *(
         dict(use_weighting = True, **case)
         for case in (

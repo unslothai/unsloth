@@ -37,7 +37,6 @@ def test_weighted_dpo_loss_and_gradients(monkeypatch, objective):
     dpo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dpo)
     monkeypatch.setenv("UNSLOTH_FUSED_PREFERENCE_LOSS", "1")
-    # A policy that returns logits uses the CPU fallback scorer and precomputed reference scores.
     monkeypatch.setattr(dpo, "_zoo_kernels", lambda: (None, None))
     monkeypatch.setattr(dpo, "_logit_transforms", lambda model: (0.0, 0.0, 0.0))
     monkeypatch.setitem(
