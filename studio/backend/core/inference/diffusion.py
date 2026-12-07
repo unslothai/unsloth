@@ -145,6 +145,7 @@ from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
     current_selection,
     end_cfg_render,
+    flux3_rows_pair_render,
     release_cfg_prefix_kv,
     drop_displaced_cfg_router,
     install_cfg_parallel,
@@ -2035,6 +2036,7 @@ def _generation_chunks(
     layer_count: Any = None,
     pipe: Any = None,
     rows_alone: bool = False,
+    rows_pairs: bool = False,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2044,7 +2046,15 @@ def _generation_chunks(
 
     # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
     if rows_alone:
-        return [[job] for job in jobs]
+        if not rows_pairs:
+            return [[job] for job in jobs]
+        # _flux3_rows_pairs: two rows of one prompt per call, one per card at batch 1; an odd last row alone
+        chunks, i = [], 0
+        while i < len(jobs):
+            take = 2 if i + 1 < len(jobs) and jobs[i][0] == jobs[i + 1][0] else 1
+            chunks.append(list(jobs[i : i + take]))
+            i += take
+        return chunks
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -18559,13 +18569,16 @@ class DiffusionBackend:
 
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
+                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
+                rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
                 chunks = _generation_chunks(
                     state.family,
                     jobs,
                     batch_size,
                     layer_count = layer_count,
                     pipe = pipe,
-                    rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state),
+                    rows_alone = rows_alone,
+                    rows_pairs = rows_pairs,
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -19391,6 +19404,7 @@ class DiffusionBackend:
                                     else nullcontext()
                                 ),
                                 zimage_cfg_split_render(pipe, len(chunk)),
+                                flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2),
                                 decode_phase(pipe, _enter_decode_phase),
                                 _completed_step_poller(_pump),
                                 family_render_cudnn_scope(state.family, state.device),
@@ -19780,6 +19794,30 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
         return policy.get("mode") == "serial"
+
+    def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
+        """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
+        at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
+        instead of each image taking the token split alone. Not with guidance: its branches take the replica."""
+        try:
+            if _negative_prompt_engaged(state.family, guidance):
+                return False
+        except Exception:  # noqa: BLE001 - an unknown guidance mode: one image per call
+            return False
+        from .diffusion_multigpu import flux3_rows_pair_refusal
+
+        try:
+            why = flux3_rows_pair_refusal(getattr(state, "pipe", None))
+        except Exception as exc:  # noqa: BLE001 - one image per call
+            why = f"{type(exc).__name__}: {exc}"
+        if (
+            why is not None
+            and why != "CFG-parallel not armed"
+            and why != self.__dict__.get("_flux3_pair_logged")
+        ):
+            self.__dict__["_flux3_pair_logged"] = why
+            logger.info("diffusion.generate: FLUX.3 images render one per call (%s)", why)
+        return why is None
 
     def request_batching(self) -> Optional[dict[str, str]]:
         """``mode`` (``any`` / ``compiled_sizes`` / ``measured`` / ``serial``) and reason for status; None when nothing
