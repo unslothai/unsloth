@@ -30184,7 +30184,7 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
     sample_rate = 0
     sample_count = 0
     ceiling = 0
-    resampler = None
+    resampler = source = None
 
     def append_resampled(resampled) -> None:
         nonlocal joined, sample_count
@@ -30209,14 +30209,19 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
                 sample_rate = int(frame.sample_rate or 0)
                 if sample_rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
+                ceiling = _decoded_sample_ceiling(sample_rate)
+                joined = np.empty(
+                    _av_expected_samples(container, sample_rate, ceiling), dtype = np.float32
+                )
+            if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                if resampler is not None:
+                    for resampled in resampler.resample(None):
+                        append_resampled(resampled)
+                source = (frame.format.name, frame.layout.name, frame.sample_rate)
                 resampler = av.AudioResampler(
                     format = "flt",
                     layout = "mono",
                     rate = sample_rate,
-                )
-                ceiling = _decoded_sample_ceiling(sample_rate)
-                joined = np.empty(
-                    _av_expected_samples(container, sample_rate, ceiling), dtype = np.float32
                 )
             for resampled in resampler.resample(frame):
                 append_resampled(resampled)

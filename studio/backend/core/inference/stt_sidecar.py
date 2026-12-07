@@ -1224,13 +1224,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
     sample_count = 0
     raw_buffer = io.BytesIO()
-    resampler = av.audio.resampler.AudioResampler(
-        format = "s16",
-        layout = "mono",
-        rate = _TARGET_SAMPLE_RATE,
-    )
-    # group frames before resampling so short clips need one resampler call rather than one per codec frame
-    fifo = av.audio.fifo.AudioFifo()
+    resampler = fifo = source = None
 
     def write_frame(frame) -> None:
         nonlocal sample_count
@@ -1241,6 +1235,13 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             unit = "minute" if max_minutes == 1 else "minutes"
             raise SttAudioTooLongError(f"Audio must be {max_minutes} {unit} or shorter.")
         raw_buffer.write(array)
+
+    def drain() -> None:
+        if fifo.samples > 0:
+            for resampled in resampler.resample(fifo.read()):
+                write_frame(resampled)
+        for resampled in resampler.resample(None):
+            write_frame(resampled)
 
     try:
         with _av_open(av, io.BytesIO(audio), options = NO_PROTOCOLS) as container:
@@ -1256,6 +1257,17 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                         continue
                     for frame in frames:
                         frame.pts = None
+                        if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                            if fifo is not None:
+                                drain()
+                            source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                            resampler = av.audio.resampler.AudioResampler(
+                                format = "s16",
+                                layout = "mono",
+                                rate = _TARGET_SAMPLE_RATE,
+                            )
+                            # group frames before resampling so short clips need one resampler call rather than one per codec frame
+                            fifo = av.audio.fifo.AudioFifo()
                         fifo.write(frame)
                         if fifo.samples >= 500000:
                             for resampled in resampler.resample(fifo.read()):
@@ -1263,14 +1275,11 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             except (SttAudioTooLongError, SttTranscriptionCancelledError):
                 raise
             except (FFmpegError, ValueError, RuntimeError) as exc:
-                if not (sample_count or fifo.samples):
+                if not (sample_count or (fifo is not None and fifo.samples)):
                     raise
                 logger.info("STT decode stopped early: %s", exc)
-            if fifo.samples > 0:
-                for resampled in resampler.resample(fifo.read()):
-                    write_frame(resampled)
-            for resampled in resampler.resample(None):
-                write_frame(resampled)
+            if fifo is not None:
+                drain()
     except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
         raise
     except (FFmpegError, ValueError, RuntimeError) as exc:
