@@ -221,12 +221,16 @@ test("the tool group and the header share one exemption rule", () => {
   assert.match(rules, /export function toolRunIsExempt/);
   const toolGroup = readSrc("components/assistant-ui/tool-group.tsx");
   assert.match(toolGroup, /\.some\(holdsOwnOutput\)/);
-  assert.match(toolGroup, /awaitsConfirmation\(part, toolConfirmations\)/);
+  assert.match(toolGroup, /awaitsConfirmation\(part, awaitingAnswer\)/);
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
   assert.match(
     reasoning,
-    /countFoldedToolParts\(message\.parts, endIndex, \(start, end\) =>\n\s*toolRunIsExempt\(message\.parts, start, end, toolConfirmations\),/,
+    /countFoldedToolParts\(message\.parts, endIndex, \(start, end\) =>\n\s*toolRunIsExempt\(message\.parts, start, end, awaitingAnswer\),/,
   );
+  // A pending network question counts as awaiting an answer in both places.
+  for (const source of [toolGroup, reasoning]) {
+    assert.match(source, /\{ \.\.\.toolConfirmations, \.\.\.toolNetworkRequests \}/);
+  }
 });
 
 test("the rule that closes the trace goes on the last thing before the answer", () => {
