@@ -110,8 +110,8 @@ _GEMINI_NO_PRESENCE_PENALTY = re.compile(
 _gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
-# A gateway catalogue window does not prove the server takes include_usage (Mistral rejects it).
-_listed_windows: set[tuple[str, str, str, str]] = set()
+# Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
+_listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -7820,13 +7820,9 @@ class ExternalProviderClient:
         if window is not None:
             return window
         if entry.get("owned_by") != "llamacpp":
-            listed = _listed_window(entry)
             key = (self.provider_type, self.base_url, self._credential_digest(), model)
-            if listed is None:
-                _listed_windows.discard(key)
-            else:
-                _listed_windows.add(key)
-            return listed
+            _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, _listed_window(entry))
+            return None
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
         entry_id = entry.get("id")
         props = await _client().get(
@@ -7872,8 +7868,6 @@ class ExternalProviderClient:
     def _known_served_window(self, model: str) -> Optional[int]:
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_windows.get(key)
-        if key in _listed_windows:
-            return None
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def served_context_window(self, model: str) -> Optional[int]:
@@ -7904,10 +7898,20 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for stale in [k for k, (expiry, _) in _served_windows.items() if expiry <= now]:
-            del _served_windows[stale]
+        for cache in (_served_windows, _listed_windows):
+            for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
+                del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
         return window
+
+    async def listed_context_window(self, model: str) -> Optional[int]:
+        """A custom gateway's /v1/models window (context_length and kin), read with the served one."""
+        if self.provider_type != "custom":
+            return None
+        await self.served_context_window(model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _listed_windows.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def catalog_context_window(self, model: str) -> Optional[int]:
         """A hosted provider's listed window: Anthropic and Gemini input limits, OpenRouter context_length."""

@@ -115,7 +115,7 @@ def test_listed_window_fields(entry, window):
     assert _listed_window(entry) == window
 
 
-def test_a_gateway_listed_window_does_not_turn_on_include_usage(monkeypatch):
+def test_a_gateway_listed_window_is_display_only(monkeypatch):
     async def models_payload(self, timeout):
         return None, [{"id": "m", "max_context_length": 32768}]
 
@@ -123,8 +123,10 @@ def test_a_gateway_listed_window_does_not_turn_on_include_usage(monkeypatch):
     client = ExternalProviderClient(
         provider_type = "custom", base_url = "http://gateway.example/v1", api_key = "k"
     )
-    window = asyncio.new_event_loop().run_until_complete(client.served_context_window("m"))
-    assert window == 32768
+    loop = asyncio.new_event_loop()
+    # The served window also sizes max_tokens; a catalogue window would ask for the whole context.
+    assert loop.run_until_complete(client.served_context_window("m")) is None
+    assert loop.run_until_complete(client.listed_context_window("m")) == 32768
     assert client._known_served_window("m") is None
 
 
@@ -133,6 +135,7 @@ def _route_chunks(
     served,
     ui_events,
     bodies = None,
+    listed = None,
     **fields,
 ):
     import sys
@@ -150,6 +153,11 @@ def _route_chunks(
         return served
 
     monkeypatch.setattr(ExternalProviderClient, "served_context_window", served_context_window)
+
+    async def listed_context_window(self, model):
+        return listed
+
+    monkeypatch.setattr(ExternalProviderClient, "listed_context_window", listed_context_window)
 
     async def receive():
         return {"type": "http.disconnect"}
@@ -230,3 +238,17 @@ def test_the_request_flag_reaches_the_custom_upstream(monkeypatch, opted_in):
     assert [b.get("stream_options") for b in bodies] == [
         {"include_usage": True} if opted_in else None
     ]
+
+
+def test_a_listed_window_reaches_the_meter_but_not_max_tokens(monkeypatch):
+    bodies = []
+    chunks = _route_chunks(
+        monkeypatch,
+        None,
+        ui_events = True,
+        bodies = bodies,
+        listed = 1_000_000,
+        context_overflow = "truncate_oldest",
+    )
+    assert _window_frames(chunks) == [{"type": "context_usage", "context_window": 1_000_000}]
+    assert all((b.get("max_tokens") or 0) < 100_000 for b in bodies)

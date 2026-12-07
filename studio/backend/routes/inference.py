@@ -33316,7 +33316,11 @@ async def _proxy_to_external_provider(
         and payload.context_overflow == "truncate_oldest"
         and provider_type in _SERVED_WINDOW_PROVIDERS
     ):
-        _meter_window = payload.context_window or await client.served_context_window(model)
+        _meter_window = (
+            payload.context_window
+            or await client.served_context_window(model)
+            or await client.listed_context_window(model)
+        )
 
     async def _tool_result_window() -> Optional[int]:
         served = await client.served_context_window(model)
