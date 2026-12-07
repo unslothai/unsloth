@@ -199,9 +199,11 @@ from .diffusion_flux3 import (
     FLUX3_COMPONENTS,
     FLUX3_COMPONENT_FOLDERS,
     FLUX3_INDEX,
+    close_reference_scope as close_flux3_reference_scope,
     flux3_storage_dtype,
     is_flux3_family,
     load_flux3_pipeline,
+    open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from .diffusion_small_host import (
@@ -19232,6 +19234,7 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
                 decode_restores: list = []
+                flux3_reference_scope = open_flux3_reference_scope()
                 try:
                     previewer = _start_previewer()
                     pending = list(chunks)
@@ -19513,6 +19516,8 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - bookkeeping must not mask the render's own error
                         pass
                     raise
+                finally:
+                    close_flux3_reference_scope(flux3_reference_scope)
                 if previewer is not None:
                     previewer.finish()
                 # A denoiser whose text length follows the prompt records no new prompt length after this render.
