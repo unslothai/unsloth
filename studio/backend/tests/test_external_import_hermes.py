@@ -148,6 +148,27 @@ def test_hermes_reimport_picks_up_an_answer_after_an_undo(home):
     assert {"New answer", "Thanks"} <= step("user", "Thanks", 1004.0)
 
 
+def test_hermes_reimport_keeps_turns_between_two_undos(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Undo")
+    for role, text, ts in (("user", "Hi", 1.0), ("assistant", "Old answer", 2.0)):
+        _message(conn, "u", role, text, ts)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Old answer'")
+    for role, text, ts in (
+        ("assistant", "New answer", 3.0),
+        ("user", "Thanks", 4.0),
+        ("assistant", "Temp", 5.0),
+    ):
+        _message(conn, "u", role, text, ts)
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Temp'")
+    _message(conn, "u", "assistant", "Revised", 6.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert {"New answer", "Thanks", "Revised"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
+
+
 def test_hermes_reads_profiles(home):
     conn = _db(home / "profiles" / "coder" / "state.db")
     _session(conn, "p1", 10.0, cwd = "/Users/me/code/lib")

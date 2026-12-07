@@ -471,3 +471,16 @@ def test_setup_imports_without_tomllib(tmp_path):
     env = {**os.environ, "CODEX_HOME": str(tmp_path)}
     cwd = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
+
+
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    servers = {
+        n: {"command": "npx", "args": ["srv"], "env": {"KEY": n}} for n in ("prod", "staging")
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["prod", "staging"]}
+    assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
+    assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]

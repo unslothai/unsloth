@@ -203,9 +203,22 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
     return (path, text) if text else (None, "")
 
 
+def _identity(address: str, headers) -> str:
+    # The same command or URL with other keys or env is a different server.
+    if isinstance(headers, str):
+        try:
+            headers = json.loads(headers)
+        except ValueError:
+            headers = {}
+    return f"{address}\0{json.dumps(headers or {}, sort_keys = True)}"
+
+
 def _known_addresses() -> set[str]:
     from storage import mcp_servers_db
-    return {str(row.get("url") or "") for row in mcp_servers_db.list_servers()}
+    return {
+        _identity(str(row.get("url") or ""), row.get("headers_json"))
+        for row in mcp_servers_db.list_servers()
+    }
 
 
 def has_setup(key: str) -> bool:
@@ -232,7 +245,7 @@ def preview(key: str) -> dict:
                 "name": s.name,
                 "address": s.address if not s.local else s.address.split(" ", 1)[0],
                 "local": s.local,
-                "added": s.address in known,
+                "added": _identity(s.address, s.headers) in known,
             }
             for s in servers
         ],
@@ -263,7 +276,7 @@ def import_setup(
     reader = MCP_READERS.get(key)
     known = _known_addresses()
     for server in reader() if reader and wanted else []:
-        if server.name not in wanted or server.address in known:
+        if server.name not in wanted or _identity(server.address, server.headers) in known:
             continue
         try:
             # Off until the user checks it: a local server runs a command on this machine.
@@ -277,6 +290,6 @@ def import_setup(
         except Exception as exc:
             warnings.append(f"MCP server {server.name}: {getattr(exc, 'detail', None) or exc}")
             continue
-        known.add(server.address)
+        known.add(_identity(server.address, server.headers))
         added += 1
     return added_instructions, added, warnings

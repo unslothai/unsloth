@@ -291,11 +291,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if {"active", "compacted"} <= have:
             # An undo deactivates the tail it replaced; its newest row marks the rewrite.
             undone = conn.execute(
-                f"SELECT MAX(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
+                f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
                 " AND active = 0 AND compacted = 0"
                 + (" AND _compressed_summary = 0" if "_compressed_summary" in have else ""),
                 chain,
-            ).fetchone()[0]
+            ).fetchone()
     turns = []
     calls: dict[str, dict] = {}
     seen: set = set()
@@ -350,9 +350,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = started,
         updated_ms = updated,
     )
-    if undone is not None:
-        transcript.revision = f"undo{undone}"
-        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone and turn[2])
+    if undone is not None and undone[0] is not None:
+        # Several undos may land between imports: re-base before the earliest.
+        transcript.revision = f"undo{undone[0]}"
+        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
     return transcript
 
 
