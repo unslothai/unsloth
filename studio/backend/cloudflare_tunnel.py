@@ -38,6 +38,10 @@ _DOWNLOAD_TIMEOUT = 60
 # A registered connection does not mean the hostname resolves; probe before advertising.
 _PUBLIC_PROBE_PATH = "/api/health"
 _PUBLIC_PROBE_MARKER = "Unsloth UI Backend"
+_PUBLIC_PROBE_MARKER_RE = re.compile(
+    rb'"service"\s*:\s*"' + re.escape(_PUBLIC_PROBE_MARKER.encode()) + rb'"'
+)
+_PUBLIC_PROBE_READ_LIMIT = 4096
 # One deadline for DNS propagation + the health probe, bounding the startup stall.
 _PUBLIC_PROBE_TIMEOUT = 45.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
@@ -352,6 +356,18 @@ def _edge_addresses() -> list:
     return addresses[:2]
 
 
+def _is_studio_health(body: bytes) -> bool:
+    """Whether ``body`` is Studio's /api/health. The probes read only the start of it: with the ModelScope
+    hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but
+    "service" leads it. A complete body is still judged by its parsed value."""
+    import json
+
+    try:
+        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
+    except Exception:
+        return _PUBLIC_PROBE_MARKER_RE.search(body) is not None
+
+
 def _probe_edge(
     address: str,
     host: str,
@@ -373,13 +389,10 @@ def _probe_edge(
                 tls.sendall(request)
                 response = http.client.HTTPResponse(tls, method = "GET")
                 response.begin()
-                body = response.read(4096)
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
     except Exception:
         return None
-    try:
-        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
-    except Exception:
-        return False
+    return _is_studio_health(body)
 
 
 def _verify_through_edge(host: str, deadline: float) -> bool:
@@ -425,8 +438,8 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
         try:
             req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
             with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
-                body = response.read(4096)
-            if json.loads(body).get("service") == _PUBLIC_PROBE_MARKER:
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+            if _is_studio_health(body):
                 return True
         except Exception:
             pass
