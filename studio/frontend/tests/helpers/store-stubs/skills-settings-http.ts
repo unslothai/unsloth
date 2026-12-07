@@ -22,7 +22,10 @@ export const skillsServer = {
   overrides: new Map<string, boolean>(),
   globalReads: 0,
   globalWrites: 0,
+  /** Set to hold the next bulk PUT until it resolves, so a chat can open mid-write. */
+  holdBulkWrite: null as Promise<void> | null,
   reset(entries: MockSkillDiskEntry[] = []): void {
+    skillsServer.holdBulkWrite = null;
     skillsServer.catalog = entries.map((e) => ({ ...e }));
     skillsServer.overrides.clear();
     skillsServer.globalReads = 0;
@@ -50,6 +53,7 @@ export async function authFetch(
     } as Response;
   }
   if (url === "/api/skills" && init?.method === "PUT") {
+    if (skillsServer.holdBulkWrite) await skillsServer.holdBulkWrite;
     skillsServer.globalWrites += 1;
     const body = JSON.parse(init.body ?? "{}") as { enabled: boolean | null };
     if (body.enabled === null) {

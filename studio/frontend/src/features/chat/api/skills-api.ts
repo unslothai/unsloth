@@ -77,6 +77,15 @@ function publish(next: SkillsSnapshot): void {
   for (const listener of listeners) listener();
 }
 
+/** An installation-wide edit that completes after a saved chat opened leaves that chat's switch alone. */
+function setSwitchFromInstallationEdit(on: boolean | null): void {
+  if (getThreadSkillsHandler?.()?.savedChatOwnsSwitch?.()) {
+    useSkillsSwitchStore.setState({ globalOn: on });
+    return;
+  }
+  useSkillsSwitchStore.getState().setOn(on);
+}
+
 export function applyThreadSkillOverrides(
   skills: readonly SkillRecord[],
   overrides: Record<string, boolean> | null,
@@ -258,7 +267,7 @@ export async function setSkillEnabled(
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
   if (updated.enabled) {
-    useSkillsSwitchStore.getState().setOn(true);
+    setSwitchFromInstallationEdit(true);
   }
   return updated;
 }
@@ -285,12 +294,17 @@ export async function setAllSkillsEnabled(
   requestGeneration += 1;
   lastFetchedAt = Date.now();
   baseSkills = skills;
-  publish({ skills, loading: false, initialized: true, error: null });
+  publish({
+    skills: applyThreadSkillOverrides(skills, threadSkillOverrides),
+    loading: false,
+    initialized: true,
+    error: null,
+  });
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
   // Reset to defaults (null) unsets it again.
   if (enabled !== false) {
-    useSkillsSwitchStore.getState().setOn(enabled);
+    setSwitchFromInstallationEdit(enabled);
   }
   return skills;
 }

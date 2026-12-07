@@ -2333,20 +2333,46 @@ export function commitHeldThreadScopedEditsToTheirThread(
 ): Promise<void> {
   const threadId = pendingPairingThreadId;
   const held = heldThreadScopedEdits;
+  const skillOp = heldSkillOverridesOp;
   heldThreadScopedEdits = [];
   heldSkillOverridesOp = null;
   pendingPairingThreadId = null;
   // pairingWindowDefaultsThreadId stays set: a retry would resample the edit as a default.
   closeThreadScopedPairingGate(null);
   if (threadId === null || held.length === 0) return Promise.resolve();
-  const changes = withSavedChatFullAccess(threadId, heldThreadScopedChanges(held));
+  let changes = withSavedChatFullAccess(threadId, heldThreadScopedChanges(held));
   restoreDefaultsOverCommittedEdits(threadId, held);
+  // Single-skill toggles made before the row arrived are entries, not the chat's whole map.
+  const mergeSkillEntries = skillOp !== null && !skillOp.replace && changes.skillOverrides !== undefined;
   if (keepalive) {
+    if (mergeSkillEntries) {
+      const { skillOverrides: _unmerged, ...rest } = changes;
+      changes = rest;
+    }
     sendThreadScopedSettingsBeacon(threadId, changes, true);
     return Promise.resolve();
   }
-  // Returned, not fire-and-forget: forking copies settings_json server side.
-  return mergeThreadScopedSettingsIntoRow(threadId, changes);
+  if (!mergeSkillEntries) {
+    // Returned, not fire-and-forget: forking copies settings_json server side.
+    return mergeThreadScopedSettingsIntoRow(threadId, changes);
+  }
+  return (async () => {
+    const { getStoredChatThread } = await import("../utils/chat-history-storage");
+    let stored: { skillOverrides?: unknown } | undefined;
+    try {
+      stored = (await getStoredChatThread(threadId))?.settings as typeof stored;
+    } catch {
+      // Unreadable row: dropping the toggle beats overwriting the map with it.
+      const { skillOverrides: _unmerged, ...rest } = changes;
+      await mergeThreadScopedSettingsIntoRow(threadId, rest);
+      return;
+    }
+    const base = sanitizeThreadScopedSettings({ skillOverrides: stored?.skillOverrides }).skillOverrides;
+    await mergeThreadScopedSettingsIntoRow(threadId, {
+      ...changes,
+      skillOverrides: { ...base, ...skillOp.entries },
+    });
+  })();
 }
 
 /** Restore installation values over a left chat's edits, or the next chat inherits them. */
@@ -6414,6 +6440,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             globalThreadScopedDefaults?.permissionMode ??
             loadPermissionMode();
           applied[key] = underneath;
+          // A chat saved as leaving Full access stays out of an installation-wide Full access.
+          if (threadId !== null && stored?.fullAccess === false && stored.permissionMode !== undefined) {
+            nextState.permissionMode = stored.permissionMode;
+            nextState.bypassPermissions = false;
+            nextState.chatFullAccessPreviousMode = null;
+            nextState.codeToolsDeclinedUnderFullAccess = false;
+            continue;
+          }
           if (state.chatFullAccessPreviousMode !== null) nextState.chatFullAccessPreviousMode = underneath;
           continue;
         }
@@ -6545,6 +6579,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             ? withoutUnownedSampling(sanitizeThreadScopedSettings(applied))
             : null,
         );
+      }
+      // Leaving an opted-out chat: the installation-wide Full access applies again.
+      if (
+        threadId !== null &&
+        state.permissionMode !== "full" &&
+        stored?.fullAccess !== false &&
+        !heldFields.has("permissionMode") &&
+        loadSavedFullAccess() &&
+        getFullAccessAllowed()
+      ) {
+        nextState.permissionMode = "full";
+        nextState.bypassPermissions = true;
+        nextState.chatFullAccessPreviousMode = null;
+        nextState.codeToolsDeclinedUnderFullAccess = codeDeclinedOnEnteringFullAccess(state);
       }
       if (!hasKeys(nextState)) {
         return state.threadScopedSettingsPending === pending
@@ -7986,6 +8034,7 @@ function isSavedSkillThreadTarget(state: ChatRuntimeStore): boolean {
 }
 
 const unregisterThreadSkillsHandler = registerThreadSkillsHandler({
+  savedChatOwnsSwitch: () => isSavedSkillThreadTarget(useChatRuntimeStore.getState()),
   setOn: (on) => {
     const state = useChatRuntimeStore.getState();
     if (!isSavedSkillThreadTarget(state)) return false;

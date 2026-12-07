@@ -376,3 +376,26 @@ test("multi-account installs refuse menu setPermissionMode('full') in memory on 
     setLoginMode("single", true);
   }
 });
+
+test("a chat saved without Full access stays out of an installation-wide Full access, and others keep it", async () => {
+  threadRows.reset();
+  threadRows.rows.set(OTHER, { permissionMode: "ask", fullAccess: false });
+  threadRows.rows.set(CHAT, { permissionMode: "auto" });
+  const state = await start("install-full-opt-out");
+  state().setDefaultPermissionMode("full");
+  await settle();
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "full");
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "ask");
+  assert.equal(state().bypassPermissions, false);
+  assert.equal(state().confirmToolCalls, true);
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "full", "the installation default applies again");
+  assert.equal(state().bypassPermissions, true);
+
+  const restarted = await start("install-full-opt-out-restart");
+  open(restarted, OTHER);
+  assert.equal(restarted().permissionMode, "ask", "after a restart too");
+  assert.equal(restarted().bypassPermissions, false);
+});

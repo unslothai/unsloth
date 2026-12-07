@@ -21,7 +21,7 @@ test("bulk changes go through one PUT on the collection and publish its list", (
   assert.match(API, /AUTH_SESSION_CLEARED_EVENT, \(\) => \{\s*sessionEpoch \+= 1;/);
   assert.match(body, /authFetch\("\/api\/skills", \{\s*method: "PUT"/);
   assert.match(body, /JSON\.stringify\(\{ enabled \}\)/);
-  assert.match(body, /publish\(\{ skills, loading: false, initialized: true, error: null \}\)/);
+  assert.match(body, /publish\(\{\s*skills: applyThreadSkillOverrides\(skills, threadSkillOverrides\),\s*loading: false,\s*initialized: true,\s*error: null,\s*\}\)/);
   // match single-toggle fan-out so other tabs and the context bar follow.
   assert.match(body, /channel\?\.postMessage\("changed"\)/);
   assert.match(body, /refreshContextUsage\(\{ invalidate: true \}\)/);

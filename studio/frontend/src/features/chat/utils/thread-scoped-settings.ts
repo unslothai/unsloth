@@ -322,3 +322,17 @@ export function normalizeSavedThreadScopedSettings(
 ): ThreadScopedSettings {
   return normalizeSavedMinP(sanitizeThreadScopedSettings(value));
 }
+
+/** The run's own chat state if another chat was opened during the send's preflight awaits; null if it never settled. */
+export function runStateAfterPreflight<
+  T extends { activeThreadId: string | null; threadScopedSettingsPending: boolean },
+>(live: T, beforePreflight: T, runThreadId: string | null | undefined): T | null {
+  if (
+    !runThreadId ||
+    live.activeThreadId === runThreadId ||
+    beforePreflight.activeThreadId !== runThreadId
+  ) {
+    return live;
+  }
+  return beforePreflight.threadScopedSettingsPending ? null : beforePreflight;
+}

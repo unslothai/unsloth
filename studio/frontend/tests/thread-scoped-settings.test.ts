@@ -320,3 +320,28 @@ test("skillsOn and skillOverrides follow backend validation bounds and clone cle
   assert.deepEqual(merged.skillOverrides, { alpha: false });
   assert.notEqual(merged.skillOverrides, ownedOverrides);
 });
+
+test("a send keeps its own chat's state when another chat opens during its preflight", async () => {
+  const { runStateAfterPreflight } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
+  const a = { activeThreadId: "a", threadScopedSettingsPending: false, sandboxLevel: "high", skillsOn: false };
+  const b = { activeThreadId: "b", threadScopedSettingsPending: false, sandboxLevel: "low", skillsOn: true };
+  assert.equal(runStateAfterPreflight(b, a, "a"), a, "switched away: the send uses chat A's snapshot");
+  assert.equal(runStateAfterPreflight(a, a, "a"), a);
+  const aLater = { ...a, sandboxLevel: "low" };
+  assert.equal(runStateAfterPreflight(aLater, a, "a"), aLater, "still on A: its live edits count");
+  assert.equal(runStateAfterPreflight(b, { ...a, threadScopedSettingsPending: true }, "a"), null);
+  // A send for a chat that was not on screen at send keeps the live state, as before.
+  assert.equal(runStateAfterPreflight(b, b, "a"), b);
+  assert.equal(runStateAfterPreflight(b, a, undefined), b);
+
+  const { readFileSync } = await import("node:fs");
+  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  const before = adapter.indexOf("const stateBeforePreflight = useChatRuntimeStore.getState();");
+  const hydrate = adapter.indexOf("await useChatRuntimeStore.getState().hydratePersistedSettings();");
+  assert.ok(before >= 0 && before < hydrate, "snapshot taken before the first preflight await");
+  assert.match(
+    adapter,
+    /let runtime = useChatRuntimeStore\.getState\(\);\s*(?:\/\/[^\n]*\n\s*)*const preflightRuntime = runStateAfterPreflight\(runtime, stateBeforePreflight, runThreadId\);/,
+  );
+  assert.match(adapter, /runtime = preflightRuntime;/);
+});

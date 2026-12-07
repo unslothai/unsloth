@@ -11,6 +11,8 @@ import type { SkillRecord } from "../api/skills-api";
 
 export type ThreadSkillsHandler = {
   setOn: (on: boolean | null) => boolean;
+  /** True while a saved chat owns the switch, so installation-wide edits must not touch it. */
+  savedChatOwnsSwitch?: () => boolean;
   onGlobalChange?: (on: boolean | null) => void;
   setSkillEnabled: (
     name: string,

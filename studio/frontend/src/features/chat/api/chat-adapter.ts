@@ -179,7 +179,10 @@ import {
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
-import { withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
+import {
+  runStateAfterPreflight,
+  withRunThreadScopedSettings,
+} from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
@@ -4828,6 +4831,7 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      const stateBeforePreflight = useChatRuntimeStore.getState();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4858,6 +4862,14 @@ export function createOpenAIStreamAdapter(
       );
       abortSignal.throwIfAborted();
       let runtime = useChatRuntimeStore.getState();
+      // Another chat opened during the awaits above fills the store with its settings, not this run's.
+      const preflightRuntime = runStateAfterPreflight(runtime, stateBeforePreflight, runThreadId);
+      if (preflightRuntime === null) {
+        throw new Error(
+          "This chat's settings could not be loaded, so the message was not sent. Reopen the chat and try again.",
+        );
+      }
+      runtime = preflightRuntime;
       // Capture the thread ID once so it stays stable across chat switches during model load.
       const resolvedThreadId =
         (runThreadId ?? runtime.activeThreadId) || undefined;

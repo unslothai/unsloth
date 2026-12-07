@@ -284,6 +284,48 @@ test("pending pairing edits hold per-chat skill changes safely and queued runs r
   assert.equal(queued.skillsOn, true);
 });
 
+test("leaving a chat before its settings arrive keeps its other saved skill choices", async () => {
+  storageData.clear();
+  storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  threadRows.reset();
+  skillsServer.reset(BASE_DISK_SKILLS);
+  threadRows.rows.set("pairing-chat", { skillsOn: true, skillOverrides: { beta: false } });
+
+  const app = await boot("pairing-leave");
+  app.state().setActiveThreadId("pairing-chat");
+  app.state().applyThreadScopedSettings(null, null);
+  app.runtime.beginThreadScopedPairing("pairing-chat");
+  await app.skillsApi.setSkillEnabled("alpha", false);
+
+  app.state().setActiveThreadId("other-chat");
+  await app.runtime.commitHeldThreadScopedEditsToTheirThread();
+  await settleWrites(app.runtime);
+  assert.deepEqual(threadRows.rows.get("pairing-chat")?.skillOverrides, { beta: false, alpha: false });
+});
+
+test("an installation-wide Enable all finishing after a saved chat opens leaves that chat's switch alone", async () => {
+  storageData.clear();
+  storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  threadRows.reset();
+  skillsServer.reset(BASE_DISK_SKILLS);
+  threadRows.rows.set("skills-off-chat", { skillsOn: false, skillOverrides: { alpha: false } });
+
+  const app = await boot("draft-bulk-race");
+  await openThread(app, null);
+  let release!: () => void;
+  skillsServer.holdBulkWrite = new Promise((resolve) => (release = resolve));
+  const pending = app.skillsApi.setAllSkillsEnabled(true);
+  await openThread(app, "skills-off-chat");
+  release();
+  await pending;
+  await settleWrites(app.runtime);
+
+  assert.equal(app.state().skillsOn, false, "the open chat keeps its own switch");
+  assert.equal(threadRows.rows.get("skills-off-chat")?.skillsOn, false);
+  assert.equal(app.sw.getGlobalSkillsOn(), true, "the installation default did change");
+  assert.equal(enabledMap(app.skillsApi).alpha, false, "the chat's own override still shows");
+});
+
 test("non-queued preflight race preserves captured skillsOn and skillOverrides across switch and switch flips", async () => {
   storageData.clear();
   storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
