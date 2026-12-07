@@ -6,7 +6,7 @@ import test from "node:test";
 
 import {
   isAsleep,
-  nextWakeAt,
+  wakeCheckDelay,
   sleepPresets,
   sleepSlotTime,
   sleepTimeSlots,
@@ -66,8 +66,15 @@ test("asleep is a future time or any event", () => {
   assert.equal(isAsleep({ sleepUntil: 100 }, 100), false);
   assert.equal(isAsleep({ sleepUntil: 101 }, 100), true);
   assert.equal(isAsleep({ sleepEvent: "run" }, 100), true);
-  assert.equal(nextWakeAt([{ sleepUntil: 50 }, { sleepUntil: 300 }, { sleepUntil: 200 }, { sleepEvent: "run" }], 100), 200);
-  assert.equal(nextWakeAt([{ sleepEvent: "run" }], 100), null);
+});
+
+test("sleeping rows are read again at the next wake, or shortly when one is overdue", () => {
+  assert.equal(wakeCheckDelay([{ sleepUntil: 300 }, { sleepUntil: 200 }, { sleepEvent: "run" }], 100), 350);
+  assert.equal(wakeCheckDelay([{ sleepEvent: "run" }], 100), null);
+  // still asleep past its time: the server's clock is behind
+  assert.equal(wakeCheckDelay([{ sleepUntil: 50 }, { sleepUntil: 90_000_000 }], 100), 15_000);
+  // a wake further off than a timer can hold is checked again when the timer ends
+  assert.equal(wakeCheckDelay([{ sleepUntil: 2 ** 40 }], 100), 2 ** 31 - 1);
 });
 
 test("the client-side list filters sleeping rows as the server does", () => {

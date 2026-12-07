@@ -179,7 +179,7 @@ import {
 import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog";
 import {
   formatWakeTime,
-  nextWakeAt,
+  wakeCheckDelay,
   sleepPresets,
 } from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
@@ -207,6 +207,7 @@ import {
   fetchSidebarThreadRows,
   subscribeChatSleepSupport,
 } from "@/features/chat/api/chat-api";
+import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
@@ -594,9 +595,16 @@ const CONTEXT_ROW_MENU: RowMenuParts = {
 const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 const NO_SLEEPING_CHATS: SidebarItem[] = [];
-/** How long after launch a chat sleeping "until it finishes" may be taken for finished without
- *  having been seen running: the run state of a chat still generating arrives within it. */
-const SLEEP_RUN_GRACE_MS = 20_000;
+/** How soon a chat sleeping "until it finishes" is asked about again while its run goes on. */
+const SLEEP_RUN_RECHECK_MS = 5_000;
+/** How long an open sleeping chat must sit with nothing running before a run in it counts as a
+ *  new message: a run that is ending, or being picked up after a reload, drops out for a moment. */
+const SLEEP_IDLE_MS = 3_000;
+/** The sleeping chats `query` leaves out: archiving a whole list must leave none to come back. */
+const readSleepingRows = (query: Parameters<typeof readAllSidebarRows>[0]) =>
+  chatSleepSupported()
+    ? readAllSidebarRows({ ...query, sleeping: true })
+    : Promise.resolve<SidebarItem[]>([]);
 const REVEAL_WITH_OPEN_MENU_RECENT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 
@@ -3379,15 +3387,22 @@ export function AppSidebar() {
   ]);
 
   const sleepingRows = chatRowLists.sleeping?.rows ?? NO_SLEEPING_CHATS;
+  const [wakeCheck, setWakeCheck] = useState(0);
   // The server lists a chat as awake once its time has passed; this redraws the lists at that
   // moment. Also on focus: a suspended computer fires no timers.
   useEffect(() => {
-    const next = nextWakeAt(sleepingRows, Date.now());
-    if (next === null) return;
-    const check = () => {
-      if (Date.now() >= next) notifyChatHistoryUpdated();
+    const delay = wakeCheckDelay(sleepingRows, Date.now());
+    if (delay === null) return;
+    const due = Date.now() + delay;
+    const read = () => {
+      notifyChatHistoryUpdated();
+      // armed again even when the read changes nothing: the next wake, or a row still overdue
+      setWakeCheck((n) => n + 1);
     };
-    const timer = setTimeout(check, Math.min(next - Date.now() + 250, 2 ** 31 - 1));
+    const check = () => {
+      if (Date.now() >= due) read();
+    };
+    const timer = setTimeout(read, delay);
     document.addEventListener("visibilitychange", check);
     window.addEventListener("focus", check);
     return () => {
@@ -3395,64 +3410,91 @@ export function AppSidebar() {
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("focus", check);
     };
-  }, [sleepingRows]);
+  }, [sleepingRows, wakeCheck]);
 
+  // Rows being woken, or whose run is being asked about: left alone until that settles.
   const wakingRowIdsRef = useRef(new Set<string>());
-  const seenRunningRef = useRef(new Set<string>());
-  const [sleepRunGraceOver, setSleepRunGraceOver] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setSleepRunGraceOver(true), SLEEP_RUN_GRACE_MS);
-    return () => clearTimeout(timer);
-  }, []);
+  // Since when each open sleeping chat has had nothing running.
+  const idleAsleepSinceRef = useRef(new Map<string, number>());
+  const [runRecheck, setRunRecheck] = useState(0);
   // Chats whose sleep is over: shown as news (unread, top of the list) and their sleep cleared.
   useEffect(() => {
-    for (const [id, running] of Object.entries(runningByThreadId)) {
-      if (running) seenRunningRef.current.add(id);
-    }
+    const held = wakingRowIdsRef.current;
+    const idleSince = idleAsleepSinceRef.current;
+    const now = Date.now();
+    const pending = new Set<string>();
     const arrived: SidebarItem[] = [];
     const resumed: SidebarItem[] = [];
+    const finishing: SidebarItem[] = [];
     for (const item of allChatItems) {
-      if (wakingRowIdsRef.current.has(item.id)) continue;
-      const ids = getSidebarItemThreadIds(item);
-      const running = ids.some((id) => runningByThreadId[id]);
+      if (!item.wokeAt && !item.sleepEvent && !item.sleepUntil) continue;
+      pending.add(item.id);
+      if (held.has(item.id)) continue;
+      const running = getSidebarItemThreadIds(item).some((id) => runningByThreadId[id]);
       if (item.wokeAt) {
         arrived.push(item);
       } else if (item.sleepEvent === "run") {
-        // Not running is only "finished" for a chat seen running, or once a run would have shown.
-        if (!running && (sleepRunGraceOver || ids.some((id) => seenRunningRef.current.has(id)))) {
-          arrived.push(item);
-        }
-      } else if (item.sleepUntil && running && item.id === activeThreadId) {
-        // Sent a message in a sleeping chat: it is in use again.
-        resumed.push(item);
+        if (!running) finishing.push(item);
+      } else if (item.id !== activeThreadId) {
+        idleSince.delete(item.id);
+      } else if (!running) {
+        if (!idleSince.has(item.id)) idleSince.set(item.id, now);
+      } else {
+        // Sent a message in a sleeping chat: it is in use again. A chat put to sleep while it
+        // generates and then opened was never idle, so opening it does not wake it.
+        const since = idleSince.get(item.id);
+        idleSince.delete(item.id);
+        if (since !== undefined && now - since >= SLEEP_IDLE_MS) resumed.push(item);
       }
     }
-    const waking = [...arrived, ...resumed];
-    if (waking.length === 0) return;
-    for (const item of waking) wakingRowIdsRef.current.add(item.id);
-    const rows: Record<string, string> = {};
-    const unread: string[] = [];
-    for (const item of arrived) {
-      if (item.id === activeThreadId) continue;
-      for (const id of getSidebarItemThreadIds(item)) {
-        rows[id] = item.id;
-        unread.push(id);
-      }
-    }
-    markThreadsUnread(unread, rows);
-    const settle = () => {
-      // Held past the refresh that follows, so the rows still on screen are not woken twice.
-      setTimeout(() => {
-        for (const item of waking) wakingRowIdsRef.current.delete(item.id);
-      }, 5_000);
+    // a woken row stays held until a read shows it awake, however long that read takes
+    for (const id of held) if (!pending.has(id)) held.delete(id);
+    const release = (items: SidebarItem[]) => {
+      for (const item of items) held.delete(item.id);
     };
-    void Promise.all([
-      arrived.length ? wakeChatItems(arrived, { arrivedAt: Date.now() }) : null,
-      resumed.length ? wakeChatItems(resumed) : null,
-    ])
-      .catch(() => undefined)
-      .finally(settle);
-  }, [allChatItems, runningByThreadId, sleepRunGraceOver, activeThreadId, markThreadsUnread]);
+    const wake = (items: SidebarItem[], isNews: boolean) => {
+      if (items.length === 0) return;
+      for (const item of items) held.add(item.id);
+      if (isNews) {
+        const rows: Record<string, string> = {};
+        const unread: string[] = [];
+        for (const item of items) {
+          if (item.id === activeThreadId) continue;
+          for (const id of getSidebarItemThreadIds(item)) {
+            rows[id] = item.id;
+            unread.push(id);
+          }
+        }
+        markThreadsUnread(unread, rows);
+      }
+      // a failed wake is tried again
+      void wakeChatItems(items, isNews ? { arrivedAt: Date.now() } : undefined).catch(() =>
+        setTimeout(() => {
+          release(items);
+          setRunRecheck((n) => n + 1);
+        }, SLEEP_RUN_RECHECK_MS),
+      );
+    };
+    wake(arrived, true);
+    wake(resumed, false);
+    // This window only knows the runs it follows, so the server says whether one still goes on:
+    // another window, or this one before a reload, may have started it.
+    for (const item of finishing) {
+      held.add(item.id);
+      void Promise.all(getSidebarItemThreadIds(item).map((id) => getActiveChatGenerationRuns(id)))
+        .then((runs) => {
+          if (runs.some((active) => active.length > 0)) throw new Error("still running");
+          held.delete(item.id);
+          wake([item], true);
+        })
+        .catch(() =>
+          setTimeout(() => {
+            held.delete(item.id);
+            setRunRecheck((n) => n + 1);
+          }, SLEEP_RUN_RECHECK_MS),
+        );
+    }
+  }, [allChatItems, runningByThreadId, runRecheck, activeThreadId, markThreadsUnread]);
 
   const activeJobId = useTrainingRuntimeStore((s) => s.jobId);
   const currentRunViewActive = useTrainingRuntimeStore((s) => s.currentRunViewActive);
@@ -4852,8 +4894,9 @@ export function AppSidebar() {
       const sectionPages = chatRowLists[`section:${section.id}`];
       const sectionQuery = chatRowSlots[`section:${section.id}`]?.query;
       const archiveSection = async () => {
-        const all =
+        const awake =
           sectionPages?.hasMore && sectionQuery ? await readAllSidebarRows(sectionQuery) : chats;
+        const all = sectionQuery ? [...awake, ...(await readSleepingRows(sectionQuery))] : awake;
         await archiveChatItems(all);
       };
       body = (
@@ -5968,6 +6011,7 @@ export function AppSidebar() {
       let all: SidebarItem[];
       try {
         all = await readAllSidebarRows(sidebarRowQuery({ projectId: project.id }));
+        all.push(...(await readSleepingRows(sidebarRowQuery({ projectId: project.id }))));
       } catch (err) {
         toast.error(translate("settings.data.failedToArchiveChats"), {
           description: err instanceof Error ? err.message : undefined,

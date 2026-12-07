@@ -58,17 +58,25 @@ export function sleepPresets(now: Date): SleepPreset[] {
   return presets;
 }
 
-/** The soonest future wake among `rows`, or null when none is timed. */
-export function nextWakeAt(
+/** How soon a chat still listed as asleep past its time is read again. */
+export const WAKE_RECHECK_MS = 15_000;
+// setTimeout fires at once for a longer delay
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Milliseconds until sleeping `rows` should be read again, or null when none is timed. A row
+ *  past its time is one the server still holds asleep (its clock is behind this one), so it is
+ *  read again shortly instead of never. */
+export function wakeCheckDelay(
   rows: readonly ChatSleepState[],
   now: number,
 ): number | null {
-  let next: number | null = null;
+  let delay: number | null = null;
   for (const row of rows) {
-    const at = row.sleepUntil ?? 0;
-    if (at > now && (next === null || at < next)) next = at;
+    if (!row.sleepUntil) continue;
+    const wait = row.sleepUntil > now ? row.sleepUntil - now + 250 : WAKE_RECHECK_MS;
+    if (delay === null || wait < delay) delay = wait;
   }
-  return next;
+  return delay === null ? null : Math.min(delay, MAX_TIMER_MS);
 }
 
 /** "6:00 PM" today, "Mon 9:00 AM" within a week, "Dec 20, 9:00 AM" beyond. */
