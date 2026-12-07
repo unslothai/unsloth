@@ -69,12 +69,14 @@ def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str
 
 
 def _te_embed_stays_mapped() -> bool:
-    """Whether the float32 encoder keeps the bf16 input embedding mapped: Linux with the gather on (card assumed discrete)."""
+    """Whether the float32 encoder keeps the bf16 input embedding mapped: Linux with the gather on (card assumed discrete)
+    and the tied lm_head truncated away (a head still reading the table widens it)."""
     import sys
 
     from .diffusion_te_embed_host import enabled
+    from .diffusion_te_truncate import truncate_enabled
 
-    return sys.platform.startswith("linux") and enabled()
+    return sys.platform.startswith("linux") and enabled() and truncate_enabled()
 
 
 def _int8_dit_gb(fam: Any) -> float:

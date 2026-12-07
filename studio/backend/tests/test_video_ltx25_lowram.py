@@ -61,6 +61,7 @@ def host(monkeypatch):
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
         "UNSLOTH_DIFFUSION_HOST_RAM_LIMIT_MIB",
         "UNSLOTH_DIFFUSION_TE_EMBED_HOST",
+        "UNSLOTH_DIFFUSION_TE_TRUNCATE",
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(tp, "te_prequant_sources_confirmed", lambda *a, **k: True)
@@ -123,11 +124,22 @@ def test_colab_t4_high_ram_host_takes_the_route(host, te):
     )
 
 
-@pytest.mark.parametrize("platform, env", [("linux", None), ("linux", "0"), ("win32", None)])
+@pytest.mark.parametrize(
+    "platform, env",
+    [
+        ("linux", None),
+        ("linux", "0"),
+        ("win32", None),
+        # truncation off keeps the tied lm_head, which widens the table at load
+        ("linux", "truncate_off"),
+    ],
+)
 def test_mapped_embedding_lowers_the_route_only_where_it_engages(host, monkeypatch, platform, env):
     host(torch.float16, 51)
     monkeypatch.setattr(sys, "platform", platform)
-    if env is not None:
+    if env == "truncate_off":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_TRUNCATE", "0")
+    elif env is not None:
         monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_EMBED_HOST", env)
     need = _decide().need_mib / GIB
     if platform == "linux" and env is None:
