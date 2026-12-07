@@ -793,7 +793,6 @@ def _code_span_ranges(line: str) -> list[tuple[int, int]]:
     current = 0
     while current < len(runs):
         start, ticks = runs[current]
-        # Outside a span an escaped backtick is literal, so the rest of its run opens.
         if _is_escaped(line, start):
             start += 1
             ticks -= 1
@@ -998,7 +997,6 @@ def _open_lists(
         return _ListState(columns)
     while columns and columns[-1] > indent:
         columns = columns[:-1]
-    # An item's content can itself open an item, so `- - x` and `1. - x` nest on one line.
     opened = list(columns)
     item_indent = indent
     rest = line
