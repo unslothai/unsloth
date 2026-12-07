@@ -65,7 +65,6 @@ export async function importExternalChats(
   );
 }
 
-/** Other Studio folders on the host besides the running one. */
 export function loadUnslothInstalls(): Promise<UnslothInstall[]> {
   return request("/api/import/unsloth/candidates");
 }

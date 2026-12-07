@@ -43,7 +43,6 @@ class ImportSummary:
 
 @dataclass
 class SourceProject:
-    # None files the sessions under Recents.
     slug: Optional[str]
     name: str
     sessions: list[Path]
@@ -64,7 +63,6 @@ class Transcript:
     messages: list[dict]
     # First-prompt titles this or an earlier build derived: a stored one was never renamed in Studio.
     auto_titles: frozenset[str] = frozenset()
-    # Model and archived state a new chat starts with; a stored chat keeps its own.
     thread: dict = field(default_factory = dict)
     # Which physical file the messages came from; a change (Codex revert) re-bases the ledger
     # at ``inherited``, the count of leading messages carried over from the previous revision.
@@ -83,7 +81,6 @@ class Source:
     # Ledger key and id prefix; changing it duplicates every imported chat.
     key: str
     label: str
-    # The first one set wins.
     home_env: tuple[str, ...]
     default_home: str
     list_projects: Callable[[Path], list[SourceProject]]
@@ -92,7 +89,6 @@ class Source:
     count_sessions: Optional[Callable[[Path], int]] = None
     # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
     session_key: Optional[Callable[[Path], str]] = None
-    # Where the history lives when no env var names it; default_home under the user's home otherwise.
     locate: Optional[Callable[[], Path]] = None
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
@@ -200,7 +196,6 @@ _GITDIR = re.compile(r"gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]")
 
 
 def dashed(path: str) -> str:
-    """Claude Code's folder encoding of a path."""
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 

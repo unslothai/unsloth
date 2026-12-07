@@ -30,7 +30,6 @@ from core.external_import import (
 )
 
 _UNKNOWN_FOLDER = "unknown-folder"
-# OpenCode's placeholder until it names a session.
 _PLACEHOLDER_TITLE = re.compile(r"^(?:New|Child) session - \d{4}-\d{2}-\d{2}T")
 _V2 = "session_v2"
 
@@ -80,7 +79,6 @@ def list_projects(home: Path) -> list[SourceProject]:
         slug = folder or _UNKNOWN_FOLDER
         if slug not in projects:
             projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
-        # One database holds every session, so the session is addressed as <database>/<id>.
         projects[slug].sessions.append(db / session_id)
     return list(projects.values())
 
