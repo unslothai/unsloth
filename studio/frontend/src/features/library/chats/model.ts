@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { matchesSearch as matchesTerms, searchTerms } from "../../../lib/search-match.ts";
+import { displayDay } from "../../../lib/time-format.ts";
 
 export { matchesTerms, searchTerms };
 
@@ -335,7 +336,7 @@ export type DateBucket =
 const DAY_MS = 86_400_000;
 
 function startOfDay(ms: number): number {
-  const date = new Date(ms);
+  const date = displayDay(ms);
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
@@ -346,7 +347,7 @@ export function dateBucket(ts: number, now: number = Date.now()): DateBucket {
   if (days === 1) return { kind: "yesterday" };
   if (days < 7) return { kind: "week" };
   if (days < 30) return { kind: "month" };
-  const date = new Date(ts);
+  const date = displayDay(ts);
   return { kind: "older", year: date.getFullYear(), month: date.getMonth() };
 }
 

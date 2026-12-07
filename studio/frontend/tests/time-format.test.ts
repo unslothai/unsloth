@@ -18,6 +18,8 @@ import {
   formatFullMessageDate,
   formatMessageDate,
 } from "../src/lib/format-message-date.ts";
+import { formatCardTime } from "../src/features/library/format.ts";
+import { dateBucket } from "../src/features/library/chats/model.ts";
 
 const store = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
@@ -206,4 +208,23 @@ test("the zone list offers UTC and the current choice with today's offset", () =
     "GMT-4",
   );
   assert.equal(new Set(zones.map((zone) => zone.id)).size, zones.length);
+});
+
+test("library cards and day buckets use the chosen zone's calendar", () => {
+  setTimeFormat("24h");
+  setTimeZone("Asia/Kuala_Lumpur");
+  const sent = Date.UTC(2026, 11, 7, 0, 30);
+  const now = Date.UTC(2026, 11, 7, 17, 0);
+  const newYear = Date.UTC(2026, 11, 31, 16, 30);
+  browserIn("UTC", () => {
+    assert.equal(formatMessageDate(sent, now, "en", dayLabels), "Yesterday, 08:30");
+    assert.equal(formatCardTime(sent, "en", now), "Yesterday");
+    assert.equal(dateBucket(sent, now).kind, "yesterday");
+    assert.equal(formatCardTime(newYear, "en", Date.UTC(2027, 1, 20)), "Jan 1");
+  });
+  setTimeZone(undefined);
+  browserIn("UTC", () => {
+    assert.equal(formatCardTime(sent, "en", now), "00:30");
+    assert.equal(dateBucket(sent, now).kind, "today");
+  });
 });
