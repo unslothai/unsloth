@@ -781,6 +781,152 @@ def test_a_resumed_planned_blob_counts_its_earlier_bytes_and_a_siblings_never_co
     assert backend.load_progress()["bytes_downloaded"] == 9_000
 
 
+def _keyed_partial_load(monkeypatch, tmp_path, key, size):
+    from core.inference.diffusion import _LoadingState
+
+    repo = "unsloth/FLUX.1-dev-GGUF"
+    planned = ((repo, "flux1-dev-Q4_K_M.gguf", size),)
+    _snapshot(tmp_path, repo, {"README.md": 10})
+    blobs = tmp_path / f"models--{repo.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True, exist_ok = True)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_hub_cache_repo_dirs",
+        staticmethod(lambda repo_id: [tmp_path / f"models--{repo_id.replace('/', '--')}"]),
+    )
+
+    def start(backend):
+        backend._loading = _LoadingState(
+            repo_id = repo,
+            base_repo = "black-forest-labs/FLUX.1-dev",
+            gguf_filename = planned[0][1],
+            planned_files = planned,
+            expected_bytes = size,
+            incomplete_baseline = DiffusionBackend._incomplete_blob_sizes({repo}),
+            planned_blob_keys = {(repo.lower(), planned[0][1]): key},
+        )
+
+    return blobs, start
+
+
+def test_a_process_unique_partial_counts_while_a_dead_attempts_does_not(monkeypatch, tmp_path):
+    """The planned file's live ``<key>.<8 hex>.incomplete`` counts as it grows; a dead attempt's never does."""
+    key = "a1" * 32
+    blobs, start = _keyed_partial_load(monkeypatch, tmp_path, key, 10_000)
+    (blobs / f"{key}.0badf00d.incomplete").write_bytes(b"\0" * 4_000)  # a cancelled attempt's
+    (blobs / f"{'f' * 64}.12345678.incomplete").write_bytes(b"\0" * 3_000)  # another file's
+    backend = DiffusionBackend()
+    start(backend)
+    assert backend.load_progress()["bytes_downloaded"] == 0
+    (blobs / f"{key}.1a2b3c4d.incomplete").write_bytes(b"\0" * 2_500)
+    assert backend.load_progress()["bytes_downloaded"] == 2_500
+    with open(blobs / f"{key}.1a2b3c4d.incomplete", "ab") as fh:
+        fh.write(b"\0" * 2_500)
+    assert backend.load_progress()["bytes_downloaded"] == 5_000
+
+
+def test_a_preallocated_partial_counts_only_its_written_bytes(monkeypatch, tmp_path):
+    """A partial preallocated to its final length must not latch progress at finalizing."""
+    key = "b2" * 32
+    blobs, start = _keyed_partial_load(monkeypatch, tmp_path, key, 1 << 22)
+    backend = DiffusionBackend()
+    start(backend)
+    partial = blobs / f"{key}.1a2b3c4d.incomplete"
+    with open(partial, "wb") as fh:
+        fh.write(b"\1" * 4096)
+        fh.truncate(1 << 22)
+    blocks = getattr(partial.stat(), "st_blocks", None)
+    if blocks is None:
+        pytest.skip("this platform does not report allocated blocks")
+    if blocks * 512 >= 1 << 22:
+        pytest.skip("this filesystem does not keep the file sparse")
+    progress = backend.load_progress()
+    assert progress["phase"] == "downloading"
+    assert 4096 <= progress["bytes_downloaded"] < 1 << 21
+
+
+def test_a_poll_never_sees_the_plan_before_its_partial_baseline(monkeypatch, tmp_path):
+    """A lock-free poll racing the plan publish must not count a dead attempt's partial and latch finalizing."""
+    import copy
+
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion import _LoadingState
+
+    base, vae, key = (
+        "Qwen/Qwen-Image-2.1-Turbo",
+        "vae/diffusion_pytorch_model.safetensors",
+        "d4" * 32,
+    )
+    base_files = {"model_index.json": 7, vae: 10_000}
+    blobs = tmp_path / f"models--{_FP8_REPO.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True)
+    (blobs / f"{key}.0badf00d.incomplete").write_bytes(b"\1" * 9_999)  # a cancelled attempt's
+
+    def estimate(
+        *_a,
+        file_sizes_out = None,
+        fetch_repos_out = None,
+        file_keys_out = None,
+        **_k,
+    ):
+        file_sizes_out[base] = dict(base_files)
+        fetch_repos_out[base] = _FP8_REPO
+        file_keys_out[base] = {vae: key}
+        return sum(base_files.values()), list(base_files)
+
+    polls = []
+
+    def publish(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == "planned_files" and value:
+            polls.append((value, self.incomplete_baseline, self.planned_blob_keys))
+
+    for name, value in {
+        "_te_prequant_plan_files": staticmethod(lambda *a, **k: {}),
+        "_pipeline_planned_denoiser_scheme": lambda self, *a, **k: None,
+        "_dit_prequant_plan_source": lambda self, *a, **k: None,
+        "declared_footprint_shortfall": lambda self, *a, **k: None,
+        "_estimate_download_bytes": staticmethod(estimate),
+        "_prefetch_files": lambda self, *a, **k: None,
+        "_cache_file_bytes": staticmethod(
+            lambda repo, f: 7 if (repo, f) == (_FP8_REPO, "model_index.json") else 0
+        ),
+        "_hub_cache_repo_dirs": staticmethod(
+            lambda repo: [tmp_path / f"models--{repo.replace('/', '--')}"]
+        ),
+    }.items():
+        monkeypatch.setattr(DiffusionBackend, name, value)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dmod, "prefer_ungated_mirror", lambda b, *a, **k: _FP8_REPO if b == base else b
+    )
+    monkeypatch.setattr(dmod, "assert_flux2_pick_compatible", lambda *a, **k: None)
+    monkeypatch.setattr(dmod, "assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(_LoadingState, "__setattr__", publish)
+    loaded = []
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "load_pipeline",
+        lambda self, **kw: loaded.append(copy.copy(self._loading)),
+    )
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._load_token = 7
+    backend._run_load(_load_token = 7, repo_id = base, model_kind = "pipeline")
+    assert loaded and loaded[0].expected_bytes == sum(base_files.values()) and len(polls) == 1
+    progress = DiffusionBackend._progress_from(
+        loaded[0], DiffusionBackend._planned_progress_bytes(*polls[0])
+    )
+    assert progress["phase"] == "downloading"
+    done = loaded[0]
+    assert (
+        DiffusionBackend._planned_progress_bytes(
+            done.planned_files, done.incomplete_baseline, done.planned_blob_keys
+        )
+        == 7
+    )
+
+
 def test_the_mirror_is_chosen_again_once_the_plan_widens_to_transformer_shards(monkeypatch):
     """FLUX.1-dev's companions are cached upstream but its transformer is not. An explicit transformer quant widens
     the plan to the dense shards after the companion-only mirror choice kept the gated upstream; the final list must
@@ -1003,6 +1149,39 @@ def test_deleting_the_base_row_targets_the_artifact_mirror_copy(monkeypatch, tmp
     # A -GGUF mirror holding a quant: its folders belong to the GGUF row, never deleted through the base.
     assert resolve("Tongyi-MAI/Z-Image", str(gguf.repo_path)) is None
     assert resolve("Tongyi-MAI/Z-Image", None) is None
+
+
+def test_reveal_of_the_base_row_opens_the_copy_it_was_listed_from(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from hub.utils import hf_cache_state
+    from utils.paths import path_utils
+
+    root = tmp_path / "hub"
+    fp8 = _cache_repo(root, _FP8_REPO, {**_FOLDERS, **_DENOISER})
+    base = _cache_repo(root, "Qwen/Qwen-Image-2.1-Turbo", {**_FOLDERS, **_DENOISER})
+    scans = [SimpleNamespace(repos = [fp8, base])]
+    monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(rm, "_all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **_kw: [root])
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    revealed = []
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    for cached in (fp8, base):
+        revealed.clear()
+        asyncio.run(
+            rm.reveal_cached_model(
+                repo_id = "Qwen/Qwen-Image-2.1-Turbo",
+                variant = None,
+                cache_path = str(cached.repo_path),
+                current_subject = "x",
+            )
+        )
+        assert revealed == [cached.revisions[0].snapshot_path]
 
 
 def test_the_delete_route_passes_the_mirror_id_to_the_destructive_step(monkeypatch, tmp_path):

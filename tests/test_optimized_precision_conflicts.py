@@ -3,6 +3,7 @@
 
 import __future__
 import ast
+import importlib.util
 import inspect
 import fnmatch
 import os
@@ -38,20 +39,95 @@ def _tiling_names(tree):
     }
 
 
-def _loader_utils_functions(tree, path, method):
-    """Real definitions of the .loader_utils functions loader.py imports and `method` calls."""
+# Sibling modules whose plain functions from_pretrained calls are run for real, not stubbed.
+_LIFTED_MODULES = ("loader_utils", "mapper")
+
+
+def _loader_utils_functions(
+    tree,
+    path,
+    method,
+    module = "loader_utils",
+):
+    """Real definitions of the .<module> functions loader.py imports and `method` calls."""
     imported = {
         alias.asname or alias.name: alias.name
         for node in tree.body
-        if isinstance(node, ast.ImportFrom) and node.module == "loader_utils"
+        if isinstance(node, ast.ImportFrom) and node.module == module
         for alias in node.names
     }
     used = {n.id for n in ast.walk(method) if isinstance(n, ast.Name)}
-    source = ast.parse((path.parent / "loader_utils.py").read_text(encoding = "utf-8"))
+    source = ast.parse((path.parent / f"{module}.py").read_text(encoding = "utf-8"))
     defs = {n.name: n for n in source.body if isinstance(n, ast.FunctionDef)}
     return [
         defs[imported[name]] for name in sorted(used & imported.keys()) if imported[name] in defs
     ]
+
+
+def _real_function(path, name):
+    """One self-contained function compiled from its module's source, so the fixture runs the real code without
+    importing the module (unsloth.models._utils pulls in torch). Module-level literal constants the function
+    reads (gguf_packed.GGUF_PACKED_KWARG) come with it, and so do globals built only from standard-library modules
+    (gguf_packed._HUB_OPTIONS, a contextvars.ContextVar since #21326) together with those imports."""
+    body = ast.parse(path.read_text(encoding = "utf-8")).body
+    node = next(n for n in body if isinstance(n, ast.FunctionDef) and n.name == name)
+    reads = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    stdlib = _stdlib_imports(body)
+    imports, constants = {}, []
+    for n in body:
+        if not (
+            isinstance(n, ast.Assign)
+            and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name)
+            and n.targets[0].id in reads
+        ):
+            continue
+        if _is_literal(n.value):
+            constants.append(n)
+            continue
+        refs = {r.id for r in ast.walk(n.value) if isinstance(r, ast.Name)}
+        if refs and refs <= stdlib.keys():
+            constants.append(n)
+            imports.update((r, stdlib[r]) for r in refs)
+    imports.update((r, stdlib[r]) for r in reads & stdlib.keys())
+    namespace = {}
+    module = ast.Module([*dict.fromkeys(imports.values()), *constants, node], type_ignores = [])
+    exec(compile(module, str(path), "exec"), namespace)
+    return namespace[name]
+
+
+def _stdlib_imports(body):
+    """Module-level `import x` / `from x import y` statements of standard-library modules, by bound name."""
+    bound = {}
+    for n in body:
+        if isinstance(n, ast.Import):
+            for alias in n.names:
+                if alias.name.split(".")[0] in sys.stdlib_module_names:
+                    bound[alias.asname or alias.name.split(".")[0]] = ast.Import(names = [alias])
+        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module:
+            if n.module.split(".")[0] in sys.stdlib_module_names:
+                for alias in n.names:
+                    bound[alias.asname or alias.name] = ast.ImportFrom(
+                        module = n.module, names = [alias], level = 0
+                    )
+    for stmt in bound.values():
+        ast.fix_missing_locations(stmt)
+    return bound
+
+
+def _is_literal(node):
+    try:
+        ast.literal_eval(node)
+    except ValueError:
+        return False
+    return True
+
+
+def _gguf_load_module(path):
+    spec = importlib.util.spec_from_file_location("_unsloth_gguf_load_for_tests", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _module_definitions(tree):
@@ -82,6 +158,38 @@ def _closure(roots, defined):
                 wanted.add(node.id)
                 pending.append(defined[node.id])
     return [node for name, node in defined.items() if name in wanted]
+
+
+def _no_gguf_file_dense_switch(model_name, kwargs, **_):
+    assert not kwargs.get(
+        "gguf_file"
+    ), "a gguf_file case needs the real gguf_dense_load_goes_packed"
+    return False
+
+
+def _released_inkling2_repos():
+    """inkling2_default_load._INKLING2_RELEASED's keys, read from source: the module imports torch-backed helpers."""
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/inkling2_default_load.py"
+    for node in ast.parse(path.read_text(encoding = "utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "_INKLING2_RELEASED"
+        ):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("_INKLING2_RELEASED moved out of inkling2_default_load.py")
+
+
+def _not_inkling2_default_load(
+    model_name,
+    load_in_4bit,
+    load_in_16bit = False,
+    **_,
+):
+    # #21689: the default precision pick changes only a released Inkling 2 repo; every other model keeps its flags.
+    key = str(model_name).strip().rstrip("/").lower()
+    assert key not in _released_inkling2_repos(), "an Inkling 2 case needs the real resolver"
+    return load_in_4bit, load_in_16bit
 
 
 @pytest.fixture
@@ -141,7 +249,31 @@ def loader():
         _revision_for_tokenizer_repo = lambda *args: None,
         _raise_if_modeling_ignores_config = lambda *args: None,
         raise_if_fast_inference_under_fsdp2 = lambda fast_inference: None,
+        _refuse_network_share_raw_adapter_base = lambda *args, **kwargs: None,
+        _resolved_revision = lambda model_name, revision, *args, **kwargs: revision,
+        # #19464: from_pretrained starts every load with a backend switch that needs a real torch.
+        _unsloth_load_begins = lambda: None,
+        # #19889: the real helper. No case passes gguf_file, so it returns the 4bit / 8bit flags unchanged.
+        gguf_drop_bitsandbytes = _real_function(path.parent / "_utils.py", "gguf_drop_bitsandbytes"),
+        # #20096: every fixture runs with the native bitsandbytes, never the NF4 stand-in, so no load is refused for
+        # int8 and vLLM is never steered away from a bitsandbytes model.
+        bnb_shim_refuse_int8 = lambda load_in_8bit: None,
+        bnb_shim_vllm_blocked = lambda *args, **kwargs: False,
+        # #20022: the real check. No case passes gguf_packed, so it pops nothing and answers False.
+        check_gguf_packed_request = _real_function(
+            path.parent / "gguf_packed.py", "check_gguf_packed_request"
+        ),
+        # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
+        gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
+        resolve_inkling2_default_load = _not_inkling2_default_load,
+        # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
+        inkling2_default_load_device_map = lambda device_map: device_map,
     )
+    # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
+    # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.
+    for name, value in vars(_gguf_load_module(path.parent.parent / "_gguf_load.py")).items():
+        if callable(value) and not name.startswith("__"):
+            env.setdefault(name, value)
     # No fixture is Mistral-format: stub each loader.py helper deciding that, new ones included.
     for name in _mistral_format_names(tree):
         env.setdefault(name, RuntimeError if name[0].isupper() else (lambda *args, **kwargs: False))
@@ -149,10 +281,12 @@ def loader():
         env.setdefault(name, lambda *args, **kwargs: None)
     # Real loader_utils helpers (e.g. the fp8 dequantize check from #14516) where no stub is given.
     env.setdefault("inspect", inspect)
-    real = [n for n in _loader_utils_functions(tree, path, method) if n.name not in env]
     flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated
-    source = str(path.parent / "loader_utils.py")
-    exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
+    # .mapper too: from_pretrained calls mapper.bf16_repo_loads_16bit since #18061.
+    for module in _LIFTED_MODULES:
+        real = [n for n in _loader_utils_functions(tree, path, method, module) if n.name not in env]
+        source = str(path.parent / f"{module}.py")
+        exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
     # Every loader.py helper from_pretrained reaches and no stub above replaces, new ones included
     # (a fixed list missed _agree_fast_inference_across_ranks from #15390).
     defined = {name: node for name, node in _module_definitions(tree).items() if name not in env}
@@ -160,8 +294,31 @@ def loader():
     for node in helpers:
         if isinstance(node, ast.FunctionDef):
             node.decorator_list = []
+    # Relative imports inside from_pretrained cannot run here (no package context): a stubbed name
+    # is read from env instead, and an unstubbed one fails by name if a test reaches it.
+    ast.fix_missing_locations(_RelativeImports(env).visit(method))
     exec(compile(ast.Module(body = [*helpers, method], type_ignores = []), str(path), "exec"), env)
     return env, captured
+
+
+class _RelativeImports(ast.NodeTransformer):
+    def __init__(self, env):
+        self.env = env
+
+    def visit_ImportFrom(self, node):
+        if not node.level:
+            return node
+        missing = [a.name for a in node.names if (a.asname or a.name) not in self.env]
+        if not missing:
+            return ast.copy_location(ast.Pass(), node)
+        message = f"from_pretrained reached `from {'.' * node.level}{node.module or ''} import {', '.join(missing)}`: stub it in the loader fixture"
+        return ast.copy_location(
+            ast.Raise(
+                exc = ast.Call(ast.Name("AssertionError", ast.Load()), [ast.Constant(message)], []),
+                cause = None,
+            ),
+            node,
+        )
 
 
 @pytest.mark.parametrize(
@@ -297,6 +454,25 @@ def test_modelscope_conflicts_do_not_download_weights(
     assert len(calls) == 1
 
 
+def test_modelscope_adapter_with_network_share_base_is_refused(
+    loader, modelscope_snapshot, monkeypatch
+):
+    env, captured = loader
+    cache, _, _ = modelscope_snapshot
+    env["USE_MODELSCOPE"] = True
+    use_modelscope_adapter(env, cache, r"\\evil.example\share\model")
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules,
+        "unsloth_zoo.vision_utils",
+        SimpleNamespace(_is_network_share = lambda path: path.startswith("\\\\")),
+    )
+
+    with pytest.raises(ValueError, match = "network share"):
+        env["from_pretrained"](model_name = "owner/model", load_in_4bit = False)
+    assert "dispatch" not in captured
+
+
 @pytest.mark.parametrize(
     "kwargs, adapter_base, expected_4bit",
     [
@@ -338,3 +514,13 @@ def test_modelscope_adapter_base_missing_there_loads_from_the_hub(loader, models
 
     assert captured["dispatch"]["model_name"] == "hf-only/base"
     assert ("hf-only/base", None) in calls
+
+
+def test_the_real_gguf_packed_check_runs_at_the_entry_point(loader):
+    """The fixture binds the real check_gguf_packed_request, so a packed request without a file is refused
+    before any config probe or dispatch, as it is for users."""
+    env, captured = loader
+    with pytest.raises(ValueError, match = "gguf_file"):
+        env["from_pretrained"](gguf_packed = True)
+    assert captured["config_calls"] == 0
+    assert "dispatch" not in captured

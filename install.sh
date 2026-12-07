@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
+# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_INSTALL_LAUNCHD, UNSLOTH_LAUNCHD_HOST, UNSLOTH_LAUNCHD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -e
@@ -45,6 +45,8 @@ _VENV_DISCARDED=false
 _VENV_DISCARD_LEFTOVER=""
 _INSTALL_SYSTEMD=false
 _SYSTEMD_STARTED=false
+_INSTALL_LAUNCHD=false
+_LAUNCHD_STARTED=false
 _VERBOSE=false
 _SHORTCUTS_ONLY=false
 _next_is_package=false
@@ -86,6 +88,7 @@ case "${UNSLOTH_SKIP_AUTOSTART:-}" in 1|true|TRUE|yes|YES|on|ON) _SKIP_AUTOSTART
 case "${UNSLOTH_ISOLATE_UV_CACHE:-}" in 1|true|TRUE|yes|YES|on|ON) _ISOLATE_UV_CACHE=true ;; esac
 case "${UNSLOTH_INSTALL_NO_ROLLBACK:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_ROLLBACK=true ;; esac
 case "${UNSLOTH_INSTALL_SYSTEMD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_SYSTEMD=true ;; esac
+case "${UNSLOTH_INSTALL_LAUNCHD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_LAUNCHD=true ;; esac
 [ -z "$_USER_PYTHON" ] && [ -n "${UNSLOTH_PYTHON:-}" ] && _USER_PYTHON="$UNSLOTH_PYTHON"
 
 if [ "$_VERBOSE" = true ]; then
@@ -1095,6 +1098,8 @@ _UV_MARKER_EXISTED=false
 _UV_MARKER_PREVIOUS=""
 # One flag for both rollbacks so a signal cannot restore half a committed install.
 _STUDIO_INSTALL_COMMITTED=false
+# An earlier UNSLOTH_FORCE_ROCM_TORCH=1 remembered in the venv being replaced; read before it moves aside.
+_ROCM_TORCH_RECORDED=false
 
 _start_studio_venv_replacement() {
     _existing_dir="$1"
@@ -1448,6 +1453,55 @@ _install_systemd_user_service() {
         substep "for boot without a login session, run once: loginctl enable-linger \"\$USER\""
     else
         step "systemd" "user service install failed; see the error above" "$C_WARN"
+    fi
+}
+
+_resolve_launchd_install_script() {
+    if [ "$_REPO_IS_CHECKOUT" = "1" ] && [ -f "$_REPO_ROOT/studio/launchd/install_user_agent.sh" ]; then
+        printf '%s\n' "$_REPO_ROOT/studio/launchd/install_user_agent.sh"
+        return 0
+    fi
+    [ -x "$VENV_DIR/bin/python" ] || return 0
+    "$VENV_DIR/bin/python" -I -c \
+        "import importlib.resources as r; print(r.files('studio') / 'launchd' / 'install_user_agent.sh')" \
+        2>/dev/null || true
+}
+
+_install_launchd_user_agent() {
+    if [ "$OS" != "macos" ]; then
+        step "launchd" "UNSLOTH_INSTALL_LAUNCHD is macOS only; skipped" "$C_WARN"
+        return 0
+    fi
+    # The desktop app's "Run Unsloth at login" agent already keeps a Studio backend up; a second
+    # server on the same home would fight it for the port.
+    _ld_account_home=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)
+    for _ld_h in "$HOME" "$_ld_account_home"; do
+        if [ -n "$_ld_h" ] && [ -f "$_ld_h/Library/LaunchAgents/Unsloth.plist" ]; then
+            step "launchd" "desktop app's Run at login is on; skipped" "$C_WARN"
+            return 0
+        fi
+    done
+    _ld_script=$(_resolve_launchd_install_script)
+    if [ -z "$_ld_script" ] || [ ! -f "$_ld_script" ]; then
+        step "launchd" "agent helper not found in this install; skipped" "$C_WARN"
+        return 0
+    fi
+
+    set -- --unsloth-exe "$VENV_DIR/bin/unsloth" \
+        --host "${UNSLOTH_LAUNCHD_HOST:-127.0.0.1}" --port "${UNSLOTH_LAUNCHD_PORT:-8888}" --enable --start
+    [ "$_STUDIO_HOME_REDIRECT" != "default" ] && set -- "$@" --studio-home "$STUDIO_HOME"
+
+    if bash "$_ld_script" "$@" >/dev/null; then
+        _LAUNCHD_STARTED=true
+        step "launchd" "user agent loaded (ai.unsloth.studio.server)"
+        substep "status:  launchctl print gui/\$(id -u)/ai.unsloth.studio.server"
+        substep "restart: launchctl kickstart -k gui/\$(id -u)/ai.unsloth.studio.server"
+        substep "stop:    launchctl bootout gui/\$(id -u)/ai.unsloth.studio.server"
+        substep "logs:    $STUDIO_HOME/logs/server/"
+        substep "not running? $VENV_DIR/bin/unsloth studio -p ${UNSLOTH_LAUNCHD_PORT:-8888} shows why"
+        substep "binds 127.0.0.1 by default; set UNSLOTH_LAUNCHD_HOST=0.0.0.0 before install for LAN"
+    else
+        step "launchd" "user agent install failed; see the error above" "$C_WARN"
     fi
 }
 
@@ -2219,7 +2273,7 @@ DESKTOP_EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>ai.unsloth.studio</string>
+    <string>ai.unsloth.studio.launcher</string>
     <key>CFBundleName</key>
     <string>Unsloth Studio</string>
     <key>CFBundleDisplayName</key>
@@ -2290,6 +2344,9 @@ STUB_EOF
 
         # Touch so Finder indexes it
         touch "$_css_app"
+        # After the bundle id change, macOS 26 kept resolving Desktop's id here on touch alone.
+        _css_lsr="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
+        [ -x "$_css_lsr" ] && "$_css_lsr" -f "$_css_app" >/dev/null 2>&1 || true
 
         # -n is required: without it a re-run creates the link inside the bundle.
         if [ -d "$HOME/Desktop" ]; then
@@ -2611,7 +2668,11 @@ if [ "$_NO_TORCH_FLAG" = true ] || [ "$MAC_INTEL" = true ]; then
     SKIP_TORCH=true
 fi
 
-if [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ]; then
+_OVERRIDES_FILE=""
+# A checkout's pins describe that checkout, not the released wheel, so take them only when the
+# checkout is what gets installed; otherwise _bootstrap_packaged_mlx_override reads the wheel's copy.
+if [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] \
+   && { [ "$STUDIO_LOCAL_INSTALL" = true ] || [ -n "${UNSLOTH_CI_SOURCE_OVERLAY:-}" ]; }; then
     _OVERRIDES_FILE="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)/studio/backend/requirements/single-env/overrides-darwin-arm64.txt"
     if [ -f "$_OVERRIDES_FILE" ]; then
         # uv splits UV_OVERRIDE on whitespace; hand uv a copy in a whitespace-free temp dir.
@@ -4023,6 +4084,8 @@ if [ -x "$VENV_DIR/bin/python" ] || _dir_has_entries "$VENV_DIR"; then
     # _run_bounded the fallback: without version.py it hits `import torch`, which can wedge.
     [ -n "$_PREV_TORCH_VER" ] || _PREV_TORCH_VER=$(_run_bounded "$VENV_DIR/bin/python" -I -c \
         "import torch; print(torch.__version__)" 2>/dev/null | tail -n 1 || true)
+    # Mirrors install_manifest.ROCM_TORCH_MARKER.
+    if [ -f "$VENV_DIR/.unsloth-rocm-torch-requested" ]; then _ROCM_TORCH_RECORDED=true; fi
     _PREV_PACKAGE_VERSION=$(_dist_version_from_disk "$VENV_DIR" "$PACKAGE_NAME")
     [ -z "$_PREV_PACKAGE_VERSION" ] || substep "found $PACKAGE_NAME $_PREV_PACKAGE_VERSION"
     # New layout already exists — replace only after preserving rollback copy, unless the caller asked for no copy at all, in which case this line would be contradicted by the "discarded" one _start_studio_venv_replacement prints a moment later. install.ps1 varies its twin the same way.
@@ -4306,6 +4369,9 @@ TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+# Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
+_MACOS_TORCH_CEILING="2.15.0"
+_MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -4341,12 +4407,15 @@ _ensure_rocm_probe_env() {
     fi
 }
 
-# True when the run was told to install ROCm torch even with CUDA usable (#10450).
+# True when the run (unset: an earlier =1, remembered) asks for ROCm torch even with CUDA usable (#10450).
 # Mirrors install_python_stack._rocm_torch_explicitly_requested; keep the two in step.
 _rocm_torch_explicitly_requested() {
     case "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" \
             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
+        '') [ "${_ROCM_TORCH_RECORDED:-false}" = true ] && \
+            case "$(printf '%s' "${UNSLOTH_TORCH_BACKEND:-}" | tr '[:upper:]' '[:lower:]')" in
+                ''|rocm) true ;; *) false ;; esac ;;
         *) return 1 ;;
     esac
 }
@@ -4921,6 +4990,13 @@ _amd_sole_index_arch() {
     printf '%s\n' "$_sia"
 }
 
+# KFD's sole wheel-backed arch, only when this process can reach the GPU (lspci too old to name it).
+_amd_kfd_sole_index_arch() {
+    [ -e /dev/kfd ] || return 1
+    _amd_visible_masks_select_no_gpu && return 1
+    _amd_sole_index_arch "$(_kfd_gfx_targets 2>/dev/null || true)"
+}
+
 # Mirrors install.ps1 $archFamilyMap.
 _amd_arch_index_family_for_gfx() {
     case "$1" in
@@ -4939,18 +5015,19 @@ _amd_arch_index_family_for_gfx() {
 # Kept in sync with install.ps1 nameArchTable.
 _infer_amd_gfx_arch_from_gpu_name() {
     case "$1" in
-        *9070*|*9080*|*"R9700"*) echo gfx1201 ;;
-        *9060*) echo gfx1200 ;;
+        *9070*|*9080*|*"R9700"*|*"R9600D"*) echo gfx1201 ;;
+        *9060*|*"RX 9050"*) echo gfx1200 ;;
         *"8065S"*|*"8060S"*|*"8050S"*|*"8040S"*|*"Strix Halo"*|*"Ryzen AI Max"*|*"AI Max"*) echo gfx1151 ;;
-        *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*) echo gfx1150 ;;
-        *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*|*"AI 5 33"*) echo gfx1152 ;;
-        *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*) echo gfx1102 ;;
+        *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*|*"Z2 Extreme"*) echo gfx1150 ;;
+        *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*) echo gfx1152 ;;
+        *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*|*"RX 7400"*|*"RX 7300"*|*"PRO W7400"*|*"Pro W7400"*|*"Steam Machine"*) echo gfx1102 ;;
         *"RX 7800"*|*"RX 7700"*|*"PRO W7700"*|*"PRO V710"*) echo gfx1101 ;;
         *"RX 7900"*|*"PRO W7900"*|*"PRO W7800"*) echo gfx1100 ;;
-        *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*|*"Z2 Extreme"*) echo gfx1103 ;;
-        *"RX 6950"*|*"RX 6900"*|*"RX 6850"*|*"RX 6800"*|*"RX 6750"*|*"RX 6700"*|*"PRO W6800"*|*"PRO W6900"*) echo gfx1030 ;;
-        *"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*) echo gfx1032 ;;
-        *"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*) echo gfx1034 ;;
+        *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*) echo gfx1103 ;;
+        *"RX 6750 GRE 10"*|*"RX 6800S"*|*"RX 6700S"*|*"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*) echo gfx1032 ;;
+        *"RX 6850"*|*"RX 6800M"*|*"RX 6750"*|*"RX 6700"*) echo gfx1031 ;;
+        *"RX 6950"*|*"RX 6900"*|*"RX 6800"*|*"PRO W6800"*|*"PRO W6900"*|*"PRO V620"*|*"Pro V620"*) echo gfx1030 ;;
+        *"6550S"*|*"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*) echo gfx1034 ;;
         *) return 1 ;;
     esac
 }
@@ -5517,8 +5594,8 @@ get_torch_index_url() {
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
        _amd_request_has_a_wheel_route; then
-        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
-        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." >&2
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
+        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
@@ -5539,6 +5616,12 @@ get_torch_index_url() {
                [ -n "$_amd_inferred_gfx" ] && \
                _amd_arch_index_family_for_gfx "$_amd_inferred_gfx" >/dev/null 2>&1; then
                 echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- inferring $_amd_inferred_gfx from hardware IDs." >&2
+                echo "$_base/cpu"; return
+            fi
+            # Same deferral when only KFD names the arch; the reroute reads it too.
+            _amd_kfd_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _amd_kfd_gfx=""
+            if [ -n "$_amd_kfd_gfx" ]; then
+                echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- the kernel driver (KFD) reports $_amd_kfd_gfx." >&2
                 echo "$_base/cpu"; return
             fi
             # Repairing rocminfo cannot help here: the arch would read fine and still have no wheels (#8529). Advice only, same CPU index either way.
@@ -5879,6 +5962,28 @@ _cu130_torch213_platform() {
     case "$_ARCH" in x86_64|amd64|aarch64|arm64) ;; *) echo "no"; return ;; esac
     _ctr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
     [ "$_ctr_py" = "3.13" ] && echo "yes" || echo "no"
+}
+
+# /cpu leaf on arm64 macOS with a Python 2.13 has wheels for; alone sets the preservation window.
+_macos_torch213_platform() {
+    [ "$(_torch_index_url_leaf "$1")" = "cpu" ] || { echo "no"; return; }
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || { echo "no"; return; }
+    _mtr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
+    case "$_mtr_py" in 3.10|3.11|3.12|3.13|3.14) echo "yes" ;; *) echo "no" ;; esac
+}
+
+_macos_product_major() {
+    _mpm=$(sw_vers -productVersion 2>/dev/null) || _mpm=""
+    _mpm="${_mpm%%.*}"
+    case "$_mpm" in ''|*[!0-9]*) echo "" ;; *) echo "$_mpm" ;; esac
+}
+
+# New installs only: torch 2.13's macOS wheels are macosx_14_0 and it has no cp313t build.
+_macos_torch213_host_ok() {
+    _mth_major=$(_macos_product_major)
+    [ -n "$_mth_major" ] && [ "$_mth_major" -ge 14 ] 2>/dev/null || { echo "no"; return; }
+    _mth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
+    [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
 # `studio update` runs the installed release's setup, which would downgrade a newer torch;
@@ -6478,6 +6583,18 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
             _linux_inferred_gfx=$(_infer_linux_amd_gfx_arch 2>/dev/null || true)
             _linux_inferred_gfx=$(_amd_sole_index_arch "$_linux_inferred_gfx") \
                 || _linux_inferred_gfx=""
+            # pci.ids too old to name the card ("Device [1002:7590]"): take KFD's arch, never over a declared one.
+            _amd_kfd_spoof=""
+            if [ -z "$_linux_inferred_gfx" ] && [ -z "${UNSLOTH_ROCM_GFX_ARCH:-}" ] && \
+               [ "${_amd_no_rocm_version_reroute:-false}" != true ]; then
+                _linux_inferred_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _linux_inferred_gfx=""
+                # KFD is immune to the override, so one naming another arch is a spoof the wheels cannot serve.
+                _amd_kfd_hsa=$(_hsa_override_gfx_arch "${HSA_OVERRIDE_GFX_VERSION:-}")
+                if [ -n "$_linux_inferred_gfx" ] && [ -n "$_amd_kfd_hsa" ] && \
+                   [ "$_amd_kfd_hsa" != "$_linux_inferred_gfx" ]; then
+                    _amd_kfd_spoof=1
+                fi
+            fi
             if [ "${_amd_no_rocm_version_reroute:-false}" = true ]; then
                 _linux_inferred_gfx="${_amd_probed_gfx_first:-}"
             fi
@@ -6514,8 +6631,8 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
                     if [ -n "$_linux_inferred_gfx" ]; then
                         export UNSLOTH_ROCM_GFX_ARCH="$_linux_inferred_gfx"
                     fi
-                    if [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
-                       [ -n "${_amd_spoof_physical:-}" ]; then
+                    if { [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
+                         [ -n "${_amd_spoof_physical:-}" ]; } || [ -n "$_amd_kfd_spoof" ]; then
                         unset HSA_OVERRIDE_GFX_VERSION
                         echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
                         echo "  [WARN] these wheels carry $_linux_inferred_gfx kernels, so the runtime has" >&2
@@ -6558,7 +6675,7 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
         _cuda_fallback_index=$(UNSLOTH_FORCE_ROCM_TORCH=0 get_torch_index_url)
         if [ -n "$_cuda_fallback_index" ] && \
            [ "$_cuda_fallback_index" != "$TORCH_INDEX_URL" ]; then
-            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." >&2
+            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host." >&2
             echo "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." >&2
             TORCH_INDEX_URL="$_cuda_fallback_index"
         fi
@@ -6924,6 +7041,7 @@ fi  # _torch_index_pinned guard (Radeon + Strix reroute)
 # New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
+_MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
     # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
@@ -6934,13 +7052,25 @@ if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL"
        && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
+elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
+    # Same policy as cu130: keep a resident 2.4-2.14, move only a fresh home (or an explicit upgrade).
+    _PRESERVE_TORCH_CONSTRAINT="${TORCH_CONSTRAINT%%,*},<${_MACOS_TORCH_CEILING}"
+    if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
+       && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
+       && [ "${_torch_index_pinned:-false}" = false ] \
+       && [ "$(_macos_torch213_host_ok)" = "yes" ] \
+       && [ "$(_pypi_unsloth_admits_torch "2.14.1")" = "yes" ]; then
+        # an index set with UNSLOTH_TORCH_INDEX_URL (a mirror or snapshot) may not carry 2.14: only the chosen one moves
+        _MACOS_NEW_INSTALL_ROUTE=true
+    fi
 fi
 _PREV_TORCH_PIN=""
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
 if [ "$SKIP_TORCH" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
-       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ -n "$_PREV_TORCH_VER" ] \
+       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
+       && [ -n "$_PREV_TORCH_VER" ] \
        && [ "$(_torch_release_in_window "${_PREV_TORCH_VER%%+*}" "$TORCH_CONSTRAINT")" != "yes" ]; then
         _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT" keep)
     fi
@@ -6953,6 +7083,10 @@ fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
     TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+fi
+if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
+    TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
+    TORCHVISION_CONSTRAINT="torchvision>=0.29.0,<0.30.0"
 fi
 
 _TAURI_TORCH_INDEX_FAMILY=$(_tauri_torch_index_family "$TORCH_INDEX_URL")
@@ -7067,18 +7201,19 @@ elif _torch_index_url_is_rocm "$TORCH_INDEX_URL"; then
     elif [ -z "$_gpu_disp_gfx" ] && [ -n "$_gpu_disp_mkt" ]; then
         # In sync with install.ps1 nameArchTable; gfx1102 before gfx1100 ("RX 7700S").
         case "$_gpu_disp_mkt" in
-            *9070*|*9080*|*"R9700"*)                                                                       _gpu_disp_gfx="gfx1201" ;;  # RDNA 4 (Navi 48: RX 9070 / 9080, Radeon AI PRO R9700)
-            *9060*)                                                                                        _gpu_disp_gfx="gfx1200" ;;  # RDNA 4 (Navi 44)
+            *9070*|*9080*|*"R9700"*|*"R9600D"*)                                                                       _gpu_disp_gfx="gfx1201" ;;  # RDNA 4 (Navi 48: RX 9070 / 9080, Radeon AI PRO R9700)
+            *9060*|*"RX 9050"*)                                                                                        _gpu_disp_gfx="gfx1200" ;;  # RDNA 4 (Navi 44)
             *"8065S"*|*"8060S"*|*"8050S"*|*"8040S"*|*"Strix Halo"*|*"Ryzen AI Max"*|*"AI Max"*) _gpu_disp_gfx="gfx1151" ;;  # RDNA 3.5 (Strix Halo + Gorgon Halo: Radeon 8065S/8060S/8050S/8040S iGPU, Ryzen AI Max / Max+)
-            *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*) _gpu_disp_gfx="gfx1150" ;;  # RDNA 3.5 (Strix Point: Radeon 890M/880M, Ryzen AI 9 HX 370/375)
-            *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*|*"AI 5 33"*) _gpu_disp_gfx="gfx1152" ;;  # RDNA 3.5 (Krackan Point: Radeon 860M/840M, Ryzen AI 7 350 / AI 5 340)
-            *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*)                              _gpu_disp_gfx="gfx1102" ;;  # RDNA 3 (Navi 33)
+            *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*|*"Z2 Extreme"*) _gpu_disp_gfx="gfx1150" ;;  # RDNA 3.5 (Strix Point: Radeon 890M/880M, Ryzen AI 9 HX 370/375)
+            *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*) _gpu_disp_gfx="gfx1152" ;;  # RDNA 3.5 (Krackan Point: Radeon 860M/840M, Ryzen AI 7 350 / AI 5 340)
+            *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*|*"RX 7400"*|*"RX 7300"*|*"PRO W7400"*|*"Pro W7400"*|*"Steam Machine"*)                              _gpu_disp_gfx="gfx1102" ;;  # RDNA 3 (Navi 33)
             *"RX 7800"*|*"RX 7700"*|*"PRO W7700"*|*"PRO V710"*)                                            _gpu_disp_gfx="gfx1101" ;;  # RDNA 3 (Navi 32)
             *"RX 7900"*|*"PRO W7900"*|*"PRO W7800"*)                                                       _gpu_disp_gfx="gfx1100" ;;  # RDNA 3 desktop / workstation (Navi 31)
-            *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*|*"Z2 Extreme"*)            _gpu_disp_gfx="gfx1103" ;;  # RDNA 3 iGPU (Phoenix / Hawk Point)
-            *"RX 6950"*|*"RX 6900"*|*"RX 6850"*|*"RX 6800"*|*"RX 6750"*|*"RX 6700"*|*"PRO W6800"*|*"PRO W6900"*) _gpu_disp_gfx="gfx1030" ;;  # RDNA 2 (Navi 21)
-            *"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*)                                            _gpu_disp_gfx="gfx1032" ;;  # RDNA 2 (Navi 23)
-            *"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*)                    _gpu_disp_gfx="gfx1034" ;;  # RDNA 2 (Navi 24)
+            *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*)            _gpu_disp_gfx="gfx1103" ;;  # RDNA 3 iGPU (Phoenix / Hawk Point)
+            *"RX 6750 GRE 10"*|*"RX 6800S"*|*"RX 6700S"*|*"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*) _gpu_disp_gfx="gfx1032" ;;  # RDNA 2 (Navi 23)
+            *"RX 6850"*|*"RX 6800M"*|*"RX 6750"*|*"RX 6700"*)                                _gpu_disp_gfx="gfx1031" ;;  # RDNA 2 (Navi 22)
+            *"RX 6950"*|*"RX 6900"*|*"RX 6800"*|*"PRO W6800"*|*"PRO W6900"*|*"PRO V620"*|*"Pro V620"*)                 _gpu_disp_gfx="gfx1030" ;;  # RDNA 2 (Navi 21)
+            *"6550S"*|*"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*)                    _gpu_disp_gfx="gfx1034" ;;  # RDNA 2 (Navi 24)
         esac
         if [ -n "$_gpu_disp_gfx" ]; then
             substep "gfx arch inferred from GPU name: $_gpu_disp_gfx"
@@ -7533,6 +7668,28 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+_drop_unavailable_mlx_override() {
+    _NO_MLX_OVERRIDE_FILE=""
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    _dum_file="$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes > "$_dum_file" || return 0
+    _NO_MLX_OVERRIDE_FILE="$_dum_file"
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_NO_MLX_OVERRIDE_FILE"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
@@ -7573,6 +7730,8 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
             _ov_dir=""
             _ov_dir_ok=1
             for _ov_file in ${UV_OVERRIDE:-}; do
+                # Only inherited files can have relative includes.
+                [ "$_ov_file" != "${_NO_MLX_OVERRIDE_FILE:-}" ] || continue
                 [ -f "$_ov_file" ] || continue
                 _ov_this=$(CDPATH= cd -- "$(dirname -- "$_ov_file")" 2>/dev/null && pwd) || _ov_this=""
                 if [ -z "$_ov_this" ]; then
@@ -7611,8 +7770,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.4}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.4"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.3}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.2"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -8321,6 +8480,10 @@ if [ -n "$_WITH_LLAMA_CPP_DIR" ]; then
     fi
     _WITH_LLAMA_CPP_DIR="$(CDPATH= cd -P -- "$_WITH_LLAMA_CPP_DIR" && pwd -P)"
 fi
+# Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; the pass then syncs it from the variable.
+if [ "$_ROCM_TORCH_RECORDED" = true ] && [ -d "$VENV_DIR" ]; then
+    : > "$VENV_DIR/.unsloth-rocm-torch-requested" 2>/dev/null || true
+fi
 if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     _run_setup_with_studio_home env \
     SKIP_STUDIO_BASE="$_SKIP_BASE" \
@@ -8656,6 +8819,12 @@ echo ""
 if [ "$_INSTALL_SYSTEMD" = true ]; then
     _install_systemd_user_service
     if [ "$_SYSTEMD_STARTED" = true ]; then
+        _SKIP_AUTOSTART=true
+    fi
+fi
+if [ "$_INSTALL_LAUNCHD" = true ]; then
+    _install_launchd_user_agent
+    if [ "$_LAUNCHD_STARTED" = true ]; then
         _SKIP_AUTOSTART=true
     fi
 fi

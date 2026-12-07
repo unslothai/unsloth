@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings > Chat: Chat defaults holds the everyday rows; the rest is split so no section runs long.
+// Settings > Chat owns composer preferences, followed by conversation and reply settings.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -31,48 +31,56 @@ const composerBody = (name: string): string => {
 };
 const composerLabels = labels;
 
-test("Chat defaults keeps the everyday rows: send and follow-up, scrolling, pastes, reply stats", () => {
+test("Chat defaults holds the minor composer rows, Share drafts and Plain text composer last", () => {
   const defaults = section("settings.general.chatDefaults");
-  assert.ok(defaults.indexOf("<ComposerSettings embedded={true} />") !== -1);
   assert.deepEqual(labels(defaults), [
-    "settings.chat.autoScroll",
     "settings.chat.pastedTextThreshold",
+    "settings.appearance.custom.sentAttachments.label",
   ]);
-  assert.ok(
-    defaults.indexOf("<ComposerSettings embedded={true} />") <
-      defaults.indexOf('label={t("settings.chat.autoScroll")}'),
-    "send shortcut and follow-up stay on top",
+  assert.match(defaults, /<ContextWindowUsageRow \/>/);
+  assert.match(
+    defaults,
+    /<RichTextPasteRow \/>\s*<ShareDraftRow \/>\s*<ComposerFormatRows \/>\s*$/,
+    "Share drafts then Plain text composer close the section",
   );
-  assert.match(defaults, /<GenerationStatsUpdatesRow \/>\s+$/);
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
+});
+
+test("Composer keeps behavior and formatting; Customization holds layout and the picker's icon style", () => {
+  const settings = section("composerSettings.title");
+  assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
+  assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
+  assert.match(settings, /<GenerationStatsUpdatesRow \/>\s*$/, "scrolling and reply stats sit in Composer");
+  assert.deepEqual(labels(section("settings.chat.groups.customization.title")), [
+    "settings.appearance.custom.chatWidth.label",
+    "settings.chat.composerPosition",
+    "settings.chat.modelSelection.pickerMonochromeIcons",
+  ]);
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
+  ]);
+  assert.deepEqual(composerLabels(composerBody("ShareDraftRow")), [
     "composerSettings.shareDraft",
   ]);
-});
-
-test("Plain text composer, Rich text paste and Context window usage sit in Display; no Message box section", () => {
-  assert.equal(tab.indexOf('t("settings.chat.groups.composer.title")'), -1);
-  assert.doesNotMatch(
-    readSrc("features/settings/settings-search.ts"),
-    /"settings\.chat\.groups\.composer\.title"/,
-  );
   assert.deepEqual(composerLabels(composerBody("ComposerFormatRows")), [
-    "composerSettings.plainText",
+    "composerSettings.draftPreview",
+  ]);
+  assert.deepEqual(composerLabels(composerBody("RichTextPasteRow")), [
     "composerSettings.richPaste",
   ]);
   assert.match(
     composerBody("ContextWindowUsageRow"),
     /<SettingsRow label=\{t\("composerSettings\.showContext"\)\}>/,
   );
-  const display = section("settings.chat.groups.display.title");
-  assert.match(display, /<ContextWindowUsageRow \/>/);
-  assert.match(
-    display,
-    /<ComposerFormatRows \/>\s+$/,
-    "the two message-box rows close Display",
+  assert.doesNotMatch(settings, /<ComposerFormatRows \/>|<ShareDraftRow \/>/);
+  assert.doesNotMatch(settings, /<ContextWindowUsageRow \/>/);
+  assert.doesNotMatch(
+    section("settings.chat.modelSelection.title"),
+    /pickerMonochromeIcons/,
   );
+  const display = section("settings.chat.groups.display.title");
+  assert.doesNotMatch(display, /<ContextWindowUsageRow \/>|<ComposerFormatRows \/>/);
   assert.equal(
     tab.match(/<ContextWindowUsageRow \/>|<ComposerFormatRows \/>/g)?.length,
     2,
@@ -125,9 +133,10 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
   ]);
 });
 
-test("sections run defaults, memory, conversations, replies, thinking and tools, display", () => {
-  const [defaults, conversations, replies, thinkingTools, display, models] =
+test("sections run composer, defaults, conversations, replies, thinking and tools, display", () => {
+  const [composer, defaults, conversations, replies, thinkingTools, display, models] =
     sectionOrder([
+      "composerSettings.title",
       "settings.general.chatDefaults",
       "settings.chat.groups.conversations.title",
       "settings.chat.groups.replies.title",
@@ -135,10 +144,9 @@ test("sections run defaults, memory, conversations, replies, thinking and tools,
       "settings.chat.groups.display.title",
       "settings.chat.modelSelection.title",
     ]);
-  const memory = tab.indexOf("<ChatMemorySection />");
   assert.ok(
-    defaults < memory &&
-      memory < conversations &&
+    composer < defaults &&
+      defaults < conversations &&
       conversations < replies &&
       replies < thinkingTools &&
       thinkingTools < display &&
@@ -215,4 +223,10 @@ test("section-level resets use the Appearance reset: an outline small button, gr
     );
     assert.match(button, /variant="outline"/, `${key} is an outline button`);
   }
+});
+
+test("the draft preview switch reads as the preview it turns on, over the stored plain-text preference", () => {
+  const rows = composerBody("ComposerFormatRows");
+  assert.match(rows, /checked=\{!prefs\.plainTextComposer\}/);
+  assert.match(rows, /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/);
 });

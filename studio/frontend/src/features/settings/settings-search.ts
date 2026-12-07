@@ -3,6 +3,7 @@
 
 import type { TranslationKey } from "@/i18n";
 import type { HubSource } from "@/lib/hf-endpoint";
+import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
 /** Tab names always match, so tabs without translatable rows stay reachable. */
@@ -87,12 +88,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.custom.uiFont.label",
     "settings.appearance.custom.headingFont.label",
     "settings.appearance.custom.chatFont.label",
-    "settings.appearance.custom.chatWidth.label",
     "settings.profile.greetingSloth",
-    "settings.appearance.composer.title",
-    "settings.chat.composerPosition",
-    "chatBackground.outline",
-    "settings.appearance.custom.sentAttachments.label",
     "settings.appearance.code.title",
     "settings.appearance.custom.codeFont.label",
     "settings.appearance.code.lineNumbers.label",
@@ -106,6 +102,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.custom.elementOutline.label",
     "settings.appearance.custom.codeFontSize.label",
     "settings.appearance.custom.fontSmoothing.label",
+    "settings.appearance.themeFile.title",
+    "settings.appearance.themeFile.importLabel",
+    "settings.appearance.themeFile.exportLabel",
     "settings.appearance.layout.compactSidebar",
     "settings.appearance.sidebarNav.title",
     "settings.appearance.sidebarMenu.title",
@@ -128,9 +127,13 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.modelAutoSwitch.mediaIdleUnload",
     "settings.resources.storage.title",
     "settings.resources.storage.modelsFolder",
+    "settings.resources.storage.projectsFolder.label",
     "settings.resources.storage.futureDownloads",
     "settings.resources.storage.systemDisk",
     "settings.resources.storage.caches.label",
+    "settings.resources.llamaBackend.title",
+    "settings.resources.llamaBackend.label",
+    "settings.resources.llamaBackend.customPath.label",
     "settings.resources.environment.title",
     "settings.resources.environment.backend",
     "settings.resources.environment.python",
@@ -142,24 +145,31 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.developerMode.videoCpu",
   ],
   chat: [
-    "settings.general.chatDefaults",
+    "composerSettings.title",
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
-    "composerSettings.plainText",
+    "composerSettings.shareDraft",
+    "composerSettings.draftPreview",
     "composerSettings.richPaste",
-    "composerSettings.showContext",
     "settings.chat.pastedTextThreshold",
+    "composerSettings.showContext",
+    "settings.appearance.custom.chatWidth.label",
+    "settings.chat.composerPosition",
+    "chatBackground.outline",
+    "settings.appearance.custom.sentAttachments.label",
+    "settings.general.chatDefaults",
     "settings.chat.turnNavigation",
     "settings.chat.groups.conversations.title",
     "settings.chat.groups.replies.title",
     "settings.chat.groups.thinkingTools.title",
     "settings.chat.library.label",
     "settings.chat.groups.display.title",
+    "settings.chat.groups.customization.title",
     "settings.chat.modelSelection.title",
     "settings.chat.modelSelection.fitOnDeviceOnly",
+    "settings.chat.modelSelection.pickerExpandLoaded",
+    "settings.chat.modelSelection.pickerMonochromeIcons",
     "settings.chat.currentDate.label",
-    "settings.chat.memory.title",
-    "settings.chat.memory.enable",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
@@ -213,9 +223,14 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.askBeforeProgramDownloadsSetting",
     "browser.downloadSitesSetting",
     "browser.saveDownloadHistorySetting",
+    "browser.capture.title",
+    "browser.capture.camera",
+    "browser.capture.microphone",
+    "browser.capture.sites",
     "browser.browsingDataTitle",
     "browser.saveHistorySetting",
     "browser.historyRetentionSetting",
+    "browser.importHistorySetting",
     "browser.historySetting",
     "browser.downloadsSetting",
     "browser.clearDataSetting",
@@ -255,11 +270,17 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedAudio",
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
-    "settings.chat.exportHistory",
-    "settings.chat.exportConversations",
-    "settings.chat.importChats",
     "settings.chat.clearAllChats",
   ],
+  "import-export": [
+    "settings.importExport.title",
+    "settings.importExport.keepInSync",
+    "settings.chat.importChats",
+    "settings.chat.exportHistory",
+    "settings.importExport.exportChoose",
+    "settings.data.fineTuneExport",
+  ],
+  knowledge: [],
   "api-keys": [
     "settings.apiKeys.title",
     "settings.apiKeys.description",
@@ -288,6 +309,11 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.apiKeys.mcp.title",
   ],
   connections: [],
+  personalization: [
+    "settings.chat.memory.title",
+    "settings.chat.memory.enable",
+    "settings.chat.globalSystemPrompt.label",
+  ],
   voice: [
     "settings.voice.dictation.sectionTitle",
     "settings.voice.dictation.microphoneLabel",
@@ -371,9 +397,18 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.permissions.sectionTitle",
     "settings.sandbox.levelLabel",
     "settings.sandbox.levelRowLabel",
+    "settings.sandbox.trustedFoldersTitle",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
+  ],
+  "computer-use": [
+    "computerUse.settings.title",
+    "computerUse.settings.control",
+    "computerUse.settings.anyApp",
+    "computerUse.settings.browser",
+    "computerUse.settings.allowedApps",
+    "computerUse.settings.blockedApps",
   ],
   debugging: [
     "settings.debugging.logSection",
@@ -416,6 +451,8 @@ export function createSettingsSearchIndex({
       "settings.general.startup.launchAtLogin",
       ...(closeToTray ? (["settings.general.startup.closeToTray"] as const) : []),
       ...(menuBarIcon ? (["settings.general.startup.menuBarIcon"] as const) : []),
+      "settings.general.power.sectionTitle",
+      "settings.general.power.keepAwake",
       // Desktop only, like the row itself: DesktopRepairControl renders nothing without a
       // Tauri repair controller, so indexing it on the web build would scroll to a row
       // that is not there. Worth indexing at all because the capability message for a host
@@ -446,12 +483,14 @@ const FULL_INSTALL_ENTRY: TranslationKey = "settings.general.fullInstall.label";
 
 // owner-only rows on tabs visible to every account.
 const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
+  "settings.resources.storage.projectsFolder.label",
   "settings.general.mlWarmup.sectionTitle",
   "settings.general.mlWarmup.hardwareLabel",
   "settings.general.mlWarmup.textLabel",
   "settings.general.mlWarmup.datasetsLabel",
   "settings.general.mlWarmup.mediaLabel",
   "settings.general.mlWarmup.quantizationLabel",
+  "settings.sandbox.trustedFoldersTitle",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",
@@ -482,6 +521,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
 > = {
   "settings.resources.storage.modelsFolder":
     "settings.resources.storage.modelsFolderKeywords",
+  "settings.resources.storage.projectsFolder.label":
+    "settings.resources.storage.projectsFolder.keywords",
   "settings.sandbox.toolsSection": "settings.sandbox.setupKeywords",
   // A Chat only user searches for what is missing ("train", "pytorch", "video"), not "Install type".
   "settings.general.fullInstall.label": "settings.general.fullInstall.keywords",
@@ -503,6 +544,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.resources.modelMemory.mediaIdleUnloadKeywords",
   "settings.general.modelAutoSwitch.keepKv":
     "settings.general.modelAutoSwitch.keepKvKeywords",
+  // match "sleep" and "caffeinate", which the label omits.
+  "settings.general.power.keepAwake": "settings.general.power.keepAwakeKeywords",
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",
@@ -517,6 +560,11 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
+  // "llama", "llama.cpp" and "gguf" are only in the descriptions of the engine rows.
+  "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",
+  "settings.resources.llamaBackend.label": "settings.resources.llamaBackend.description",
+  "settings.resources.llamaBackend.customPath.label":
+    "settings.resources.llamaBackend.customPath.hint",
   "settings.chat.showReplyTimes": "settings.chat.showReplyTimesKeywords",
   "settings.chat.showGenerationDetails": "settings.chat.showGenerationDetailsKeywords",
   "settings.chat.generationStatsUpdates": "settings.chat.generationStatsUpdatesKeywords",
@@ -525,3 +573,103 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   // the intro names only some agents; every listed one has to find this page.
   "settings.agents.agent": "settings.agents.agentKeywords",
 };
+
+type UntranslatedRow = {
+  /** Must equal the rendered label: it is the row's scroll target. */
+  label: string;
+  keywords?: string;
+  before?: TranslationKey;
+};
+
+const LEARNED_MEMORY_KEYWORDS =
+  "memories remember recall forget facts preferences personal project personalization personalisation";
+
+const UNTRANSLATED_ROWS: Partial<
+  Record<SettingsTab, readonly UntranslatedRow[]>
+> = {
+  personalization: [
+    {
+      label: "Memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Use memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Memories for",
+      keywords: "memory personal project scope",
+      before: "settings.chat.memory.title",
+    },
+  ],
+};
+
+export type SettingsSearchRow = { label: string; haystack: string };
+
+export function settingsSearchRows(
+  keys: readonly TranslationKey[],
+  tab: SettingsTab,
+  t: (key: TranslationKey) => string,
+): SettingsSearchRow[] {
+  const untranslated = UNTRANSLATED_ROWS[tab] ?? [];
+  const toRow = (label: string, keywords = ""): SettingsSearchRow => ({
+    label,
+    haystack: foldSearchText(`${label} ${keywords}`),
+  });
+  const rows: SettingsSearchRow[] = [];
+  for (const key of keys) {
+    for (const row of untranslated) {
+      if (row.before === key) {
+        rows.push(toRow(row.label, row.keywords));
+      }
+    }
+    const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
+    rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));
+  }
+  for (const row of untranslated) {
+    if (!(row.before && keys.includes(row.before))) {
+      rows.push(toRow(row.label, row.keywords));
+    }
+  }
+  return rows;
+}
+
+function tokenIn(haystack: string, token: string): boolean {
+  if (haystack.includes(token)) {
+    return true;
+  }
+  if (token.length > 4 && token.endsWith("ies")) {
+    return haystack.includes(`${token.slice(0, -3)}y`);
+  }
+  if (token.length > 3 && token.endsWith("s")) {
+    return haystack.includes(token.slice(0, -1));
+  }
+  return false;
+}
+
+export function searchRowMatches(
+  row: SettingsSearchRow,
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  let ownMatch = false;
+  for (const token of tokens) {
+    if (tokenIn(row.haystack, token)) {
+      ownMatch = true;
+    } else if (!tokenIn(tabHaystack, token)) {
+      return false;
+    }
+  }
+  return ownMatch;
+}
+
+export function searchTabMatches(
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  return (
+    tokens.length > 0 && tokens.every((token) => tokenIn(tabHaystack, token))
+  );
+}

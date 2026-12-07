@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
+const { useBrowserPrefsStore } = await import("../src/features/browser/prefs-store.ts");
 
 test("floating, full view and the split are one layout at a time, and floating outlasts a close", () => {
   const store = () => useBrowserStore.getState();
@@ -18,7 +19,8 @@ test("floating, full view and the split are one layout at a time, and floating o
   assert.deepEqual([store().floating, store().fullView], [false, true]);
   store().setFloating(true);
   store().splitWithChatOn("right");
-  assert.deepEqual([store().floating, store().fullView, store().chatSide], [false, false, "right"]);
+  assert.deepEqual([store().floating, store().fullView], [false, false]);
+  assert.equal(useBrowserPrefsStore.getState().chatSide, "right");
   store().setFloating(true);
   store().closePanel();
   store().openPanel();
@@ -69,4 +71,32 @@ test("floating is the chat's own: another chat opens its browser beside it, and 
   assert.equal(store().floating, false);
   store().showChat("single:float-a");
   assert.deepEqual([store().open, store().floating], [true, true]);
+});
+
+test("a browser floated by a close mid-run is still that on return from another chat, and its close restores the layout", () => {
+  const store = () => useBrowserStore.getState();
+  store().showChat("single:agent-a");
+  store().openUrl("https://example.com/a");
+  store().floatForAgent();
+  store().showChat("single:agent-b");
+  assert.deepEqual([store().floating, store().floatedForAgent], [false, false]);
+  store().showChat("single:agent-a");
+  assert.deepEqual([store().open, store().floating, store().floatedForAgent], [true, true, true]);
+  store().closePanel();
+  assert.deepEqual([store().open, store().floating, store().floatedForAgent], [false, false, false]);
+});
+
+test("the agent working in the floated browser while another chat shows keeps it floated for the agent", () => {
+  const store = () => useBrowserStore.getState();
+  store().showChat("single:agent-c");
+  store().openUrl("https://example.com/c");
+  const tab = store().activeTabId ?? "";
+  store().floatForAgent();
+  store().showChat("single:agent-d");
+  store().revealIn("single:agent-c", tab);
+  store().openTabIn("single:agent-c", "https://example.com/c2", { background: true });
+  store().showChat("single:agent-c");
+  assert.deepEqual([store().floating, store().floatedForAgent], [true, true]);
+  store().closePanel();
+  assert.deepEqual([store().open, store().floating], [false, false]);
 });

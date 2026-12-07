@@ -8,6 +8,7 @@ from __future__ import annotations
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import normalize_token
 
+import contextlib
 import gc
 import hashlib
 import io
@@ -79,6 +80,7 @@ class _SelectedHubFile:
 class _CachedSttSnapshot:
     path: Optional[Path]
     is_multilingual: Optional[bool]
+    is_mlx: bool = False
 
 
 class SttDownloadCacheError(RuntimeError):
@@ -337,21 +339,40 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
-def ensure_stt_available() -> None:
+def ensure_stt_available(*, mlx: bool = False) -> None:
     try:
         import av  # noqa: F401
-        import torch  # noqa: F401
+        if mlx:
+            from core.inference.stt_mlx import mlx_stt_available
+            if not mlx_stt_available():
+                raise ImportError("mlx-audio is unavailable")
+        else:
+            import torch  # noqa: F401
         import transformers  # noqa: F401
     except Exception as exc:
+        packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            "Speech-to-text needs PyTorch, Transformers, and PyAV. "
-            "Run `unsloth studio update` to install them."
+            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
-def is_available() -> bool:
+def is_available(model: Optional[str] = None) -> bool:
+    snapshot = None
+    if model and model not in STT_MODELS:
+        try:
+            snapshot = _find_complete_cached_snapshot(model)
+        except (SttModelIdError, OSError):
+            pass
     try:
-        ensure_stt_available()
+        if snapshot is not None and not _is_whisper_config(
+            _read_json_object(snapshot / "config.json")
+        ):
+            from core.inference.stt_mlx import ships_custom_code
+            if ships_custom_code(snapshot):
+                return False
+            ensure_stt_available(mlx = True)
+        else:
+            ensure_stt_available()
     except SttUnavailableError:
         return False
     return True
@@ -499,7 +520,7 @@ def _fallback_revisions(repo: str, *, hub_cache: Optional[Path] = None) -> list[
         main_revision = (repo_cache / "refs" / "main").read_text(encoding = "utf-8").strip()
         if _HF_COMMIT_SHA.fullmatch(main_revision):
             candidates.append(main_revision)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     try:
         snapshots = sorted(
@@ -513,11 +534,16 @@ def _fallback_revisions(repo: str, *, hub_cache: Optional[Path] = None) -> list[
     return candidates
 
 
-def _safe_snapshot_for_revision(repo: str, revision: str) -> Optional[Path]:
-    """Resolve a canonical SHA below this repository's active snapshots dir."""
+def _safe_snapshot_for_revision(
+    repo: str,
+    revision: str,
+    *,
+    hub_cache: Optional[Path] = None,
+) -> Optional[Path]:
+    """Resolve a canonical SHA below this repository's snapshots dir in *hub_cache* (default: the active cache)."""
     if not _HF_COMMIT_SHA.fullmatch(revision):
         return None
-    snapshots = _repo_cache_dir(repo) / "snapshots"
+    snapshots = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots"
     candidate = snapshots / revision
     try:
         snapshots_resolved = snapshots.resolve()
@@ -543,27 +569,36 @@ def _snapshot_usable(model_id: str, snapshot: Path) -> bool:
 
 
 def _find_complete_cached_snapshot(model: Optional[str]) -> Optional[Path]:
-    """Find one complete local snapshot without contacting the Hub."""
+    """Find one complete local snapshot in any cache find_in_hub_caches covers, without contacting the Hub."""
     model_id = resolve_model_id(model)
     repo = resolve_model_repo(model_id)
+    from core.inference.model_cache_search import find_in_hub_caches
 
     recorded = _read_revision_record(repo)
+    return find_in_hub_caches(
+        repo, lambda hub_cache: _complete_snapshot_in(model_id, repo, recorded, hub_cache)
+    )
+
+
+def _complete_snapshot_in(
+    model_id: str, repo: str, recorded: Optional[str], hub_cache: Path
+) -> Optional[Path]:
     if recorded:
-        snapshot = _safe_snapshot_for_revision(repo, recorded)
+        snapshot = _safe_snapshot_for_revision(repo, recorded, hub_cache = hub_cache)
         if snapshot is not None and _snapshot_usable(model_id, snapshot):
             return snapshot
 
-    ref = _repo_cache_dir(repo) / "refs" / "main"
+    ref = _repo_cache_dir(repo, hub_cache = hub_cache) / "refs" / "main"
     try:
         revision = ref.read_text(encoding = "utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         revision = ""
-    snapshot = _safe_snapshot_for_revision(repo, revision)
+    snapshot = _safe_snapshot_for_revision(repo, revision, hub_cache = hub_cache)
     if snapshot is not None and _snapshot_usable(model_id, snapshot):
         _write_revision_record(repo, revision)
         return snapshot
 
-    snapshots = _repo_cache_dir(repo) / "snapshots"
+    snapshots = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots"
     try:
         revisions = sorted(
             (
@@ -576,7 +611,7 @@ def _find_complete_cached_snapshot(model: Optional[str]) -> Optional[Path]:
     except OSError:
         return None
     for _mtime, revision in revisions:
-        snapshot = _safe_snapshot_for_revision(repo, revision)
+        snapshot = _safe_snapshot_for_revision(repo, revision, hub_cache = hub_cache)
         if snapshot is not None and _snapshot_usable(model_id, snapshot):
             _write_revision_record(repo, revision)
             return snapshot
@@ -1017,6 +1052,60 @@ def _training_active() -> bool:
         return False
 
 
+def _lend_diffusion_training_vram(device: Optional[str], reason: str):
+    """A CUDA load while diffusion training runs: the trainer first gives back the GPU memory it keeps
+    only for speed (its nf4 dequant cache), and re-sizes it after the load. A no-op otherwise."""
+    if device != "cuda":
+        return contextlib.nullcontext()
+    try:
+        from core.training.diffusion_training_service import get_diffusion_training_service
+
+        service = get_diffusion_training_service()
+        if not service.is_active():
+            return contextlib.nullcontext()
+        return service.lend_vram(reason)
+    except Exception:  # noqa: BLE001 -- coordination is best-effort; the load behaves as before
+        return contextlib.nullcontext()
+
+
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+# The dictation worker's CUDA context and its first activations, beside its weights.
+_DICTATION_OVERHEAD_MIB = 512
+
+
+def _dictation_need_mib(snapshot_path: Optional[str]) -> Optional[int]:
+    """MiB a dictation load takes on the card: its weight files (an upper bound when stored wider than fp16) plus the
+    worker's context. None when the snapshot has no readable weight files."""
+    if not snapshot_path:
+        return None
+    try:
+        total = sum(
+            entry.stat().st_size
+            for entry in Path(snapshot_path).rglob("*")
+            if entry.name.endswith(_WEIGHT_SUFFIXES) and entry.is_file()
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return (total >> 20) + _DICTATION_OVERHEAD_MIB if total > 0 else None
+
+
+def _lend_image_text_encoder_vram(
+    device: Optional[str],
+    reason: str,
+    snapshot_path: Optional[str] = None,
+) -> int:
+    """A CUDA load beside an idle image model: its resident text encoders stream from the host first
+    (``diffusion_te_residency``) when the dictation model does not already fit beside them; they come back before a
+    later image encode once the render fits again."""
+    if device != "cuda":
+        return 0
+    try:
+        from core.inference.diffusion_te_residency import lend_from_loaded_engine
+        return lend_from_loaded_engine(reason, need_mib = _dictation_need_mib(snapshot_path))
+    except Exception:  # noqa: BLE001 -- coordination is best-effort; the load behaves as before
+        return 0
+
+
 def _clear_device_cache(device: Optional[str], collect: bool = True) -> None:
     """collect=False only for a caller that just collected and dropped nothing since; a full gc pass costs about a second on a long-lived backend."""
     if collect:
@@ -1432,6 +1521,7 @@ class WhisperSttSidecar:
                 return _CachedSttSnapshot(
                     path = None,
                     is_multilingual = is_multilingual if isinstance(is_multilingual, bool) else None,
+                    is_mlx = getattr(generation_config, "is_mlx", False) is True,
                 )
         snapshot_path = _find_complete_cached_snapshot(model_id)
         if snapshot_path is None:
@@ -1451,7 +1541,7 @@ class WhisperSttSidecar:
                 raise SttModelCompatibilityError(
                     f"STT model '{model_id}' ships its own code, which dictation does not run."
                 )
-            return _CachedSttSnapshot(path = snapshot_path, is_multilingual = None)
+            return _CachedSttSnapshot(path = snapshot_path, is_multilingual = None, is_mlx = True)
         generation_config = _read_json_object(snapshot_path / "generation_config.json")
         is_multilingual = generation_config.get("is_multilingual")
         if isinstance(is_multilingual, bool):
@@ -1468,7 +1558,11 @@ class WhisperSttSidecar:
     ):
         """An explicit device differing from the resident one reloads the model; None keeps what is
         resident."""
-        from core.inference.audio_device import normalize_audio_device, stt_device_default
+        from core.inference.audio_device import (
+            audio_device_forces_cpu,
+            normalize_audio_device,
+            stt_device_default,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1479,7 +1573,8 @@ class WhisperSttSidecar:
         with self._lock:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
-            ensure_stt_available()
+            if model_id in STT_MODELS:
+                ensure_stt_available()
             self._release_dead_engine_locked()
             placement_matches = (
                 requested is None
@@ -1490,8 +1585,6 @@ class WhisperSttSidecar:
             if reusable and not self._is_survivor_locked():
                 self._schedule_idle_unload_locked()
                 return self._engine
-            import torch
-
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
@@ -1500,14 +1593,30 @@ class WhisperSttSidecar:
             try:
                 self._raise_if_load_cancelled(cancel_event)
                 # The resident shortcut returns no path, and this load replaces it.
-                cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                try:
+                    cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                except SttModelNotDownloadedError:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    raise
                 snapshot_path = cached.path
                 if snapshot_path is None:
                     raise SttModelNotDownloadedError(
                         f"STT model '{model_id}' is not downloaded yet."
                     )
                 self._raise_if_load_cancelled(cancel_event)
-                device, dtype = _pick_device(preference)
+                if cached.is_mlx:
+                    ensure_stt_available(mlx = True)
+                    device = (
+                        "cpu"
+                        if audio_device_forces_cpu(preference) or _training_active()
+                        else "mps"
+                    )
+                    dtype = "float32"
+                else:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    device, dtype = _pick_device(preference)
                 if not self._release_engine_locked():
                     # Never start a second child over one that did not exit: it doubles the memory this release frees.
                     raise SttModelBusyError(
@@ -1524,7 +1633,13 @@ class WhisperSttSidecar:
 
                 retry_on_cpu = False
                 try:
-                    candidate = self._build_model(str(snapshot_path), device, dtype, cancel_event)
+                    _lend_image_text_encoder_vram(
+                        device, "dictation model load", str(snapshot_path)
+                    )
+                    with _lend_diffusion_training_vram(device, "dictation model load"):
+                        candidate = self._build_model(
+                            str(snapshot_path), device, dtype, cancel_event
+                        )
                     self._raise_if_load_cancelled(cancel_event)
                 except SttLoadCancelledError:
                     raise
@@ -1551,7 +1666,7 @@ class WhisperSttSidecar:
                         candidate = self._build_model(
                             str(snapshot_path),
                             "cpu",
-                            torch.float32,
+                            "float32",
                             cancel_event,
                         )
                         self._raise_if_load_cancelled(cancel_event)
@@ -1676,19 +1791,29 @@ class WhisperSttSidecar:
         task: str = "transcribe",
     ) -> dict:
         """Accepts any container PyAV can decode; task=translate returns English text."""
-        ensure_stt_available()
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # A set language beats auto-detect. API takes BCP-47; Whisper wants short codes like en or fr.
         lang = normalize_whisper_language(language)
         # Pin the id: another request may switch the resident model mid-transcription.
         model_id = resolve_model_id(model)
+        if model_id in STT_MODELS:
+            ensure_stt_available()
         known_languages = _known_whisper_languages()
         if lang is not None and known_languages is not None and lang not in known_languages:
             raise SttLanguageError(
                 f"Language '{language}' is not supported by STT model '{model_id}'."
             )
-        cached = self._ensure_model_downloaded(model_id)
+        try:
+            cached = self._ensure_model_downloaded(model_id)
+        except SttModelNotDownloadedError:
+            if model_id not in STT_MODELS:
+                ensure_stt_available()
+            raise
+        if cached.is_mlx:
+            ensure_stt_available(mlx = True)
+        elif model_id not in STT_MODELS:
+            ensure_stt_available()
         if cached.is_multilingual is False and lang not in (None, "en"):
             raise SttLanguageError(
                 f"Language '{language}' is not supported by English-only STT model '{model_id}'."
