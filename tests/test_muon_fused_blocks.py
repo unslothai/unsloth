@@ -123,6 +123,49 @@ def test_kill_switch_orthogonalizes_the_whole_matrix(monkeypatch, off):
     torch.testing.assert_close(fused.detach(), plain.detach(), rtol = 0, atol = 0)
 
 
+@pytest.mark.parametrize("name", ["qkv_gqa", "experts_interleaved"])
+def test_compiled_step_splits_without_graph_breaks(name):
+    """torch.compile of opt.step: no data_ptr / storage_offset graph break, same per-block result as eager."""
+    from torch._dynamo.utils import counters
+
+    shape, spec = SPECS[name]
+    start = torch.randn(shape, dtype = torch.float32)
+    steps = _grads(shape, 3, seed = 2)
+    out = []
+    for compiled in (False, True):
+        torch._dynamo.reset()
+        counters.clear()
+        fused = torch.nn.Parameter(start.clone())
+        opt = M.UnslothMuon(
+            [{"params": [fused], "use_muon": True}], lr = 0.02, weight_decay = 0.1,
+            fused_blocks = {id(fused): spec},
+        )  # fmt: skip
+        step = torch.compile(opt.step, backend = "eager") if compiled else opt.step
+        for g in steps:
+            fused.grad = g.float()
+            step()
+        out.append(fused.detach().clone())
+        if compiled:
+            assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+    whole = torch.nn.Parameter(start.clone())
+    _run([whole], [[g.float()] for g in steps], ns_dtype = torch.float32)
+    torch.testing.assert_close(out[1], out[0], rtol = 1e-5, atol = 1e-6)
+    assert not torch.allclose(out[1], whole.detach(), rtol = 1e-4, atol = 1e-5)
+
+
+def test_stale_spec_that_does_not_cover_the_weight_steps_it_whole():
+    """A spec whose blocks no longer tile the weight (replaced / resized) must not leave rows unstepped."""
+    shape = (128, 32)
+    stale = (0, [slice(0, 32), slice(32, 64), slice(64, 96)])
+    start = torch.randn(shape, dtype = F64)
+    steps = _grads(shape, 2, seed = 3)
+    fused = torch.nn.Parameter(start.clone())
+    _run([fused], [[g] for g in steps], fused_blocks = {id(fused): stale})
+    whole = torch.nn.Parameter(start.clone())
+    _run([whole], [[g] for g in steps])
+    torch.testing.assert_close(fused.detach(), whole.detach(), rtol = 0, atol = 0)
+
+
 def test_momentum_state_keeps_the_fused_shape():
     shape, spec = SPECS["qkv_gqa"]
     fused = torch.nn.Parameter(torch.zeros(shape, dtype = F64))
