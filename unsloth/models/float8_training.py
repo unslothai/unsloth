@@ -93,6 +93,7 @@ __all__ = [
     "float8_training_filter",
     "convert_model_to_float8_training",
     "convert_model_to_int8_training",
+    "refuse_int8_training_in_float32",
     "resolve_fp8_lora",
     "mark_fp8_lora",
     "enable_fp8_lora",
@@ -476,6 +477,34 @@ def _int8_training_refusal(device) -> Optional[str]:
     gpu = _precision.current_gpu_class(device)
     gate = _precision.get_recipe(INT8_TRAINING_RECIPE).gate(gpu)
     return f"{gpu}: {gate.reason}" if gate.status == "refused" else None
+
+
+def refuse_int8_training_in_float32(
+    float8_training,
+    *,
+    supports_bfloat16,
+    user_float32 = False,
+    forced_float32 = False,
+    model_type = None,
+):
+    """Before any weights load: on a GPU without bfloat16, an explicit float32 load or a FORCE_FLOAT32 family
+    trains in float32 without autocast. Int8TrainingLinear then sees float32 activations and runs F.linear on
+    every step, so the converted layers would be reported while no int8 GEMM runs. Raises ValueError."""
+    if float8_training != INT8_TRAINING_RECIPE or supports_bfloat16:
+        return
+    if forced_float32:
+        raise ValueError(
+            f"Unsloth: float8_training = 'int8' cannot train {model_type or 'this model'} on this GPU: it "
+            "cannot run in float16 and the GPU has no bfloat16, so full finetuning runs in float32 without "
+            "autocast and no int8 GEMM would run. Use a GPU with bfloat16, or drop float8_training."
+        )
+    if user_float32:
+        raise ValueError(
+            "Unsloth: float8_training = 'int8' needs float16 or bfloat16 activations, but dtype = "
+            "torch.float32 on a GPU without bfloat16 trains in float32 without autocast, so no int8 GEMM "
+            "would run. Drop dtype (a float16 load keeps float32 master weights and trains under float16 "
+            "autocast, which runs the int8 GEMMs), or drop float8_training."
+        )
 
 
 def convert_model_to_int8_training(model, module_filter_fn = None):
