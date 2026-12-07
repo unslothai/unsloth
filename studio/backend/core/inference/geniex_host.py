@@ -25,8 +25,6 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote
 
-import httpx
-
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
 _HOP_HEADERS = {
     "connection",
@@ -38,17 +36,7 @@ _HOP_HEADERS = {
 }
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _PCT_RE = re.compile(r"downloading\s+(\d{1,3})%", re.IGNORECASE)
-_BRIDGE_DIR = Path(__file__).resolve().parent
-_USER_MODELS_JSON = Path.home() / ".unsloth" / "qualcomm-npu-bridge" / "models.json"
-_MODELS_JSON = (
-    _USER_MODELS_JSON
-    if _USER_MODELS_JSON.is_file()
-    else (
-        _BRIDGE_DIR / "qualcomm_npu_models.json"
-        if (_BRIDGE_DIR / "qualcomm_npu_models.json").is_file()
-        else _BRIDGE_DIR / "models.json"
-    )
-)
+_MODELS_JSON = Path(__file__).resolve().parent / "qualcomm_npu_models.json"
 
 # Studio's npu_flm_args power modes -> GenieX --power-mode values
 _POWER_MODE_MAP = {
@@ -292,12 +280,6 @@ class GenieX:
             size_gb = round(float(fallback_bytes) / 1e9, 2)
         return size_gb, mtp_path
 
-    def _precision_size_gb(
-        self, name: str, precision: Optional[str], fallback_bytes: Any
-    ) -> Optional[float]:
-        size_gb, _mtp_path = self._precision_meta(name, precision, fallback_bytes)
-        return size_gb
-
     def _sync_studio_exports(self, max_age: float = 15.0) -> None:
         """Auto-discover Hexagon-compatible GGUFs under Unsloth Studio's exports/ folder."""
         with self._cache_lock:
@@ -311,11 +293,11 @@ class GenieX:
             self._exports_synced_at = now
         try:
             try:
-                import convert_to_hexagon
+                import geniex_exports
             except ImportError:
-                from backend.core.inference import convert_to_hexagon  # type: ignore[no-redef]
+                from backend.core.inference import geniex_exports  # type: ignore[no-redef]
 
-            convert_to_hexagon.scan_studio_exports(self._geniex_data_dir(), auto_quantize = False)
+            geniex_exports.scan_studio_exports(self._geniex_data_dir())
         except Exception:
             pass
 
@@ -384,7 +366,7 @@ class GenieX:
             row = {
                 "id": safe_model_id(ckpt),
                 "checkpoint": ckpt,
-                "hf_repo": str(preset.get("hf_repo") or default_hf_repo(ckpt)),
+                "hf_repo": default_hf_repo(ckpt),
                 "labels": labels,
                 "size": size_gb,
                 "n_layers": int(preset.get("n_layers") or 40),
@@ -460,26 +442,9 @@ class Serving:
 
 
 def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Return physical RAM and free NVMe/disk capacity (supports UNSLOTH_SIMULATE_RAM_GB)."""
-    total_ram_gb = 16.0
-    avail_ram_gb = 10.0
-
-    sim_ram = os.environ.get("UNSLOTH_SIMULATE_RAM_GB", "").strip()
-    if sim_ram:
-        try:
-            val = float(sim_ram)
-            if val > 0:
-                total_ram_gb = val
-                avail_ram_gb = round(val * 0.72, 2)
-                sim_used = True
-            else:
-                sim_used = False
-        except ValueError:
-            sim_used = False
-    else:
-        sim_used = False
-
-    if not sim_used and sys.platform == "win32":
+    """Physical and available RAM plus free disk beside the GenieX cache."""
+    total_ram_gb, avail_ram_gb = 16.0, 10.0
+    if sys.platform == "win32":
         try:
             import ctypes
 
@@ -503,14 +468,12 @@ def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
                 avail_ram_gb = round(stat.ullAvailPhys / (1024**3), 2)
         except Exception:
             pass
-
     disk_free_gb = 0.0
     try:
         probe_path = cache_dir if cache_dir and cache_dir.exists() else Path.home()
         disk_free_gb = round(shutil.disk_usage(probe_path).free / (1024**3), 2)
     except Exception:
         pass
-
     return {
         "total_ram_gb": total_ram_gb,
         "avail_ram_gb": avail_ram_gb,
@@ -518,51 +481,51 @@ def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
     }
 
 
+def _attempt(
+    ngl: int,
+    ctx: int,
+    warm_timeout: float,
+    use_mtp: bool = False,
+) -> dict[str, Any]:
+    return {"ngl": ngl, "use_mtp": use_mtp, "ctx": ctx, "warm_timeout": warm_timeout}
+
+
 def plan_model_execution(
     row: dict[str, Any],
     profile: Optional[dict[str, Any]] = None,
     requested_ctx: int = 8192,
 ) -> dict[str, Any]:
-    """Compute RAM-aware In-RAM NPU vs Hybrid NPU + Read-Only NVMe SSD mmap execution plan."""
+    """In-RAM NPU, or hybrid NPU + read-only mmap from disk when the weights exceed RAM.
+
+    Attempts run in order until one warms up; every attempt stays on the NPU.
+    """
     prof = profile or detect_system_profile()
     total_ram_gb = max(4.0, float(prof.get("total_ram_gb") or 16.0))
     raw_avail = prof.get("avail_ram_gb")
     avail_ram_gb = (
-        max(0.0, float(raw_avail)) if isinstance(raw_avail, (int, float)) else (total_ram_gb * 0.72)
+        max(0.0, float(raw_avail)) if isinstance(raw_avail, (int, float)) else total_ram_gb * 0.72
     )
     usable_npu_ram_gb = max(2.0, total_ram_gb * 0.65)
     size_gb = float(row.get("size") or 0.0)
     total_layers = max(8, int(row.get("n_layers") or 40))
     headroom_gb = avail_ram_gb - size_gb - 1.2
-
-    disable_mtp = os.environ.get("UNSLOTH_DISABLE_MTP", "").strip().lower() in ("1", "true", "yes")
-    disable_htp_tuning = os.environ.get("UNSLOTH_DISABLE_HEXAGON_TUNING", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    mtp_path = None if disable_mtp else (row.get("mtp_path") or None)
+    mtp_path = row.get("mtp_path") or None
 
     ssd_offload = size_gb > usable_npu_ram_gb
     if total_ram_gb <= 10.0:
         max_ctx = 4096
     elif total_ram_gb <= 20.0:
-        if ssd_offload:
+        if ssd_offload or headroom_gb < 1.5:
             max_ctx = 4096
-        elif headroom_gb < 1.5:
-            max_ctx = 4096
-        elif headroom_gb < 3.5:
-            max_ctx = 8192
         else:
-            max_ctx = 16384
+            max_ctx = 8192 if headroom_gb < 3.5 else 16384
     elif total_ram_gb <= 48.0:
         max_ctx = 8192 if (not ssd_offload and headroom_gb < 1.5) else 32768
     else:
         max_ctx = 16384 if (not ssd_offload and headroom_gb < 1.5) else 65536
-
     req_ctx = (
         int(requested_ctx)
-        if isinstance(requested_ctx, (int, float)) and int(requested_ctx) > 0
+        if isinstance(requested_ctx, (int, float)) and requested_ctx > 0
         else 8192
     )
     ctx = min(req_ctx, max_ctx)
@@ -571,143 +534,35 @@ def plan_model_execution(
     attempts: list[dict[str, Any]] = []
     if not ssd_offload:
         tier = "in_ram_npu"
-        # GenieX v0.12.0+ (QAIRT 2.51): DMA64 + OPFUSION for llama_cpp; GENIEX_DECODE_POLL=1 for QAIRT AOT.
-        # Keep GGML_HEXAGON_VMEM unset globally (4096 improves Moon-Beam +1.7% opt-in, but hangs Qwen3-4B load).
-        if disable_htp_tuning:
-            env_overrides = {}
-        elif runtime == "qairt":
+        if runtime == "qairt":
             env_overrides = {"GENIEX_DECODE_POLL": "1"}
         else:
             env_overrides = {"GGML_HEXAGON_DMA64": "1", "GGML_HEXAGON_OPFUSION": "1"}
-        attempts.append(
-            {
-                "compute": "npu",
-                "ngl": -1,
-                "use_mtp": bool(mtp_path),
-                "ctx": ctx,
-                "warm_timeout": 240.0,
-            }
-        )
+        attempts.append(_attempt(-1, ctx, 240.0, use_mtp = bool(mtp_path)))
         if mtp_path:
-            attempts.append(
-                {"compute": "npu", "ngl": -1, "use_mtp": False, "ctx": ctx, "warm_timeout": 180.0}
-            )
+            attempts.append(_attempt(-1, ctx, 180.0))
         if ctx > 4096:
-            attempts.append(
-                {"compute": "npu", "ngl": -1, "use_mtp": False, "ctx": 4096, "warm_timeout": 180.0}
-            )
-        attempts.append(
-            {"compute": "cpu", "ngl": None, "use_mtp": False, "ctx": ctx, "warm_timeout": 180.0}
-        )
+            attempts.append(_attempt(-1, 4096, 180.0))
     else:
         tier = "hybrid_npu_ssd"
-        # Stream remaining weight rows directly from read-only mmap NVMe without anonymous repacking
-        env_overrides = {
-            "GGML_HEXAGON_RT_REPACK": "0",
-            "LLAMA_ARG_REPACK": "0",
-        }
-        tight_live_ram = avail_ram_gb < min(10.5, total_ram_gb * 0.68)
-        if tight_live_ram:
+        # Stream the rest of the weights from the read-only mmap instead of repacking into RAM.
+        env_overrides = {"GGML_HEXAGON_RT_REPACK": "0", "LLAMA_ARG_REPACK": "0"}
+        if avail_ram_gb < min(10.5, total_ram_gb * 0.68):
             if avail_ram_gb >= 4.5:
-                # 4.5-10.5 GB free RAM: partial ngl=2 offload (+93% prose / +37% code / +15.7% prefill on Gemma-4-26B)
-                # with automatic fallback to ngl=0 -> cpu inside Studio's 900s load budget.
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": 2,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 150.0,
-                    }
-                )
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": 0,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 420.0,
-                    }
-                )
-                attempts.append(
-                    {
-                        "compute": "cpu",
-                        "ngl": None,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 200.0,
-                    }
-                )
+                attempts += [_attempt(2, ctx, 150.0), _attempt(0, ctx, 420.0)]
             else:
-                # Extreme RAM pressure (<4.5 GB free): go straight to working ngl=0 -> cpu
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": 0,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 540.0,
-                    }
-                )
-                attempts.append(
-                    {
-                        "compute": "cpu",
-                        "ngl": None,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 240.0,
-                    }
-                )
+                attempts.append(_attempt(0, ctx, 540.0))
         else:
             ngl = max(
                 4, min(total_layers - 2, int((usable_npu_ram_gb * 0.72 / size_gb) * total_layers))
             )
-            half_ngl = max(4, ngl // 2)
             if mtp_path:
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": ngl,
-                        "use_mtp": True,
-                        "ctx": ctx,
-                        "warm_timeout": 90.0,
-                    }
-                )
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": ngl,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 90.0,
-                    }
-                )
+                attempts += [_attempt(ngl, ctx, 90.0, use_mtp = True), _attempt(ngl, ctx, 90.0)]
             else:
-                attempts.append(
-                    {
-                        "compute": "npu",
-                        "ngl": ngl,
-                        "use_mtp": False,
-                        "ctx": ctx,
-                        "warm_timeout": 100.0,
-                    }
-                )
-                if half_ngl < ngl:
-                    attempts.append(
-                        {
-                            "compute": "npu",
-                            "ngl": half_ngl,
-                            "use_mtp": False,
-                            "ctx": ctx,
-                            "warm_timeout": 90.0,
-                        }
-                    )
-            attempts.append(
-                {"compute": "npu", "ngl": 0, "use_mtp": False, "ctx": ctx, "warm_timeout": 480.0}
-            )
-            attempts.append(
-                {"compute": "cpu", "ngl": None, "use_mtp": False, "ctx": ctx, "warm_timeout": 160.0}
-            )
+                attempts.append(_attempt(ngl, ctx, 100.0))
+                if max(4, ngl // 2) < ngl:
+                    attempts.append(_attempt(max(4, ngl // 2), ctx, 90.0))
+            attempts.append(_attempt(0, ctx, 480.0))
 
     return {
         "tier": tier,
@@ -775,6 +630,8 @@ def _translate_flm_args(flm_args: Optional[str]) -> list[str]:
 
 
 def make_handler(geniex: GenieX, serving: Serving, api_key: str):
+    import httpx
+
     client = httpx.Client(
         trust_env = False,
         timeout = httpx.Timeout(600.0, connect = 10.0),
@@ -1003,26 +860,10 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             warm_timeout = 420.0 if plan["ssd_offload"] else 300.0
             is_qairt = str(row.get("runtime") or "").strip().lower() == "qairt"
             flm_extra = _translate_flm_args(flm_args)
-            disable_spec = os.environ.get("UNSLOTH_DISABLE_SPEC", "").strip().lower() in (
-                "1",
-                "true",
-                "yes",
-            )
-            env_spec_type = "" if disable_spec else os.environ.get("UNSLOTH_SPEC_TYPE", "").strip()
-            env_draft_model = os.environ.get("UNSLOTH_DRAFT_MODEL", "").strip()
-            env_draft_tokens = os.environ.get("UNSLOTH_DRAFT_TOKENS", "").strip()
-            env_draft_min = os.environ.get("UNSLOTH_DRAFT_MIN", "").strip()
-            env_compute = os.environ.get("UNSLOTH_COMPUTE", "").strip().lower()
-
             last_error = "Failed to start GenieX."
             for idx, attempt in enumerate(plan["attempts"]):
                 attempt_ctx = int(attempt.get("ctx") or plan_ctx)
                 attempt_warm_timeout = float(attempt.get("warm_timeout") or warm_timeout)
-                eff_compute = (
-                    env_compute
-                    if (idx == 0 and env_compute in ("npu", "cpu", "gpu", "hybrid"))
-                    else attempt["compute"]
-                )
                 port = _free_port()
                 cmd = [
                     str(geniex.binary),
@@ -1030,38 +871,21 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     "--host",
                     f"127.0.0.1:{port}",
                     "-c",
-                    eff_compute,
+                    "npu",
                     "--model",
                     row["checkpoint"],
                 ]
                 if not is_qairt:
                     cmd.extend(["--nctx", str(attempt_ctx)])
                 cmd.extend(["--keepalive", "3600", "--skip-update", *flm_extra])
-                if (
-                    plan["ssd_offload"]
-                    and eff_compute in ("npu", "hybrid")
-                    and "--power-mode" not in flm_extra
-                ):
+                if plan["ssd_offload"] and "--power-mode" not in flm_extra:
                     cmd.extend(["--power-mode", "burst"])
-                if not is_qairt and eff_compute != "cpu" and attempt.get("ngl") is not None:
+                if not is_qairt:
                     cmd.extend(["--ngl", str(attempt["ngl"])])
-                if not is_qairt and attempt.get("use_mtp") and plan.get("mtp_path"):
-                    cmd.extend(["--spec-type", "draft-mtp", "--draft-model", str(plan["mtp_path"])])
-                elif (
-                    not is_qairt
-                    and env_spec_type
-                    and "--spec-type" not in flm_extra
-                    and eff_compute == "npu"
-                ):
-                    cmd.extend(["--spec-type", env_spec_type])
-                    if env_draft_model and "--draft-model" not in flm_extra:
-                        cmd.extend(["--draft-model", env_draft_model])
-                    if env_draft_tokens and "--draft-tokens" not in flm_extra:
-                        cmd.extend(["--draft-tokens", env_draft_tokens])
-                    if env_draft_min and "--draft-min" not in flm_extra:
-                        cmd.extend(["--draft-min", env_draft_min])
-                    elif env_spec_type.startswith("ngram") and "--draft-min" not in flm_extra:
-                        cmd.extend(["--draft-min", "1"])
+                    if attempt.get("use_mtp") and plan.get("mtp_path"):
+                        cmd.extend(
+                            ["--spec-type", "draft-mtp", "--draft-model", str(plan["mtp_path"])]
+                        )
 
                 log(
                     f"Starting [{plan['tier']}] attempt {idx + 1}/{len(plan['attempts'])} "
@@ -1158,7 +982,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     }
                 log(
                     f"Loaded {row['checkpoint']} ({row['id']}) tier={plan['tier']} "
-                    f"compute={attempt['compute']} ngl={attempt.get('ngl')} mtp={attempt.get('use_mtp')} "
+                    f"ngl={attempt.get('ngl')} mtp={attempt.get('use_mtp')} "
                     f"on port {port} (ctx={attempt_ctx})"
                 )
                 return {"status": "success", "model_name": row["id"], "tier": plan["tier"]}, ""

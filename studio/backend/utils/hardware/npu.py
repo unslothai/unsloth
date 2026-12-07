@@ -120,13 +120,15 @@ def _reg_value(key, name: str) -> Optional[str]:
     return str(value) if value is not None else None
 
 
-def _windows_qualcomm_probe() -> dict[str, Any]:
-    import winreg
+_QUALCOMM_NPU_KEY = r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
 
-    base = r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
+
+def _windows_qualcomm_probe() -> dict[str, Any]:
+    """The Snapdragon Hexagon NPU, found by its ACPI id."""
     try:
-        qcom = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base)
-    except OSError:
+        import winreg
+        qcom = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _QUALCOMM_NPU_KEY)
+    except (ImportError, OSError):
         return {"present": False}
     driver_version = None
     name = None

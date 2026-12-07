@@ -138,40 +138,33 @@ def installed_flm_host(root: Path, pins: Optional[dict] = None) -> Optional[Path
     )
 
 
-def _qualcomm_geniex_host() -> Optional[Path]:
+GENIEX_HOST = Path(_STUDIO_DIR) / "backend" / "core" / "inference" / "geniex_host.py"
+
+
+def _qualcomm_npu() -> bool:
+    if sys.platform != "win32":
+        return False
     try:
         from backend.utils.hardware.npu import detect_amd_npu
-        if detect_amd_npu().get("vendor") != "qualcomm":
-            return None
+        return detect_amd_npu().get("vendor") == "qualcomm"
+    except Exception:
+        return False
+
+
+def _qualcomm_geniex_host() -> Optional[Path]:
+    """geniex_host.py once the GenieX CLI is installed, else None; it stands in for lemond."""
+    try:
+        from backend.core.inference.geniex_host import find_geniex_binary
+        found = find_geniex_binary() is not None
     except Exception:
         return None
-    bundled = Path(_STUDIO_DIR) / "backend" / "core" / "inference" / "geniex_host.py"
-    override = Path.home() / ".unsloth" / "qualcomm-npu-bridge" / "geniex_host.py"
-    host = override if override.is_file() else bundled
-    if not host.is_file():
-        return None
-    local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    candidates = [
-        Path(os.environ.get("UNSLOTH_GENIEX_BIN", ""))
-        if os.environ.get("UNSLOTH_GENIEX_BIN")
-        else None,
-        Path(shutil.which("geniex")) if shutil.which("geniex") else None,
-        local_app_data / "GenieX" / "geniex.exe",
-        local_app_data / "Programs" / "GenieX" / "geniex.exe",
-        local_app_data / "GenieX CLI" / "geniex.exe",
-        local_app_data / "Programs" / "GenieX CLI" / "geniex.exe",
-        local_app_data / "Microsoft" / "WinGet" / "Links" / "geniex.exe",
-    ]
-    if any(c is not None and c.is_file() for c in candidates):
-        return host
-    return None
+    return GENIEX_HOST if found and GENIEX_HOST.is_file() else None
 
 
 def installed_lemond(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
     """The lemond binary of a complete install matching the pin, else None."""
-    qcom_host = _qualcomm_geniex_host()
-    if qcom_host is not None:
-        return qcom_host
+    if _qualcomm_npu():
+        return _qualcomm_geniex_host()
     pins = pins or load_pins()
     if direct_flm():
         return installed_flm_host(root, pins)
@@ -265,9 +258,14 @@ def install(
 
     Verify and extract in a temporary directory before replacing the installation.
     """
-    qcom_host = _qualcomm_geniex_host()
-    if qcom_host is not None:
-        return qcom_host
+    if _qualcomm_npu():
+        host = _qualcomm_geniex_host()
+        if host is None:
+            raise RuntimeError(
+                "The Snapdragon NPU runs through Qualcomm GenieX CLI. Install it with "
+                "`winget install --id Qualcomm.GenieX.CLI -e`, then try again."
+            )
+        return host
     pins = load_pins(pins_path)
     key = host_asset_key()
     if key is None:

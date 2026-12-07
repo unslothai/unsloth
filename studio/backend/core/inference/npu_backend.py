@@ -310,20 +310,9 @@ def _qualcomm_geniex_version() -> str:
     ):
         return _QUALCOMM_GENIEX_VERSION_CACHE[1]
     label = "GenieX"
-    local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    prog_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-    candidates = [
-        Path(os.environ["UNSLOTH_GENIEX_BIN"]) if os.environ.get("UNSLOTH_GENIEX_BIN") else None,
-        Path(shutil.which("geniex")) if shutil.which("geniex") else None,
-        local_app / "GenieX" / "geniex.exe",
-        local_app / "Programs" / "GenieX" / "geniex.exe",
-        prog_files / "GenieX" / "geniex.exe",
-        local_app / "GenieX CLI" / "geniex.exe",
-        local_app / "Programs" / "GenieX CLI" / "geniex.exe",
-        local_app / "Microsoft" / "WinGet" / "Links" / "geniex.exe",
-        prog_files / "GenieX CLI" / "geniex.exe",
-    ]
-    binary = next((c for c in candidates if c is not None and c.is_file()), None)
+    from core.inference.geniex_host import find_geniex_binary
+
+    binary = find_geniex_binary()
     if binary is not None:
         try:
             kwargs: dict[str, Any] = (
@@ -351,16 +340,14 @@ def _qualcomm_geniex_version() -> str:
 
 
 def looks_like_npu_display_name(name: Optional[str]) -> bool:
-    """A FastFlowLM/Qualcomm NPU repo or a bare name ending in `-NPU<n>`, as shown in the app."""
+    """A FastFlowLM repo (`FastFlowLM/<name>`) or a bare name ending in `-NPU<n>`, as shown in the app."""
     if not isinstance(name, str):
         return False
     text = name.strip()
     if text.lower().startswith(_REPO_OWNER):
         rest = text[len(_REPO_OWNER) :]
         return bool(rest) and "/" not in rest and ":" not in rest
-    if ":" not in text and bool(_DISPLAY_NAME_SUFFIX.search(text)):
-        return text.count("/") <= 1
-    return False
+    return "/" not in text and ":" not in text and bool(_DISPLAY_NAME_SUFFIX.search(text))
 
 
 def model_id_from_path(model_path: str) -> str:
@@ -768,7 +755,7 @@ class LemonadeNpuBackend:
         if hardware.get("supported"):
             return
         if not hardware.get("present"):
-            raise NpuError("No supported NPU was found on this machine.")
+            raise NpuError("No AMD Ryzen AI NPU was found on this machine.")
         raise NpuError(
             "FastFlowLM needs an XDNA 2 NPU (Ryzen AI 300/400 or Ryzen AI Max); "
             "this NPU is XDNA 1."
