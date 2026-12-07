@@ -75,7 +75,8 @@ def _run_case(native, case):
     model = _model(tied = case == "tied", lora = case == "lora")
     counter = getattr(native, "INPUT_EMBEDDING_SPLITS", [0])  # absent before this change
     before = counter[0]
-    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
+    offload = {"offload_units": dict(cpu_offload = True, cpu_offload_units = 1)}.get(case, {})
+    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, **offload))
     table = _embed_table(model)
     seen = []
     decoder = model.get_base_model().model if case == "lora" else model.model
@@ -331,6 +332,32 @@ def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
             )
 
 
+def test_row_sharded_input_embedding_runs_under_partial_cpu_offload():
+    """cpu_offload_units = N offloads N decoder units; the input embedding unit stays on the device, so row
+    sharding serves it there (it is refused only where the table's own shards live on the host)."""
+    pytest.importorskip("transformers")
+    row = _run("offload_units", _ROW)
+    split = _run("offload_units", _ON)
+    for rank in (0, 1):
+        r, s = row[rank], split[rank]
+        assert r["row_calls"]["forward"] == 3 and r["row_calls"]["backward"] == 3, (
+            rank,
+            r["row_calls"],
+        )
+        assert r["table_unshards"] == 0, (rank, r["table_unshards"])
+        torch.testing.assert_close(
+            torch.tensor(r["losses"]), torch.tensor(s["losses"]), rtol = 1e-5, atol = 1e-6
+        )
+        for name, grad in r["grads"].items():
+            torch.testing.assert_close(
+                torch.from_numpy(grad),
+                torch.from_numpy(s["grads"][name]),
+                rtol = 1e-5,
+                atol = 1e-7,
+                msg = name,
+            )
+
+
 def test_row_sharded_embedding_refuses_what_it_cannot_serve():
     import types
 
@@ -365,3 +392,20 @@ def test_row_sharded_embedding_refuses_what_it_cannot_serve():
     assert "HSDP" in mod.row_sharded_embedding_problem(plain, types.SimpleNamespace(ndim = 2))
     assert "offload" in mod.row_sharded_embedding_problem(plain, mesh, cpu_offload = True)
     assert Shard(0).is_shard()
+
+
+def test_row_sharding_fails_closed_when_the_offload_state_is_unreadable(monkeypatch):
+    import types
+
+    native = _load_native()
+    said = []
+    monkeypatch.setattr(native, "_print_rank0", said.append)
+    monkeypatch.setenv("UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING", "1")
+    mesh = types.SimpleNamespace(ndim = 1)
+    for cpu_offload, expect in ((True, "CPU offload"), (False, "not an FSDP2 sharded DTensor")):
+        said.clear()
+        config = types.SimpleNamespace(cpu_offload = cpu_offload)
+        assert not native._maybe_row_shard_input_embedding(
+            torch.nn.Embedding(8, 4), mesh, None, config
+        )
+        assert expect in said[-1], said

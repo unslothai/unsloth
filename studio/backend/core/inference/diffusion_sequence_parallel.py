@@ -5,7 +5,7 @@
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
 one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
-and every self-attention rebuilds the one-card key order (all text, then all image tokens)."""
+and every self-attention rebuilds the one-card key order."""
 
 from __future__ import annotations
 
@@ -69,15 +69,41 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "txt_ids", 0, 2),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
+    "Flux3Transformer2DModel": (
+        ("", "input", "hidden_states", 1, 3),
+        ("", "input", "encoder_hidden_states", 1, 3),
+        ("", "input", "img_ids", 0, 2),
+        ("", "input", "img_ids", 1, 3),
+        ("", "input", "txt_ids", 0, 2),
+        ("", "input", "txt_ids", 1, 3),
+        ("proj_out", "gather_input", 0, 1, 3),
+    ),
 }
+# Classes with no diffusers ``_cp_plan``: split only while the sources they rely on hash as checked.
+SP_SOURCE_GATED = frozenset({"Flux3Transformer2DModel"})
 # Attention processor classes whose self-attention call passes ``parallel_config`` (diffusers' context parallel
 # hook point): the mark Studio sets there is how a call is told apart from cross-attention.
 SP_PROCESSORS = frozenset(
-    {"WanAttnProcessor", "Flux2AttnProcessor", "Flux2ParallelSelfAttnProcessor"}
+    {
+        "WanAttnProcessor",
+        "Flux2AttnProcessor",
+        "Flux2ParallelSelfAttnProcessor",
+        "Flux3AttnProcessor",
+        # Studio's FLUX.3 processors run the stock call under the mark; ``_ulysses`` picks their INT8 kernel instead.
+        "UnslothFlux3QkProcessor",
+        "UnslothFlux3StridedAttnProcessor",
+    }
 )
 # Joint-sequence denoisers: the root input whose tokens lead every self-attention's sequence. Each card holds its
 # half of them in front of its half of the image tokens; the swap puts them back in one-card order.
-SP_JOINT_PREFIX: dict[str, str] = {"Flux2Transformer2DModel": "encoder_hidden_states"}
+SP_JOINT_PREFIX: dict[str, str] = {
+    "Flux2Transformer2DModel": "encoder_hidden_states",
+    "Flux3Transformer2DModel": "encoder_hidden_states",
+}
+# Name prefix of the joint modules (unlisted classes: all joint); the rest take no text prefix.
+SP_JOINT_BLOCKS: dict[str, str] = {"Flux3Transformer2DModel": "single_transformer_blocks."}
+# Marked attention under these prefixes is exempt from the swap check: a plain text-to-image call never runs it.
+SP_SWAP_CHECKED: dict[str, tuple] = {"Flux3Transformer2DModel": ("mode_blocks.image_cond.",)}
 # Root inputs a joint call must leave unset: reference-image KV caching changes what each attention sees.
 SP_UNSPLIT_INPUTS: dict[str, tuple] = {
     "Flux2Transformer2DModel": (
@@ -85,6 +111,13 @@ SP_UNSPLIT_INPUTS: dict[str, tuple] = {
         "kv_cache_mode",
         "num_ref_tokens",
         "joint_attention_kwargs",
+    ),
+    "Flux3Transformer2DModel": (
+        "image_cond_hidden_states",
+        "image_cond_ids",
+        "attention_kwargs",
+        "unsloth_cond",
+        "unsloth_prefix",
     ),
 }
 
@@ -116,12 +149,17 @@ def _torch():
 
 class _Mark:
     """Set as ``processor._parallel_config`` during a split call: names the attention module, so the two cards'
-    swaps pair by module (diffusers passes it only on a self-attention call)."""
+    swaps pair by module."""
 
-    __slots__ = ("name",)
+    __slots__ = ("name", "int8")
 
-    def __init__(self, name: str):
+    def __init__(
+        self,
+        name: str,
+        int8: Optional[tuple] = None,
+    ):
         self.name = name
+        self.int8 = int8
 
     def __repr__(self) -> str:
         return f"_Mark({self.name!r})"
@@ -142,9 +180,70 @@ def _chunk(x: Any, dim: int, rank: int) -> Any:
     return x.narrow(dim, start, size).contiguous()
 
 
+_SOURCE_CHECKED: dict = {}
+
+
+def _stock_of(fn: Any, patched: Any, stock: dict, cls: type) -> Any:
+    if fn is patched:
+        for c in cls.__mro__:
+            if c in stock:
+                return stock[c]
+        return None
+    return fn
+
+
+def _flux3_sources_checked(cls: type) -> bool:
+    from . import diffusion_cond_blocks as cb
+
+    mod = sys.modules.get(getattr(cls, "__module__", ""))
+    single = getattr(mod, "Flux3SingleTransformerBlock", None)
+    proc = getattr(mod, "Flux3AttnProcessor", None)
+    if single is None or proc is None:
+        return False
+    forward = _stock_of(cls.forward, cb._flux3_cached_forward, cb._PATCHED, cls)
+    joint = _stock_of(single.forward, cb._flux3_span_single_forward, cb._PATCHED_SINGLE, single)
+    if forward is None or joint is None:
+        return False
+    import hashlib
+
+    def sha16(fn: Any) -> Optional[str]:
+        try:
+            return hashlib.sha256(inspect.getsource(fn).encode()).hexdigest()[:16]
+        except Exception:  # noqa: BLE001
+            return None
+
+    from .diffusion_autoopt.patches import source_digest
+    from .diffusion_flux3_attn import _PROCESSOR_DIGESTS
+
+    return (
+        sha16(forward) in cb._FLUX3_FORWARD_SHA
+        and sha16(joint) in cb._FLUX3_SINGLE_SHA
+        and source_digest(proc.__call__) in _PROCESSOR_DIGESTS
+    )
+
+
+_SOURCE_CHECKS: dict[str, Callable[[type], bool]] = {
+    "Flux3Transformer2DModel": _flux3_sources_checked
+}
+
+
+def _sources_checked(cls: type) -> bool:
+    key = (cls, cls.__dict__.get("forward"))
+    hit = _SOURCE_CHECKED.get(key)
+    if hit is None:
+        try:
+            hit = bool(_SOURCE_CHECKS[cls.__name__](cls))
+        except Exception:  # noqa: BLE001
+            hit = False
+        _SOURCE_CHECKED[key] = hit
+    return hit
+
+
 def read_plan(cls: Any) -> Optional[tuple]:
-    """The checked plan for ``cls`` when its diffusers ``_cp_plan`` matches ``SP_PLANS``, else None."""
-    expected = SP_PLANS.get(getattr(cls, "__name__", ""))
+    name = getattr(cls, "__name__", "")
+    if name in SP_SOURCE_GATED:
+        return SP_EXEC_PLANS[name] if isinstance(cls, type) and _sources_checked(cls) else None
+    expected = SP_PLANS.get(name)
     raw = getattr(cls, "_cp_plan", None)
     if expected is None or not isinstance(raw, dict):
         return None
@@ -215,6 +314,8 @@ def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
         return "inside a compile"
     cls = type(module)
     if read_plan(cls) is None:
+        if cls.__name__ in SP_SOURCE_GATED:
+            return f"{cls.__name__}'s diffusers source differs from the checked one"
         return (
             f"{cls.__name__} has no checked sequence-parallel plan"
             if cls.__name__ not in SP_PLANS
@@ -288,15 +389,31 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
     return None
 
 
-def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple]:
-    """(image tokens, text tokens) of a ``width`` x ``height`` default render of ``pipe``, for joint-sequence denoisers
-    only (FLUX.2: 2 x 2 latent patches; the prompt padded to the pipeline's ``max_sequence_length``). None when
-    unreadable."""
+# FLUX.3 text pads to a multiple of diffusers' default ``pad_multiple`` (80), not ``max_sequence_length``.
+FLUX3_TEXT_WINDOW = 80
+
+
+def _flux3_text_window(pipe: Any) -> int:
     try:
-        if type(getattr(pipe, "transformer", None)).__name__ not in SP_JOINT_PREFIX:
+        blocks = getattr(getattr(pipe, "_modular", None), "_blocks", None)
+        step = blocks.sub_blocks.get("text_encoder") if blocks is not None else None
+        window = int(getattr(step, "pad_multiple", 0) or 0)
+        return window if window > 0 else FLUX3_TEXT_WINDOW
+    except Exception:  # noqa: BLE001
+        return FLUX3_TEXT_WINDOW
+
+
+def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple]:
+    """(image, text) tokens of a default ``width`` x ``height`` render; None when unreadable or not joint-sequence."""
+    try:
+        name = type(getattr(pipe, "transformer", None)).__name__
+        if name not in SP_JOINT_PREFIX:
             return None
         side = int(pipe.vae_scale_factor) * 2
-        text = inspect.signature(type(pipe).__call__).parameters["max_sequence_length"].default
+        if name == "Flux3Transformer2DModel":
+            text = _flux3_text_window(pipe)
+        else:
+            text = inspect.signature(type(pipe).__call__).parameters["max_sequence_length"].default
         if side <= 0 or not isinstance(text, int):
             return None
         return (int(height) // side) * (int(width) // side), int(text)
@@ -316,7 +433,7 @@ def _card_identity(device: Any) -> Optional[tuple]:
 
 # Classes whose split also needs two cards of one model (name and compute capability); others keep only the device
 # type rule they shipped with (Wan).
-SP_SAME_CARD = frozenset({"Flux2Transformer2DModel"})
+SP_SAME_CARD = frozenset({"Flux2Transformer2DModel", "Flux3Transformer2DModel"})
 
 
 def pair_refusal(
@@ -357,6 +474,7 @@ class _Store:
         self.entries: dict = {}
         self.names: tuple = ([], [])
         self.failed: Optional[str] = None
+        self.seen: tuple = (set(), set())
 
     def fail(self, why: str) -> None:
         with self.cond:
@@ -415,19 +533,19 @@ class _Store:
 
 
 class _Rank:
-    """``prefix``: (rank 0's, rank 1's) joint-prefix tokens at the front of every self-attention sequence."""
-
-    __slots__ = ("store", "rank", "prefix")
+    __slots__ = ("store", "rank", "prefix", "joint")
 
     def __init__(
         self,
         store: _Store,
         rank: int,
         prefix: tuple = (0, 0),
+        joint: Optional[str] = None,
     ):
         self.store = store
         self.rank = rank
         self.prefix = (int(prefix[0]), int(prefix[1]))
+        self.joint = joint
 
 
 @contextlib.contextmanager
@@ -452,8 +570,15 @@ def _arg(args: tuple, kwargs: dict, index: int, name: str) -> Any:
     return args[index] if len(args) > index else kwargs.get(name)
 
 
-def _ulysses(ctx: _Rank, name: str, inner: Callable, args: tuple, kwargs: dict) -> Any:
-    """Self-attention over both cards' tokens for half of the heads; returns this card's tokens, every head."""
+def _ulysses(
+    ctx: _Rank,
+    name: str,
+    inner: Callable,
+    args: tuple,
+    kwargs: dict,
+    int8: Optional[tuple] = None,
+) -> Any:
+    """Self-attention over both cards' tokens for half the heads; ``int8``: (token floor, sink mode)."""
     torch = _torch()
     q, k, v = (_arg(args, kwargs, i, n) for i, n in enumerate(("query", "key", "value")))
     if not all(torch.is_tensor(t) and t.dim() == 4 for t in (q, k, v)):
@@ -475,6 +600,7 @@ def _ulysses(ctx: _Rank, name: str, inner: Callable, args: tuple, kwargs: dict) 
             q[:, :, other].contiguous(),
             torch.stack((k[:, :, other], v[:, :, other])),
         )
+    ctx.store.seen[r].add(name)
     ctx.store.publish(r, name, "qkv", payload)
     got = ctx.store.fetch(r, name, "qkv")
     if same:
@@ -482,7 +608,7 @@ def _ulysses(ctx: _Rank, name: str, inner: Callable, args: tuple, kwargs: dict) 
     else:
         pq = got[0]
         pk, pv = got[1].unbind(0)
-    t0, t1 = ctx.prefix
+    t0, t1 = ctx.prefix if ctx.joint is None or name.startswith(ctx.joint) else (0, 0)
     sizes = (int(q.shape[1]), int(pq.shape[1])) if r == 0 else (int(pq.shape[1]), int(q.shape[1]))
     if sizes[0] < t0 or sizes[1] < t1:
         raise SequenceParallelError(f"{name}: {sizes} tokens hold no ({t0}, {t1}) prefix")
@@ -497,7 +623,11 @@ def _ulysses(ctx: _Rank, name: str, inner: Callable, args: tuple, kwargs: dict) 
     full = (join(q[:, :, own], pq), join(k[:, :, own], pk), join(v[:, :, own], pv))
     rest = tuple(args[3:]) if len(args) > 3 else ()
     kw = {key: val for key, val in kwargs.items() if key not in ("query", "key", "value")}
-    out = inner(*full, *rest, **kw)
+    if int8 is not None and int(full[0].shape[1]) >= int(int8[0]):
+        from . import diffusion_int8_attention as _i8
+        out = _i8.int8_attention_call(*full, int8[1]) if int8[1] else _i8.int8_attention_call(*full)
+    else:
+        out = inner(*full, *rest, **kw)
     if not (t0 or t1):
         pieces = (out[:, : sizes[0]], out[:, sizes[0] :])
     else:
@@ -519,7 +649,7 @@ def _wrap_dispatch(inner: Callable) -> Callable:
             kwargs["parallel_config"] = None
             ctx = getattr(_TLS, "ctx", None)
             if ctx is not None:
-                return _ulysses(ctx, mark.name, inner, args, kwargs)
+                return _ulysses(ctx, mark.name, inner, args, kwargs, mark.int8)
         return inner(*args, **kwargs)
 
     dispatch_attention_fn._unsloth_sequence_parallel = True  # type: ignore[attr-defined]
@@ -533,21 +663,39 @@ def _dispatch_modules(modules: tuple) -> list:
         for sub in module.modules():
             proc = getattr(sub, "processor", None)
             if proc is not None and type(proc).__name__ in SP_PROCESSORS:
-                names.add(type(proc).__module__)
+                # a Studio subclass falls back to its diffusers base's call, which reads its own module's dispatch
+                names.update(
+                    c.__module__ for c in type(proc).__mro__ if c.__name__ in SP_PROCESSORS
+                )
     return [sys.modules[n] for n in sorted(names) if n in sys.modules]
 
 
+def _int8_routes(module: Any, device: Any) -> dict:
+    routes: dict = {}
+    for name, sub in module.named_modules():
+        proc = getattr(sub, "processor", None)
+        if proc is None or getattr(proc, "_unsloth_int8", False) is not True:
+            continue
+        from . import diffusion_int8_attention as _i8
+
+        routes[name] = (
+            int(_i8.card_floor(proc, device)),
+            int(getattr(proc, "_unsloth_int8_sinks", 0) or 0),
+        )
+    return routes
+
+
 @contextlib.contextmanager
-def _patched(modules: tuple):
-    """Marks every split-capable processor of ``modules`` and wraps its module's ``dispatch_attention_fn`` for the
-    duration of one split call; both are put back after it."""
+def _patched(modules: tuple, device: Any = None):
+    """Marks ``modules``' processors and wraps their ``dispatch_attention_fn`` for one split call, then restores both."""
     marks = []
+    routes = _int8_routes(modules[0], device) if modules else {}
     for module in modules:
         for name, sub in module.named_modules():
             proc = getattr(sub, "processor", None)
             if proc is not None and type(proc).__name__ in SP_PROCESSORS:
                 marks.append((proc, proc.__dict__.get("_parallel_config", _UNSET)))
-                proc._parallel_config = _Mark(name)
+                proc._parallel_config = _Mark(name, routes.get(name))
     swapped = []
     with _PATCH_LOCK:
         for mod in _dispatch_modules(modules):
@@ -732,6 +880,7 @@ def run(
     a0, k0 = cut(args, kwargs, 0)
     a1, k1 = cut(replica_args, replica_kwargs, 1)
     prefix = (0, 0)
+    blocks = SP_JOINT_BLOCKS.get(type(module).__name__)
     joint = SP_JOINT_PREFIX.get(type(module).__name__)
     if joint is not None:
         index = _param_index(forward, joint)
@@ -747,12 +896,12 @@ def run(
     try:
         handles += _install_hooks(module, plan, 0, store, engaged[0])
         handles += _install_hooks(replica, plan, 1, store, engaged[1])
-        with _patched((module, replica)):
+        with _patched((module, replica), devices[0]):
             replica_error: list = []
 
             def second() -> Any:
                 try:
-                    with _as_rank(_Rank(store, 1, prefix)):
+                    with _as_rank(_Rank(store, 1, prefix, blocks)):
                         return replica(*a1, **k1)
                 except BaseException as exc:
                     replica_error.append(exc)
@@ -761,7 +910,7 @@ def run(
 
             job = submit(second)
             try:
-                with _as_rank(_Rank(store, 0, prefix)):
+                with _as_rank(_Rank(store, 0, prefix, blocks)):
                     out = primary_forward(*a0, **k0)
             except BaseException as exc:
                 store.fail(f"{type(exc).__name__}: {exc}")
@@ -787,6 +936,21 @@ def run(
         if missing:
             STATS["failures"] += 1
             raise SequenceParallelError(f"rank {rank} never reached {', '.join(missing)}")
+    skipped = SP_SWAP_CHECKED.get(type(module).__name__)
+    if skipped is not None:
+        marked = {
+            name
+            for name, sub in module.named_modules()
+            if type(getattr(sub, "processor", None)).__name__ in SP_PROCESSORS
+            and not name.startswith(skipped)
+        }
+        for rank in (0, 1):
+            unswapped = sorted(marked - store.seen[rank])
+            if unswapped:
+                STATS["failures"] += 1
+                raise SequenceParallelError(
+                    f"rank {rank} attended without the swap in {', '.join(unswapped[:3])}"
+                )
     STATS["forwards"] += 1
     return out
 

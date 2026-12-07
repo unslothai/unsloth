@@ -2327,8 +2327,6 @@ class InferenceOrchestrator:
         from core.inference.llama_server_args import clamp_parallel_slots
 
         parallel_slots = clamp_parallel_slots(n_parallel)
-        from utils.transformers_version import needs_transformers_5
-
         from utils.hf_xet_fallback import DownloadStallError
 
         model_name = config.identifier
@@ -2346,8 +2344,6 @@ class InferenceOrchestrator:
                 raise RuntimeError("The audio runtime is being updated. Try again in a moment.")
 
         try:
-            needed_major = "5" if needs_transformers_5(model_name) else "4"
-
             sub_config = {
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
@@ -2516,11 +2512,11 @@ class InferenceOrchestrator:
                     self.active_model_name = None
                     self.models.clear()
                     return False
+                # The worker resolves and logs its transformers tier; a parent guess here
+                # read "4.x" for the default tier, which can be 5.x.
                 logger.info(
-                    "Spawning fresh inference subprocess for '%s' "
-                    "(transformers %s.x, attempt %d/3%s)",
+                    "Spawning fresh inference subprocess for '%s' (attempt %d/3%s)",
                     model_name,
-                    needed_major,
                     attempt + 1,
                     ", xet disabled" if disable_xet else "",
                 )

@@ -55,6 +55,7 @@ export interface BackendLoraInfo {
   audio_type?: string | null;
   is_decision?: boolean;
   gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -148,6 +149,7 @@ export interface ValidateModelResponse {
   is_lora?: boolean;
   is_vision?: boolean;
   requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
   /** gpu-layers ceiling is this + 1, since llama.cpp counts the output layer. */

@@ -88,14 +88,44 @@ def _tile_enabled():
 _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 
 
+# torch's step hook wrapper; a user @functools.wraps(Parent.step) override also copies .hooked and __wrapped__.
+_PROFILE_STEP_CODE = torch.optim.Optimizer.profile_hook_step(lambda self: None).__code__
+
+
+def _is_profile_hook(step):
+    return getattr(step, "__code__", None) is _PROFILE_STEP_CODE
+
+
+def _unhooked(step):
+    while _is_profile_hook(step) and getattr(step, "__wrapped__", None) is not None:
+        step = step.__wrapped__
+    return step
+
+
+def _step_owners(optimizer):
+    """Step owners in the MRO; skips a subclass that only wraps an inherited step (torch hooks the instance's class)."""
+    mro = type(optimizer).__mro__
+    for i, cls in enumerate(mro):
+        step = vars(cls).get("step")
+        if step is None:
+            continue
+        inner = _unhooked(step)
+        if inner is not step and any(
+            _unhooked(vars(base).get("step")) is inner
+            for base in mro[i + 1 :]
+            if "step" in vars(base)
+        ):
+            continue
+        yield cls
+
+
 def _tileable_optimizer(optimizer):
-    for cls in type(optimizer).__mro__:
-        if "step" in vars(cls):
-            if cls.__module__.startswith("bitsandbytes.optim"):
-                return _bnb_tileable(optimizer)
-            return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
-                "_unsloth_tileable_step", False
-            )
+    for cls in _step_owners(optimizer):
+        if cls.__module__.startswith("bitsandbytes.optim"):
+            return _bnb_tileable(optimizer)
+        return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
+            "_unsloth_tileable_step", False
+        )
     return False
 
 
@@ -271,14 +301,14 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    own = vars(optimizer).get("step")
-    if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
-        # torchao_chunked_step.py patches the step on the instance; the class step would skip it.
-        inner = getattr(getattr(own, "__func__", own), "__wrapped__", None)
-        if inner is not None:
-            return inner
+    # torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart: accelerate swaps the
+    # instance's step under a GradScaler, and the class step would skip theirs.
+    for name in ("_unsloth_torchao_fast_8bit_step", "_unsloth_torchao_chunked_step_fn"):
+        own = vars(optimizer).get(name)
+        if own is not None:
+            return own
     step = type(optimizer).step
-    if getattr(step, "hooked", False):
+    if _is_profile_hook(step):
         step = getattr(step, "__wrapped__", step)
     return step
 
@@ -287,6 +317,10 @@ def _chunk_safe(optimizer):
     # Q-GaLore weight_quant swaps p.data for a one element placeholder inside step, so the full
     # size gradients hidden between chunks can no longer be put back on it.
     if any(group.get("weight_quant", False) for group in optimizer.param_groups):
+        return False
+    # Muon on FSDP2 shards runs collectives inside its step: per-rank chunks would pair different calls and hang.
+    unsafe = getattr(_innermost(optimizer), "_unsloth_chunk_unsafe", None)
+    if callable(unsafe) and unsafe():
         return False
     return _grad_only_step(optimizer) or _group_replay_step(optimizer)
 
@@ -428,6 +462,15 @@ def _plain_copy_source(tensor, host):
     )
 
 
+class _Inner:
+    """Ring key of one inner tensor of a packed state subclass (torchao OptimState codes, scale, qmap)."""
+
+    __slots__ = ("key", "name")
+
+    def __init__(self, key, name):
+        self.key, self.name = key, name
+
+
 class _Ring:
     """Device staging buffer: copies in on one side stream, out on another, events order reuse.
     Nothing is allocated on a side stream (record_stream only on state a step replaced)."""
@@ -443,6 +486,7 @@ class _Ring:
         self.head = 0
         self.live = []
         self.done = []  # (start, end, event) of copied out ranges, in copy order
+        self.packed = {}  # (param, key) -> state subclass rebuilt on its staged inner tensors
 
     def place(self, tensors):
         """Copy [(param, key, host, padded bytes)] in: (views, ready event, range), or None if full."""
@@ -477,8 +521,17 @@ class _Ring:
     def use(self, placed, state):
         views, ready, _ = placed
         self.compute.wait_event(ready)
+        inner = {}
         for p, key, _, view, *_ in views:
-            state[p][key] = _with_local(state[p][key], view)
+            if type(key) is _Inner:
+                inner.setdefault((p, key.key), {})[key.name] = view
+            else:
+                state[p][key] = _with_local(state[p][key], view)
+        for (p, key), tensors in inner.items():
+            host = _local(state[p][key])
+            staged = _rebuilt(host, (tensors, _inner_tensors(host)[1]))
+            self.packed[(p, key)] = staged
+            state[p][key] = _with_local(state[p][key], staged)
 
     def copy_out(self, placed, state):
         views, _, (start, end) = placed
@@ -488,9 +541,18 @@ class _Ring:
         segment, copied = start, 0
         with torch.cuda.stream(self.d2h):
             for p, key, host, view, offset, n, whole in views:
+                packed = type(key) is _Inner
+                if packed:
+                    key = key.key
                 current = state[p].get(key)
                 local = _local(current)
-                if local is view:
+                if packed:
+                    # The step updates a packed state in place; one replaced by the step is left to offload().
+                    staged = self.packed.pop((p, key), None)
+                    if local is not whole and (staged is None or local is not staged):
+                        continue
+                    host.copy_(view, non_blocking = True)
+                elif local is view:
                     host.copy_(view, non_blocking = True)
                 elif _plain_copy_source(local, host):
                     # Replaced by the step (bfloat16 stochastic rounding stores new moments).
@@ -924,14 +986,22 @@ class _StateOffloader:
                     return None
                 if (p, key) in self.pageable:
                     return None  # pageable memory: the side stream copies would not overlap
-                if _inner_tensors(value) is not None:
-                    return None  # the ring stages plain tensors only
                 if device is None:
                     device = target
                 elif target != device:
                     return None
-                nbytes = value.numel() * value.element_size()
-                tensors.append((p, key, value, -(-nbytes // _RING_ALIGN) * _RING_ALIGN))
+                inner = _inner_tensors(value)
+                if inner is None:
+                    nbytes = value.numel() * value.element_size()
+                    tensors.append((p, key, value, -(-nbytes // _RING_ALIGN) * _RING_ALIGN))
+                    continue
+                # A packed state (torchao OptimState) is staged by its plain inner tensors.
+                for name, t in inner[0].items():
+                    if type(t) is not torch.Tensor or not t.is_contiguous():
+                        return None
+                    nbytes = t.numel() * t.element_size()
+                    padded = -(-nbytes // _RING_ALIGN) * _RING_ALIGN
+                    tensors.append((p, _Inner(key, name), t, padded, value))
             sizes[p] = tensors
         if device is None:
             return None
@@ -1036,6 +1106,7 @@ class _StateOffloader:
             if (
                 not limit
                 or len(batch) != 1
+                or any(type(t[1]) is _Inner for t in tensors)
                 or sum(t[3] for t in tensors) <= limit
                 or not full
                 or len(full) + len(scalar) != len(tensors)
@@ -1310,6 +1381,9 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
+            # torchao_fast_8bit's launch plans point at this step's staged state (its qmaps keep the ring
+            # buffer alive); every chunk rebuilds them anyway.
+            optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
         for p in params:
             p.grad = None
         self.hidden = (params, grads)
@@ -1387,6 +1461,10 @@ class _StateOffloader:
                     continue
             elif bnb:
                 full = [(key, torch.float32) for key in keys]
+            elif callable(getattr(optimizer, "_unsloth_tile_state", None)):
+                full = optimizer._unsloth_tile_state(p, groups.get(p, {}))
+                if not full:
+                    continue
             else:
                 group = groups.get(p, {})
                 keys = ["exp_avg", "exp_avg_sq"] + (
@@ -1470,8 +1548,9 @@ class _StateOffloader:
             for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
-                # AdamWBF16 seeds the range's stochastic rounding from this offset.
+                # AdamWBF16 seeds the range's rounding from this offset; AdamW4bit takes its weight's seed from the origin.
                 v._unsloth_flat_offset = a
+                v._unsloth_flat_origin = p
                 sub = {}
                 for key, value in entries.items():
                     if key in hosts:

@@ -163,6 +163,51 @@ def _tp_case(rank):
         w.grad = grad.redistribute(mesh, [Replicate()]) if name == "reduced" else grad
         A.AdamW4bit([w], lr = 0.1, weight_decay = 0.0, min_4bit_numel = 4096).step()
         out[f"replica_{name}"] = w._local_tensor[0, 0].item()
+
+    # The DTensor weight's own version advances (autograd may have saved the DTensor, not its local tensor), and a
+    # backward through a graph saved before the step raises.
+    from torch.distributed.tensor import Shard
+
+    w = torch.nn.Parameter(distribute_tensor(torch.randn(256, 128), mesh, [Shard(0)]))
+    loss = (w * w).sum()
+    w.grad = distribute_tensor(torch.ones(256, 128), mesh, [Shard(0)])
+    before = w._version
+    A.AdamW4bit([w], lr = 1e-2, min_4bit_numel = 4096).step()
+    out["dtensor_version_bumped"] = w._version > before
+    try:
+        loss.backward()
+        out["stale_backward_raised"] = False
+    except RuntimeError as error:
+        out["stale_backward_raised"] = "modified by an inplace operation" in str(error)
+
+    # Shards of one bfloat16 weight with equal values and gradients: stochastic rounding must not repeat one noise
+    # sequence on every shard (a shard offset in the seed); replicas of a replicated weight must round alike.
+    torch.manual_seed(0)
+    half = torch.randn(128, 128).to(torch.bfloat16)
+    full = torch.cat([half, half])
+    gfull = torch.cat([torch.randn(128, 128).to(torch.bfloat16)] * 2) * 1e-3
+    for name, placement in (("sharded", [Shard(0)]), ("replicated", [Replicate()])):
+        w = torch.nn.Parameter(distribute_tensor(full.clone(), mesh, placement))
+        w.grad = distribute_tensor(gfull.clone(), mesh, placement)
+        opt = A.AdamW4bit([w], lr = 1e-3, min_4bit_numel = 4096)
+        for _ in range(3):
+            opt.step()
+        local = w._local_tensor.float().contiguous()
+        peers = [torch.empty_like(local) for _ in range(2)]
+        torch.distributed.all_gather(peers, local)
+        out[f"{name}_ranks_equal"] = bool(torch.equal(peers[0], peers[1]))
+        # Loading float32 moments requantizes v stochastically under the same per shard seeds.
+        state = opt.state_dict()
+        moments = torch.rand(256, 128) * 1e-3
+        for key in ("exp_avg", "exp_avg_sq"):
+            state["state"][0][key] = distribute_tensor(
+                torch.cat([moments[:128]] * 2), mesh, placement
+            )
+        opt.load_state_dict(state)
+        codes = opt.state[w]["v_codes"].contiguous()
+        peers = [torch.empty_like(codes) for _ in range(2)]
+        torch.distributed.all_gather(peers, codes)
+        out[f"{name}_loaded_codes_equal"] = bool(torch.equal(peers[0], peers[1]))
     return out
 
 
@@ -312,6 +357,9 @@ def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
         assert r["max_rel_vs_adamw"] < 2e-2, r
         # a pending Partial gradient on a replicated weight is reduced first: replicas stay equal
         assert r["replica_partial"] == r["replica_reduced"], r
+        assert r["dtensor_version_bumped"] and r["stale_backward_raised"], r
+        assert not r["sharded_ranks_equal"] and r["replicated_ranks_equal"], r
+        assert not r["sharded_loaded_codes_equal"] and r["replicated_loaded_codes_equal"], r
     assert results[0]["replica_partial"] == results[1]["replica_partial"], results
 
 
