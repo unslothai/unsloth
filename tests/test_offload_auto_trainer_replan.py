@@ -155,6 +155,7 @@ def _load(
         ),
         "estimate_training_reserve_bytes": estimate if measured else old_estimate,
         "host_offload_budget_bytes": None if host_budget is None else (lambda: host_budget),
+        "_block_swap_swappable": None,
         "disk_tier_reason": lambda: None if disk_tier else "UNSLOTH_OFFLOAD_DISK=0",
         "inspect": inspect,
         "usable_cuda_bytes": lambda device: state.free_by.get(device, state.free),
@@ -583,6 +584,12 @@ class _WeightedLayer(_Layer):
     def parameters(self):
         return [_Param(GIB)]
 
+    def named_parameters(self):
+        return [
+            ("mlp.base_layer.weight", _Param(GIB)),
+            ("mlp.lora_A.weight", _Param(GIB, requires_grad = True)),
+        ]
+
 
 def _weighted_model(n = 8):
     model = _Model(n)
@@ -673,3 +680,9 @@ def test_host_ram_is_checked_against_the_plan_after_the_embedding_moves():
     ns["_offload_embedding_for_room"] = lambda model: True
     ns["install_block_swap"](_weighted_model(), "auto")
     assert state.swaps[-1].indices == [7]
+
+
+def test_host_ram_counts_only_the_weights_block_swap_moves():
+    ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 3 * GIB)
+    ns["install_block_swap"](_weighted_model(), "auto")
+    assert state.swaps[-1].indices == [5, 6, 7]

@@ -226,6 +226,10 @@ try:
 except ImportError:
     host_offload_budget_bytes = None
 try:
+    from unsloth_zoo.block_swap import _swappable as _block_swap_swappable
+except ImportError:
+    _block_swap_swappable = None
+try:
     from unsloth_zoo.block_swap_disk import disk_tier_reason
 except ImportError:
     disk_tier_reason = None
@@ -13671,7 +13675,19 @@ def _gguf_planner_view(model):
 
 
 def _auto_offload_host_bytes(layers, indices):
-    return sum(p.nbytes for i in indices for p in layers[i].parameters() if p.device.type == "cuda")
+    """Host RAM the swapped layers take: only what BlockSwap moves (frozen, non-LoRA weights)."""
+    total = 0
+    for i in indices:
+        if _block_swap_swappable is not None:
+            params = [p for _, p in _block_swap_swappable(layers[i])]
+        else:
+            params = [
+                p
+                for n, p in layers[i].named_parameters()
+                if not p.requires_grad and "lora_" not in n
+            ]
+        total += sum(p.nbytes for p in params if p.device.type == "cuda")
+    return total
 
 
 def _reserve_is_measured():
