@@ -7,6 +7,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -264,9 +265,7 @@ def test_trainer_kwargs_carry_the_blocks_and_the_opt_out():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs"
-)
+@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "CUDA graphs")
 def test_cuda_graph_step_splits_like_separate_blocks():
     shape, spec = (192, 64), (0, [slice(0, 64), slice(64, 128), slice(128, 192)])
     g = torch.Generator().manual_seed(5)
