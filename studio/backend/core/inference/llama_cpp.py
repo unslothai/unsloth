@@ -32228,7 +32228,8 @@ class LlamaCppBackend:
                                     _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and capped < _QWEN4_RESIDENT_MIN_CTX
-                                    and _qwen4_spill_ctx(capped) >= capped * _QWEN4_SPILL_CTX_GAIN
+                                    and (_spill_reach := _qwen4_spill_ctx(capped))
+                                    >= capped * _QWEN4_SPILL_CTX_GAIN
                                 ):
                                     if not quiet:
                                         logger.info(
@@ -32236,7 +32237,7 @@ class LlamaCppBackend:
                                             "spilling routed experts to host RAM reaches an estimated "
                                             "%d (capped), so it spills (%s=off keeps it resident).",
                                             capped,
-                                            _qwen4_spill_ctx(capped),
+                                            _spill_reach,
                                             _QWEN4_CTX_POLICY_ENV,
                                         )
                                     _qwen4_spills = True
