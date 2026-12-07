@@ -372,6 +372,27 @@ def test_full_access_gh_config_does_not_restore_credential_values(
     assert "prepared" not in captured_prepared_launch
 
 
+@pytest.mark.skipif(shutil.which("gh") is None, reason = "needs the GitHub CLI")
+def test_real_gh_reads_the_host_login_only_when_asked(monkeypatch, tmp_path):
+    for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
+    monkeypatch.setattr(tools, "_HOST_GH_SHIM_DIR", None)
+    config = tools._host_gh_config_dir()
+    os.makedirs(config)
+    with open(os.path.join(config, "hosts.yml"), "w", encoding = "utf-8") as hosts:
+        hosts.write("github.com:\n    user: fixture\n    oauth_token: fixture-host-login\n")
+    for use_host_config in (False, True):
+        out = tools.execute_tool(
+            "terminal",
+            {"command": "gh auth token", "use_host_gh_config": use_host_config},
+            disable_sandbox = True,
+        )
+        assert ("fixture-host-login" in out) is use_host_config, out
+
+
 def test_loop_forwards_disable_sandbox_and_does_not_gate():
     seen = []
 
