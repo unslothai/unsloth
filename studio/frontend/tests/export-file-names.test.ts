@@ -14,6 +14,9 @@ test("titles become file names every OS accepts", () => {
   assert.equal(safeFileName("  ...  "), "chat");
   assert.equal(safeFileName("Ends with dots..."), "Ends with dots");
   assert.equal(safeFileName("CON"), "CON_");
+  assert.equal(safeFileName("CON.txt"), "CON_.txt");
+  assert.equal(safeFileName("nul.logs"), "nul_.logs");
+  assert.equal(safeFileName("console.log"), "console.log");
   assert.equal(safeFileName("x".repeat(200)).length, 80);
 });
 
