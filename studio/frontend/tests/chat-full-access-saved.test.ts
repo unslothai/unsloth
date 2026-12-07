@@ -440,3 +440,15 @@ test("Full access on an unsent New Chat does not erase the default level other c
   state().applyThreadScopedSettings(null, null);
   assert.equal(state().permissionMode, "auto", "New Chat is back on the installation's level");
 });
+
+test("a chat that left installation-wide Full access without a saved level stays out of it", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { toolsEnabled: true, fullAccess: false });
+  const state = await start("opted-out-no-level");
+  state().setDefaultPermissionMode("full");
+  assert.equal(state().permissionMode, "full");
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "auto");
+  assert.equal(state().bypassPermissions, false);
+  state().setDefaultPermissionMode("auto");
+});

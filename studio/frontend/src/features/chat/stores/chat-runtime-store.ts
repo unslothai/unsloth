@@ -6466,8 +6466,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             loadPermissionMode();
           applied[key] = underneath;
           // A chat saved as leaving Full access stays out of an installation-wide Full access.
-          if (threadId !== null && stored?.fullAccess === false && stored.permissionMode !== undefined) {
-            nextState.permissionMode = stored.permissionMode;
+          if (threadId !== null && stored?.fullAccess === false) {
+            nextState.permissionMode = underneath;
             nextState.bypassPermissions = false;
             nextState.chatFullAccessPreviousMode = null;
             nextState.codeToolsDeclinedUnderFullAccess = false;
