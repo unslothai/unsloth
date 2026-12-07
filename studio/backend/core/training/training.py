@@ -3383,7 +3383,7 @@ class TrainingBackend:
                     )
                 message = event.get("message")
                 if not message and info["state"] == "training":
-                    # Legacy workers send the matching text in the next queue event.
+                    # Match the text legacy workers send next, or that status event clears the drafter.
                     from core.training.drafter import drafter_step_message
                     message = drafter_step_message(
                         info["strategy"], info["step"], info["total_steps"]

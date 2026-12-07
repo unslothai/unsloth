@@ -349,7 +349,6 @@ def test_legacy_worker_step_survives_its_followup_status(strategy, label):
 
     backend = TrainingBackend()
     step_message = f"Training drafter ({label}): step 5/10"
-    # Original worker protocol: structured counters without text, then a status event.
     backend._handle_event(
         {
             "type": "drafter_progress",
@@ -401,7 +400,6 @@ def test_worker_reports_batches_and_steps_to_legacy_status_readers(fake_zoo, tmp
         backend._handle_event(event)
         if event["type"] != "drafter_progress" or event["state"] not in ("generating", "training"):
             continue
-        # A pre-upgrade server reads the text from this event and ignores text on drafter_progress.
         status = next(stream)
         assert status["type"] == "status" and status["message"] == event["message"]
         counters = backend._progress.drafter.copy()
@@ -874,7 +872,7 @@ def test_regenerated_rows_stay_within_max_seq_length():
     )
     assert len(out) == 3 and all(len(row["input_ids"]) == 32 for row in out)
     assert asked == [32 - len("<u>hi</u><a>")] * 2
-    assert progress == [(0, 3), (2, 3), (3, 3)]  # only prompts with room for an answer
+    assert progress == [(0, 3), (2, 3), (3, 3)]
 
 
 def test_regenerate_finds_prompts_in_dataset_template_rows():
