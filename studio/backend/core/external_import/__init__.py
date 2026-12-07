@@ -131,10 +131,17 @@ class Source:
         for index, projects in enumerate(listed):
             for project in projects:
                 sessions = [p for p in project.sessions if newest[self.session_id(p)][1] == -index]
-                if sessions:
-                    merged.setdefault(
-                        project.slug, SourceProject(project.slug, project.name, [])
-                    ).sessions.extend(sessions)
+                if not sessions:
+                    continue
+                into = merged.setdefault(
+                    project.slug,
+                    SourceProject(project.slug, project.name, [], legacy_name = project.legacy_name),
+                )
+                into.sessions.extend(sessions)
+                into.instructions = into.instructions or project.instructions
+                into.moved_from.update(
+                    (p, slug) for p, slug in project.moved_from.items() if p in sessions
+                )
         return list(merged.values())
 
     def home(self, override: Optional[Path] = None) -> Path:
