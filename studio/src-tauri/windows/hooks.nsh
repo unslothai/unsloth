@@ -35,6 +35,7 @@ Var DeleteHfCacheCheckboxState
   ${If} $UnslothHome == ""
     StrCpy $UnslothHome $PROFILE
   ${EndIf}
+  ${WordReplace} $UnslothHome "/" "\" "+" $UnslothHome
   ReadEnvStr $0 HF_HOME
   ${If} $0 == ""
     ReadEnvStr $0 XDG_CACHE_HOME

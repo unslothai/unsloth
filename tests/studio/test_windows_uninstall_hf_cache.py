@@ -91,7 +91,7 @@ def _run(
     harness: Path,
     hf_home: str | None,
     *flags: str,
-    profile: Path | None = None,
+    profile: str | None = None,
 ) -> None:
     if not (harness / "un.exe").exists():
         subprocess.run([str(harness / "harness.exe"), "/S"], check = True)
@@ -110,7 +110,7 @@ def _run(
     if hf_home is not None:
         env["HF_HOME"] = hf_home
     if profile is not None:
-        env["USERPROFILE"] = str(profile)
+        env["USERPROFILE"] = profile
     subprocess.run([str(harness / "un.exe"), "/S", *flags, f"_?={harness}"], env = env, check = True)
 
 
@@ -160,9 +160,11 @@ def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
-def test_uninstall_default_cache_follows_userprofile(harness, tmp_path) -> None:
-    home, _ = _seed(tmp_path, tmp_path / ".cache" / "huggingface")
-    _run(harness, None, "/TICK", profile = tmp_path)
+@pytest.mark.parametrize("hf_home, rel", [(None, ".cache/huggingface"), ("~\\hf", "hf")])
+def test_uninstall_home_follows_userprofile(harness, tmp_path, hf_home, rel) -> None:
+    # Path.home() reads USERPROFILE (here with "/"), not the known-folder profile NSIS calls $PROFILE.
+    home, _ = _seed(tmp_path, tmp_path / rel)
+    _run(harness, hf_home, "/TICK", profile = tmp_path.as_posix())
     assert not (home / "hub" / "models--a").exists()
     assert not (home / "xet").exists()
     assert (home / "hub" / "other").exists()
