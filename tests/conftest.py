@@ -82,10 +82,8 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(wrapper = True)
 def pytest_runtest_teardown(item, nextitem):
-    """A test that leaves a directory holding another `tests` package (studio/backend, which the CLI puts first
-    on sys.path) ahead of the repo root makes every later `spawn` child in its worker resolve `tests.<file>`
-    there and die with ModuleNotFoundError. Checked after every fixture (monkeypatch included) is torn down:
-    fail the leaking test and drop the entries it added."""
+    # studio/backend (put first on sys.path by the CLI) holds another `tests` package: left there, later spawn
+    # children in the worker cannot import `tests.<file>`. Checked once monkeypatch has been undone.
     result = yield
     before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
     if before is None or _tests_package_origin() == origin:
