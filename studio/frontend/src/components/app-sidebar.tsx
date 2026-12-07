@@ -3926,8 +3926,11 @@ export function AppSidebar() {
   function renderSleepSubmenu(P: RowMenuParts, items: SidebarItem[]) {
     if (!sleepSupported || items.length === 0) return null;
     const now = Date.now();
+    // Not for a compare: its two models can run one after the other, and between them nothing
+    // is running, which is all "finished" can be told by.
     const generating =
       items.length === 1 &&
+      items[0].type === "single" &&
       getSidebarItemThreadIds(items[0]).some((id) => Boolean(runningByThreadId[id]));
     return (
       <P.Sub>
