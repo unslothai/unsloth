@@ -2637,6 +2637,14 @@ def _extended_rope_scaling(config, factor):
     existing_type = existing.get("rope_type") or existing.get("type")
     if existing_type == "llama3":
         return None, existing_type
+    if existing_type == "linear":
+        native = float(existing.get("factor") or 1.0)
+        window = config.max_position_embeddings
+        trained = max(window, getattr(config, "max_sequence_length", None) or 0)
+        # LongLoRA / lmsys keep the unscaled window; deepseek-coder's is already scaled.
+        if window / native < 2048:
+            trained = max(trained, window * native)
+        factor = max(native, native * factor * window / trained)
     return {
         "type": "linear",
         "factor": factor,
