@@ -641,6 +641,10 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
   },
+  askUser: {
+    label: "質問",
+    typeOwn: "または自分で回答を入力",
+  },
   computerUse: {
     label: "コンピュータ操作",
     pill: "コンピュータ",

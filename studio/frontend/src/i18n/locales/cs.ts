@@ -702,6 +702,10 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
   },
+  askUser: {
+    label: "Otázka",
+    typeOwn: "Nebo napište vlastní odpověď",
+  },
   computerUse: {
     label: "Ovládání počítače",
     pill: "Počítač",

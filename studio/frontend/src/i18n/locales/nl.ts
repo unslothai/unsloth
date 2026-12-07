@@ -706,6 +706,10 @@ export const nl = {
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
   },
+  askUser: {
+    label: "Vraag",
+    typeOwn: "Of typ je eigen antwoord",
+  },
   computerUse: {
     label: "Computergebruik",
     pill: "Computer",

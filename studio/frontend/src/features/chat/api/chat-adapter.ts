@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ASK_USER_TOOL_NAME } from "../utils/ask-user";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -2555,6 +2556,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ASK_USER_TOOL_NAME,
     ],
     mcp_enabled: mcpEnabledForChat,
     ...(sessionId ? { session_id: sessionId } : {}),
@@ -7323,6 +7325,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
+                      ASK_USER_TOOL_NAME,
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     permission_mode: permissionMode,
@@ -7563,6 +7566,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ASK_USER_TOOL_NAME,
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...(ragEnabled || projectRagEnabled

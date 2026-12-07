@@ -702,6 +702,10 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
   },
+  askUser: {
+    label: "Pertanyaan",
+    typeOwn: "Atau ketik jawaban Anda sendiri",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",

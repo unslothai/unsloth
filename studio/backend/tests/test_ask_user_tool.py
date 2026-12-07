@@ -1,0 +1,303 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+for _entry in (str(Path(_TESTS_DIR).parent), _TESTS_DIR):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+
+from core.inference import tools as tools_mod
+from core.inference.tool_loop_controller import ToolLoopController
+from core.inference.tools import ASK_USER_TOOL, ask_user_options
+
+QUESTION = {"question": "Which framework?", "options": ["React", "Vue", "Svelte"]}
+
+
+def _ask_result(name, arguments, **_kwargs):
+    assert name == "ask_user"
+    return tools_mod._ask_user_result(arguments)
+
+
+def test_a_shown_question_lists_its_options():
+    result = tools_mod._ask_user_result(QUESTION)
+    assert result.startswith("Asked the user: Which framework?")
+    assert "React; Vue; Svelte" in result
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (["React", "react", " Vue "], ["React", "Vue"]),
+        ('["A", "B"]', ["A", "B"]),
+        ("1. Yes\n2. No", ["Yes", "No"]),
+        ("Small | Large", ["Small", "Large"]),
+        ([{"label": "X"}, {"text": "Y"}, None, True], ["X", "Y"]),
+        (["a", "b", "c", "d", "e"], ["a", "b", "c", "d"]),
+        ("not a list", ["not a list"]),
+        (7, []),
+    ],
+)
+def test_options_are_normalized(raw, expected):
+    assert ask_user_options(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"question": "", "options": ["A", "B"]},
+        {"question": "Pick?", "options": ["Only"]},
+        {"question": "Pick?"},
+    ],
+)
+def test_an_unusable_question_is_an_error_the_model_can_fix(arguments):
+    from core.inference.tool_loop_controller import is_tool_error
+
+    assert is_tool_error(tools_mod._ask_user_result(arguments))
+
+
+def test_it_never_asks_for_approval():
+    assert tools_mod.never_needs_approval("ask_user")
+    assert not tools_mod.is_potentially_unsafe_tool_call("ask_user", QUESTION)
+
+
+def test_the_controller_ends_the_turn_once_and_refuses_a_second_question():
+    controller = ToolLoopController(tools = [ASK_USER_TOOL])
+    controller.begin_batch()
+    first = controller.prepare_call(
+        {"id": "a", "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)}}
+    )
+    assert first.should_execute
+    assert not controller.asked_user
+    controller.record_result(first, tools_mod._ask_user_result(QUESTION))
+    assert controller.asked_user
+
+    second = controller.prepare_call(
+        {
+            "id": "b",
+            "function": {
+                "name": "ask_user",
+                "arguments": json.dumps({"question": "Another?", "options": ["X", "Y"]}),
+            },
+        }
+    )
+    assert not second.should_execute
+    assert "ask_user already asked" in controller.record_noop(second).result
+
+
+def test_a_failed_question_does_not_end_the_turn():
+    controller = ToolLoopController(tools = [ASK_USER_TOOL])
+    decision = controller.prepare_call(
+        {"id": "a", "function": {"name": "ask_user", "arguments": '{"question": "Q?"}'}}
+    )
+    controller.record_result(decision, tools_mod._ask_user_result({"question": "Q?"}))
+    assert not controller.asked_user
+
+
+# --- offered only to the Studio chat ---
+
+
+def _offered(*, ui_events = True, tools_on = True, **fields):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _select_request_tools
+
+    payload = ChatCompletionRequest(
+        model = "local-model", messages = [{"role": "user", "content": "hi"}], **fields
+    )
+    tools = asyncio.run(
+        _select_request_tools(payload, tools_on = tools_on, mcp_allowed = False, ui_events = ui_events)
+    )
+    return "ask_user" in [tool["function"]["name"] for tool in tools]
+
+
+def test_offered_when_the_studio_chat_names_it():
+    assert _offered(enabled_tools = ["web_search", "ask_user"])
+    assert _offered(enabled_tools = ["ask_user"], tools_on = False, deep_research_armed = True)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"enabled_tools": ["web_search"]},
+        {"enabled_tools": None},
+        {"enabled_tools": ["ask_user"], "ui_events": False},
+        {"enabled_tools": ["ask_user"], "tools_on": False},
+    ],
+)
+def test_not_offered_elsewhere(kwargs):
+    assert not _offered(**kwargs)
+
+
+def test_not_offered_when_tools_are_disabled_for_the_server(monkeypatch):
+    monkeypatch.setattr("state.tool_policy.get_tool_policy", lambda: False)
+    assert not _offered(enabled_tools = ["ask_user"])
+
+
+def test_guidance_mentions_it_only_when_offered():
+    from routes.inference import _build_tool_action_nudge
+
+    web = {"type": "function", "function": {"name": "web_search"}}
+    assert "ask_user" in _build_tool_action_nudge(tools = [web, ASK_USER_TOOL], model_name = "m")
+    assert "ask_user" in _build_tool_action_nudge(tools = [ASK_USER_TOOL], model_name = "m")
+    assert "ask_user" not in _build_tool_action_nudge(tools = [web], model_name = "m")
+
+
+# --- each loop stops after the question ---
+
+
+def test_the_gguf_loop_ends_the_turn_after_asking(monkeypatch):
+    import test_llama_cpp_tool_loop as harness
+
+    stream = harness._structured_tool_call("ask_user", QUESTION, "call_ask")
+    backend, payloads = harness._backend_and_payloads(monkeypatch, [stream])
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+
+    events = harness._run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Build me a frontend."}],
+        [ASK_USER_TOOL],
+        max_tool_iterations = 5,
+        permission_mode = "ask",
+        confirm_tool_calls = True,
+    )
+
+    assert len(payloads) == 1
+    ends = [e for e in events if e.get("type") == "tool_end"]
+    assert [e["tool_name"] for e in ends] == ["ask_user"]
+    assert ends[0]["result"].startswith("Asked the user:")
+    assert not any(e.get("type") == "content" and e.get("text") for e in events)
+    assert events[-1]["type"] == "metadata"
+    assert events[-1]["finish_reason"] == "stop"
+
+
+def test_the_gguf_loop_still_continues_after_a_bad_question(monkeypatch):
+    import test_llama_cpp_tool_loop as harness
+
+    bad = harness._structured_tool_call("ask_user", {"question": "Q?", "options": []}, "c1")
+    answer = [harness._sse({"content": "Going with React."}), harness._done()]
+    backend, payloads = harness._backend_and_payloads(monkeypatch, [bad, answer])
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    assert len(payloads) == 2
+    assert "Going with React." in "".join(
+        e.get("text", "") for e in events if e.get("type") == "content"
+    )
+
+
+def test_the_safetensors_loop_ends_the_turn_after_asking():
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    calls = []
+    turns = iter(
+        ['<tool_call>{"name": "ask_user", "arguments": ' + json.dumps(QUESTION) + "}</tool_call>"]
+    )
+
+    def single_turn(_messages, **_kwargs):
+        yield next(turns)
+
+    def execute(name, arguments, **_kwargs):
+        calls.append(name)
+        return tools_mod._ask_user_result(arguments)
+
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "Build me a frontend."}],
+            tools = [ASK_USER_TOOL],
+            execute_tool = execute,
+        )
+    )
+
+    assert calls == ["ask_user"]
+    assert [e["tool_name"] for e in events if e["type"] == "tool_end"] == ["ask_user"]
+    assert events[-1] == {"type": "status", "text": ""}
+
+
+def test_the_provider_loop_ends_the_turn_after_asking(monkeypatch):
+    import test_studio_tool_loop as harness
+    from core.inference import studio_tool_loop as loop_mod
+
+    monkeypatch.setattr(loop_mod, "execute_tool", _ask_result)
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    call = {
+        "index": 0,
+        "id": "c1",
+        "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)},
+    }
+    second = {**call, "index": 1, "id": "c2"}
+    transport = harness.FakeTransport(
+        [
+            [
+                harness._sse({"tool_calls": [call, second]}),
+                harness._sse(finish = "tool_calls"),
+                harness._DONE,
+            ],
+            [harness._sse({"content": "should not run"}), harness._DONE],
+        ]
+    )
+
+    lines = harness._run(transport, tools = [ASK_USER_TOOL])
+
+    assert len(transport.requests) == 1
+    ends = harness._events(lines, "tool_end")
+    assert ends[0]["result"].startswith("Asked the user:")
+    assert all(not end["result"].startswith("Asked the user:") for end in ends[1:])
+    assert "should not run" not in harness._visible_text(lines)
+
+
+def _asked(question = "Which?"):
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "c",
+                "type": "function",
+                "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)},
+            }
+        ],
+    }
+
+
+def _tool_result():
+    return {"role": "tool", "tool_call_id": "c", "content": "Asked the user: Which?"}
+
+
+def test_two_questions_in_a_row_withdraw_the_tool():
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _ask_user_streak, _select_request_tools
+
+    one = [
+        {"role": "user", "content": "Plan a trip."},
+        _asked(),
+        _tool_result(),
+        {"role": "user", "content": "City"},
+    ]
+    two = [*one[:-1], {"role": "user", "content": "City"}, _asked(), _tool_result(), {"role": "user", "content": "Paris"}]
+    answered = [*two, {"role": "assistant", "content": "Here is your plan."}, {"role": "user", "content": "Thanks"}]
+
+    def offered(messages):
+        payload = ChatCompletionRequest(
+            model = "local-model", messages = messages, enabled_tools = ["ask_user"]
+        )
+        tools = asyncio.run(_select_request_tools(payload, tools_on = True, mcp_allowed = False))
+        return "ask_user" in [tool["function"]["name"] for tool in tools]
+
+    assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = one).messages) == 1
+    assert offered(one)
+    assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = two).messages) == 2
+    assert not offered(two)
+    assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = answered).messages) == 0
+    assert offered(answered)

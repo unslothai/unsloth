@@ -660,6 +660,10 @@ export const he = {
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
   },
+  askUser: {
+    label: "שאלה",
+    typeOwn: "או הקלידו תשובה משלכם",
+  },
   computerUse: {
     label: "שימוש במחשב",
     pill: "מחשב",

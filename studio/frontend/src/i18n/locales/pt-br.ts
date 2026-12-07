@@ -640,6 +640,10 @@ export const ptBR = {
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
   },
+  askUser: {
+    label: "Pergunta",
+    typeOwn: "Ou digite sua própria resposta",
+  },
   computerUse: {
     label: "Uso do computador",
     pill: "Computador",

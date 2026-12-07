@@ -640,6 +640,10 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
   },
+  askUser: {
+    label: "سؤال",
+    typeOwn: "أو اكتب إجابتك الخاصة",
+  },
   computerUse: {
     label: "استخدام الحاسوب",
     pill: "الحاسوب",

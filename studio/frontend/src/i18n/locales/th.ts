@@ -676,6 +676,10 @@ export const th = {
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
   },
+  askUser: {
+    label: "คำถาม",
+    typeOwn: "หรือพิมพ์คำตอบของคุณเอง",
+  },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",
     pill: "คอมพิวเตอร์",

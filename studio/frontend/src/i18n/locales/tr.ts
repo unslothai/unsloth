@@ -702,6 +702,10 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
   },
+  askUser: {
+    label: "Soru",
+    typeOwn: "Ya da kendi yanıtınızı yazın",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",

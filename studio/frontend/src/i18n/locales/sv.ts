@@ -666,6 +666,10 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
   },
+  askUser: {
+    label: "Fråga",
+    typeOwn: "Eller skriv ditt eget svar",
+  },
   computerUse: {
     label: "Datoranvändning",
     pill: "Dator",

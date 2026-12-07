@@ -706,6 +706,10 @@ export const es419 = {
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
   },
+  askUser: {
+    label: "Pregunta",
+    typeOwn: "O escribe tu propia respuesta",
+  },
   computerUse: {
     label: "Uso de la computadora",
     pill: "Computadora",

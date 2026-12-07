@@ -640,6 +640,10 @@ export const hi = {
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
   },
+  askUser: {
+    label: "प्रश्न",
+    typeOwn: "या अपना उत्तर लिखें",
+  },
   computerUse: {
     label: "कंप्यूटर उपयोग",
     pill: "कंप्यूटर",

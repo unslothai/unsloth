@@ -637,6 +637,10 @@ export const it = {
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
   },
+  askUser: {
+    label: "Domanda",
+    typeOwn: "Oppure scrivi la tua risposta",
+  },
   computerUse: {
     label: "Uso del computer",
     pill: "Computer",

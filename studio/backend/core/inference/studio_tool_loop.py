@@ -86,6 +86,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
@@ -162,6 +163,8 @@ _TOOL_SKIPPED = {
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
 }
+
+_ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
 
 # Verbatim from the local loops: the last pass answers instead of asking for more.
 _BUDGET_EXHAUSTED_NUDGE = (
@@ -2050,7 +2053,12 @@ async def _stream_with_studio_tools(
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call."),
+                    result = (
+                        _ASK_USER_SKIPPED
+                        if decision.tool_name == ASK_USER_TOOL_NAME
+                        and decision.action == "render_html_repeat"
+                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
+                    ),
                     provenance = decision.provenance,
                 ):
                     yield card_line
@@ -2451,6 +2459,8 @@ async def _stream_with_studio_tools(
                 loop_mcp_image_parts,
                 _lead,
             )
+        if controller.asked_user:
+            break
 
         if turn_executed_real_tool:
             max_reprompts = _MAX_POST_TOOL_REPROMPTS

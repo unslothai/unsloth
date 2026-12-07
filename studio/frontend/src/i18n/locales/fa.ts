@@ -701,6 +701,10 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
   },
+  askUser: {
+    label: "پرسش",
+    typeOwn: "یا پاسخ خودتان را بنویسید",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",

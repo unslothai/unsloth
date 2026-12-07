@@ -20,6 +20,7 @@ from core.inference.llama_tool_schema import unrelaxed
 from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
+    ASK_USER_TOOL_NAME,
     REPEATABLE,
     awaits_user,
     reads_only,
@@ -162,7 +163,7 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
 NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
 ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
@@ -1276,6 +1277,11 @@ def _noop_result(
             "not executed because an identical call had already completed "
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
+    if reason == "render_html_repeat" and tool_name == ASK_USER_TOOL_NAME:
+        return (
+            "ask_user already asked the user a question in this response, so this one was "
+            "not shown. Do not ask again; the user's answer arrives as their next message."
+        )
     if reason == "render_html_repeat":
         return (
             "render_html completed successfully earlier in this assistant "
@@ -1381,6 +1387,12 @@ class ToolLoopController:
         self._history: list[_ToolCallRecord] = []
         self._force_final_answer = False
         self._awaiting_user = False
+        self._asked_user = False
+
+    @property
+    def asked_user(self) -> bool:
+        """ask_user showed its question: the loop ends the turn after this batch."""
+        return self._asked_user
 
     @property
     def awaiting_user(self) -> bool:
@@ -1674,6 +1686,8 @@ class ToolLoopController:
                 self._remember_mcp_tools([decision.tool_name])
             if decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
+            if decision.tool_name == ASK_USER_TOOL_NAME:
+                self._asked_user = True
         return completion
 
     def _remember_mcp_tools(self, names) -> None:

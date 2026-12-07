@@ -640,6 +640,10 @@ export const ru = {
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
   },
+  askUser: {
+    label: "Вопрос",
+    typeOwn: "Или введите свой ответ",
+  },
   computerUse: {
     label: "Работа с компьютером",
     pill: "Компьютер",

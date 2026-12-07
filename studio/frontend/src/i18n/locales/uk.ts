@@ -703,6 +703,10 @@ export const uk = {
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
   },
+  askUser: {
+    label: "Питання",
+    typeOwn: "Або введіть власну відповідь",
+  },
   computerUse: {
     label: "Використання комп'ютера",
     pill: "Комп'ютер",

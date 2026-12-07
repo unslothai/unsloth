@@ -640,6 +640,10 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
   },
+  askUser: {
+    label: "질문",
+    typeOwn: "또는 직접 답변 입력",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",

@@ -51586,6 +51586,22 @@ class LlamaCppBackend:
                     _pending_context_usage = None
 
                 yield {"type": "status", "text": ""}
+                if tool_controller.asked_user:
+                    while _model_note_events:
+                        yield _model_note_events.pop(0)
+                    # This pass is already in the accumulators; count it once.
+                    _meta = _build_metadata_event(
+                        {**(_iter_usage or {}), "completion_tokens": 0},
+                        {
+                            key: value
+                            for key, value in (_iter_timings or {}).items()
+                            if not key.startswith("predicted")
+                        },
+                        "stop",
+                    )
+                    if _meta is not None:
+                        yield _meta
+                    return
                 if tool_controller.force_final_answer or not tool_controller.has_active_tools():
                     _append_budget_exhausted_nudge = False
                     break

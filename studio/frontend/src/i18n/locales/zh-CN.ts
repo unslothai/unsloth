@@ -640,6 +640,10 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
   },
+  askUser: {
+    label: "问题",
+    typeOwn: "或输入你自己的回答",
+  },
   computerUse: {
     label: "电脑操作",
     pill: "电脑",

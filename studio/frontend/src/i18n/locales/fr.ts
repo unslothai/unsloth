@@ -640,6 +640,10 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Ou saisissez votre propre réponse",
+  },
   computerUse: {
     label: "Utilisation de l'ordinateur",
     pill: "Ordinateur",

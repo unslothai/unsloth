@@ -674,6 +674,10 @@ export const zhTW = {
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
   },
+  askUser: {
+    label: "問題",
+    typeOwn: "或輸入你自己的回答",
+  },
   computerUse: {
     label: "電腦操作",
     pill: "電腦",

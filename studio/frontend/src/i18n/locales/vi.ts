@@ -703,6 +703,10 @@ export const vi = {
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
   },
+  askUser: {
+    label: "Câu hỏi",
+    typeOwn: "Hoặc nhập câu trả lời của bạn",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",
