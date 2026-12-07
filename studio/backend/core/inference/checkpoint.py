@@ -627,14 +627,17 @@ def fit_checkpoint_context(
         chosen: list[tuple[int, ...]] = []
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
-            candidate, candidate_block = _project(kept, [*chosen, span], with_block)
-            try:
-                candidate_tokens = count_tokens(candidate)
-            except (RuntimeError, ValueError):
-                break
-            if 0 < candidate_tokens <= line:
-                chosen.append(span)
-                settled = (candidate, candidate_block, candidate_tokens, len(chosen))
+            # Arguments can stay large after compaction: then the request and answer alone.
+            for variant in (span, (span[0], span[-1])) if len(span) > 2 else (span,):
+                candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
+                try:
+                    candidate_tokens = count_tokens(candidate)
+                except (RuntimeError, ValueError):
+                    return settled
+                if 0 < candidate_tokens <= line:
+                    chosen.append(variant)
+                    settled = (candidate, candidate_block, candidate_tokens, len(chosen))
+                    break
         return settled
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:

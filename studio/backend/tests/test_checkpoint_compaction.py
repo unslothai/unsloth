@@ -413,6 +413,29 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
         assert report["fits"] and not report["checkpoint_started"]
 
 
+def test_a_tool_turn_too_large_to_restate_whole_keeps_its_request_and_answer():
+    import json
+
+    request = {"role": "user", "content": "Check the pending jobs and propose a rollout."}
+    call, result = _exchange(1, "3 jobs pending.")
+    call["tool_calls"][0]["function"] = {
+        "name": "get_jobs",
+        "arguments": json.dumps({"ids": list(range(1000))}),
+    }
+    answer = {"role": "assistant", "content": "Roll out with ID ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+
+    fitted, reset = _fit(
+        [*_thread()[:-1], request, call, result, answer, followup],
+        count_tokens = lambda rows: sum(len(json.dumps(m)) // 4 for m in rows),
+    )
+
+    assert reset["checkpoint_started"] and reset["kept_turns"] == 1
+    assert fitted[-3:] == [request, answer, followup] and call["tool_calls"][0]["id"] not in str(
+        fitted
+    )
+
+
 @pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
 def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
     from core.inference import llama_cpp
