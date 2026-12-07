@@ -146,7 +146,9 @@ class _Rows:
         return out
 
 
-def _slice_dataset_rows():
+def _slice_dataset_rows(monkeypatch):
+    # studio/backend holds a tests/ package that shadows the repo's; leave sys.path restored.
+    monkeypatch.setattr(sys, "path", list(sys.path))
     backend = str(REPO_ROOT / "studio" / "backend")
     if backend not in sys.path:
         sys.path.insert(0, backend)
@@ -172,8 +174,8 @@ def test_mlx_slice_goes_through_the_shared_helper():
     assert args[1:] == ["slice_start", "slice_end"], args
 
 
-def test_slice_uses_inclusive_end_and_handles_zero():
-    slice_rows = _slice_dataset_rows()
+def test_slice_uses_inclusive_end_and_handles_zero(monkeypatch):
+    slice_rows = _slice_dataset_rows(monkeypatch)
     ds = _Rows(5)
     # Inclusive end; a 0 start or end is a row number, not "unset".
     assert slice_rows(ds, 1, 3)[0].rows == [1, 2, 3]
