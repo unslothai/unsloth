@@ -244,6 +244,62 @@ def test_install_never_goes_on_with_the_other_program(tmp_path):
     assert f"step=the uv at {other} is a different program" in done.stdout
 
 
+def _no_mktemp(directory: Path) -> Path:
+    """A host where mktemp fails, for example a read-only or full TMPDIR."""
+    directory.mkdir(parents = True, exist_ok = True)
+    stub = directory / "mktemp"
+    stub.write_text("#!/bin/sh\necho 'mktemp: cannot create temp file' >&2\nexit 1\n")
+    stub.chmod(0o755)
+    return directory
+
+
+@needs_bash
+def test_a_uv_that_cannot_be_checked_is_not_trusted(tmp_path):
+    # With no temp file the --help probe cannot run, so neither script may take the uv on trust.
+    other = _other_uv(tmp_path / "cargo")
+    astral = _astral_uv(tmp_path / "astral")
+    path = f"{_no_mktemp(tmp_path / 'broken')}:{BASE_PATH}"
+    script = f"""
+{_install_version_check()}
+{_setup_helpers()}
+for uv in '{other}' '{astral}'; do
+    if _uv_version_ok "$uv"; then echo "install:$uv=ok"; else echo "install:$uv=refused"; fi
+    if _setup_uv_is_astral "$uv"; then echo "setup:$uv=ok"; else echo "setup:$uv=refused"; fi
+done
+echo "install_unchecked=$_UV_ASTRAL_UNCHECKED"
+echo "setup_unchecked=$_SETUP_UV_ASTRAL_UNCHECKED"
+"""
+    found = _run("bash", script, {"PATH": path})
+    assert found == {
+        f"install:{other}": "refused",
+        f"setup:{other}": "refused",
+        f"install:{astral}": "refused",
+        f"setup:{astral}": "refused",
+        "install_unchecked": "true",
+        "setup_unchecked": "true",
+    }
+
+
+@needs_sh
+def test_install_says_the_uv_went_unchecked_without_mktemp(tmp_path):
+    other = _other_uv(tmp_path / "cargo bin")
+    path = f"{_no_mktemp(tmp_path / 'broken')}:{other.parent}:{BASE_PATH}"
+    done = _install_final_check(path, {"_UV_PATH_FOREIGN": str(other)})
+    assert done.returncode == 1
+    assert f"step=the uv at {other} could not be checked (mktemp failed)" in done.stdout
+
+
+@needs_bash
+def test_setup_falls_back_to_pip_without_mktemp(tmp_path):
+    other = _other_uv(tmp_path / "cargo bin")
+    private = tmp_path / "studio" / "uv"
+    _astral_uv(private)
+    path = f"{_no_mktemp(tmp_path / 'broken')}:{other.parent}:{BASE_PATH}"
+    found = _setup_final_guard(path, str(other), str(private))
+    assert (found["use_uv"], found["exe"]) == ("false", "")
+    assert "ran" not in found
+
+
 def _slow_help_uv(directory: Path, body: str) -> Path:
     directory.mkdir(parents = True, exist_ok = True)
     uv = directory / "uv"
@@ -291,7 +347,8 @@ def test_install_offline_error_names_the_other_program():
         'if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then',
         "exit 1",
     )
-    assert "the uv at $_UV_PATH_FOREIGN is a different program" in failure
+    assert "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" in failure
+    assert '_uv_foreign_why="is a different program"' in failure
 
 
 def _setup_helpers() -> str:

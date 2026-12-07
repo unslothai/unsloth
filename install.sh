@@ -3868,8 +3868,12 @@ _uv_probe_exec() {
 # Asks --help, not --version: another program named uv (#21474) answers --version too.
 # Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
 _uv_is_astral() {
-    # No temp file to ask with: trust the uv, as before this check.
-    _uia_file=$(mktemp 2>/dev/null) || return 0
+    # No temp file to ask with: refuse the uv, and say it went unchecked.
+    _UV_ASTRAL_UNCHECKED=false
+    if ! _uia_file=$(mktemp 2>/dev/null); then
+        _UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
     _uia_rc=1
     # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
     _uia_esc=$(printf '\033')
@@ -4054,7 +4058,9 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
         if [ -n "$_UV_PATH_FOREIGN" ]; then
-            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN is a different program" "$C_ERR"
+            _uv_foreign_why="is a different program"
+            [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" "$C_ERR"
             substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
         else
             step "error" "could not download uv, and none is installed" "$C_ERR"
@@ -4090,7 +4096,9 @@ if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
     unset _uv_final_dir
     if ! _uv_is_astral uv; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "the uv at $_UV_PATH_FOREIGN is a different program, and astral's uv is not on PATH" "$C_ERR"
+        _uv_foreign_why="is a different program"
+        [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+        step "error" "the uv at $_UV_PATH_FOREIGN $_uv_foreign_why, and astral's uv is not on PATH" "$C_ERR"
         substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
         exit 1
     fi

@@ -2880,7 +2880,11 @@ _SETUP_UV_MIN_VERSION="0.13.4"
 
 # Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.
 _setup_uv_is_astral() {
-    _suia_file=$(mktemp 2>/dev/null) || return 0
+    _SETUP_UV_ASTRAL_UNCHECKED=false
+    if ! _suia_file=$(mktemp 2>/dev/null); then
+        _SETUP_UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
     _suia_rc=1
     _suia_esc=$(printf '\033')
     if _setup_probe_version "$1" "$_suia_file" --help \
@@ -3020,7 +3024,9 @@ elif [ -n "$STAGE_ROOT" ]; then
 elif {
     [ -n "${_SETUP_UV_TOO_OLD:-}" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
     if [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
-        step "uv" "the uv at $_SETUP_UV_PATH_FOREIGN is a different program; installing the pinned release beside Studio"
+        _setup_uv_why="is a different program"
+        [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
+        step "uv" "the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why; installing the pinned release beside Studio"
     elif [ -n "${_SETUP_UV_TOO_OLD:-}" ]; then
         step "uv" "the uv at $_SETUP_UV_TOO_OLD is older than $_SETUP_UV_MIN_VERSION; installing the pinned release"
     elif [ -n "${_SETUP_UV_PROBE_MISS:-}" ]; then
@@ -3056,7 +3062,9 @@ if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
     unset _setup_uv_try
     if [ -z "$_SETUP_UV_EXE" ]; then
         USE_UV=false
-        step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN is a different program"
+        _setup_uv_why="is a different program"
+        [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
+        step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why"
     elif [ "$(command -v uv 2>/dev/null)" != "$_SETUP_UV_EXE" ]; then
         # Helpers that look uv up by name find this one too, behind the venv's bin.
         PATH="${_SETUP_UV_EXE%/*}:$PATH"
