@@ -47,17 +47,22 @@ Agent 2
 _MASKS = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
 
 
-def _detect(*, which=None, routes=None, access_ok=(), env=None):
+def _detect(
+    *,
+    which = None,
+    routes = None,
+    access_ok = (),
+    env = None,
+):
     which = which or {}
     routes = routes or {}
 
     def fake_run_capture(cmd, *args, **kwargs):
         key = " ".join(str(part) for part in cmd)
-        for needle, stdout in sorted(routes.items(), key=lambda kv: -len(kv[0])):
+        for needle, stdout in sorted(routes.items(), key = lambda kv: -len(kv[0])):
             if key.endswith(needle):
-                m = MagicMock(returncode=0, stdout=stdout, stderr="")
-                return m
-        return MagicMock(returncode=1, stdout="", stderr="")
+                return MagicMock(returncode = 0, stdout = stdout, stderr = "")
+        return MagicMock(returncode = 1, stdout = "", stderr = "")
 
     real_isdir, real_listdir = prebuilt_mod.os.path.isdir, prebuilt_mod.os.listdir
     clean_env = {k: v for k, v in prebuilt_mod.os.environ.items() if k not in _MASKS}
@@ -65,31 +70,31 @@ def _detect(*, which=None, routes=None, access_ok=(), env=None):
     clean_env.pop("ROCM_PATH", None)
     clean_env.update(env or {})
     with (
-        patch.object(prebuilt_mod.platform, "system", return_value="Linux"),
-        patch.object(prebuilt_mod.platform, "machine", return_value="x86_64"),
-        patch.object(prebuilt_mod.platform, "mac_ver", return_value=("", ("", "", ""), "")),
-        patch.object(prebuilt_mod.shutil, "which", side_effect=lambda n: which.get(n)),
-        patch.object(prebuilt_mod, "run_capture", side_effect=fake_run_capture),
+        patch.object(prebuilt_mod.platform, "system", return_value = "Linux"),
+        patch.object(prebuilt_mod.platform, "machine", return_value = "x86_64"),
+        patch.object(prebuilt_mod.platform, "mac_ver", return_value = ("", ("", "", ""), "")),
+        patch.object(prebuilt_mod.shutil, "which", side_effect = lambda n: which.get(n)),
+        patch.object(prebuilt_mod, "run_capture", side_effect = fake_run_capture),
         patch.object(
             prebuilt_mod.os.path,
             "isdir",
-            side_effect=lambda p: False if "nvidia" in str(p) else real_isdir(p),
+            side_effect = lambda p: False if "nvidia" in str(p) else real_isdir(p),
         ),
         patch.object(
             prebuilt_mod.os,
             "listdir",
-            side_effect=lambda p: [] if "nvidia" in str(p) else real_listdir(p),
+            side_effect = lambda p: [] if "nvidia" in str(p) else real_listdir(p),
         ),
-        patch.object(prebuilt_mod.os, "access", side_effect=lambda p, mode=0: str(p) in access_ok),
-        patch.dict(prebuilt_mod.os.environ, clean_env, clear=True),
+        patch.object(prebuilt_mod.os, "access", side_effect = lambda p, mode = 0: str(p) in access_ok),
+        patch.dict(prebuilt_mod.os.environ, clean_env, clear = True),
     ):
         return prebuilt_mod.detect_host()
 
 
 def test_amd_smi_static_supplies_the_arch_when_list_has_none():
     host = _detect(
-        which={"amd-smi": "/usr/bin/amd-smi"},
-        routes={"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
     )
     assert host.has_rocm is True
     assert host.rocm_gfx_target == "gfx1201"
@@ -98,9 +103,9 @@ def test_amd_smi_static_supplies_the_arch_when_list_has_none():
 
 def test_rocminfo_resolved_from_hip_path_when_off_path():
     host = _detect(
-        routes={"rocminfo": ROCMINFO_OUT},
-        access_ok={"/opt/fake-rocm/bin/rocminfo"},
-        env={"HIP_PATH": "/opt/fake-rocm"},
+        routes = {"rocminfo": ROCMINFO_OUT},
+        access_ok = {"/opt/fake-rocm/bin/rocminfo"},
+        env = {"HIP_PATH": "/opt/fake-rocm"},
     )
     assert host.has_rocm is True
     assert host.rocm_gfx_target == "gfx1201"
@@ -109,16 +114,16 @@ def test_rocminfo_resolved_from_hip_path_when_off_path():
 @pytest.mark.parametrize("mask", _MASKS)
 def test_masked_unlike_amd_smi_adapters_keep_presence_without_a_guessed_arch(mask):
     host = _detect(
-        which={"amd-smi": "/usr/bin/amd-smi"},
-        routes={"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
-        env={mask: "1"},
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
+        env = {mask: "1"},
     )
     assert host.has_rocm is True
     assert host.rocm_gfx_target is None
 
 
 def test_amd_smi_without_arch_keeps_presence_only():
-    host = _detect(which={"amd-smi": "/usr/bin/amd-smi"}, routes={"amd-smi list": AMD_SMI_LIST})
+    host = _detect(which = {"amd-smi": "/usr/bin/amd-smi"}, routes = {"amd-smi list": AMD_SMI_LIST})
     assert host.has_rocm is True
     assert host.rocm_gfx_target is None
 
