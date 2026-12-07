@@ -2909,7 +2909,8 @@ def test_codex_profile_paths_stay_relative_to_the_users_home(fake_studio, tmp_pa
     source_home.mkdir()
     (source_home / "work.config.toml").write_text(
         'model_instructions_file = "instructions.md"\nlog_dir = "~/logs"\n'
-        'file_opener = "instructions.md"\n\n'
+        'file_opener = "instructions.md"\njs_repl_node_path = "bin/node"\n'
+        'js_repl_node_module_dirs = ["node_modules"]\n\n'
         f'[sandbox_workspace_write]\nwritable_roots = ["../shared", {json.dumps(str(tmp_path))}]\n'
     )
     monkeypatch.setenv("CODEX_HOME", str(source_home))
@@ -2921,6 +2922,8 @@ def test_codex_profile_paths_stay_relative_to_the_users_home(fake_studio, tmp_pa
     assert profile["model_instructions_file"] == str(source_home / "instructions.md")
     assert profile["log_dir"] == "~/logs"
     assert profile["file_opener"] == "instructions.md"
+    assert profile["js_repl_node_path"] == str(source_home / "bin" / "node")
+    assert profile["js_repl_node_module_dirs"] == [str(source_home / "node_modules")]
     assert profile["sandbox_workspace_write"]["writable_roots"] == [
         str(tmp_path / "shared"),
         str(tmp_path),
