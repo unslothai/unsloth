@@ -90,6 +90,25 @@ def _kernel():
     return fused_linear_logprobs
 
 
+def _takes_tail(kernel):
+    try:
+        return "return_score_tail" in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _stable_tail(log_probs, mask):
+    # log(1 - sum p) without TRL's rounding of the sum to 1 (and its 1 - 1e-7 clamp) when the support holds ~all mass.
+    lp = torch.where(mask, log_probs, torch.full_like(log_probs, -math.inf))
+    m, i = lp.max(dim = -1, keepdim = True)
+    none = ~torch.isfinite(m)
+    m = torch.where(none, torch.zeros_like(m), m)
+    rest = torch.exp(lp - m).scatter(-1, i, 0.0).sum(dim = -1, keepdim = True)
+    total = -torch.expm1(m + torch.log1p(rest))
+    tail = torch.log(total.clamp_min(torch.finfo(total.dtype).tiny))
+    return torch.where(none, torch.zeros_like(tail), tail)
+
+
 def _fp32_logits(kernel, weight):
     # TRL scores in fp32: a 16-bit head needs the kernel's fp32-output GEMM, not 16-bit logits.
     if weight.dtype == torch.float32:
@@ -177,8 +196,22 @@ def _fused_jsd_loss(
     )
     candidate_mask = valid_candidate_mask.to(torch.bool)
     ids = torch.where(candidate_mask, target_ids, torch.full_like(target_ids, -1))
+    exact_tail = add_tail_bucket and _takes_tail(kernel)
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
-        _, student_scores = kernel(hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs)
+        if exact_tail:
+            # Through 1 - sum p a confident student's tail gradient cancels in fp32 (or is clamped to 0).
+            _, student_scores, student_tail = kernel(
+                hidden_valid,
+                lm_head_weight,
+                ids[:, 0],
+                score_ids = ids,
+                return_score_tail = True,
+                **kwargs,
+            )
+        else:
+            _, student_scores = kernel(
+                hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs
+            )
         with torch.no_grad():
             _, per_token_entropy = kernel(
                 hidden_valid.detach(),
@@ -196,7 +229,26 @@ def _fused_jsd_loss(
     student_support_logps = torch.where(candidate_mask, student_scores, neg_inf)
     teacher_support_logps = torch.where(candidate_mask, teacher_target_logps, neg_inf)
 
-    if add_tail_bucket:
+    if exact_tail:
+        stock_log_probs, support_mask = module._add_tail_bucket(
+            student_support_logps, candidate_mask
+        )
+        # The kernel's tail counts each id once; TRL subtracts a repeated candidate per copy, so keep its tail there.
+        sorted_ids = torch.sort(ids, dim = -1).values
+        repeated = ((sorted_ids[..., 1:] == sorted_ids[..., :-1]) & (sorted_ids[..., 1:] >= 0)).any(
+            dim = -1, keepdim = True
+        )
+        student_tail = torch.where(
+            repeated,
+            stock_log_probs[..., -1:],
+            student_tail.to(stock_log_probs.dtype).unsqueeze(-1),
+        )
+        student_log_probs = torch.cat([student_support_logps, student_tail], dim = -1)
+        teacher_tail = _stable_tail(teacher_support_logps.float(), candidate_mask)
+        teacher_log_probs = torch.cat(
+            [teacher_support_logps, teacher_tail.to(teacher_support_logps.dtype)], dim = -1
+        )
+    elif add_tail_bucket:
         student_log_probs, support_mask = module._add_tail_bucket(
             student_support_logps, candidate_mask
         )
