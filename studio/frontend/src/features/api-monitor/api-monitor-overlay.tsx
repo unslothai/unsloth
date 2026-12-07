@@ -3,6 +3,10 @@
 
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { modelIdsMatch, publicModelId } from "@/features/hub/lib/model-identity";
+import { splitQuantSuffix } from "@/features/model-picker/model-config/model-identity";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
+import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import type {
   ApiMonitorEntry,
   ApiMonitorResponse,
@@ -298,21 +302,35 @@ function ApiMonitorPanel({
   setAutoOpen: (value: boolean) => void;
 }): ReactElement {
   const navigate = useNavigate();
+  const npuName = useNpuDisplayNames(false);
   const focusRequest = useApiMonitorOverlayStore((s) => s.focusRequest);
   const entries = useMemo(() => data?.entries ?? [], [data]);
   const stats = useMemo(() => computeStats(entries), [entries]);
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const servedNames = useMemo(() => {
-    const names = loadedModels.map((model) =>
-      model.quant && !model.id.includes(":")
-        ? `${model.id}:${model.quant}`
-        : model.id,
-    );
     const active = data?.active_model;
+    const activeId = active ? (splitQuantSuffix(active)?.[0] ?? active) : null;
+    const names = loadedModels
+      // /status can list a local primary by its path or file name; `active` already names it.
+      .filter(
+        (model) =>
+          !(
+            activeId &&
+            publicModelId(model.id) !== model.id.trim() &&
+            modelIdsMatch(publicModelId(model.checkpoint ?? model.id), activeId) &&
+            modelIdsMatch(model.checkpoint ?? model.id, residentCheckpoint)
+          ),
+      )
+      .map((model) =>
+        model.quant && !model.id.includes(":")
+          ? `${model.id}:${model.quant}`
+          : model.id,
+      );
     if (!active) return names;
     const key = active.toLowerCase();
     return [active, ...names.filter((name) => name.toLowerCase() !== key)];
-  }, [loadedModels, data?.active_model]);
+  }, [loadedModels, residentCheckpoint, data?.active_model]);
   const serverStatus =
     SERVER_STATUS[
       data?.status === "idle" && servedNames.length > 0
@@ -404,7 +422,7 @@ function ApiMonitorPanel({
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
           // transition-none: see floating-monitor.tsx (a drop must not flash at the start spot).
-          "menu-soft-surface pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
+          "menu-soft-surface glass-card pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
           // The CSS corner until it has been measured, so the first paint
           // is the corner it has always opened in rather than the top left.
           layout ? "top-0 left-0 resize" : "bottom-0 right-0",
@@ -547,7 +565,9 @@ function ApiMonitorPanel({
                             : "text-muted-foreground",
                         )}
                       >
-                        {entry.error ? entry.error : entry.model}
+                        {entry.error
+                          ? entry.error
+                          : (npuName(entry.model) ?? entry.model)}
                       </span>
                       <span
                         className={cn(

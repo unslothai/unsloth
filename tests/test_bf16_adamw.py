@@ -102,6 +102,25 @@ def test_sub_ulp_update_moves_correct_fraction_and_preserves_rng(api):
     assert 0.3 < float((mask != (p != 1)).float().mean()) < 0.45
 
 
+def test_cpu_parameters_never_share_a_rounding_stream(api, monkeypatch):
+    draws = []
+    randint = torch.randint
+
+    def record(*args, **kwargs):
+        draws.append(randint(*args, **kwargs))
+        return draws[-1]
+
+    monkeypatch.setattr(api.torch, "randint", record)
+    params = [torch.nn.Parameter(torch.zeros(256, dtype = torch.bfloat16)) for _ in range(4)]
+    optimizer = api.AdamWBF16(params, seed = 5)
+    for _ in range(8):
+        for p in params:
+            p.grad = torch.ones_like(p)
+        optimizer.step()
+    streams = {tuple(d.tolist()) for d in draws}
+    assert len(streams) == len(draws) == 32
+
+
 def test_checkpoint_restores_fp32_moments_and_next_random_update(api):
     p = torch.nn.Parameter(torch.linspace(0.5, 1.5, 4096, dtype = torch.bfloat16))
     optimizer = api.AdamWBF16([p], lr = 0.0009, weight_decay = 0.01, seed = 81)
@@ -386,3 +405,120 @@ def test_load_state_dict_round_trip_still_loads(api):
     other = api.AdamWBF16([fresh], lr = 1e-3)
     other.load_state_dict(opt.state_dict())
     assert torch.equal(other.state[fresh]["exp_avg"], opt.state[p]["exp_avg"])
+
+
+def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
+    # torch's loader casts each floating state tensor to the parameter dtype; the FP32 moments are rebuilt
+    # from the checkpoint afterwards, so a BF16 copy of them would only be a transient (4 bytes per
+    # parameter) that sets the resume's memory peak.
+    p = torch.nn.Parameter(torch.linspace(-1, 1, 96, dtype = torch.bfloat16).view(8, 12))
+    opt = api.AdamWBF16([p], lr = 1e-3, seed = 5)
+    for step in range(2):
+        p.grad = (torch.arange(p.numel()).float().cos() + step).view_as(p).bfloat16()
+        opt.step()
+    state = copy.deepcopy(opt.state_dict())
+    keys_before = {k: set(v) for k, v in state["state"].items()}
+    policy = vars(torch.optim.Optimizer)["_process_value_according_to_param_policy"].__func__
+    cast = []
+
+    def spy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = policy(param, value, param_id, param_groups, key)
+        if torch.is_tensor(value) and out.dtype != value.dtype:
+            cast.append(key)
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(spy)
+    )
+    fresh = torch.nn.Parameter(p.detach().clone())
+    restored = api.AdamWBF16([fresh], lr = 1e-3, seed = 77)
+    restored.load_state_dict(state)
+    assert "exp_avg" not in cast and "exp_avg_sq" not in cast
+    assert {k: set(v) for k, v in state["state"].items()} == keys_before  # caller's dict untouched
+    for key in ("exp_avg", "exp_avg_sq"):
+        assert restored.state[fresh][key].dtype == torch.float32
+        assert torch.equal(restored.state[fresh][key], opt.state[p][key])
+    for key in ("step", "sr_seed"):
+        assert restored.state[fresh][key].dtype == torch.int64
+        assert torch.equal(restored.state[fresh][key], opt.state[p][key])
+    assert restored.param_groups[0]["seed"] == 5
+
+
+def test_load_state_dict_places_moments_through_the_state_policy(api, monkeypatch):
+    p = torch.nn.Parameter(torch.linspace(-1, 1, 96, dtype = torch.bfloat16).view(8, 12))
+    opt = api.AdamWBF16([p], lr = 1e-3, seed = 5)
+    for step in range(2):
+        p.grad = (torch.arange(p.numel()).float().cos() + step).view_as(p).bfloat16()
+        opt.step()
+    state = copy.deepcopy(opt.state_dict())
+    policy = vars(torch.optim.Optimizer)["_process_value_according_to_param_policy"].__func__
+    placed = {}
+
+    def spy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = policy(param, value, param_id, param_groups, key)
+        if key in ("exp_avg", "exp_avg_sq"):
+            out = out.clone()
+            placed[key] = (param.dtype, out)
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(spy)
+    )
+    fresh = torch.nn.Parameter(p.detach().clone())
+    restored = api.AdamWBF16([fresh], lr = 1e-3, seed = 77)
+    restored.load_state_dict(state)
+    assert set(placed) == {"exp_avg", "exp_avg_sq"}
+    for key, (dtype, out) in placed.items():
+        assert dtype == torch.float32
+        assert restored.state[fresh][key] is out
+        assert torch.equal(out, opt.state[p][key])
+    monkeypatch.undo()
+    for q in (p, fresh):
+        q.grad = torch.ones_like(q)
+    opt.step()
+    restored.step()
+    assert torch.equal(fresh, p)
+
+
+def test_prepare_refuses_a_ddp_wrapped_model(api, tmp_path):
+    import torch.distributed as dist
+    from torch.nn.parallel import DistributedDataParallel
+
+    if not dist.is_available() or dist.is_initialized():
+        pytest.skip(
+            "torch.distributed missing or already initialised; this test owns a 1-rank gloo group"
+        )
+    dist.init_process_group("gloo", init_method = (tmp_path / "store").as_uri(), rank = 0, world_size = 1)
+    try:
+        net = torch.nn.Linear(4, 4)
+        wrapped = DistributedDataParallel(net)
+        with pytest.raises(ValueError, match = "before wrapping"):
+            api.prepare_bf16_training(wrapped)
+        assert net.weight.dtype == torch.float32
+
+        class Outer(torch.nn.Module):
+            def __init__(self, module):
+                super().__init__()
+                self.module = module
+
+        with pytest.raises(ValueError, match = "before wrapping"):
+            api.prepare_bf16_training(Outer(wrapped))
+        # Prepared first, then wrapped: allowed, and a later call is a no-op on bf16 parameters.
+        other = torch.nn.Linear(4, 4)
+        api.prepare_bf16_training(other)
+        api.prepare_bf16_training(DistributedDataParallel(other))
+        assert other.weight.dtype == torch.bfloat16
+    finally:
+        dist.destroy_process_group()

@@ -12,6 +12,7 @@ import threading
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PACKED_BLOCK_ENV = "UNSLOTH_DIFFUSION_PACKED_BLOCK_FALLBACK"
 PACKED_BLOCK_ATTR = "_unsloth_packed_block"
@@ -40,8 +41,7 @@ def packed_block_layers(model: Any) -> int:
 
 
 def fp8_casts(device: Any) -> bool:
-    """Whether float8 tensors cast on ``device`` (CPU / CUDA / ROCm); elsewhere nvfp4 scales go by table and mxfp8
-    layers are not kept packed."""
+    """float8 casts on CPU/CUDA/ROCm only; else nvfp4 uses a table; mxfp8 stays unpacked."""
     return getattr(device, "type", str(device).split(":")[0]) in ("cpu", "cuda")
 
 
@@ -249,11 +249,7 @@ def packed_block_linear_class():
 
         def dequantized_weight(self, dtype: Any = None) -> Any:
             # eager calls the widen directly; a compiled graph sees the op (no graph break, no recompile)
-            widen = (
-                torch.ops.unsloth_packed_block.widen
-                if torch.compiler.is_compiling()
-                else _eager_widen
-            )
+            widen = torch.ops.unsloth_packed_block.widen if _thread_compiling() else _eager_widen
             w = widen(
                 self.weight_q,
                 self.weight_sf,

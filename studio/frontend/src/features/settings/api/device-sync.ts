@@ -11,8 +11,11 @@ export type ClientPreferences = {
   browser: Record<string, unknown> | null;
   chat: Record<string, unknown> | null;
   plusMenu: Record<string, unknown> | null;
+  material: Record<string, unknown> | null;
   timeFormat: string | null;
   spellcheck: boolean | null;
+  translate: Record<string, unknown> | null;
+  globalSystemPrompt: Record<string, unknown> | null;
 };
 
 export type ClientPreferencesChanges = Partial<

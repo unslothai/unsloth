@@ -9,12 +9,15 @@ import {
   notifyChatHistoryUpdated,
   saveChatProject,
 } from "../api/chat-api";
+import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
+import { writeBranchHead } from "./branch-head";
+import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
   decodeTextChunks,
@@ -24,8 +27,10 @@ import {
   type ImportSource,
 } from "./json-record-stream";
 import {
+  CLIENT_RUN_CALLS,
   isOpenWebUIRecord,
   openWebUIRecordToConversation,
+  reasoningText,
 } from "./openwebui-import";
 import {
   isOpenAIMessageRecord,
@@ -37,6 +42,8 @@ import {
   studioBackupToConversations,
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
+import { isChatImportName } from "./chat-import-names";
+import { serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -102,6 +109,7 @@ export function nativeImportSource(handle: {
     size: handle.size,
     // Fatal decoding: invalid UTF-8 is rejected rather than saved as U+FFFD.
     chunks: () => decodeTextChunks(nativeBytes(handle), true),
+    bytes: () => nativeBytes(handle),
   };
 }
 
@@ -126,6 +134,9 @@ function oaiContentToParts(raw: unknown): unknown[] {
     }
     if (part.type === "refusal" && typeof part.refusal === "string") {
       return [{ type: "text", text: part.refusal }];
+    }
+    if (part.type === "reasoning" && typeof part.text === "string" && part.text.trim()) {
+      return [{ type: "reasoning", text: part.text }];
     }
     if (part.type === "image_url" || part.type === "input_image") {
       // Chat Completions nests {image_url:{url}}; Responses input_image is a string.
@@ -389,15 +400,7 @@ function markdownToRecords(
   let idx = 0;
   for (const { role, content } of messages) {
     if (!content.trim()) continue;
-    const normalizedRole = role.trim().toLowerCase();
-    const validRole =
-      normalizedRole === "developer"
-        ? "system"
-        : normalizedRole === "user" ||
-            normalizedRole === "assistant" ||
-            normalizedRole === "system"
-          ? normalizedRole
-          : "user";
+    const validRole = TEXT_ROLES.get(role.trim().toLowerCase()) ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -414,8 +417,44 @@ function markdownToRecords(
   return records;
 }
 
-function csvToRecords(csvText: string, threadId: string, baseTs: number): MessageRecord[] {
-  const rows = parseCsv(csvText).slice(1);
+// Markdown and CSV roles; developer maps to system as in the JSONL and ShareGPT importers.
+const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
+  ["user", "user"],
+  ["assistant", "assistant"],
+  ["system", "system"],
+  ["developer", "system"],
+]);
+
+// A combined export starts each row with the chat's number and title; a new number starts a new chat.
+function csvToConversations(csvText: string, basename: string): ParsedConversation[] {
+  const parsed = parseCsv(csvText);
+  const [header = [], ...rows] = parsed;
+  const baseTs = Date.now();
+  if (header.map((cell) => cell.trim().toLowerCase()).join(",") !== COMBINED_CSV_HEADER) {
+    const threadId = crypto.randomUUID();
+    // Row 0 is data only in a headerless file, where it starts with a role.
+    const body = TEXT_ROLES.has(header[0]?.trim().toLowerCase() ?? "") ? parsed : rows;
+    const messages = csvToRecords(body, threadId, baseTs);
+    return messages.length > 0 ? [{ title: basename, threadId, messages }] : [];
+  }
+  const chats: Array<{ title: string; rows: string[][] }> = [];
+  let chatKey: string | undefined;
+  for (const row of rows) {
+    if (row.length < 4) continue;
+    if (row[0] !== chatKey) {
+      chatKey = row[0];
+      chats.push({ title: row[1]?.trim() || `${basename} ${chats.length + 1}`, rows: [] });
+    }
+    chats[chats.length - 1].rows.push(row.slice(2));
+  }
+  return chats.flatMap(({ title, rows: chatRows }) => {
+    const threadId = crypto.randomUUID();
+    const messages = csvToRecords(chatRows, threadId, baseTs);
+    return messages.length > 0 ? [{ title, threadId, messages }] : [];
+  });
+}
+
+function csvToRecords(rows: string[][], threadId: string, baseTs: number): MessageRecord[] {
   const records: MessageRecord[] = [];
   let prevId: string | null = null;
   let idx = 0;
@@ -424,7 +463,7 @@ function csvToRecords(csvText: string, threadId: string, baseTs: number): Messag
     const role = row[0]?.trim().toLowerCase();
     const content = row.slice(1).join(",");
     if (!content.trim()) continue;
-    const validRole = role === "user" || role === "assistant" || role === "system" ? role : "user";
+    const validRole = TEXT_ROLES.get(role ?? "") ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -501,8 +540,6 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   code_interpreter_call: "code_execution",
   shell_call: "code_execution",
 };
-// Executed by the client, so neither hosted nor answered on its own.
-const CLIENT_RUN_CALLS = new Set(["function_call", "custom_tool_call", "local_shell_call", "computer_call"]);
 
 // Adjacent assistant items share one turn, as in the backend's _normalise_responses_input.
 function responsesToTurns(obj: Record<string, unknown>): unknown[] {
@@ -556,6 +593,9 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
       );
     } else if (typeof entry.role === "string") {
       push(entry);
+    } else if (type === "reasoning") {
+      const reasoning = reasoningText(entry.summary) || reasoningText(entry.content);
+      if (reasoning) addContent({ type: "reasoning", text: reasoning });
     } else if (type === "image_generation_call") {
       const encoded = text(entry.result) ?? text(entry.b64_json);
       if (encoded) {
@@ -633,9 +673,10 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
 }
 
 export function recordToConversation(
-  record: unknown,
+  input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
   }
@@ -692,9 +733,7 @@ export function parseImportText(
     );
   }
   if (/\.csv$/i.test(filename)) {
-    const threadId = crypto.randomUUID();
-    const messages = csvToRecords(text, threadId, Date.now());
-    return messages.length > 0 ? [{ title: basename, threadId, messages }] : [];
+    return csvToConversations(text, basename);
   }
 
   const results: ParsedConversation[] = [];
@@ -764,6 +803,7 @@ async function writeConversation(
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
+  if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
 async function restoreBackupProjects(
@@ -801,6 +841,37 @@ export async function importConversationsFromSource(
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
     options.onSaved?.(conversation.thread?.pairId ?? conversation.threadId);
+
+  if (/\.zip$/i.test(source.name)) {
+    if (!source.bytes) throw new Error(`${source.name} cannot be read as an archive.`);
+    let found = false;
+    // Loaded on demand, so the unzipper stays out of the chat bundle.
+    const { zipEntries } = await import("./zip-entries");
+    for await (const entry of zipEntries(
+      source.bytes(),
+      (name) => isChatImportName(name) && !/\.zip$/i.test(name),
+    )) {
+      found = true;
+      const result = await importConversationsFromSource(
+        { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
+        projectId,
+        {
+          onSaved: options.onSaved,
+          onProgress: ({ imported, failed }) =>
+            options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
+        },
+      );
+      progress.imported += result.imported;
+      progress.failed += result.failed;
+    }
+    if (!found) {
+      throw new Error(
+        `${source.name} has no chats in it. Use the zip from ChatGPT or Claude's Export data, or one exported from Unsloth.`,
+      );
+    }
+    report();
+    return { imported: progress.imported, failed: progress.failed };
+  }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
     const label = /\.csv$/i.test(source.name) ? "CSV" : "Markdown";
@@ -843,6 +914,7 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
             record,

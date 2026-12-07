@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -14,7 +14,10 @@ import {
   type QueuedPrompt,
 } from "@/features/chat/utils/queued-text-attachments";
 import { getAuthSessionEpoch } from "@/features/auth";
-import { useMarkChatWelcome } from "@/features/chat-background";
+import {
+  useChatWelcomeShown,
+  useMarkChatWelcome,
+} from "@/features/chat-background";
 
 import {
   ComposerAttachments,
@@ -83,10 +86,19 @@ import {
   proplessSlot,
   threadMessageKind,
 } from "@/components/assistant-ui/thread-message-slot";
+import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
+import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
+import { ModelPickerAnnouncement } from "@/components/assistant-ui/model-picker-announcement";
 import {
-  thinkEffortAriaLabel,
-  thinkToggleAriaLabel,
-} from "@/components/assistant-ui/think-aria-label";
+  PlusMenuHint,
+  finishPlusMenuHint,
+  useDelayedShow,
+  usePlusMenuHintOnce,
+  usePlusMenuHintState,
+  useReportPlusMenuHint,
+} from "@/components/assistant-ui/plus-menu-hint";
+import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
+import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
@@ -98,7 +110,15 @@ import {
 import { KnowledgeBaseToolUI } from "@/components/assistant-ui/tool-ui-knowledge-base";
 import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
 import { SkillMentionPopover } from "@/components/assistant-ui/skill-mentions";
-import { isRewindCommand, useRewindDialogStore } from "@/features/chat";
+import {
+  ChatSkillsDialog,
+  contextReportBranch,
+  isContextCommand,
+  isRewindCommand,
+  isSkillsCommand,
+  useContextReportStore,
+  useRewindDialogStore,
+} from "@/features/chat";
 import { RenderHtmlToolUI } from "@/components/assistant-ui/tool-ui-render-html";
 import { PythonToolUI } from "@/components/assistant-ui/tool-ui-python";
 import { TerminalToolUI } from "@/components/assistant-ui/tool-ui-terminal";
@@ -183,6 +203,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { FullAccessBanner } from "@/features/chat/full-access-banner";
+import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
   findLatestUserAudioBase64,
   resolveProjectId,
@@ -209,7 +231,6 @@ import { PromptCountBadge } from "@/features/chat/prompt-storage/prompt-count-ba
 import { insertSavedPrompt } from "@/features/chat/prompt-storage/insert-prompt";
 import {
   COMPOSER_POSITION_BOTTOM,
-  COMPOSER_POSITION_MIDDLE,
   useChatPreferencesStore,
 } from "@/features/chat/stores/chat-preferences-store";
 import {
@@ -236,18 +257,20 @@ import {
   useLibraryChatHandoffStore,
 } from "@/features/library/chat-handoff-store";
 import { resumesThought } from "@/features/model-picker";
+import { isNpuModelId } from "@/features/npu";
 import { cancelResearchRun } from "@/features/chat/api/research-api";
 import {
   ingestResearchUpdate,
   useResearchRunStore,
 } from "@/features/chat/stores/research-run-store";
 import { researchReplyOwnsRun } from "@/features/chat/utils/research-run-binding";
+import { persistChatModelSelection } from "@/features/chat/utils/chat-model-selection-persistence";
 import {
   isExternalModelId,
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "@/features/chat/external-providers";
-import { toolStatusKind } from "@/features/chat/utils/tool-status";
+import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
   formatPrefillDetails,
   formatPrefillTimeLeft,
@@ -304,17 +327,13 @@ import {
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { translate, useLocale, useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
-import {
-  clampReasoningEffortToLevels,
-  getExternalReasoningCapabilities,
-  kimiSearchExcludesThinking,
-  modelCatalogVersion,
-  subscribeModelCatalog,
-} from "@/features/chat/provider-capabilities";
+import { kimiSearchExcludesThinking } from "@/features/chat/provider-capabilities";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
 import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-menu-item";
+import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
+  chatOwnedSamplingKeys,
   codeToolsOn,
   imageToolAvailable,
   localImagePillCount,
@@ -419,6 +438,8 @@ import {
 } from "@/features/chat/utils/mic-target";
 import {
   isRagClientError,
+  knowledgeBaseUploadCount,
+  listKnowledgeBaseDocuments,
   listProjectDocuments,
   listThreadDocuments,
   projectWorkCount,
@@ -437,12 +458,12 @@ import { InternetGlyph } from "@/lib/internet-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
-import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { MicIcon } from "@/lib/mic-icon";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
+import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import {
   BranchNextIcon,
   BranchPrevIcon,
@@ -471,9 +492,13 @@ import { flushResourcesSync } from "@assistant-ui/tap";
 import {
   Attachment01Icon,
   CodeIcon,
+  ComputerTerminal01Icon,
+  Cursor02Icon,
   Download01Icon,
   Edit03Icon,
+  FlimSlateIcon,
   ImageIcon,
+  InternetIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
@@ -483,7 +508,6 @@ import {
   VolumeMute02Icon,
   WorkflowCircle05Icon,
   Clock01Icon,
-  SlidersHorizontalIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
@@ -494,12 +518,19 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { RefreshGlyph } from "@/lib/refresh-icon";
+import { ShieldAlertIcon } from "@/lib/shield-alert-icon";
+import { WrenchIcon } from "@/lib/wrench-icon";
 import { useNavigate } from "@tanstack/react-router";
+import {
+  NewChatNonceContext,
+  clearTemporaryQueryDraft,
+  temporaryQueryDraft,
+} from "@/features/chat/query-draft";
+import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   Loader2Icon,
-  TerminalIcon,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -530,11 +561,16 @@ import {
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
+import {
+  COMPOSER_MIN_ROWS,
+  useComposerMaxRows,
+} from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
+export const ReplyReloadUnavailableContext = createContext<string | undefined>(undefined);
 
 const FOLLOW_UP_SHORTCUTS = {
   queueMessage: "queue",
@@ -576,6 +612,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
+  knowledgeBaseId: string | null;
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   /** whether a research run now holds this queue's thread. */
@@ -767,6 +804,13 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
+function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+  const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
+  return (
+    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+  );
+}
+
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
   if (item.target.isIndexing()) {
     return true;
@@ -776,6 +820,21 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     if (threadId && item.target.usesThreadDocuments) {
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
+        return true;
+      }
+    }
+    const kbId = item.target.knowledgeBaseId;
+    if (kbId) {
+      if (knowledgeBaseUploadCount(kbId) > 0) {
+        return true;
+      }
+      const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
+        (error: unknown) => {
+          if (isRagClientError(error)) return [];
+          throw error;
+        },
+      );
+      if (kbDocuments.some(indexingDocument)) {
         return true;
       }
     }
@@ -1870,9 +1929,20 @@ const PromptQueueContext = createContext<PromptQueueCallbacks>({
   stopQueue: noopStopPromptQueue,
 });
 
-// Gap between last message and floating composer, added to the bottom spacer height.
-const COMPOSER_SCROLL_GAP_PX = 24;
-const FOOTER_GAP_BELOW_SPACER_PX = 10;
+const COMPOSER_SCROLL_GAP_PX = 8;
+// The scroll-to-bottom row follows the spacer in flow; 28px until it renders.
+const SCROLL_BUTTON_ROW_PX = 28;
+const SCROLL_BUTTON_GAP_PX = 14;
+// Set on the viewport (inherits:false in index.css); on an ancestor every message restyles per frame.
+const THREAD_COMPOSER_VARS = [
+  "--thread-composer-clip",
+  "--thread-composer-bottom",
+  "--thread-composer-left",
+  "--thread-composer-right",
+  "--thread-composer-radius",
+  "--thread-composer-fade",
+  "--thread-tool-status-clip",
+] as const;
 // After a run start, composer shrinks apply immediately: the run-start pin owns the bottom.
 const RUN_SHRINK_WINDOW_MS = 1000;
 
@@ -1909,11 +1979,53 @@ const PendingCompactionRule: FC = () => {
   const pending = useCompactRequestStore((s) =>
     threadId === null ? false : s.requested[threadId] === true,
   );
-  const endsWithReply = useAuiState(
-    ({ message }) => message.isLast && message.role === "assistant",
+  // Any role: a reply can fail. Hidden mid-run, when the request is already taken.
+  const anchored = useAuiState(
+    ({ thread, message }) => message.isLast && !thread.isRunning,
   );
-  if (!pending || !endsWithReply) return null;
-  return <CompactionDivider pending={true} className="mt-6" />;
+  const cloud = useChatRuntimeStore((s) => isExternalModelId(s.params.checkpoint));
+  if (!pending || !anchored || threadId === null) return null;
+  return (
+    <CompactionDivider
+      pending={true}
+      cloud={cloud}
+      className="mt-6"
+      onCancel={() => useCompactRequestStore.getState().clear(threadId)}
+    />
+  );
+};
+
+/** Confirms /compact and the chat menu: scrolls the queued rule out from under the scroll button and announces it. */
+const PendingCompactionStatus: FC<{ threadId: string | null }> = ({ threadId }) => {
+  const scrollToBottom = useScrollThreadToBottom();
+  const requested = useCompactRequestStore((s) =>
+    threadId === null ? false : s.requested[threadId] === true,
+  );
+  // Mirrors PendingCompactionRule's visibility.
+  const idle = useAuiState(({ thread }) => !thread.isRunning && thread.messages.length > 0);
+  const cloud = useChatRuntimeStore((s) => isExternalModelId(s.params.checkpoint));
+  const aui = useAui();
+  useEffect(() => {
+    if (threadId === null) return;
+    return useCompactRequestStore.subscribe((state, previous) => {
+      if (
+        state.requested[threadId] &&
+        !previous.requested[threadId] &&
+        !aui.thread().getState().isRunning
+      ) {
+        scrollToBottom();
+      }
+    });
+  }, [aui, scrollToBottom, threadId]);
+  return (
+    <span role="status" className="sr-only">
+      {requested && idle
+        ? cloud
+          ? "Your next message will be sent with a summary of the older messages."
+          : "Your next message will start a fresh context."
+        : ""}
+    </span>
+  );
 };
 
 // The selector returns the persisted record, which keeps its identity between renders, so a
@@ -2096,6 +2208,12 @@ const startGrammarPrewarm = (): void => {
 const renderThreadMessage = proplessSlot(ThreadMessage);
 
 // Memoized: chat-page renders this inside a store-subscribing component.
+function useNewChatComposerDocked(): boolean {
+  return useChatPreferencesStore(
+    (s) => s.newChatComposerPosition >= COMPOSER_POSITION_BOTTOM,
+  );
+}
+
 export const Thread: FC<{
   hideComposer?: boolean;
   hideWelcome?: boolean;
@@ -2104,9 +2222,7 @@ export const Thread: FC<{
   useEffect(() => {
     startGrammarPrewarm();
   }, []);
-  const composerAtBottom = useChatPreferencesStore(
-    (s) => s.newChatComposerPosition >= COMPOSER_POSITION_BOTTOM,
-  );
+  const composerAtBottom = useNewChatComposerDocked();
   // Intent-aware autoscroll replaces assistant-ui's built-in autoscroll to
   // prevent the streaming-mutation race that snaps the viewport back to the
   // bottom while the user scrolls up (see the hook for the full explanation).
@@ -2131,7 +2247,7 @@ export const Thread: FC<{
   const footerBottomPx =
     composerHeight == null
       ? null
-      : composerHeight + COMPOSER_SCROLL_GAP_PX - FOOTER_GAP_BELOW_SPACER_PX;
+      : composerHeight + SCROLL_BUTTON_GAP_PX;
 
   // Viewport element is owned by the autoscroll hook; mirror it locally for
   // the spacer clamp math. State, not a ref: the keyed provider remounts the
@@ -2153,6 +2269,7 @@ export const Thread: FC<{
       viewportElRef.current = node;
       setViewportSlot(node ? { el: node, threadId: runtimeThreadId } : null);
       viewportRef(node);
+      syncThreadScroll(node);
     },
     [viewportRef, runtimeThreadId],
   );
@@ -2222,7 +2339,12 @@ export const Thread: FC<{
       autoScrollContext.notifyContentResized();
       return;
     }
-    const desired = composerHeight + COMPOSER_SCROLL_GAP_PX;
+    const footerRow =
+      viewportEl && childWithClass(viewportEl, "aui-thread-viewport-footer");
+    const desired =
+      composerHeight +
+      COMPOSER_SCROLL_GAP_PX -
+      (footerRow instanceof HTMLElement ? footerRow.offsetHeight : SCROLL_BUTTON_ROW_PX);
     desiredSpacerPxRef.current = desired;
     const applied = appliedSpacerPxRef.current;
     if (applied == null || desired >= applied) {
@@ -2245,7 +2367,11 @@ export const Thread: FC<{
     }
     if (prev != null && composerHeight > prev) {
       // Detach as if the user scrolled up so nothing re-pins; not mid-run, where growth is tool rows.
-      if (!aui.thread().getState().isRunning) {
+      // An empty composer only grows as its row floor eases (new chat vs conversation), which must
+      // not strand a conversation opening under it a few pixels above its end.
+      const draft = aui.composer().getState();
+      const writing = draft.text.length > 0 || draft.attachments.length > 0;
+      if (writing && !aui.thread().getState().isRunning) {
         autoScrollContext.detachFromBottom();
       }
     }
@@ -2366,6 +2492,8 @@ export const Thread: FC<{
             viewportRef={viewportElRef}
           />
           <ForkChatShortcut />
+          <ContextReportMount />
+          <PendingCompactionStatus threadId={threadId} />
 
           {/* Bottom slack so the last message has room above the sticky
           scroll-to-bottom button (and floating composer in single mode),
@@ -2581,6 +2709,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2612,7 +2751,20 @@ const ThreadComposerDock: FC<{
   useEffect(() => {
     const el = dockRef.current;
     if (!el || !onHeightChange) return;
-    const measure = () => onHeightChange(el.offsetHeight);
+    // The height the editor eases to: tracking each frame slid an opened conversation down.
+    const measure = () => {
+      const editor = el.querySelector<HTMLElement>(".unsloth-composer-editor");
+      const target = Number.parseFloat(
+        editor?.style.getPropertyValue("--composer-editor-height") ?? "",
+      );
+      // Expanded writing does not ease and can exceed the target.
+      const expanded = editor?.closest('[data-writing-expanded="true"]') != null;
+      onHeightChange(
+        editor && !expanded && Number.isFinite(target)
+          ? el.offsetHeight + target - editor.offsetHeight
+          : el.offsetHeight,
+      );
+    };
     measure();
     const resizeObserver = new ResizeObserver(measure);
     resizeObserver.observe(el);
@@ -2629,6 +2781,7 @@ const ThreadComposerDock: FC<{
     return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
   }, [uiSpaceScale]);
 
+  const threadIsEmpty = useAuiState(({ thread }) => thread.isEmpty);
   const dockInnerRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const dock = dockRef.current;
@@ -2637,6 +2790,32 @@ const ThreadComposerDock: FC<{
     if (!dock || !inner || !viewport) return;
     const resizeObserver = new ResizeObserver(() => apply());
     let observedFooter: Element | null = null;
+    const syncComposerClip = () => {
+      const surface = threadIsEmpty
+        ? null
+        : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
+      // The queue can sit between the status row and the input surface.
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
+      const statusTop = statusRow?.getBoundingClientRect().top ?? null;
+      viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
+      if (!surface) {
+        for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
+        return;
+      }
+      const box = viewport.getBoundingClientRect();
+      const at = surface.getBoundingClientRect();
+      const px = (value: number) => `${Math.max(0, Math.round(value))}px`;
+      const values = [
+        px(box.bottom - at.top),
+        px(box.bottom - at.bottom),
+        px(at.left - box.left),
+        px(box.right - at.right),
+        getComputedStyle(surface).borderTopLeftRadius,
+        "calc(2px * var(--ui-space-scale, 1))",
+        statusTop === null ? "" : px(box.bottom - statusTop),
+      ];
+      THREAD_COMPOSER_VARS.forEach((name, i) => viewport.style.setProperty(name, values[i]));
+    };
     const apply = () => {
       // May fire before the gutter's observer, which would leave the composer a scrollbar off-centre.
       syncThreadGutter(viewport);
@@ -2661,6 +2840,8 @@ const ThreadComposerDock: FC<{
         : composerColumnInset(readViewportBox(viewport), dockRect);
       inner.style.setProperty("--composer-dock-inset-left", `${inset.left}px`);
       inner.style.setProperty("--composer-dock-inset-right", `${inset.right}px`);
+      // Last, so the mask measures the composer at its new insets.
+      syncComposerClip();
     };
     apply();
     resizeObserver.observe(viewport);
@@ -2669,8 +2850,10 @@ const ThreadComposerDock: FC<{
     return () => {
       resizeObserver.disconnect();
       viewport.removeEventListener(THREAD_GUTTER_CHANGE_EVENT, apply);
+      viewport.removeAttribute("data-tool-status-overlay");
+      for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
     };
-  }, []);
+  }, [threadIsEmpty]);
 
   return (
     <div
@@ -2691,7 +2874,15 @@ const ThreadComposerDock: FC<{
             : "top-[calc(10px*var(--ui-space-scale,1))]",
         )}
       />
-      <div ref={dockInnerRef} className="unsloth-composer-dock-inner relative pb-2">
+      <div
+        ref={dockInnerRef}
+        className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
+      >
+        {!threadIsEmpty && (
+          <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+            <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
+          </div>
+        )}
         <div
           ref={composerColumnRef}
           className="pointer-events-auto mx-auto w-full max-w-(--thread-max-width)"
@@ -2808,12 +2999,7 @@ const ThreadWelcome: FC<{
   const composerPosition = useChatPreferencesStore(
     (s) => s.newChatComposerPosition,
   );
-  const composerAtBottom = composerPosition >= COMPOSER_POSITION_BOTTOM;
-  // Below 50 the top padding shrinks; above it, spacers split the leftover height.
-  const lift =
-    Math.min(composerPosition, COMPOSER_POSITION_MIDDLE) /
-    COMPOSER_POSITION_MIDDLE;
-  const sink = Math.max(0, composerPosition - COMPOSER_POSITION_MIDDLE);
+  const composerAtBottom = useNewChatComposerDocked();
   useMarkChatWelcome();
   const [welcome, setWelcome] = useState<Welcome>(DEFAULT_WELCOME);
   const t = useT();
@@ -2826,106 +3012,107 @@ const ThreadWelcome: FC<{
 
   const currentEmojiSrc = `Sloth emojis/${welcome.sloth}`;
 
+  const greetingRow = (
+    <>
+      {/* The setting hides the whole greeting; the incognito title is a status, so it stays. */}
+      {greeting.kind === "image" && !incognito && (
+        <div className="unsloth-welcome-greeting flex flex-row items-end justify-center">
+          <h1 className="sr-only">{t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}</h1>
+          <img
+            src={greeting.src}
+            alt=""
+            draggable={false}
+            className="unsloth-welcome-image fade-in slide-in-from-bottom-1 animate-in max-h-[calc(120px*var(--ui-space-scale,1))] max-w-full object-contain duration-200"
+          />
+        </div>
+      )}
+      {(greeting.kind === "text" || incognito) && (
+        <div
+          className={cn(
+            "unsloth-welcome-greeting flex flex-row items-center justify-center gap-[calc(15px*var(--ui-space-scale,1))]",
+            !incognito &&
+              greeting.kind === "text" &&
+              greeting.icon.kind === "none" &&
+              "min-h-[calc(44px*var(--ui-space-scale,1))]",
+          )}
+        >
+          {!incognito && greeting.kind === "text" && greeting.icon.kind === "sloth" && (
+            <MascotImg
+              src={currentEmojiSrc}
+              className="unsloth-welcome-sloth size-[calc(40px*var(--ui-space-scale,1))] -translate-y-[2px]"
+            />
+          )}
+          {!incognito && greeting.kind === "text" && greeting.icon.kind === "custom" && (
+            <img
+              src={greeting.icon.src}
+              alt=""
+              draggable={false}
+              className="unsloth-welcome-sloth unsloth-welcome-icon size-[calc(40px*var(--ui-space-scale,1))] shrink-0 -translate-y-[2px] object-contain"
+            />
+          )}
+          <h1
+            className={cn(
+              "aui-thread-welcome-message-inner unsloth-welcome-title fade-in slide-in-from-bottom-1 animate-in text-3xl tracking-[-0.02em] duration-200",
+              customText && "min-w-0 text-balance text-center [overflow-wrap:anywhere]",
+            )}
+          >
+            {incognito
+              ? t("welcome.temporaryChat")
+              : customText
+                ? customText
+                : t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}
+          </h1>
+        </div>
+      )}
+      {incognito && (
+        <p className="aui-thread-welcome-message-inner fade-in mt-2 animate-in text-center font-heading font-normal text-muted-foreground text-sm duration-200">
+          {t("welcome.temporaryChatDescription")}
+        </p>
+      )}
+    </>
+  );
+
   return (
     <div className="aui-thread-welcome-root mx-auto my-auto flex w-full max-w-(--thread-max-width) grow flex-col">
-      {/* With a files panel showing (chat with files, or project sources), center the whole block. */}
       <div
         className={cn(
           "aui-thread-welcome-center flex w-full grow flex-col items-center",
-          composerAtBottom
-            ? "justify-center pb-[calc(160px*var(--ui-space-scale,1))]"
-            : "justify-start has-[.unsloth-files-panel]:justify-center has-[.unsloth-files-panel]:pt-0 has-[.unsloth-files-panel]:pb-[6dvh]",
-          // Without the greeting, its row and gap become padding, so the composer stays where it was.
-          // The image row's -76px margin needs at least that much padding.
-          !composerAtBottom &&
-            (greeting.kind === "image" && !incognito
-              ? "pt-[max(calc(76px*var(--ui-space-scale,1)),calc(27.5dvh*var(--welcome-lift,1)))]"
-              : greeting.kind !== "off" || incognito
-                ? "pt-[calc(27.5dvh*var(--welcome-lift,1))]"
-                : "pt-[calc(27.5dvh*var(--welcome-lift,1)_+_44px*var(--ui-space-scale,1)_+_2.25rem)]"),
+          composerAtBottom &&
+            "justify-center pb-[calc(160px*var(--ui-space-scale,1))]",
         )}
-        style={{ "--welcome-lift": lift } as CSSProperties}
       >
-        {!composerAtBottom && (
-          <div
-            aria-hidden="true"
-            className="[:has(.unsloth-files-panel)>&]:hidden"
-            style={{ flexGrow: sink }}
-          />
-        )}
-        {/* No padding, so the composer here is as wide as once it docks. */}
-        <div className="aui-thread-welcome-message flex w-full flex-col justify-center gap-9">
-          {/* The setting hides the whole greeting; the incognito title is a status, so it stays. */}
-          {greeting.kind === "image" && !incognito && (
+        {composerAtBottom ? (
+          <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
+            {greetingRow}
+            {!hideComposer && !incognito && (
+              <ModelPickerAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Only the composer box is centred; the greeting sits on the top spacer's foot. */}
             <div
-              className={cn(
-                "unsloth-welcome-greeting flex flex-row items-end justify-center",
-                !composerAtBottom &&
-                  "h-[calc(120px*var(--ui-space-scale,1))] -mt-[calc(76px*var(--ui-space-scale,1))]",
-              )}
+              className="aui-thread-welcome-spacer flex w-full basis-0 flex-col justify-end"
+              style={{ flexGrow: `calc(var(--welcome-spacer-grow,1)*${composerPosition})` }}
             >
-              <h1 className="sr-only">{t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}</h1>
-              <img
-                src={greeting.src}
-                alt=""
-                draggable={false}
-                className="unsloth-welcome-image fade-in slide-in-from-bottom-1 animate-in max-h-[calc(120px*var(--ui-space-scale,1))] max-w-full object-contain duration-200"
-              />
+              {/* Padding here, not on the spacer, where it would count toward the spacer's share. */}
+              <div className="flex flex-col pb-[calc(22px*var(--ui-space-scale,1))]">{greetingRow}</div>
             </div>
-          )}
-          {(greeting.kind === "text" || incognito) && (
+            <div className="aui-thread-welcome-message relative flex w-full flex-col">
+              {!hideComposer && <ComposerAnimated threadId={threadId} />}
+              {/* Out of flow, so the composer stays centred by its own box. */}
+              {!hideComposer && !incognito && (
+                <ModelPickerAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
+              )}
+            </div>
             <div
-              className={cn(
-                "unsloth-welcome-greeting flex flex-row items-center justify-center gap-[calc(15px*var(--ui-space-scale,1))]",
-                !incognito &&
-                  greeting.kind === "text" &&
-                  greeting.icon.kind === "none" &&
-                  "min-h-[calc(44px*var(--ui-space-scale,1))]",
-              )}
-            >
-              {!incognito && greeting.kind === "text" && greeting.icon.kind === "sloth" && (
-                <MascotImg
-                  src={currentEmojiSrc}
-                  className="unsloth-welcome-sloth size-[calc(44px*var(--ui-space-scale,1))] -translate-y-[2px]"
-                />
-              )}
-              {!incognito && greeting.kind === "text" && greeting.icon.kind === "custom" && (
-                <img
-                  src={greeting.icon.src}
-                  alt=""
-                  draggable={false}
-                  className="unsloth-welcome-sloth unsloth-welcome-icon size-[calc(44px*var(--ui-space-scale,1))] shrink-0 -translate-y-[2px] object-contain"
-                />
-              )}
-              <h1
-                className={cn(
-                  "aui-thread-welcome-message-inner unsloth-welcome-title fade-in slide-in-from-bottom-1 animate-in text-3xl tracking-[-0.02em] duration-200",
-                  customText && "min-w-0 text-balance text-center [overflow-wrap:anywhere]",
-                )}
-              >
-                {incognito
-                  ? t("welcome.temporaryChat")
-                  : customText
-                    ? customText
-                    : t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}
-              </h1>
-            </div>
-          )}
-          {incognito && (
-            <p className="aui-thread-welcome-message-inner fade-in -mt-2 animate-in text-center font-heading font-normal text-muted-foreground text-sm duration-200">
-              {t("welcome.temporaryChatDescription")}
-            </p>
-          )}
-          {!hideComposer && !composerAtBottom && (
-            <ComposerAnimated threadId={threadId} />
-          )}
-        </div>
-        {!composerAtBottom && (
-          <div
-            aria-hidden="true"
-            className="[:has(.unsloth-files-panel)>&]:hidden"
-            style={{ flexGrow: COMPOSER_POSITION_MIDDLE - sink }}
-          />
+              aria-hidden="true"
+              className="aui-thread-welcome-spacer basis-0"
+              style={{
+                flexGrow: `calc(var(--welcome-spacer-grow,1)*${COMPOSER_POSITION_BOTTOM - composerPosition})`,
+              }}
+            />
+          </>
         )}
       </div>
     </div>
@@ -3060,13 +3247,14 @@ const Composer: FC<{
   const effectiveDeepResearchEnabled = deepResearchEnabled && !researchUsed;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
+  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   useEffect(() => {
     if (!researchUsed) return;
     if (hasResearchMessage && researchThreadId) {
       useResearchRunStore.getState().setThreadClaimed(researchThreadId, true);
     }
     if (deepResearchEnabled) {
-      useChatRuntimeStore.getState().setDeepResearchEnabled(false);
+      useChatRuntimeStore.getState().setDeepResearchEnabled(false, { remember: false });
     }
   }, [deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
   // More than 4 pills: collapse to icons only. Search, Tools, and permissions
@@ -3268,12 +3456,25 @@ const Composer: FC<{
   const editorRef = useRef<HTMLDivElement>(null);
   const inputId = useId();
   const uiSpaceScale = useUiSpaceScale();
-  const oneRowHeight = Math.round(40 * uiSpaceScale);
+  // A conversation opening from the URL reads empty until it attaches; it must not get the new-chat floor.
+  const threadEmpty = useAuiState(
+    ({ thread, threads }) =>
+      thread.isEmpty &&
+      !thread.isLoading &&
+      (threadId == null || threads.mainThreadId === threadId),
+  );
+  // Empty saved chats and the floating chat have no welcome.
+  const welcomeShown = useChatWelcomeShown();
+  const newChatPage = threadEmpty && welcomeShown;
+  const minEditorHeight = Math.round(
+    (16 + 24 * (threadEmpty ? COMPOSER_MIN_ROWS : 1) - (newChatPage ? 8 : 0)) *
+      uiSpaceScale,
+  );
+  const maxRows = useComposerMaxRows(24 * uiSpaceScale);
   const [editorHeight, setEditorHeight] = useState(40);
   const [isWritingExpanded, setIsWritingExpanded] = useState(false);
   const detachFromBottom = useDetachThreadFromBottom();
   const scrollThreadToBottom = useScrollThreadToBottom();
-  const threadEmpty = useAuiState(({ thread }) => thread.isEmpty);
   const toggleWritingExpanded = () => {
     setIsWritingExpanded((expanded) => !expanded);
     inputRef.current?.focus({ preventScroll: true });
@@ -4036,6 +4237,10 @@ const Composer: FC<{
     registeringVideoDrops ||
     hasPendingVideoAttachments ||
     materializingDroppedVideo;
+  const hasMaterializingAttachments =
+    hasMaterializingImageAttachments ||
+    hasMaterializingAudioAttachments ||
+    hasMaterializingVideoAttachments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
   const threadListItemRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
@@ -4138,9 +4343,14 @@ const Composer: FC<{
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
   const incognito = useChatRuntimeStore((s) => s.incognito);
-  const shareDraft = useChatPreferencesStore((s) => s.shareComposerDraft);
+  // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.
+  const newChatNonce = useContext(NewChatNonceContext);
+  const draftQueryId =
+    !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
+  const shareDraft =
+    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId;
   // Route and active IDs can lead the runtime switch; drafts belong to the composer on screen.
-  const draftThreadId = threadListItemRemoteId ?? NEW_CHAT_DRAFT_ID;
+  const draftThreadId = threadListItemRemoteId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
   const restoredDraftScopeRef = useRef<string | undefined>(undefined);
   const previousDraftIdentityRef = useRef({
     draftThreadId,
@@ -4177,15 +4387,17 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (
       restoredDraftScopeRef.current === draftScope &&
-      previous.threadListItemId === threadListItemId
+      previous.threadListItemId === threadListItemId &&
+      // A temporary chat's scope never changes, so a link opened onto its empty composer checks the id.
+      (previous.draftThreadId === draftThreadId || !isQueryDraftId(draftThreadId))
     ) return;
     restoredDraftScopeRef.current = draftScope;
     // First persistence names the same conversation; navigation must still restore its own draft.
     if (
       !incognito &&
       !previous.incognito &&
-      !shareDraft &&
-      previous.draftThreadId === NEW_CHAT_DRAFT_ID &&
+      (isQueryDraftId(previous.draftThreadId) ||
+        (!shareDraft && previous.draftThreadId === NEW_CHAT_DRAFT_ID)) &&
       aui.threadListItem().getState().remoteId === draftThreadId &&
       previous.threadListItemId === threadListItemId &&
       previous.draftThreadId !== draftThreadId
@@ -4196,15 +4408,20 @@ const Composer: FC<{
         justSentRef.current = { ...justSentRef.current, draftKey };
       }
       const text = latestDraft(previousKey);
-      writeComposerDraft(draftKey, text);
-      stageComposerDraft(draftKey, text);
-      writePasteDraft(pasteDraftKey, latestPasteDraft(previousPasteKey));
+      const pastes = latestPasteDraft(previousPasteKey);
+      // With sharing on, only a query chat's follow-up moves into the shared slot (read from memory here).
+      if (!shareDraft || text || pastes.length > 0) {
+        if (shareDraft) publishDraft(text, draftSource);
+        writeComposerDraft(draftKey, text);
+        stageComposerDraft(draftKey, text);
+        writePasteDraft(pasteDraftKey, pastes);
+        pasteKeyShownRef.current = draftKey;
+      }
       writeComposerDraft(previousKey, "");
       writePasteDraft(previousPasteKey, []);
-      pasteKeyShownRef.current = draftKey;
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      composer.setText("");
+      composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
     remoteDraftRef.current = null;
@@ -4230,6 +4447,7 @@ const Composer: FC<{
     draftKey,
     pasteDraftKey,
     shareDraft,
+    draftSource,
     draftThreadId,
     threadListItemId,
     incognito,
@@ -4403,7 +4621,10 @@ const Composer: FC<{
       draftSaveTimerRef.current = null;
     }
     // A temporary chat's send was never the stored draft.
-    if (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE) return;
+    if (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE) {
+      clearTemporaryQueryDraft(draftKeyRef.current);
+      return;
+    }
     if (shareDraftRef.current) publishDraft("", draftSource);
     if (draftKeyRef.current) writeComposerDraft(draftKeyRef.current, "");
     writePasteDraft(pasteDraftKeyRef.current, []);
@@ -4577,6 +4798,11 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
+    const knowledgeBaseIdAtQueueStart =
+      chatStateAtQueueStart.ragEnabled &&
+      chatStateAtQueueStart.ragSource.type === "kb"
+        ? chatStateAtQueueStart.ragSource.kbId
+        : null;
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -4587,7 +4813,11 @@ const Composer: FC<{
       ) === null;
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       chatStateAtQueueStart,
-      { deferModelResolution },
+      {
+        deferModelResolution,
+        chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+        modelIntent: persistChatModelSelection.intent(),
+      },
     );
     const getThreadListItemState = () => {
       const runtime =
@@ -4744,11 +4974,20 @@ const Composer: FC<{
             remoteId,
           ]);
           if (shouldCorrectPersistedModel) {
-            // initialize() persisted the live global model; correct it to this run's captured model.
-            await updateStoredChatThread(remoteId, {
+            // initialize() persisted the live global model; correct it to this run's captured model,
+            // or to a pick made after queueing, which found no row to write to then.
+            const pickedSinceQueued =
+              runSettingsAtQueueStart.modelIntent === undefined
+                ? null
+                : persistChatModelSelection.supersededBy(
+                    remoteId,
+                    runSettingsAtQueueStart.modelIntent,
+                  );
+            const correction = pickedSinceQueued ?? {
               modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
               modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
-            });
+            };
+            await updateStoredChatThread(remoteId, correction);
             shouldCorrectPersistedModel = false;
             if (
               removeFreshThreadPersistedAfterAbort() ||
@@ -4835,9 +5074,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
+        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
+      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,
@@ -5765,6 +6006,50 @@ const Composer: FC<{
         });
         return;
       }
+      if (!overlay && !hasAttachments && isContextCommand(composerText)) {
+        event.preventDefault();
+        const runtime = useChatRuntimeStore.getState();
+        // The count endpoint refuses while anything generates.
+        if (
+          threadIsRunning ||
+          aui.thread().getState().isRunning ||
+          Object.values(runtime.runningByThreadId).some(Boolean)
+        ) {
+          toast.error(translate("context.waitForResponse"));
+          return;
+        }
+        // No local tokenizer: the header ring already shows the provider's total.
+        if (isExternalModelId(runtime.params.checkpoint)) {
+          toast.info(translate("context.apiNoBreakdown"));
+          return;
+        }
+        if (!runtime.params.checkpoint || runtime.loadedContextLength == null) {
+          toast.info(translate("context.noModel"));
+          return;
+        }
+        aui.composer().setText("");
+        useContextReportStore
+          .getState()
+          .showContext(
+            aui.threadListItem().getState().id,
+            contextReportBranch(aui.thread().getState().messages),
+            runtime.params.checkpoint,
+          );
+        return;
+      }
+      if (
+        !overlay &&
+        !hasAttachments &&
+        !hasPendingAudio &&
+        !hasMaterializingAttachments &&
+        isSkillsCommand(composerText)
+      ) {
+        event.preventDefault();
+        clearStoredDraft();
+        aui.composer().setText("");
+        setSkillsDialogOpen(true);
+        return;
+      }
       if (
         !overlay &&
         !hasAttachments &&
@@ -5782,20 +6067,25 @@ const Composer: FC<{
           return;
         }
         // The compacted turns stay reachable only through search_conversation, so no tools, no reset.
+        // A cloud connection summarizes instead, which needs neither.
         if (
-          !runtime.supportsTools ||
-          !resumesThought({
-            loadedIsGguf: runtime.loadedIsGguf,
-            loadedIsMlx: runtime.loadedIsMlx,
-            activeGgufVariant: runtime.activeGgufVariant,
-            activeNativePathToken: runtime.activeNativePathToken,
-            checkpoint: runtime.params.checkpoint,
-          })
+          !isExternalModelId(runtime.params.checkpoint) &&
+          (!runtime.supportsTools ||
+            !(
+              resumesThought({
+                loadedIsGguf: runtime.loadedIsGguf,
+                loadedIsMlx: runtime.loadedIsMlx,
+                activeGgufVariant: runtime.activeGgufVariant,
+                activeNativePathToken: runtime.activeNativePathToken,
+                checkpoint: runtime.params.checkpoint,
+              }) || isNpuModelId(runtime.params.checkpoint)
+            ))
         ) {
-          toast.info("/compact works with GGUF and MLX models that support tools");
+          toast.info("/compact works with GGUF, MLX and NPU models that support tools");
           return;
         }
         requestThreadCompaction(referenceThreadId);
+        useContextReportStore.getState().dismissContext();
         clearStoredDraft();
         aui.composer().setText("");
         return;
@@ -5954,6 +6244,7 @@ const Composer: FC<{
       disabled,
       disableQueue,
       hasAttachments,
+      hasMaterializingAttachments,
       hasPendingAudio,
       enqueueSend,
       interceptSend,
@@ -6033,6 +6324,7 @@ const Composer: FC<{
         <WebSearchToggle />
         <CodeToolsToggle />
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
+        <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ImagesToggle />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
         {mcpEnabledForChat ? (
@@ -6053,6 +6345,70 @@ const Composer: FC<{
     [],
   );
   const toolStatus = useMemo(() => <ToolStatusDisplay />, []);
+  // Read send/dictate at click time so the controls survive keystrokes without re-running the picker.
+  const rightControlHandlersRef = useRef({ handleSubmit, startDictation });
+  useLayoutEffect(() => {
+    rightControlHandlersRef.current = { handleSubmit, startDictation };
+  });
+  const onRightControlsSend = useCallback(
+    (event: { preventDefault: () => void }) =>
+      rightControlHandlersRef.current.handleSubmit(event),
+    [],
+  );
+  const onRightControlsQueue = useCallback(
+    () => formRef.current?.requestSubmit(),
+    [],
+  );
+  const onRightControlsDictate = useCallback(
+    () => rightControlHandlersRef.current.startDictation(),
+    [],
+  );
+  const rightControlsDisabled =
+    disabled || !hasSendableContent || isComposing || hasPendingAttachments;
+  // disableQueue makes running threads show Stop instead of Queue.
+  const rightControlsQueueDisabled =
+    disableQueue ||
+    !(
+      canQueueCurrentPrompt ||
+      canQueueTextAttachmentsPrompt ||
+      canQueueAttachmentPrompt
+    );
+  const audioUploadBusy = audioUpload.busy;
+  const rightControls = useMemo(
+    () => (
+      <ComposerRightControls
+        disabled={rightControlsDisabled}
+        dictationDisabled={dictationEntryDisabled}
+        queueDisabled={rightControlsQueueDisabled}
+        onQueueClick={onRightControlsQueue}
+        // ComposerPrimitive.Send skips form submit, so run the full queue and capacity path.
+        onSendClick={onRightControlsSend}
+        onStopClick={stopQueue}
+        onResumeClick={resumeQueue}
+        onDictateClick={onRightControlsDictate}
+        audioUploadBusy={audioUploadBusy}
+        onAudioUploadCancel={cancelAudioUpload}
+        pendingSend={pendingSend}
+        menuSide={effectiveMenuSide}
+        queueThreadIds={promptQueueThreadIds}
+      />
+    ),
+    [
+      rightControlsDisabled,
+      dictationEntryDisabled,
+      rightControlsQueueDisabled,
+      onRightControlsQueue,
+      onRightControlsSend,
+      stopQueue,
+      resumeQueue,
+      onRightControlsDictate,
+      audioUploadBusy,
+      cancelAudioUpload,
+      pendingSend,
+      effectiveMenuSide,
+      promptQueueThreadIds,
+    ],
+  );
   const documentsBar = useMemo(
     () => (
       <ThreadDocumentsBar
@@ -6071,12 +6427,20 @@ const Composer: FC<{
     ),
     [researchWebsiteAccessOpen, effectiveDeepResearchEnabled],
   );
+  const skillsDialog = useMemo(
+    () => (
+      <ChatSkillsDialog
+        open={skillsDialogOpen}
+        onOpenChange={setSkillsDialogOpen}
+      />
+    ),
+    [skillsDialogOpen],
+  );
 
   const composerContent = (
     <>
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
-      {!isDictating ? toolStatus : null}
       <div
         className="unsloth-composer-line"
         // The permission pill is always visible, so stay two-row unless dictating.
@@ -6102,9 +6466,10 @@ const Composer: FC<{
             <div
               ref={editorRef}
               className="unsloth-composer-editor"
+              data-new-chat={newChatPage || undefined}
               style={
                 {
-                  "--composer-editor-height": `${composerText.length === 0 ? oneRowHeight : Math.max(oneRowHeight, editorHeight)}px`,
+                  "--composer-editor-height": `${composerText.length === 0 ? minEditorHeight : Math.max(minEditorHeight, editorHeight)}px`,
                 } as CSSProperties
               }
             >
@@ -6118,7 +6483,7 @@ const Composer: FC<{
                 data-type-to-activate="composer"
                 className="aui-composer-input unsloth-composer-input"
                 minRows={1}
-                maxRows={12}
+                maxRows={maxRows}
                 onHeightChange={handleEditorHeightChange}
                 autoFocus={!disabled}
                 disabled={disabled}
@@ -6176,38 +6541,12 @@ const Composer: FC<{
                 </TooltipIconButton>
               )}
             </div>
-            <ComposerRightControls
-              disabled={
-                disabled ||
-                !hasSendableContent ||
-                isComposing ||
-                hasPendingAttachments
-              }
-              dictationDisabled={dictationEntryDisabled}
-              // disableQueue makes running threads show Stop instead of Queue.
-              queueDisabled={
-                disableQueue ||
-                !(
-                  canQueueCurrentPrompt ||
-                  canQueueTextAttachmentsPrompt ||
-                  canQueueAttachmentPrompt
-                )
-              }
-              onQueueClick={() => formRef.current?.requestSubmit()}
-              // ComposerPrimitive.Send skips form submit, so run the full queue and capacity path.
-              onSendClick={handleSubmit}
-              onStopClick={stopQueue}
-              onResumeClick={resumeQueue}
-              onDictateClick={startDictation}
-              audioUpload={audioUpload}
-              pendingSend={pendingSend}
-              menuSide={effectiveMenuSide}
-              queueThreadIds={promptQueueThreadIds}
-            />
+            {rightControls}
           </>
         )}
       </div>
       {researchWebsiteAccessDialog}
+      {skillsDialog}
       <ChatAudioUploadMount audioUpload={audioUpload} />
     </>
   );
@@ -6253,6 +6592,7 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
@@ -6544,316 +6884,6 @@ function useImeComposerInputHandlers({
   };
 }
 
-const BulbIcon: FC<{ className?: string }> = ({ className }) => (
-  <svg
-    className={className}
-    viewBox="-10.24 -10.24 1044.48 1044.48"
-    fill="currentColor"
-    stroke="currentColor"
-    strokeWidth={16.384}
-    xmlns="http://www.w3.org/2000/svg"
-    aria-hidden={true}
-  >
-    <path d="M511.984 0c-198.032 0-353.12 161.104-353.12 359.136 0 149.2 73.28 220.256 131.185 272.128 37.28 33.424 62.368 53.552 62.368 78.352v54.255c0 1.392.193 2.752.368 4.128h-.72v92.624c.016 97.712 63.2 163.376 161.072 163.376 94.464 0 158.944-65.664 158.944-163.376V768h-.928c.176-1.376.416-2.736.416-4.128v-54.255c0-37.76 28.032-60.592 70.528-97.696 57.504-50.208 123.023-112.688 123.023-252.784C865.136 161.104 710.016 0 511.983 0zm-1.215 960c-59.904 0-94.689-37.152-94.689-99.376l-.463-42.672C438.64 825.824 470 832 512 832c41.424 0 72.848-6.624 96.08-14.768v43.392c0 63.152-35.247 99.376-97.312 99.376zm189.248-396.288c-43.472 37.968-92.433 77.216-92.433 145.904v40.432c-15.183 8.48-43.183 18.56-96.127 18.56-55.569 0-81.92-9.856-95.024-17.473V709.6c0-54.608-42.688-89.297-83.68-126.017-54.32-48.672-109.873-103.84-109.873-224.464-.015-162.72 126.385-295.12 289.104-295.12 162.752 0 289.152 132.4 289.152 295.137 0 111.024-48.463 158.576-101.12 204.576z" />
-  </svg>
-);
-
-const ThinkIcon: FC = () => <BulbIcon className="size-[calc(15.5px*var(--ui-space-scale,1))]" />;
-
-const ReasoningToggle: FC<{ side?: "top" | "bottom" }> = ({
-  side = "bottom",
-}) => {
-  const modelLoaded = useChatRuntimeStore(
-    (s) => !!s.params.checkpoint && !s.modelLoading,
-  );
-  const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
-  const supportsReasoning = useChatRuntimeStore((s) => s.supportsReasoning);
-  const reasoningAlwaysOn = useChatRuntimeStore((s) => s.reasoningAlwaysOn);
-  const reasoningEnabled = useChatRuntimeStore((s) => s.reasoningEnabled);
-  const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const reasoningStyle = useChatRuntimeStore((s) => s.reasoningStyle);
-  const reasoningEffort = useChatRuntimeStore((s) => s.reasoningEffort);
-  const supportsReasoningOff = useChatRuntimeStore(
-    (s) => s.supportsReasoningOff,
-  );
-  const reasoningEffortLevels = useChatRuntimeStore(
-    (s) => s.reasoningEffortLevels,
-  );
-  const setReasoningEffort = useChatRuntimeStore((s) => s.setReasoningEffort);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
-  const externalSelection = parseExternalModelId(checkpoint);
-  const selectedExternalProvider =
-    externalSelection != null
-      ? externalProviders.find((p) => p.id === externalSelection.providerId)
-      : undefined;
-  const isKimiExternal = kimiSearchExcludesThinking(
-    selectedExternalProvider?.providerType,
-    externalSelection?.modelId,
-  );
-  const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
-  const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
-  const supportsPreserveThinking = useChatRuntimeStore(
-    (s) => s.supportsPreserveThinking,
-  );
-  const preserveThinking = useChatRuntimeStore((s) => s.preserveThinking);
-  const setPreserveThinking = useChatRuntimeStore((s) => s.setPreserveThinking);
-  useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
-  const externalReasoningCaps =
-    externalSelection != null
-      ? getExternalReasoningCapabilities(
-          selectedExternalProvider?.providerType,
-          // The adapter resolves reasoning for the selected id; openrouter/free can route each turn elsewhere.
-          externalSelection?.modelId,
-          {
-            isReasoningProvider:
-              selectedExternalProvider?.isReasoningModel === true,
-            // Lets the resolver detect custom Gemini OAI-compat gateways.
-            baseUrl: selectedExternalProvider?.baseUrl ?? null,
-            apiType: selectedExternalProvider?.apiType,
-            reasoningConfig: selectedExternalProvider?.reasoningConfig,
-          },
-        )
-      : null;
-  const effectiveReasoningStyle =
-    externalReasoningCaps?.reasoningStyle ?? reasoningStyle;
-  const effectiveReasoningAlwaysOn =
-    externalReasoningCaps?.reasoningAlwaysOn ?? reasoningAlwaysOn;
-  const effectiveSupportsReasoningOff =
-    externalReasoningCaps?.supportsReasoningOff ?? supportsReasoningOff;
-  const effectiveReasoningEffortLevels =
-    externalReasoningCaps?.reasoningEffortLevels ?? reasoningEffortLevels;
-  const effectiveSupportsReasoning =
-    externalReasoningCaps?.supportsReasoning ?? supportsReasoning;
-  const reasoningLockedOn =
-    effectiveSupportsReasoning &&
-    (effectiveReasoningAlwaysOn || !effectiveSupportsReasoningOff);
-  const effectiveReasoningEnabled = reasoningLockedOn ? true : reasoningEnabled;
-  // Show the stored effort clamped to the current ladder without overwriting the choice.
-  const displayedEffort =
-    effectiveReasoningEffortLevels.length > 0
-      ? clampReasoningEffortToLevels(reasoningEffort, effectiveReasoningEffortLevels)
-      : reasoningEffort;
-  const effectiveReasoningVisualEnabled =
-    effectiveReasoningEnabled && displayedEffort !== "none";
-  const disabled =
-    !modelLoaded || !(effectiveSupportsReasoning || supportsPreserveThinking);
-  const formatEffortLabel = (level: typeof reasoningEffort): string => {
-    if (level !== "xhigh")
-      return level.charAt(0).toUpperCase() + level.slice(1);
-    const normalized = externalSelection?.modelId?.trim().toLowerCase() ?? "";
-    if (
-      normalized.startsWith("claude-opus-4-6") ||
-      normalized.startsWith("claude-sonnet-4-6")
-    ) {
-      return "Max";
-    }
-    return "Extra High";
-  };
-  const effortLabel = formatEffortLabel(displayedEffort);
-
-  // A connection may support history preservation without a generation toggle.
-  if (!effectiveSupportsReasoning && !supportsPreserveThinking) {
-    return null;
-  }
-
-  // enable_thinking_effort reuses the effort dropdown, adding an Off row.
-  const isEffort =
-    effectiveReasoningStyle === "reasoning_effort" ||
-    effectiveReasoningStyle === "enable_thinking_effort";
-  const useDropdown = isEffort || supportsPreserveThinking;
-  const activeLook = !effectiveSupportsReasoning
-    ? preserveThinking && !disabled
-    : isEffort
-      ? reasoningLockedOn || (effectiveReasoningVisualEnabled && !disabled)
-      : reasoningLockedOn || (effectiveReasoningEnabled && !disabled);
-
-  if (useDropdown) {
-    return (
-      <NonModalDropdownMenu
-        side={side}
-        align="end"
-        avoidCollisions={true}
-        className="unsloth-plus-menu unsloth-thinking-menu min-w-0 w-[calc(176px*var(--ui-space-scale,1))]"
-        trigger={(triggerRef) => (
-          <button
-            ref={triggerRef}
-            type="button"
-            disabled={disabled}
-            className="unsloth-thinking-pill"
-            data-pill-label="Thinking settings"
-            data-active={activeLook ? "true" : "false"}
-            aria-label={thinkEffortAriaLabel({
-              modelLoaded,
-              reasoningDisabled: disabled,
-              reasoningEffort: displayedEffort,
-            })}
-          >
-            <ThinkIcon />
-            {activeLook ? (
-              <span className="unsloth-thinking-label">
-                {isEffort ? `Thinking · ${effortLabel}` : "Thinking"}
-              </span>
-            ) : null}
-            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.5} className="unsloth-thinking-caret size-[calc(15px*var(--ui-space-scale,1))]" />
-          </button>
-        )}
-      >
-        {isEffort ? (
-          <>
-            {effectiveSupportsReasoningOff && (
-              <DropdownMenuItem
-                onSelect={() => {
-                  setReasoningEnabled(false);
-                  applyQwenThinkingParams(false);
-                  // Preserve thinking needs thinking on, so turn it off too.
-                  setPreserveThinking(false);
-                }}
-              >
-                None
-                <HugeiconsIcon
-                  icon={Tick02Icon}
-                  strokeWidth={2}
-                  className={cn(
-                    "unsloth-tick ms-auto size-4",
-                    effectiveReasoningVisualEnabled && "opacity-0",
-                  )}
-                />
-              </DropdownMenuItem>
-            )}
-            {effectiveReasoningEffortLevels
-              // 'none' is a real template level for some models; skip it only if the off item covers it.
-              .filter(
-                (level) =>
-                  level !== "none" || !effectiveSupportsReasoningOff,
-              )
-              .map((level) => (
-                <DropdownMenuItem
-                  key={level}
-                  onSelect={() => {
-                    setReasoningEffort(level);
-                    setReasoningEnabled(true);
-                    applyQwenThinkingParams(true);
-                    // Kimi's $web_search forbids thinking, so enabling thinking turns Search off.
-                    if (isKimiExternal && toolsEnabled) {
-                      setToolsEnabled(false, { persist: false });
-                    }
-                  }}
-                >
-                  {formatEffortLabel(level)}
-                  <HugeiconsIcon
-                  icon={Tick02Icon}
-                  strokeWidth={2}
-                    className={cn(
-                      "unsloth-tick ms-auto size-4",
-                      !(
-                        effectiveReasoningVisualEnabled &&
-                        displayedEffort === level
-                      ) && "opacity-0",
-                    )}
-                  />
-                </DropdownMenuItem>
-              ))}
-          </>
-        ) : (
-          effectiveSupportsReasoning &&
-          effectiveSupportsReasoningOff &&
-          !reasoningLockedOn && (
-            <DropdownMenuItem
-              onSelect={() => {
-                const next = !reasoningEnabled;
-                setReasoningEnabled(next);
-                applyQwenThinkingParams(next);
-                if (!next) setPreserveThinking(false);
-                if (isKimiExternal && next && toolsEnabled) {
-                  setToolsEnabled(false, { persist: false });
-                }
-              }}
-            >
-              Thinking
-              <HugeiconsIcon
-                  icon={Tick02Icon}
-                  strokeWidth={2}
-                className={cn(
-                  "unsloth-tick ms-auto size-4",
-                  !effectiveReasoningEnabled && "opacity-0",
-                )}
-              />
-            </DropdownMenuItem>
-          )
-        )}
-        {supportsPreserveThinking && (
-          <DropdownMenuItem
-            disabled={disabled}
-            onSelect={(e) => {
-              e.preventDefault();
-              const next = !preserveThinking;
-              setPreserveThinking(next);
-              // Only local models couple this setting to generation controls.
-              if (next && externalSelection === null) {
-                setReasoningEnabled(true);
-                applyQwenThinkingParams(true);
-              }
-            }}
-          >
-            Preserve thinking
-            <HugeiconsIcon
-                  icon={Tick02Icon}
-                  strokeWidth={2}
-              className={cn(
-                "unsloth-tick ms-auto size-4",
-                !preserveThinking && "opacity-0",
-              )}
-            />
-          </DropdownMenuItem>
-        )}
-      </NonModalDropdownMenu>
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      disabled={disabled || reasoningLockedOn}
-      aria-disabled={disabled || reasoningLockedOn}
-      title={
-        reasoningLockedOn
-          ? "This model requires reasoning to stay on."
-          : undefined
-      }
-      onClick={() => {
-        if (reasoningLockedOn) return;
-        const next = !reasoningEnabled;
-        setReasoningEnabled(next);
-        applyQwenThinkingParams(next);
-        // Mutually exclusive with Search on Kimi (see dropdown branch).
-        if (isKimiExternal && next && toolsEnabled) {
-          setToolsEnabled(false, { persist: false });
-        }
-      }}
-      className="unsloth-thinking-pill"
-      data-pill-label="Thinking"
-      data-active={activeLook ? "true" : "false"}
-      aria-label={thinkToggleAriaLabel({
-        reasoningLockedOn,
-        modelLoaded,
-        reasoningDisabled: disabled,
-        effectiveReasoningEnabled,
-      })}
-    >
-      <PillGlyph>
-        <ThinkIcon />
-      </PillGlyph>
-      {activeLook ? (
-        <span className="unsloth-thinking-label">Thinking</span>
-      ) : null}
-    </button>
-  );
-};
-
 const PillGlyph: FC<{ children: ReactNode }> = ({ children }) => (
   <span className="composer-pill-glyph">
     {children}
@@ -6993,6 +7023,16 @@ const ImagesToggle: FC = () => {
   );
 };
 
+const TOOL_STATUS_GLYPHS = {
+  approval: ShieldAlertIcon,
+  computer: Cursor02Icon,
+  image: ImageIcon,
+  terminal: ComputerTerminal01Icon,
+  video: FlimSlateIcon,
+  tool: WrenchIcon,
+  web: InternetIcon,
+};
+
 const ToolStatusDisplay: FC = () => {
   // This conversation's status only. remoteId, not id: the adapter keys the map by unstable_threadId.
   const threadListItemId = useAuiState(
@@ -7020,9 +7060,7 @@ const ToolStatusDisplay: FC = () => {
 
   useEffect(() => {
     if (!startedAt) {
-      if (!isThreadRunning) {
-        setVisible(false);
-      }
+      setVisible(false);
       return;
     }
 
@@ -7041,36 +7079,37 @@ const ToolStatusDisplay: FC = () => {
         clearTimeout(showTimer);
       }
     };
-  }, [startedAt, isThreadRunning]);
+  }, [startedAt]);
 
   if (!(toolStatus && startedAt && visible)) {
     return null;
   }
   // From the store's start time, so returning to the conversation resumes rather than restarting.
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const label = toolStatusLabel(toolStatus);
   const kind = toolStatusKind(toolStatus);
-  const isNudging = kind === "nudge";
-  const StatusIcon = kind === "terminal" ? TerminalIcon : InternetGlyph;
   return (
     <div
+      data-slot="composer-tool-status"
       data-testid="composer-tool-status"
-      className="mb-2 flex w-full flex-row items-center gap-2 px-1.5 pt-0.5 pb-1"
+      className="mb-1.5 flex w-full px-5"
     >
-      <div
-        className={cn(
-          "flex items-center gap-2 rounded-full border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-primary",
-          // The spinner is its own motion cue; pulsing too just fades it mid-spin.
-          !isNudging && "animate-pulse",
-        )}
-      >
-        {isNudging ? (
+      <div className="flex min-w-0 items-center gap-2 py-1.5 text-xs text-muted-foreground">
+        {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
         ) : (
-          <StatusIcon className="size-3.5" />
+          <HugeiconsIcon
+            icon={TOOL_STATUS_GLYPHS[kind]}
+            className="size-3.5 shrink-0"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
         )}
-        <span>{toolStatus}</span>
-        <span className="tabular-nums opacity-60">{elapsed}s</span>
+        <span className="min-w-0 truncate" title={toolStatus}>
+          {label}
+        </span>
+        <span className="shrink-0 tabular-nums opacity-60">{elapsed}s</span>
       </div>
     </div>
   );
@@ -7277,8 +7316,33 @@ const ComposerToolsMenu: FC<{
   const [plusOpen, setPlusOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
-    if (open) void refreshRecentPrompts();
+    if (open) {
+      finishPlusMenuHint();
+      void refreshRecentPrompts();
+    }
   };
+  const hintState = usePlusMenuHintState();
+  const plusRef = useRef<HTMLButtonElement>(null);
+  const pickerOpen = useComposerModelPickerSource()?.open ?? false;
+  const onboarding = useOnboardingStore((s) => s.pages !== null);
+  const hintShown = useDelayedShow(
+    plusMenuHintVisible({
+      state: hintState,
+      modelReady: modelLoaded,
+      pickerOpen,
+      plusOpen,
+      onboarding,
+      chatActive,
+      messageCount,
+    }),
+  );
+  usePlusMenuHintOnce(hintShown);
+  useReportPlusMenuHint(hintShown);
+  useEffect(() => {
+    if (hintState === "pending" && modelLoaded && messageCount > 0) {
+      finishPlusMenuHint();
+    }
+  }, [hintState, modelLoaded, messageCount]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -7351,6 +7415,7 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ) : null,
     browserUse: <BrowserAgentMenuItem />,
+    computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
       <DropdownMenuItem
         disabled={ragDisabled}
@@ -7403,6 +7468,7 @@ const ComposerToolsMenu: FC<{
         ) : null}
       </DropdownMenuItem>
     ),
+    memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -7536,18 +7602,21 @@ const ComposerToolsMenu: FC<{
           type="button"
           aria-label="Tools and attachments"
           data-pill-label="Add files and more"
+          ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
+          data-hint={hintShown ? "" : undefined}
         >
           <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
         </button>
       </DropdownMenuTrigger>
+      <PlusMenuHint open={hintShown} side={side} anchorRef={plusRef} />
       <DropdownMenuContent
         side={side}
         align="start"
         sideOffset={0}
         avoidCollisions={true}
-        className="unsloth-plus-menu w-[calc(244px*var(--ui-space-scale,1))]"
+        className="unsloth-plus-menu composer-plus-menu w-[calc(244px*var(--ui-space-scale,1))]"
         // Don't refocus the + on close; restored focus showed a stray ring.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -7667,7 +7736,7 @@ const ComposerToolsMenu: FC<{
                 scrollTarget: "chat-composer",
               })}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
               {t("composerSettings.settings")}
             </DropdownMenuItem>
           </DropdownMenuSubContent>
@@ -7718,7 +7787,8 @@ const ComposerRightControls: FC<{
   onStopClick?: () => void;
   onResumeClick?: () => void;
   onDictateClick?: () => void;
-  audioUpload: ReturnType<typeof useChatAudioUpload>;
+  audioUploadBusy: boolean;
+  onAudioUploadCancel: () => void;
   pendingSend?: boolean;
   menuSide?: "top" | "bottom";
   queueThreadIds: string[];
@@ -7731,7 +7801,8 @@ const ComposerRightControls: FC<{
   onStopClick,
   onResumeClick,
   onDictateClick,
-  audioUpload,
+  audioUploadBusy,
+  onAudioUploadCancel,
   pendingSend,
   menuSide,
   queueThreadIds,
@@ -7860,9 +7931,9 @@ const ComposerRightControls: FC<{
       ref={controlsRef}
       className="aui-composer-action-wrapper flex shrink-0 items-center gap-1.5"
     >
-      <ReasoningToggle side={menuSide} />
+      <ComposerModelPicker side={menuSide} />
       <ComposerPrimitive.If dictation={false}>
-        {audioUpload.busy ? (
+        {audioUploadBusy ? (
           <Button
             type="button"
             variant="ghost"
@@ -7870,7 +7941,7 @@ const ComposerRightControls: FC<{
             className="h-9 gap-1.5 rounded-full px-2.5 text-muted-foreground"
             aria-label={t("settings.voice.dictation.audioUploadCancel")}
             title={t("settings.voice.dictation.audioUploadCancel")}
-            onClick={audioUpload.cancel}
+            onClick={onAudioUploadCancel}
           >
             <Spinner className="size-4" />
             <span>{t("settings.voice.dictation.audioUploadTranscribing")}</span>
@@ -8022,6 +8093,7 @@ const ComposerRightControls: FC<{
 };
 
 const MessageError: FC = () => {
+  const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
   return (
@@ -8029,9 +8101,10 @@ const MessageError: FC = () => {
       <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
         <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
         {!researchRunId && !researchActive && (
-          <ActionBarPrimitive.Reload asChild={true}>
+          <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button
               type="button"
+              title={reloadUnavailableReason}
               className="btn-fill aui-message-error-retry inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors "
             >
               <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
@@ -8279,6 +8352,10 @@ function useContinuation() {
     const request: ContinuationRequest = {
       partial,
       ...(carriedReasoning ? { reasoning: carriedReasoning, reasoningDuration } : {}),
+      ...((metadata as { custom?: { splitReasoningSeen?: unknown } } | undefined)?.custom
+        ?.splitReasoningSeen === true
+        ? { splitReasoningSeen: true }
+        : {}),
       ...(thoughtSignature ? { thoughtSignature } : {}),
       ...(thoughtParts.length > 0 ? { thoughtParts } : {}),
       ...(answerParts.length > 0 ? { answerParts } : {}),
@@ -8509,6 +8586,7 @@ const ASSISTANT_PART_COMPONENTS = {
       web_search: WebSearchToolUIConfirmable,
       search_knowledge_base: KnowledgeBaseToolUIConfirmable,
       read_skill: ReadSkillToolUIConfirmable,
+      update_memory: withToolConfirmation(MemoryToolUI),
       studio_load_skill: ReadSkillToolUIConfirmable,
       python: PythonToolUIConfirmable,
       terminal: TerminalToolUIConfirmable,
@@ -9009,6 +9087,19 @@ const RewindDialogMount: FC = () => {
   ) : null;
 };
 
+const LazyContextReport = lazy(() =>
+  import("@/components/assistant-ui/context-report").then((module) => ({
+    default: module.ContextReport,
+  })),
+);
+
+const ContextReportMount: FC = () =>
+  useContextReportStore((s) => s.report !== null) ? (
+    <Suspense fallback={null}>
+      <LazyContextReport />
+    </Suspense>
+  ) : null;
+
 const RewindMessageButton: FC = () => {
   const aui = useAui();
   const t = useT();
@@ -9160,6 +9251,7 @@ async function exportMessageMarkdown(content: string): Promise<void> {
 }
 const AssistantActionBar: FC = () => {
   const aui = useAui();
+  const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
   // Not built on DropdownMenuContent, so clear the titlebar and cap the height here.
   const moreMenuCollisionPadding = useWindowChromeCollisionPadding(undefined);
@@ -9172,6 +9264,16 @@ const AssistantActionBar: FC = () => {
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
+  const reloadButton = (
+    <TooltipIconButton
+      tooltip={reloadUnavailableReason ?? "Refresh"}
+      aria-label="Refresh"
+      aria-disabled={reloadUnavailableReason ? true : undefined}
+      className={reloadUnavailableReason ? "opacity-50" : undefined}
+    >
+      <RefreshGlyph strokeWidth={1.75} className="size-icon" />
+    </TooltipIconButton>
+  );
 
   return (
     <>
@@ -9185,11 +9287,11 @@ const AssistantActionBar: FC = () => {
         <CopyButton />
         {inlineEdit && <EditAssistantMessageButton />}
         {!researchRunId && !researchActive && (
-          <ActionBarPrimitive.Reload asChild={true}>
-            <TooltipIconButton tooltip="Refresh">
-              <RefreshGlyph strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.Reload>
+          reloadUnavailableReason ? reloadButton : (
+            <ActionBarPrimitive.Reload asChild={true}>
+              {reloadButton}
+            </ActionBarPrimitive.Reload>
+          )
         )}
         {ttsEnabled && (
           <MessagePrimitive.If speaking={false}>
@@ -9396,7 +9498,7 @@ const UserMessage: FC = () => {
     <MessagePrimitive.Root
       className={cn(
         "aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
-        arriving && "fade-in slide-in-from-bottom-1 animate-in duration-150",
+        arriving && "fade-in slide-in-from-bottom-1 animate-in",
       )}
       data-role="user"
       tabIndex={0}

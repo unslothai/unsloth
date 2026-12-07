@@ -276,6 +276,7 @@ def install_stage(
     specs that ran (a declined-by-gate spec is absent). Never raises: a failing spec logs its warning, records
     ``failed`` and the next spec runs."""
     results: dict[str, Any] = {}
+    _audit_digest_gates(ctx.logger, audit)
     off = str(ctx.speed_mode or "").strip().lower() == "off"
     for spec in specs(stage):
         if ctx.backend not in spec.backends:
@@ -312,6 +313,21 @@ def install_stage(
         else:
             _record(audit, spec.name, "declined", "not applicable or fingerprint mismatch")
     return results
+
+
+def _audit_digest_gates(logger: Any, audit: Any) -> None:
+    """Must run before specs patch their slots, or a drifted fast path can read as ``patched`` and go unreported."""
+    try:
+        from .. import diffusion_digest_gates as gates
+        gates.audit_loaded(logger)
+        for row in (gates.status() or {}).get("drifted", ()) if audit is not None else ():
+            audit.record(
+                f"digest:{row['path']}",
+                "declined",
+                f"{row['object']} source changed ({row['got']})",
+            )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _engaged(result: Any) -> bool:
@@ -381,6 +397,15 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_eager_patches import uninstall_patches
         uninstall_patches()
 
+    def video_rmsnorm(ctx: PatchContext) -> int:
+        from ..diffusion_eager_patches import install_video_rmsnorm
+        from .targets import denoiser_dits
+        return install_video_rmsnorm(denoiser_dits(ctx.pipe), ctx.speed_mode, ctx.logger)
+
+    def video_rmsnorm_uninstall() -> None:
+        from ..diffusion_eager_patches import uninstall_video_rmsnorm
+        uninstall_video_rmsnorm()
+
     def fp16_rmsnorm(ctx: PatchContext) -> bool:
         from ..diffusion_eager_patches import (
             fp16_rmsnorm_wanted,
@@ -414,6 +439,22 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_qwenimage21 import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.logger)
 
+    def krea2_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_krea2_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
+    def hunyuanimage_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_hunyuanimage_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
     def flux2_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux2_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.dtype, ctx.device, ctx.logger)
@@ -440,6 +481,14 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux3_half_attn import uninstall
         uninstall()
 
+    def flux3_qk_rope(ctx: PatchContext) -> bool:
+        from ..diffusion_flux3_qk_rope import install_for_pipe
+        return install_for_pipe(ctx.pipe, ctx.device, ctx.logger) > 0
+
+    def flux3_qk_rope_uninstall() -> None:
+        from ..diffusion_flux3_qk_rope import uninstall
+        uninstall()
+
     def rocm_fused(ctx: PatchContext) -> dict:
         from ..diffusion_rocm_fused import install_for_pipe
 
@@ -450,6 +499,20 @@ def _builtin_specs() -> list[PatchSpec]:
 
     def rocm_fused_uninstall() -> None:
         from ..diffusion_rocm_fused import uninstall
+        uninstall()
+
+    def mps_glue(ctx: PatchContext) -> dict:
+        from ..diffusion_mps_glue import install_for_pipe
+        return install_for_pipe(
+            ctx.pipe,
+            ctx.device if ctx.device is not None else getattr(ctx.target, "device", None),
+            ctx.speed_mode,
+            ctx.logger,
+            explicit_off = ctx.explicit_off,
+        )
+
+    def mps_glue_uninstall() -> None:
+        from ..diffusion_mps_glue import uninstall
         uninstall()
 
     def wan_fused(ctx: PatchContext) -> bool:
@@ -504,6 +567,20 @@ def _builtin_specs() -> list[PatchSpec]:
             else bool(ctx.denoiser_offloaded),
         )
 
+    def q21_qkrope(ctx: PatchContext) -> Any:
+        from ..diffusion_qwenimage21_qkrope import install
+        return install(
+            ctx.transformer,
+            ctx.logger,
+            offload_active = ctx.offload_active
+            if ctx.denoiser_offloaded is None
+            else bool(ctx.denoiser_offloaded),
+        )
+
+    def q21_qkrope_uninstall() -> None:
+        from ..diffusion_qwenimage21_qkrope import uninstall
+        uninstall()
+
     def flux_convrot_fused(ctx: PatchContext) -> Any:
         from ..diffusion_flux_convrot_fused import install
         return install(ctx.transformer, ctx.logger)
@@ -511,6 +588,17 @@ def _builtin_specs() -> list[PatchSpec]:
     def flux_convrot_fused_uninstall() -> None:
         from ..diffusion_flux_convrot_fused import uninstall
         uninstall()
+
+    def flux_convrot_fused_load(ctx: PatchContext) -> Any:
+        from ..diffusion_flux_convrot_fused import install_eager_rdna, uninstall
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        if off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+            uninstall()
+            return None
+        return install_eager_rdna(getattr(ctx.pipe, "transformer", None), ctx.logger)
 
     def moss_fused(ctx: PatchContext) -> Any:
         from ..diffusion_moss_fused import install
@@ -562,6 +650,23 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_Q21_FAST_STEP",
         ),
+        # Exact (masked keys only), so every tier but an explicit off; per instance, so nothing to restore.
+        PatchSpec(
+            "krea2_text_trim",
+            STAGE_LOAD,
+            krea2_text_trim,
+            classes = ("Krea2Transformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
+        ),
+        PatchSpec(
+            "hunyuanimage_text_trim",
+            STAGE_LOAD,
+            hunyuanimage_text_trim,
+            classes = ("HunyuanImageTransformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM",
+        ),
         PatchSpec(
             "flux2_rope",
             STAGE_LOAD,
@@ -590,6 +695,15 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN",
         ),
         PatchSpec(
+            "flux3_qk_rope",
+            STAGE_LOAD,
+            flux3_qk_rope,
+            flux3_qk_rope_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE",
+        ),
+        PatchSpec(
             "rocm_fused",
             STAGE_LOAD,
             rocm_fused,
@@ -597,6 +711,28 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FUSED_ROPE",
+        ),
+        # Not bit-identical to eager (one rounding, not per op); engages on every tier but an explicit off.
+        PatchSpec(
+            "mps_glue",
+            STAGE_LOAD,
+            mps_glue,
+            mps_glue_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_MPS_GLUE",
+        ),
+        # ``flux_convrot_fused`` at load for eager RDNA W8A8 forwards; the compile path's install is then a no-op.
+        PatchSpec(
+            "flux_convrot_fused_load",
+            STAGE_LOAD,
+            flux_convrot_fused_load,
+            flux_convrot_fused_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("Flux3Transformer2DModel",),
+            backends = ("image",),
+            warn = "flux convrot quant sharing at load",
+            env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),
         PatchSpec(
             "wan_fused",
@@ -607,6 +743,16 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("video",),
             speed_only = True,
             env = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN",
+        ),
+        # Per-instance forwards on every tier (not speed_only), so the image class patch never reaches video.
+        PatchSpec(
+            "video_rmsnorm",
+            STAGE_LOAD,
+            video_rmsnorm,
+            video_rmsnorm_uninstall,
+            group = GROUP_VIDEO_FUSED,
+            backends = ("video",),
+            env = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM",
         ),
         # Inside the regional compile, before the int8 swaps.
         PatchSpec(
@@ -659,12 +805,26 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED",
         ),
         PatchSpec(
+            "qwenimage21_qkrope",
+            STAGE_PRE_COMPILE,
+            q21_qkrope,
+            q21_qkrope_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("QwenImage21Transformer2DModel",),
+            warn = "qwen-image-2.1 fused q/k norm + rope",
+            env = "UNSLOTH_QWEN21_FUSED_QKROPE",
+        ),
+        PatchSpec(
             "flux_convrot_fused",
             STAGE_PRE_COMPILE,
             flux_convrot_fused,
             flux_convrot_fused_uninstall,
             group = GROUP_FUSED_DIT,
-            classes = ("Flux2Transformer2DModel", "Flux3Transformer2DModel"),
+            classes = (
+                "FluxTransformer2DModel",
+                "Flux2Transformer2DModel",
+                "Flux3Transformer2DModel",
+            ),
             warn = "flux convrot producer fusion",
             env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),

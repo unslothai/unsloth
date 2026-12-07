@@ -2287,10 +2287,9 @@ def test_the_route_tells_the_selection_which_card_it_picked(fake_settings):
 
     body = inspect.getsource(router.select_and_activate_engine)
     assert "_selected_card(gpu_ordinal)" in body
-    assert (
-        "preferred_accelerator(\n            image_install_accelerator(backend), selected_card\n        )"
-        in body
-    )
+    assert "image_build_accelerator(backend, selected_card, fam)" in body
+    funnel = inspect.getsource(router.image_build_accelerator)
+    assert "preferred_accelerator(image_install_accelerator(backend), card)" in funnel
 
     import routes.inference as inference_routes
 
@@ -2450,7 +2449,10 @@ def test_the_h3_load_scopes_its_record_lookup_to_the_card_it_selected(fake_setti
     source = inspect.getsource(video_mod)
     load = source[source.index("allow_install = _install_allowed()") :]
     assert "selected_card = selected_card_identity(gpu_ordinal)" in load
-    assert "requested_accelerator = _install_accelerator_for(target.backend)" in load
+    assert "torch_accelerator = _install_accelerator_for(target.backend)" in load
+    assert (
+        "requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)" in load
+    )
     assert "preferred_accelerator(requested_accelerator, selected_card)" in load
     start = 0
     guarded = 0
@@ -3169,3 +3171,124 @@ def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, e
     monkeypatch.setattr(sd_cpp_backend, "rocm_runtime_resolvable", lambda: False)
     assert sd_cpp_backend._skip_unloadable_rocm("rocm") == "rocm"
     assert _noted_accelerators(fake_settings) == []
+
+
+# ── Windows ROCm: MiniMax-H3 takes the mirror's Vulkan build ──
+# The pinned mirror release ships win-vulkan-x64 but no Windows ROCm bundle, so a ROCm request falls back to the
+# upstream ROCm build, which lacks the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863).
+
+
+@pytest.fixture
+def windows_with_hip_sdk(monkeypatch):
+    """Windows ROCm host with the HIP SDK and no override."""
+    monkeypatch.setattr(sd_backend, "_on_windows", lambda: True)
+    monkeypatch.setattr(sd_backend, "windows_hip_runtime_missing_dlls", lambda: [])
+    monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    for env in (
+        "UNSLOTH_SD_CPP_WINDOWS_ROCM",
+        "UNSLOTH_SD_CPP_TAG",
+        "UNSLOTH_SD_CPP_REPO",
+        "UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK",
+    ):
+        monkeypatch.delenv(env, raising = False)
+
+
+def test_the_pinned_mirror_release_has_windows_vulkan_but_no_windows_rocm():
+    """The premise of the H3 preference: re-check it whenever DEFAULT_TAG moves."""
+    inst = sd_backend._installer_module()
+    names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
+
+    def pick(accel):
+        return inst.resolve_release_asset(
+            names, system = "Windows", machine = "AMD64", accelerator = accel
+        )
+
+    assert pick("rocm") is None
+    assert pick("vulkan") and "win-vulkan-x64" in pick("vulkan")
+
+
+def test_windows_h3_installs_the_mirror_vulkan_build_not_upstream_rocm(
+    h3_amd_host, fake_settings, windows_with_hip_sdk
+):
+    """On main this installs ROCm, which only upstream ships for Windows, and H3 loses its fixes."""
+    host = h3_amd_host(platform = "win32", backend = "rocm", device = "cuda", devices = _ROCM_WORKS)
+    backend_obj = host.run()
+    assert host.ensured == ["vulkan"], host.ensured
+    assert backend_obj._state.device == "cuda"
+    assert fake_settings == {}
+
+
+@pytest.mark.parametrize(
+    "env,value",
+    [
+        ("UNSLOTH_SD_CPP_WINDOWS_ROCM", "1"),
+        ("UNSLOTH_SD_CPP_TAG", "master-982-0518b34"),
+        ("UNSLOTH_SD_CPP_TAG", ""),
+        ("UNSLOTH_SD_CPP_REPO", "leejet/stable-diffusion.cpp"),
+        ("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0"),
+    ],
+)
+def test_a_user_override_still_gets_the_rocm_build(
+    h3_amd_host, fake_settings, windows_with_hip_sdk, monkeypatch, env, value
+):
+    monkeypatch.setenv(env, value)
+    host = h3_amd_host(platform = "win32", backend = "rocm", device = "cuda", devices = _ROCM_WORKS)
+    host.run()
+    assert host.ensured == ["rocm"], host.ensured
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl"])
+def test_linux_h3_rocm_is_unchanged(h3_amd_host, fake_settings, monkeypatch, platform):
+    monkeypatch.setattr(sd_backend, "_on_windows", lambda: False)
+    monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    host = h3_amd_host(platform = platform, backend = "rocm", device = "cuda", devices = _ROCM_WORKS)
+    host.run()
+    assert host.ensured == ["rocm"], host.ensured
+
+
+def test_a_mirror_release_with_a_windows_rocm_bundle_keeps_rocm(windows_with_hip_sdk, monkeypatch):
+    inst = sd_backend._installer_module()
+    names = dict(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
+    names[f"sd-{inst.DEFAULT_TAG}-bin-win-rocm-x64.zip"] = "0" * 64
+    monkeypatch.setitem(inst.PINNED_RELEASE_ASSETS, inst.DEFAULT_TAG, names)
+    assert sd_backend.h3_install_accelerator("rocm") == "rocm"
+
+
+@pytest.mark.parametrize("accelerator", ["cuda", "vulkan", "cpu", "auto"])
+def test_only_a_rocm_request_is_redirected(windows_with_hip_sdk, accelerator):
+    assert sd_backend.h3_install_accelerator(accelerator) == accelerator
+
+
+def test_other_families_keep_the_rocm_build(windows_with_hip_sdk, fake_settings):
+    """Only the H3 load asks for the mirror's Vulkan build; the image router's request is untouched."""
+    assert sd_backend.preferred_accelerator("rocm") == "rocm"
+
+
+def test_a_mirror_vulkan_build_that_cannot_run_steps_back_to_rocm_not_cpu(
+    h3_amd_host, fake_settings, windows_with_hip_sdk
+):
+    devices = {"rocm": _DEVICES_ROCM, "vulkan": _DEVICES_CPU_ONLY, "cpu": _DEVICES_CPU_ONLY}
+    host = h3_amd_host(platform = "win32", backend = "rocm", device = "cuda", devices = devices)
+    backend_obj = host.run()
+    assert host.ensured == ["vulkan", "rocm"], host.ensured
+    assert backend_obj._state.device == "cuda"
+
+
+def test_a_recorded_vulkan_failure_goes_straight_to_rocm(windows_with_hip_sdk, monkeypatch):
+    monkeypatch.setattr(
+        sd_backend, "accelerator_runtime_failed", lambda klass, card = None: klass == "vulkan"
+    )
+    assert sd_backend.h3_install_accelerator("rocm") == "rocm"
+
+
+def test_the_h3_vulkan_reverse_rung_skips_a_rocm_build_that_already_failed(fake_settings):
+    """A failed Vulkan probe steps back to ROCm only without a recorded ROCm failure on the card."""
+    from core.inference import video as video_mod
+
+    source = inspect.getsource(video_mod)
+    load = source[source.index("allow_install = _install_allowed()") :]
+    rung = load[load.index("h3_vulkan_replaced = (") :][:400]
+    assert "not accelerator_runtime_failed(torch_accelerator, selected_card)" in rung, rung
+    # The Windows ROCm skip policy (UNSLOTH_SD_CPP_WINDOWS_ROCM=0, or the HIP SDK missing) holds on this rung too.
+    assert "not windows_rocm_build_skipped()" in rung, rung

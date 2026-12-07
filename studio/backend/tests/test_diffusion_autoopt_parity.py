@@ -172,6 +172,7 @@ def _teardown() -> None:
 
     diffusion_gguf_compile.uninstall_all()
     diffusion_eager_patches.uninstall_patches()
+    diffusion_eager_patches.uninstall_video_rmsnorm()
     diffusion_arch_patches.uninstall_arch_patches()
     for mod_name in (
         "diffusion_flux2_rope",
@@ -182,6 +183,7 @@ def _teardown() -> None:
         "diffusion_qwenimage21_fused",
         "diffusion_flux_convrot_fused",
         "diffusion_rocm_fused",
+        "diffusion_mps_glue",
         "diffusion_qwenimage21",
         "diffusion_qwenimage21_rope",
         "video_wan_fused",
@@ -235,12 +237,35 @@ def legacy_entry(
         from core.inference.diffusion_rocm_fused import install_for_pipe as rocm
 
         patches["qwenimage21_fast_step"] = _engaged(q21(pipe, None))
+        if type(getattr(pipe, "transformer", None)).__name__ == "Krea2Transformer2DModel":
+            from core.inference.diffusion_krea2_text_trim import install_for_pipe as krea2_trim
+            patches["krea2_text_trim"] = _engaged(
+                krea2_trim(pipe, None, explicit_off = speed == "off")
+            )
+        if type(getattr(pipe, "transformer", None)).__name__ == "HunyuanImageTransformer2DModel":
+            from core.inference.diffusion_hunyuanimage_text_trim import (
+                install_for_pipe as hunyuanimage_trim,
+            )
+            patches["hunyuanimage_text_trim"] = _engaged(
+                hunyuanimage_trim(pipe, None, explicit_off = speed == "off")
+            )
         patches["flux2_rope"] = _engaged(flux2(pipe, target.dtype, target.device, None))
         patches["flux3_rope"] = _engaged(flux3(pipe, target.device, None))
         from core.inference.diffusion_flux3_half_attn import install_for_pipe as flux3_attn
 
         patches["flux3_fp16_attn"] = _engaged(flux3_attn(pipe, target.device, speed, None))
+        from core.inference.diffusion_flux3_qk_rope import install_for_pipe as flux3_qk
+
+        patches["flux3_qk_rope"] = _engaged(flux3_qk(pipe, target.device, None))
         patches["rocm_fused"] = _engaged(rocm(pipe, target.dtype, target.device, None))
+        from core.inference.diffusion_mps_glue import install_for_pipe as mps_glue
+
+        patches["mps_glue"] = _engaged(mps_glue(pipe, target.device, speed, None))
+        if type(getattr(pipe, "transformer", None)).__name__ == "Flux3Transformer2DModel":
+            from core.inference.diffusion_flux_convrot_fused import install_eager_rdna
+            patches["flux_convrot_fused_load"] = (
+                False if speed == "off" else _engaged(install_eager_rdna(pipe.transformer))
+            )
         applied = ds.apply_speed_optims(
             pipe,
             target,
@@ -265,6 +290,10 @@ def legacy_entry(
         )
     else:
         video_wan_fused.uninstall()
+    from core.inference.diffusion_autoopt.targets import denoiser_dits
+    from core.inference.diffusion_eager_patches import install_video_rmsnorm
+
+    patches["video_rmsnorm"] = _engaged(install_video_rmsnorm(denoiser_dits(pipe), speed))
     for view in _views_for(pipe, fam):
         if fam.name in LTX_FAMILIES:
             dit = getattr(view, fam.denoiser_attr, None)

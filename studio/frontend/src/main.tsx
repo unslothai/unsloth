@@ -31,6 +31,7 @@ import {
 } from "./features/auth/session";
 import { startStartupCredentialBootstrap } from "./features/credentials/bootstrap";
 import { loadChatPage, prefetchChatPage } from "./features/chat/load-chat-page";
+import { loadGpuRendering } from "./features/settings/api/gpu-rendering";
 import {
   applyInterfaceScaleBeforeFirstPaint,
   useInterfaceScaleStore,
@@ -39,6 +40,7 @@ import {
   shortcutOwningBinding,
   useKeyboardShortcutsStore,
 } from "./features/settings/stores/keyboard-shortcuts-store";
+import { syncBrowserThemeColor } from "./features/settings/stores/theme-store";
 import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
@@ -55,6 +57,7 @@ import { trustSurfaceRegistry } from "./lib/surface-registry";
 import { watchTimeFormat } from "./lib/time-format";
 
 markAppSessionStart();
+syncBrowserThemeColor();
 setHubSessionRefresh(refreshSession);
 
 const startPath = window.location.pathname;
@@ -90,6 +93,25 @@ if (isTauri) {
 const uaLower = navigator.userAgent.toLowerCase();
 if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
+}
+
+// WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
+// Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  loadGpuRendering().then(
+    (status) => {
+      if (status.cpuPainting) {
+        document.documentElement.classList.add("webkit-cpu-paint");
+      }
+      if (status.legacyCompositor) {
+        document.documentElement.classList.add("webkit-legacy-compositor");
+      }
+      if (status.compositingOff) {
+        document.documentElement.classList.add("webkit-no-compositing");
+      }
+    },
+    () => undefined,
+  );
 }
 
 if (uaLower.includes("windows")) {
