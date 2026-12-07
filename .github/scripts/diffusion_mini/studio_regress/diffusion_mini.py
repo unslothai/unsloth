@@ -587,6 +587,14 @@ def compare_cell(family, cid, b, h, bdir, hdir, tier, tol) -> list:
     for tag in hr:
         if hr[tag].get("error") and not (br.get(tag) or {}).get("error"):
             flag("ERROR", f"{tag}: {hr[tag]['error'][:300]}")
+    # every render raised on one side or the other: nothing was compared, so the family must not read as SAME
+    if br and hr and not any(t in br and not hr[t].get("error") and not br[t].get("error") for t in hr):
+        if flags:
+            return flags
+        t0 = next(iter(hr))
+        flag("ERROR_BOTH", f"no render succeeded on both sides; {t0} head: {str(hr[t0].get('error'))[:200]} | "
+                           f"base: {str((br.get(t0) or {}).get('error'))[:200]}")
+        return flags
     # engagement
     be, he = _engagement(b), _engagement(h)
     lost = sorted(set(be["speed_optims"]) - set(he["speed_optims"]))
