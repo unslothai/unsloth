@@ -784,3 +784,30 @@ def test_imported_system_rows_stay_system_turns(settings, first):
         ("system", "Later."),
         ("assistant", "done"),
     ]
+
+
+def test_global_system_prompt_sits_between_project_and_thread_prompts():
+    # composeChatInstructions: project instructions, then Settings' global prompt, then the chat's.
+    thread = {"id": "t", "settings": {"systemPrompt": "Be brief."}}
+    trace = session_to_trace(
+        thread,
+        [_row("u", "user", _text("hi"), None, 1)],
+        project = {"id": "p", "instructions": "Use tabs."},
+        global_prompt = {"systemPrompt": " Hi {{who}} ", "systemVariables": '{"who":"Dan"}'},
+    )
+    assert trace.messages[0].text == (
+        "<project_instructions>\nUse tabs.\n</project_instructions>\n\nHi Dan\n\nBe brief."
+    )
+    assert _codes(trace) == []
+
+
+def test_load_session_trace_reads_the_global_system_prompt(monkeypatch):
+    monkeypatch.setattr(
+        session_to_trace_module,
+        "get_client_preferences",
+        lambda: {"globalSystemPrompt": {"systemPrompt": "{{$date}} rules"}},
+    )
+    _native_thread("g1", [_row("u", "user", _text("hi"), None, 1)])
+    trace = load_session_trace("g1")
+    assert trace.messages[0].text == "{{$date}} rules\n\nBe brief."
+    assert "system_prompt_variables" in _codes(trace)

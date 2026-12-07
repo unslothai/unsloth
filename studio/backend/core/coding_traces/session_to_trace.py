@@ -40,6 +40,7 @@ from core.rag.conversation_archive import (
     _tool_result_content,
 )
 from storage import studio_db
+from utils.device_sync_settings import get_client_preferences
 
 # Same order as compareStoredMessages in frontend/src/features/chat/utils/message-order.ts.
 _ROLE_ORDER = {"system": 0, "user": 1, "assistant": 2}
@@ -589,7 +590,10 @@ def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
 
 
 def _system_message(
-    thread: dict, project: Optional[dict], warnings: list[TraceWarning]
+    thread: dict,
+    project: Optional[dict],
+    global_prompt: Optional[dict],
+    warnings: list[TraceWarning],
 ) -> Optional[TraceMessage]:
     """The system turn as composeChatInstructions (agents-md.ts) builds it from stored fields."""
     settings = _as_dict(thread.get("settings"))
@@ -600,7 +604,12 @@ def _system_message(
         warnings.append(TraceWarning("system_prompt_not_stored", note))
         prompt = ""
     prompt, kept = _fill_variables(prompt, settings.get("systemVariables"))
-    if kept:
+    global_prompt = _as_dict(global_prompt)
+    global_text = global_prompt.get("systemPrompt")
+    global_text, global_kept = _fill_variables(
+        global_text if isinstance(global_text, str) else "", global_prompt.get("systemVariables")
+    )
+    if kept or global_kept:
         note = "Send-time, unknown or unprintable system prompt variables are left as stored"
         warnings.append(TraceWarning("system_prompt_variables", note))
     instructions = ""
@@ -611,7 +620,8 @@ def _system_message(
         warnings.append(TraceWarning("agents_md_not_stored", note))
     if instructions:
         instructions = f"<project_instructions>\n{instructions}\n</project_instructions>"
-    text = "\n\n".join(part for part in (instructions, prompt.strip(_JS_SPACE)) if part)
+    parts = (instructions, global_text.strip(_JS_SPACE), prompt.strip(_JS_SPACE))
+    text = "\n\n".join(part for part in parts if part)
     if not text:
         return None
     return TraceMessage(id = f"{thread['id']}:system", role = "system", text = text)
@@ -623,10 +633,12 @@ def session_to_trace(
     *,
     project: Optional[dict] = None,
     head_id: Optional[str] = None,
+    global_prompt: Optional[dict] = None,
 ) -> ChatTrace:
     """One branch of a saved thread as a coding trace. head_id picks the branch as a saved UI head
     (newest leaf; None = newest row); unlike the UI, an unsaved id raises ChatTraceError.
-    Consecutive assistant rows merge, and reasoning is kept as for a local model."""
+    Consecutive assistant rows merge, and reasoning is kept as for a local model.
+    global_prompt is client_preferences["globalSystemPrompt"] (current Settings, not per send)."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []
@@ -640,7 +652,7 @@ def session_to_trace(
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no usable content on this branch")
     if not any(m.role == "user" for m in trace_messages):
         warnings.append(TraceWarning("no_user_message", "The branch has no user message"))
-    system = _system_message(thread, project, warnings)
+    system = _system_message(thread, project, global_prompt, warnings)
     if system is not None and trace_messages[0].role == "system":
         trace_messages[0].text = f"{system.text}\n\n{trace_messages[0].text}"  # prependSystemPrompt
     elif system is not None:
@@ -667,5 +679,9 @@ def load_session_trace(thread_id: str, *, head_id: Optional[str] = None) -> Chat
     project_id = thread.get("projectId")
     project = studio_db.get_chat_project(project_id) if project_id else None
     return session_to_trace(
-        thread, studio_db.list_chat_messages(thread_id), project = project, head_id = head_id
+        thread,
+        studio_db.list_chat_messages(thread_id),
+        project = project,
+        head_id = head_id,
+        global_prompt = get_client_preferences().get("globalSystemPrompt"),
     )
