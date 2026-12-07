@@ -15,7 +15,10 @@ torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 Flux3Transformer2DModel = getattr(diffusers, "Flux3Transformer2DModel", None)
 if Flux3Transformer2DModel is None:
-    pytest.skip("diffusers has no Flux3Transformer2DModel", allow_module_level = True)
+    pytest.skip(
+        reason = "diffusers < 0.42 has no Flux3Transformer2DModel (Python 3.10 pins 0.41.0)",
+        allow_module_level = True,
+    )
 
 from core.inference import diffusion_cond_blocks as cond_blocks  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
@@ -433,3 +436,91 @@ def test_the_load_layout_takes_a_replica_for_a_guidance_free_1024px_render(monke
     assert mg._sequence_split_layout_refusal(model, request, None) is None
     small = mg.DefaultRequest(guided = False, steps = 16, tokens = 1024, text_tokens = 80)
     assert "under" in (mg._sequence_split_layout_refusal(model, small, None) or "")
+
+
+def _oom(*a, **k):
+    raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+
+@pytest.mark.parametrize("block", ["mode_blocks", "single_transformer_blocks"])
+def test_a_replica_oom_in_a_split_step_frees_the_replica_and_keeps_the_image(block):
+    ref = _loop(_model())
+    model = _model()
+
+    def factory():
+        replica = mg.build_replica(model, torch.device("cpu"))
+        if block == "mode_blocks":
+            next(
+                m
+                for n, m in replica.named_modules()
+                if n.startswith("mode_blocks.") and hasattr(m, "attn")
+            ).forward = _oom
+        else:
+            replica.single_transformer_blocks[1].forward = _oom
+        return replica
+
+    router, built = _router(model, factory)
+    out = _loop(model)
+    assert torch.equal(out, ref)
+    assert router.stats["sequence_splits"] == 0
+    assert "OutOfMemoryError" in (router.sequence_split_off or ""), router.sequence_split_off
+    assert router.replica is None and router.stats["replica_failures"] == 1 and len(built) == 1
+
+
+def test_a_primary_oom_in_a_split_step_reruns_the_step_whole(monkeypatch):
+    ref = _loop(_model())
+    model = _model()
+    router, built = _router(model)
+    # class level: an instance override counts as a hook and refuses the replica
+    cls = type(model.single_transformer_blocks[1])
+    stock, hit = cls.forward, []
+
+    def once(self, *a, **k):
+        ctx = getattr(sp._TLS, "ctx", None)
+        if not hit and ctx is not None and ctx.rank == 0:
+            hit.append(1)
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return stock(self, *a, **k)
+
+    monkeypatch.setattr(cls, "forward", once)
+    out = _loop(model)
+    assert hit and torch.equal(out, ref)
+    assert router.replica is None and "OutOfMemoryError" in (router.sequence_split_off or "")
+
+
+def test_a_replica_build_oom_keeps_one_card():
+    ref = _loop(_model())
+    model = _model()
+    router, built = _router(model, _oom)
+    out = _loop(model)
+    assert torch.equal(out, ref)
+    assert router.stats["sequence_splits"] == 0 and router.replica is None
+    assert "replica unavailable" in (router.disabled_reason or "")
+
+
+@pytest.mark.parametrize("short", [1, 0])
+def test_the_replica_build_is_priced_against_the_cards_free_memory(monkeypatch, short):
+    ref = _loop(_model())
+    model = _model()
+    router, built = _router(model)
+    priced, stock = [], mg.replica_need_mib
+
+    def need(*a, **k):
+        priced.append(stock(*a, **k))
+        return priced[-1]
+
+    monkeypatch.setattr(mg, "replica_need_mib", need)
+    total = 15360
+    monkeypatch.setattr(
+        router,
+        "_secondary_free_total_mib",
+        lambda: (priced[-1] + mg._replica_reserve_mib(total, total) - short, total),
+    )
+    out = _loop(model)
+    if short:
+        assert torch.equal(out, ref)
+        assert not built and router.stats["sequence_splits"] == 0
+        assert "replica needs" in (router.disabled_reason or ""), router.disabled_reason
+    else:
+        _assert_split_matches(out, ref)
+        assert len(built) == 1 and router.stats["sequence_splits"] == STEPS - 1
