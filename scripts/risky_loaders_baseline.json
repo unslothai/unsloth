@@ -75,6 +75,22 @@
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "710692eca72a4492",
+      "count": 1,
+      "reason": "Imports a diffusers module named in the fixed GATES table."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "795e2d24db6ccf80",
+      "count": 1,
+      "reason": "Imports a Studio gating module named in the fixed GATES table (under core.inference)."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_flux2_rope.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -203,6 +219,62 @@
       "reason": "Top-level package of an already imported HTTP client class (its __module__), not external input."
     },
     {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "14d8006932c55c96",
+      "count": 1,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "399afa95e907924e",
+      "count": 1,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b35c17f8f6516ac2",
+      "count": 1,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "c81af0d9279a3a7d",
+      "count": 2,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "d8946ddafa5435da",
+      "count": 2,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "debc00984896aa41",
+      "count": 1,
+      "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "71f7569f11950112",
+      "count": 1,
+      "reason": "The vendored oMLX package's own __init__.py, a fixed path under studio/backend/vendor checked against its manifest, not external input."
+    },
+    {
       "file": "studio/backend/core/inference/native_audio.py",
       "rule": "trust-remote-code",
       "sink": "keyword",
@@ -321,6 +393,14 @@
       "digest": "9eb7902991e3aa20",
       "count": 1,
       "reason": "Job module and target come from Studio's own spawn spec (account_process_spec callers), not a request."
+    },
+    {
+      "file": "studio/backend/core/training/parallel_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "eba4bef36e73c808",
+      "count": 1,
+      "reason": "Loads Core's own unsloth/nccl_env.py under a fixed module name: the sibling checkout path built from __file__, else the installed unsloth package found by find_spec. No caller-controlled path."
     },
     {
       "file": "studio/backend/core/training/parallel_plan.py",
@@ -709,6 +789,14 @@
     {
       "file": "unsloth/models/_block_compile.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Module __getattr__ that rebuilds an outside-of-block wrapper class on unpickle: imports the wrapped class's own module, named in the pickled qualname. Only reached by unpickling, where pickle.find_class already imports any module the pickle names, so it adds no capability; any error becomes AttributeError."
+    },
+    {
+      "file": "unsloth/models/_block_compile.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "4f2935f5fc1da26f",
       "count": 1,
@@ -721,6 +809,14 @@
       "digest": "3738585f7559a2ad",
       "count": 1,
       "reason": "Imports the laya copy vendored in this repository at a fixed path (studio/backend/vendor/laya/__init__.py); never a downloaded or user-supplied file."
+    },
+    {
+      "file": "unsloth/models/_layer_major_ga.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "be603db04b5469ca",
+      "count": 1,
+      "reason": "Standalone fallback when loaded by path (tests): loads Unsloth's own sibling _residual_width.py beside this file, path built from __file__; no caller input selects it."
     },
     {
       "file": "unsloth/models/_utils.py",
@@ -811,6 +907,14 @@
       "reason": "Standalone import fallbacks load only unsloth/kernels/fp8_lora.py and unsloth/models/_float8_weight_cache.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
     },
     {
+      "file": "unsloth/models/fsdp2_perf.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "60c1028e3bd12c35",
+      "count": 1,
+      "reason": "Standalone fallback (module loaded by path without its package): loads Unsloth's own unsloth/optimizers/state_size.py, path built from __file__; no model metadata or caller input selects the path."
+    },
+    {
       "file": "unsloth/models/loader.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -835,6 +939,22 @@
       "reason": "mapper.py from unsloth main is parsed as data with ast (tables and literal strings only), never imported or executed."
     },
     {
+      "file": "unsloth/models/portable_resume.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2ad0b8ad4014da72",
+      "count": 1,
+      "reason": "Fallback when unsloth.optimizers cannot be imported: loads the shipped sibling optimizers/adamw_4bit.py under a literal module name, path built from __file__, to dequantize AdamW4bit state on resume."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Imports the fixed TRL tree-router modules listed in _ASYNC_GRPO_TRL_TREE_ROUTERS; no caller input selects the name."
+    },
+    {
       "file": "unsloth/models/rl.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -855,8 +975,8 @@
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "8a43c55c018acccf",
-      "count": 2,
-      "reason": "Two TRL module loads, neither from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
+      "count": 3,
+      "reason": "Three TRL module loads, none from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), the async distillation trainer from the literal trl.experimental.async_distillation.async_distillation_trainer, and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
     },
     {
       "file": "unsloth/models/rl.py",
@@ -899,6 +1019,30 @@
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
     },
     {
+      "file": "unsloth/optimizers/auto_fit.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "273cc807cafcffb1",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling state_size.py beside this shipped file, path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0debdf89a999329f",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling own_8bit.py beside this shipped file under a literal module name, path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling cpu_adamw_lowmem.py under a literal module name, path built from __file__, for the low-RAM CPU AdamW step."
+    },
+    {
       "file": "unsloth/optimizers/flash_adamw.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -907,12 +1051,36 @@
       "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
+      "file": "unsloth/optimizers/muon.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4c9d73a19e50b1ca",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling muon_half_gram.py under a literal module name, path built from __file__."
+    },
+    {
       "file": "unsloth/optimizers/state_offload.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "4f2935f5fc1da26f",
       "count": 1,
       "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/state_size.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "858f53818db32158",
+      "count": 1,
+      "reason": "_sibling(name) imports unsloth.optimizers.<name>; every caller passes a written-out literal (muon, adamw_4bit), never input-derived."
+    },
+    {
+      "file": "unsloth/optimizers/state_size.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "7832215072c000fe",
+      "count": 1,
+      "reason": "Standalone fallback of _sibling: loads unsloth/optimizers/<name>.py beside this file from __file__, for the written-out names muon and adamw_4bit only."
     },
     {
       "file": "unsloth/save.py",

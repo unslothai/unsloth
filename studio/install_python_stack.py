@@ -2641,6 +2641,14 @@ def _persist_bnb_rocm_version(version: str) -> bool:
     return True
 
 
+def _rocm_torch_request_from_env() -> "bool | None":
+    """UNSLOTH_FORCE_ROCM_TORCH as this run set it; None when unset or blank."""
+    value = (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower()
+    if not value:
+        return None
+    return value in ("1", "true", "yes", "on")
+
+
 def _rocm_torch_explicitly_requested() -> bool:
     """Whether UNSLOTH_FORCE_ROCM_TORCH asked for ROCm torch whatever else the host has.
 
@@ -2648,13 +2656,24 @@ def _rocm_torch_explicitly_requested() -> bool:
     route to its AMD card but an index pin, which names a wheel family rather than a
     preference (#10450). Mirrors UNSLOTH_FORCE_VULKAN; a pin still outranks it. One torch
     install serves one vendor, so this SWAPS the stack: NVIDIA is unavailable while it is set.
+    Unset, an earlier =1 remembered in ROCM_TORCH_MARKER answers, so an update keeps it; =0 clears it.
     """
-    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        return from_env
+    # A backend this run named (UNSLOTH_TORCH_BACKEND=cuda, a cu* pin) outranks the saved choice.
+    return _RECORDED_ROCM_TORCH_REQUESTED and _TORCH_BACKEND in ("", "rocm")
+
+
+def _rocm_torch_request_is_recorded_only() -> bool:
+    return _rocm_torch_request_from_env() is None and _RECORDED_ROCM_TORCH_REQUESTED
+
+
+def _sync_rocm_torch_marker() -> None:
+    """Remember UNSLOTH_FORCE_ROCM_TORCH as this run set it; unset leaves the record alone."""
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        install_manifest.set_rocm_torch_marker(from_env)
 
 
 def _has_rocm_gpu() -> bool:
@@ -4178,6 +4197,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
         and not _is_cuda_family_leaf(_pin_family)
         and _forced_rocm_route_is_viable()
     ):
+        if not probe_only and _rocm_torch_request_is_recorded_only():
+            _safe_print(_KEEPING_RECORDED_ROCM_TORCH)
         return
     _cuda_pinned = _explicit_cuda_torch_index_url() is not None or _pin_unusable
     _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -4282,8 +4303,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
     _torch_pkg, _vision_pkg, _audio_pkg = _cuda_repair_torch_specs(index_url, _CUDA_TORCH_PKG_SPEC)
     _safe_print(
         f"   {_why} -- reinstalling CUDA torch from {_strip_index_url_credentials(index_url)}\n"
-        f"   (set UNSLOTH_TORCH_BACKEND=rocm or cpu to keep a deliberate "
-        f"non-CUDA torch)"
+        f"   (set UNSLOTH_FORCE_ROCM_TORCH=1 to keep ROCm torch, or "
+        f"UNSLOTH_TORCH_BACKEND=cpu for a deliberate CPU torch)"
     )
     pip_install(
         "CUDA torch repair",
@@ -6481,6 +6502,10 @@ NO_TORCH = _infer_no_torch()
 
 # Read at import: install_python_stack() drops the manifest before its dependency pass.
 _RECORDED_TORCH_TAG = install_manifest.recorded_torch_flavor()
+_RECORDED_ROCM_TORCH_REQUESTED = install_manifest.recorded_rocm_torch_requested()
+_KEEPING_RECORDED_ROCM_TORCH = (
+    "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
+)
 # setup.ps1 publishes an automatic /cpu the same way as a pinned one.
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
 
@@ -8212,6 +8237,72 @@ def _filter_requirements(req: Path, skip: set[str]) -> Path:
     return Path(tmp.name)
 
 
+_DATASETS_VIDEOREADER_SAFE_SPEC = install_manifest.DATASETS_VIDEOREADER_SAFE_SPEC
+
+
+def _torchvision_lacks_videoreader(version: "str | None" = None) -> bool:
+    if version is None:
+        version = _installed_distribution_version("torchvision")
+    return install_manifest.torchvision_lacks_videoreader(version)
+
+
+def _datasets_pin_for_torchvision(
+    req: Path, torchvision_version: "str | None" = None
+) -> "Path | None":
+    """A temp copy of *req* whose datasets pin is the VideoReader-safe one, or None when the
+    torchvision keeps VideoReader or *req* pins no datasets."""
+    if not _torchvision_lacks_videoreader(torchvision_version):
+        return None
+    lines = req.read_text(encoding = "utf-8").splitlines(keepends = True)
+    out: list[str] = []
+    changed = False
+    for line in lines:
+        _name = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        if _name and re.sub(r"[-_.]+", "-", _name.group(1)).lower() == "datasets":
+            _marker = line.split("#", 1)[0].partition(";")[2].strip()
+            line = _DATASETS_VIDEOREADER_SAFE_SPEC + (f"; {_marker}" if _marker else "") + "\n"
+            changed = True
+        out.append(line)
+    if not changed:
+        return None
+    kwargs = dict(
+        mode = "w",
+        prefix = f".{req.stem}-filtered-",
+        suffix = ".txt",
+        delete = False,
+        encoding = "utf-8",
+    )
+    try:
+        tmp = tempfile.NamedTemporaryFile(dir = req.parent, **kwargs)
+    except OSError:
+        tmp = tempfile.NamedTemporaryFile(**kwargs)
+    tmp.writelines(out)
+    tmp.close()
+    return Path(tmp.name)
+
+
+def _effective_constraints() -> "tuple[Path, list[Path]]":
+    """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
+    later constrained step cannot drag it back to 4.3.0. Second item: temp files to delete."""
+    rewritten = _datasets_pin_for_torchvision(CONSTRAINTS) if CONSTRAINTS.is_file() else None
+    if rewritten is None:
+        return CONSTRAINTS, []
+    return rewritten, [rewritten]
+
+
+def _ensure_datasets_tolerates_torchvision() -> None:
+    if not _torchvision_lacks_videoreader():
+        return
+    installed = _installed_distribution_version("datasets")
+    if installed is None or _exact_distribution_spec_is_installed(_DATASETS_VIDEOREADER_SAFE_SPEC):
+        return
+    pip_install(
+        "Installing datasets that tolerates torchvision 0.26+",
+        "--no-cache-dir",
+        _DATASETS_VIDEOREADER_SAFE_SPEC,
+    )
+
+
 def _shared_base_requirements() -> Path | None:
     """The shared torch-bound requirements file, or None when it has no work."""
     if NO_TORCH:
@@ -9495,14 +9586,17 @@ def pip_install_try(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -9850,15 +9944,18 @@ def _pip_install_once(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     # _effective_requirements drops torchcodec where no wheel exists; audit that file, not the original.
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -10667,6 +10764,10 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
         actual = _filter_requirements(actual, {"torchcodec"})
         temps.append(actual)
+    rewritten = _datasets_pin_for_torchvision(actual)
+    if rewritten is not None:
+        actual = rewritten
+        temps.append(actual)
     return actual, temps
 
 
@@ -10682,10 +10783,15 @@ def _violated_constraints() -> "list[str]":
     """Recomputed after any install so a satisfied or broken constraint is never stale; cached otherwise."""
     global _CONSTRAINTS_CACHE
     if _CONSTRAINTS_CACHE is None or _CONSTRAINTS_CACHE[0] != _INSTALL_ACTIONS:
+        temps: list[Path] = []
         try:
-            found = install_manifest.violated_constraints(CONSTRAINTS)
+            constraints, temps = _effective_constraints()
+            found = install_manifest.violated_constraints(constraints)
         except Exception:  # noqa: BLE001 - unreadable is a reason to install, not to crash
             found = ["<unreadable>"]
+        finally:
+            for temp in temps:
+                temp.unlink(missing_ok = True)
         _CONSTRAINTS_CACHE = (_INSTALL_ACTIONS, found)
     return _CONSTRAINTS_CACHE[1]
 
@@ -11358,9 +11464,11 @@ def _prefetch_diffusers_main() -> int:
         else:
             actual_req, temp_reqs = _effective_requirements(req)
             # Same constraints as the install, or its resolve misses the cache.
-            constraints = (
-                ["-c", _uv_safe_path(CONSTRAINTS)] if release and CONSTRAINTS.is_file() else []
-            )
+            constraints = []
+            if release and CONSTRAINTS.is_file():
+                _constraints_file, _constraint_temps = _effective_constraints()
+                temp_reqs.extend(_constraint_temps)
+                constraints = ["-c", _uv_safe_path(_constraints_file)]
             cmd = _build_uv_cmd(args) + constraints + ["-r", _uv_safe_path(actual_req)]
         cmd, env = _pinned_cmd_and_env(cmd)
         result = subprocess.run(
@@ -11851,6 +11959,7 @@ def install_python_stack() -> int:
 
     # Record the mode in a marker that survives a killed pass, or the next update may delete the venv.
     install_manifest.set_no_torch_marker(NO_TORCH)
+    _sync_rocm_torch_marker()
 
     USE_UV = _bootstrap_uv()
 
@@ -12320,6 +12429,10 @@ def install_python_stack() -> int:
     # 13x. Optional win_arm64 features excluded by metadata; after the invariant so xformers matches torch.
     _install_wheelhouse_optionals()
 
+    # 13y. The repairs above can land torchvision 0.26+ after studio.txt put datasets 4.3.0 down.
+    if not NO_TORCH:
+        _ensure_datasets_tolerates_torchvision()
+
     # 13b. torchcodec pinned to the torch minor (markers cannot see torch); after the repair. On a probe
     # timeout read installed metadata rather than guess.
     _codec_torch_ver = None
@@ -12565,6 +12678,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--cuda-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _cuda_torch_needs_dependency_pass() else 1)
+    if sys.argv[1:] == ["--record-rocm-torch-request"]:
+        # setup.sh / setup.ps1 fast path: the pass that would sync the marker is skipped.
+        _sync_rocm_torch_marker()
+        sys.exit(0)
     if sys.argv[1:] == ["--xpu-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _xpu_torch_needs_dependency_pass() else 1)

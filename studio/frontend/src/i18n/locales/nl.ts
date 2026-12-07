@@ -1557,7 +1557,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -3098,6 +3098,14 @@ export const nl = {
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processorbelasting over alle cores.",
+        ramHint: "Systeemgeheugen in gebruik, van het totaal.",
+        swapHint: "Geheugen dat naar schijf is verplaatst omdat het RAM vol raakte. Veel gebruik vertraagt modellen.",
+        vramHint: "GPU-geheugen in gebruik, van het totaal.",
+        gpuLoadHint: "Hoe druk de GPU is.",
+        temperatureHint: "GPU-temperatuur. Een te hete kaart wordt trager.",
+        powerHint: "Vermogen dat de GPU opneemt, ten opzichte van de limiet.",
         disk: "Schijf",
         modelsDisk: "Modellenschijf",
         vram: "VRAM",
@@ -3943,7 +3951,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:
@@ -4658,7 +4666,10 @@ export const nl = {
       reasonTypeMismatch:
         "Dit model past niet bij het trainingstype dat in de vorige stap is geselecteerd.",
       reasonEmptyId: "Voer een model-ID of lokaal modelpad in.",
-      reasonGguf: "GGUF-modellen kunnen niet worden gebruikt voor training.",
+      reasonGguf:
+        "Alleen een GGUF die al op dit apparaat is gedownload, kan worden getraind. Download deze eerst in Chat.",
+      reasonGgufNeedsLora:
+        "Trainen op een GGUF traint een LoRA op de eigen gewichten van de GGUF. Kies LoRA als trainingsmethode.",
       reasonAdapter:
         "Adapteruitvoer kan niet worden gebruikt als basismodel voor training.",
       reasonNotTrainable: "Dit model op het apparaat kan niet worden getraind.",
@@ -4995,7 +5006,7 @@ export const nl = {
       memory: "Geheugen",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen.",
+        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen. Lion en AdEMAMix hebben meestal een lagere learning rate nodig dan AdamW.",
       optimizerTooltipMlx:
         "Optimalisatiealgoritme. AdamW is de standaard. Lion gebruikt minder geheugen, maar heeft meestal een lagere leersnelheid nodig.",
       lrScheduler: "LR-scheduler",
@@ -5004,10 +5015,18 @@ export const nl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineair",
@@ -5045,6 +5064,20 @@ export const nl = {
         "Houd decoderlagen in het systeem-RAM en stream elke laag naar de GPU vlak voordat die wordt uitgevoerd, zodat een model dat groter is dan je VRAM met LoRA kan trainen. Automatisch besteedt zo weinig mogelijk lagen uit; een aantal besteedt precies zoveel lagen uit. Vereist gradient checkpointing.",
       offloadOff: "Uit",
       offloadAuto: "Automatisch",
+      ggufInt8Base: "GGUF-int8-basis",
+      ggufInt8BaseTooltip: "LoRA op een GGUF-bestand: de bevroren basisgewichten draaien als int8 voor snellere training. Op één GPU gaan de GGUF-gewichten tijdens het trainen naar het systeem-RAM, zodat de GPU er ongeveer 1 byte per gewicht voor in de plaats houdt; met meerdere GPU's, of te weinig vrij RAM, gebruikt het ongeveer 1 byte extra VRAM per gewicht. Auto zet het aan waar het sneller is gemeten en de kopie in het vrije VRAM past.",
+      ggufInt8On: "Aan",
+      loraBasePrecision: "LoRA-basisprecisie",
+      loraBasePrecisionTooltip: "Kwantiseert de bevroren basisgewichten tijdens het laden van het 16-bits model, in plaats van 4-bits QLoRA. FP8 LoRA houdt een 16-bits basis en voert de matrixvermenigvuldigingen uit in FP8 (NVIDIA L4 / RTX 40 of nieuwer). FP8 en FP8 block slaan de gewichten op in FP8 (H100 of nieuwer). NVFP4 en MXFP4 slaan ze op in 4 bits. Alleen LoRA; zet QAT uit.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Kwantisatiebewust trainen: simuleert dit gekwantiseerde formaat tijdens het trainen, zodat het model nauwkeurig blijft na export in dat formaat. Traint op een 16-bits basis en gebruikt dus meer VRAM dan QLoRA.",
+      fullFinetuningPrecision: "Precisie van volledige finetuning",
+      fullFinetuningPrecisionTooltip: "Alleen volledige finetuning. INT8 voert de meeste matrixvermenigvuldigingen van de lineaire lagen uit in INT8 in plaats van 16 bit; gewichten, optimizer en opgeslagen model blijven 16 bit en het geheugengebruik verandert niet. Gemeten ongeveer 1,3x sneller per stap op RTX 3090 en RTX 5090, met eval-loss binnen ongeveer 0,2%; andere GPU's zijn nog niet gemeten. Het nuttigst op GPU's zonder FP8, zoals RTX 30. Alleen NVIDIA; zet QAT uit.",
+      precisionDefault: "Standaard",
+      offloadOptimizerState: "Optimizerstatus uitbesteden",
+      offloadOptimizerStateTooltip: "Houd de optimizerstatus in het systeemgeheugen en stream die bij elke stap naar de GPU. Maakt het grootste deel van het VRAM van de optimizer vrij, vooral nuttig bij volledige fine-tuning. Gebruikt meer systeemgeheugen en maakt elke stap iets trager.",
+      asyncCheckpoint: "Checkpoints op de achtergrond opslaan",
+      asyncCheckpointTooltip: "Schrijf checkpoints op de achtergrond terwijl de training doorloopt, zodat elke opslag de training maar kort pauzeert. Gebruikt extra systeemgeheugen voor de kopie. FSDP2-, tensor-, pipeline- en expert-parallel-runs slaan normaal op en weigeren deze instelling.",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:
@@ -5100,6 +5133,8 @@ export const nl = {
         learningRatePositive: "Voer een leersnelheid groter dan nul in.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        cptLoraTargetRequired:
+          "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
           "Beslissingsmodellen hebben de kolommen state, questions en gold (of answers) nodig. Ontbrekend: {columns}.",
         decisionOwnerOnly:
@@ -5646,15 +5681,13 @@ export const nl = {
       projectNone: "Geen",
       model: "Model",
       modelLoaded: "Het model dat geladen is",
-      modelOnDevice: "Op dit apparaat",
       modelNote:
         "Als dit model niet geladen is wanneer de taak wordt uitgevoerd, vraagt Unsloth het eerst.",
       modelNoteAllowed:
         "Laadt dit model alleen terwijl je niet met Unsloth bezig bent en zet daarna terug wat je had.",
-      modelEmpty:
-        "Download een model in Modelhub of voeg een verbinding toe om een ander model te kiezen.",
       modelMissing: "{model} (niet op dit apparaat)",
       modelIncompatible: "{model} (ondersteunt geen tekstuitvoer)",
+      modelAdapter: "{model} is een adapter. Kies het model waarin je hem hebt samengevoegd of naar hebt geëxporteerd.",
       allowLoad: "Automatisch wisselen als ik weg ben",
       allowLoadHint:
         "Wanneer deze taak aan de beurt is en je Unsloth 5 minuten niet hebt gebruikt, wordt dit model zonder te vragen geladen, wordt de taak uitgevoerd en wordt daarna teruggeschakeld naar het model dat je had. Als je op dat moment Unsloth gebruikt of aan het trainen bent, wordt de uitvoering overgeslagen en blijft je model ongemoeid. Als dit uit staat, vraagt Unsloth het voordat er wordt geladen.",
@@ -6269,7 +6302,8 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
-      resizeHint: "Sleep een zijkant of hoek om de breedte te wijzigen. Dubbelklik om te herstellen.",
+      dragHint: "Sleep om te verplaatsen. Dubbelklik om de positie te herstellen.",
+      resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },
   },

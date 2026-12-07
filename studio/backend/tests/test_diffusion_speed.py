@@ -2444,6 +2444,28 @@ def test_compile_dynamic_is_the_value_the_cache_fingerprint_keys_on():
     assert ds_mod.compile_dynamic(None, True) is True
 
 
+def test_dense_qwen_image_21_compiles_with_automatic_dynamic(monkeypatch):
+    from core.inference import diffusion_dynamic_text as dt
+
+    monkeypatch.setattr(dt, "supported", lambda: True)
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, raising = False)
+    QwenImage21Transformer2DModel = type(
+        "QwenImage21Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    Flux3Transformer2DModel = type(
+        "Flux3Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    q21 = QwenImage21Transformer2DModel()
+    assert ds_mod.compile_dynamic(q21, True) is None
+    assert ds_mod.compile_dynamic(q21, False) is False
+    assert ds_mod.compile_dynamic(Flux3Transformer2DModel(), True) is True
+    monkeypatch.setenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, "0")
+    assert ds_mod.compile_dynamic(q21, True) is True
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV)
+    monkeypatch.setattr(dt, "supported", lambda: False)
+    assert ds_mod.compile_dynamic(q21, True) is True
+
+
 def test_max_tier_compiles_torchao_dit_with_automatic_dynamic(monkeypatch):
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)

@@ -462,11 +462,26 @@ def native_audio_security_targets(
         targets.append(_higgs_tts3_codec_target(model_name, hf_token))
     else:
         targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
+    from utils.datasets.remote_images import is_network_share
+
+    # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.
+    hub_named = not Path(str(model_name).strip()).expanduser().exists()
+
+    def _refuse_share(target: str) -> str:
+        if hub_named and is_network_share(target):
+            raise ValueError(
+                f"{model_name} names a companion model on a network share ({target!r}). "
+                "Download it and load the model from a local folder instead."
+            )
+        return target
+
+    for companion in targets[1:]:
+        _refuse_share(companion)
     # A companion that is only an adapter loads its base instead, so the gates must see that base.
     for companion in targets[1:]:
         base = _companion_adapter_base(companion, hf_token)
         if base and base not in targets:
-            targets.append(base)
+            targets.append(_refuse_share(base))
     return targets
 
 

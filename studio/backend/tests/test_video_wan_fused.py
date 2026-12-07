@@ -489,9 +489,9 @@ def test_loader_installs_before_the_step_cache_and_offload_hooks():
         ctx = ap.PatchContext(
             pipe = "pipe", dtype = "fp16", device = "cuda", backend = "video", speed_mode = "off"
         )
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {}
+        assert "wan_fused" not in ap.install_stage(ap.STAGE_LOAD, ctx)
         ctx.speed_mode = "default"
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {"wan_fused": True}
+        assert ap.install_stage(ap.STAGE_LOAD, ctx)["wan_fused"] is True
     finally:
         wf.install_for_pipe, wf.uninstall = orig_install, orig_uninstall
     assert seen == [("uninstall",), ("install", ("pipe", "fp16", "cuda"))]

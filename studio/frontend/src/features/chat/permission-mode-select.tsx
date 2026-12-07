@@ -632,7 +632,7 @@ export function PermissionModeComposerPill({
           className="composer-pill-btn composer-pill-permissions"
           data-pill-label={active.label}
           aria-label="Permission level for tool calls"
-          title={`${active.label}: ${active.description}`}
+          title="Change permissions"
         >
           <span className="composer-pill-glyph">
             <ActiveIcon className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />

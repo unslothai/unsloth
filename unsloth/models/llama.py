@@ -262,6 +262,14 @@ def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
     return hidden_states, weight
 
 
+def output_head_weight(lm_head_module):
+    """A packed GGUF head gives (None, meta): its `.weight` would decode the whole head."""
+    if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
+        return None, lm_head_module.unsloth_weight_meta()
+    weight = lm_head_module.weight
+    return weight, weight
+
+
 def lm_head_needs_forward(lm_head_module):
     # NVFP4 / MX QAT linears fake-quantize inside forward() with no quantizer children: fused CE cannot mirror them.
     # modules() also reaches the copy inside a PEFT modules_to_save wrapper, which isinstance alone misses.
@@ -1092,7 +1100,10 @@ def fast_swiglu_inference(
     gate = torch_nn_functional_silu(gate, inplace = True)
     gate *= up
 
-    down = fast_linear_forward(self.down_proj, gate, out = up[:, :, :hd])
+    # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
+    down = fast_linear_forward(
+        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+    )
 
     if down_multiplier is not None:
         down *= down_multiplier
@@ -2208,8 +2219,8 @@ def _run_backbone(self, **kwargs):
 
 def _decode_logits(self, hidden_states):
     """The decode branch of CausalLM_fast_forward's head (q_len == 1, no labels), for captured steps."""
-    lm_head = self.lm_head.weight
-    dtype = lm_head.dtype
+    lm_head, lm_head_meta = output_head_weight(self.lm_head)
+    dtype = lm_head_meta.dtype
     if (
         hidden_states.shape[0] == 1
         and type(self.lm_head) is torch.nn.Linear
@@ -2322,10 +2333,11 @@ def CausalLM_fast_forward(fast_forward_inference):
         bsz, q_len, hd = hidden_states.shape
         # FSDP2 shards an untied lm_head in its own group, gathered only when lm_head is called.
         unsloth_fsdp_unshard(self.lm_head)
-        lm_head = self.lm_head.weight
-        lm_head_device = lm_head.device
+        # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
+        lm_head, lm_head_meta = output_head_weight(self.lm_head)
+        lm_head_device = lm_head_meta.device
 
-        dtype = lm_head.dtype
+        dtype = lm_head_meta.dtype
         keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
         if keep is not None and (labels is not None or shift_labels is not None):
             keep = None
@@ -2447,6 +2459,7 @@ def CausalLM_fast_forward(fast_forward_inference):
                         logit_scale_multiply = logit_scale_multiply,
                         logit_scale_divide = logit_scale_divide,
                         shift_labels = shift_labels is None,
+                        **({"lm_head_module": self.lm_head} if lm_head is None else {}),
                     )
                 if not return_dict:
                     # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
@@ -3366,7 +3379,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         False,
     )
 
-    FastLlamaModel.for_inference(self)
+    from .gguf_packed import keep_gguf_int8_codes
+
+    with keep_gguf_int8_codes(restore_training_mode):
+        FastLlamaModel.for_inference(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
     _maybe_encoding = kwargs.get("input_ids", None)
@@ -3538,6 +3554,8 @@ def _lora_variant_note(model, adapter) -> str:
         variants = module.__dict__.get("lora_variant")
         if variants and adapter in variants:
             name = type(variants[adapter]).__name__
+            if name == "DoraLinearVariant" and _fast_lora.fused_dora_enabled():
+                continue
             return (
                 f" The adapter is a PEFT LoRA variant ({name}), so its layers run PEFT's own forward "
                 "instead of the fused LoRA kernels."
@@ -3558,8 +3576,6 @@ def _fused_lora_skip_reason(
     reasons = []
     if lora_dropout != 0 and not _fast_lora.FUSED_LORA_DROPOUT:
         reasons.append(f"lora_dropout = {lora_dropout} with UNSLOTH_FUSED_LORA_DROPOUT=0")
-    if bias != "none":
-        reasons.append(f"bias = '{bias}'")
     if fsdp:
         reasons.append(
             "FSDP1 hands them shard views of the weights they read (UNSLOTH_FORCE_FUSED_LORA=1 "
@@ -3664,6 +3680,39 @@ _DEFAULT_TARGET_MODULES = [
     "up_proj",
     "down_proj",
 ]
+
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+_LFM2_DEFAULT_TARGET_MODULES = [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "out_proj",
+    "in_proj",
+    "w1",
+    "w2",
+    "w3",
+]
+# get_moe_target_parameters keys routed experts on these names, so LFM2-MoE keeps training its experts by default.
+_LFM2_MOE_EXPERT_TARGETS = ["gate_proj", "up_proj", "down_proj"]
+
+
+def _default_lora_target_modules(model):
+    config = getattr(model, "config", None)
+    seen, model_types, stack = set(), set(), [config]
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        model_types.add(str(getattr(cfg, "model_type", "") or "").lower())
+        stack.append(getattr(cfg, "text_config", None))
+    if not (model_types & _LFM2_MODEL_TYPES):
+        return _DEFAULT_TARGET_MODULES
+    targets = list(_LFM2_DEFAULT_TARGET_MODULES)
+    if "lfm2_moe" in model_types:
+        targets += _LFM2_MOE_EXPERT_TARGETS
+    return targets
 
 
 def _patched_transformers_modules(model_patcher):
@@ -3943,6 +3992,14 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
                 )
             n += 1
     if n:
+        # The int8 codes of packed GGUF bases only serve the fused kernels just removed: free them.
+        try:
+            from .gguf_packed import drop_gguf_int8_codes
+            drop_gguf_int8_codes(model)
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:
+            pass
         if reason is None:
             reason = "the Trainer enabled FSDP"
         logger.warning_once(
@@ -5254,6 +5311,8 @@ class FastLlamaModel:
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
+        if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
+            target_modules = _default_lora_target_modules(model)
         if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),
@@ -5482,8 +5541,8 @@ class FastLlamaModel:
 
         if bias != "none":
             logger.warning_once(
-                f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-                f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
+                f"Unsloth: bias = {bias} trains the base layers' biases. Projections without a bias keep the\n"
+                f"fused LoRA kernels; projections with one use PEFT's forward, which is slower."
             )
 
         validate_init_lora_weights(init_lora_weights, model, r)
@@ -5746,7 +5805,7 @@ class FastLlamaModel:
         if is_classification:
             output_embeddings_device = model.score.weight.device
         else:
-            output_embeddings_device = model.get_output_embeddings().weight.device
+            output_embeddings_device = output_head_weight(model.get_output_embeddings())[1].device
 
         if use_gradient_checkpointing == "unsloth":
             if train_embed_tokens:
@@ -5796,9 +5855,12 @@ class FastLlamaModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = FastLlamaModel._prepare_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = FastLlamaModel._prepare_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
@@ -6024,11 +6086,11 @@ class FastLlamaModel:
         # views (#409). FSDP2 unshards each block before its forward; the wrap is re-checked once built.
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 
+        # PEFT's bias = "all" / "lora_only" only unfreezes existing base biases; the per-projection checks below
+        # keep any projection with a base bias on PEFT's forward, so the rest stay fused.
         if (
-            (lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT)
-            and bias == "none"
-            and not fused_lora_declined_for_fsdp
-        ):
+            lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT
+        ) and not fused_lora_declined_for_fsdp:
             for idx, layer in enumerate(model.model.model.layers):
                 if model_type != "falcon_h1":
                     # LoRAMLP.apply has no gate/down multiplier support yet, so falcon h1 is not patched for now.
@@ -6045,9 +6107,9 @@ class FastLlamaModel:
                         and (getattr(gate_proj, "base_layer", gate_proj).bias is None)
                         and (getattr(up_proj, "base_layer", up_proj).bias is None)
                         and (getattr(down_proj, "base_layer", down_proj).bias is None)
-                        and (len(getattr(gate_proj, "lora_magnitude_vector", []) or []) == 0)
-                        and (len(getattr(up_proj, "lora_magnitude_vector", []) or []) == 0)
-                        and (len(getattr(down_proj, "lora_magnitude_vector", []) or []) == 0)
+                        and not _fast_lora.dora_blocks_fused(gate_proj)
+                        and not _fast_lora.dora_blocks_fused(up_proj)
+                        and not _fast_lora.dora_blocks_fused(down_proj)
                         and not has_mxfp4_base(gate_proj, up_proj, down_proj)
                         and not _has_packed_base(gate_proj, up_proj, down_proj)
                         and not _fast_lora.lora_bias_blocks_fused(gate_proj)
@@ -6074,9 +6136,9 @@ class FastLlamaModel:
                     and (getattr(q_proj, "base_layer", q_proj).bias is None)
                     and (getattr(k_proj, "base_layer", k_proj).bias is None)
                     and (getattr(v_proj, "base_layer", v_proj).bias is None)
-                    and (len(getattr(q_proj, "lora_magnitude_vector", []) or []) == 0)
-                    and (len(getattr(k_proj, "lora_magnitude_vector", []) or []) == 0)
-                    and (len(getattr(v_proj, "lora_magnitude_vector", []) or []) == 0)
+                    and not _fast_lora.dora_blocks_fused(q_proj)
+                    and not _fast_lora.dora_blocks_fused(k_proj)
+                    and not _fast_lora.dora_blocks_fused(v_proj)
                     and not has_mxfp4_base(q_proj, k_proj, v_proj)
                     and not _has_packed_base(q_proj, k_proj, v_proj)
                     and not _fast_lora.lora_bias_blocks_fused(q_proj)
@@ -6100,7 +6162,7 @@ class FastLlamaModel:
                 if (
                     hasattr(o_proj, "lora_A")
                     and (getattr(o_proj, "base_layer", o_proj).bias is None)
-                    and (len(getattr(o_proj, "lora_magnitude_vector", []) or []) == 0)
+                    and not _fast_lora.dora_blocks_fused(o_proj)
                     and not has_mxfp4_base(o_proj)
                     and not _has_packed_base(o_proj)
                     and not _fast_lora.lora_bias_blocks_fused(o_proj)

@@ -301,6 +301,7 @@ from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
+    _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
@@ -1154,6 +1155,8 @@ def _embeddings_are_tied(input_embeddings, output_embeddings):
     # A tied lm_head reuses this weight, so offloading to CPU would strand the output projection.
     if input_embeddings is None or output_embeddings is None:
         return False
+    if getattr(output_embeddings, "_unsloth_packed_lm_head", False):
+        return False  # packed heads are untied by construction; .weight would decode them
     w_in = getattr(input_embeddings, "weight", None)
     w_out = getattr(output_embeddings, "weight", None)
     if w_in is None or w_out is None:
@@ -1410,6 +1413,8 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Same network as qwen4_exp; vLLM without a qwen4_moe architecture runs it as Qwen4Exp
+    "qwen4_moe",
     # Inkling 2 rollouts are text only.
     "inkling2",
     "inkling2_loop",
@@ -1548,6 +1553,14 @@ def _zoo_supports_qwen4_exp_fast_inference():
     # Older unsloth_zoo cannot map vLLM's hyper-connection, PLE and QSA weights onto the training model.
     try:
         from unsloth_zoo.vllm_qwen4_exp import is_qwen4_exp_config  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _zoo_supports_qwen4_moe_fast_inference():
+    try:
+        from unsloth_zoo.vllm_qwen4_exp import qwen4_moe_vllm_engine_args  # noqa: F401
         return True
     except Exception:
         return False
@@ -1699,6 +1712,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
     rows = None
+    caller_mask = None
+    attentions = False
 
     def __init__(
         self,
@@ -1720,6 +1735,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         # Set by generate() after the call: keep the graphs and their cache for the next call.
         self.keep = False
         self.caches = _generic_decode_graphs.reuse_kept_cache(model)
+        self.caller_mask = (generate_kwargs or {}).get("attention_mask")
+        self.attentions = _wants_attentions(model, generate_kwargs or {})
 
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels (gpt-oss dense sink attention, routed MoE below sm80) for
@@ -1753,10 +1770,14 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
-        _generic_decode_graphs.begin(self.model)
-        if self.rows is not None:
-            self.rows.install()
-        self.caches.__enter__()
+        _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
+        try:
+            if self.rows is not None:
+                self.rows.install()
+            self.caches.__enter__()
+        except BaseException:
+            _generic_decode_graphs.end(self.model)
+            raise
         # Masks are built in prepare_inputs_for_generation, outside the forward: the call-wide scope covers them.
         self._zoo_scope = _zoo_graph_generate() if _zoo_graph_generate is not None else None
         if self._zoo_scope is not None:
@@ -1769,6 +1790,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             self.caches.__exit__(None, None, None)
             if self.rows is not None:
                 self.rows.finish()
+            # Undoes begin(): its ring scope patches the sliding cache classes until a matching end().
+            _generic_decode_graphs.end(self.model)
             raise
 
     def __exit__(self, *exc):
@@ -2102,6 +2125,7 @@ class _CompileDecodeOnRepeat:
     def __init__(self, model):
         self.model = model
         self.compile = False
+        self.eager = False
         self.scopes = contextlib.ExitStack()
         self.prepare_static_cache = model._prepare_static_cache
         self.valid_auto_compile_criteria = model._valid_auto_compile_criteria
@@ -2129,7 +2153,7 @@ class _CompileDecodeOnRepeat:
         return cache
 
     def _criteria(self, *args, **kwargs):
-        if not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
+        if self.eager or not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
             return False
         self.compiled.add(self.batch_size)
         self.scopes.enter_context(unsloth_decode_compile())
@@ -2640,6 +2664,20 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _lora_fold_generate(self, args, kwargs),
             ):
                 return self._old_generate(*args, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
+                raise
+        finally:
+            _clear_generation_caches(self)
+        # Outside the handler: its traceback would keep the failed frames allocated.
+        _generic_decode_graphs.redo_eagerly(self, graphed = False)
+        try:
+            with (
+                _get_inference_mode_context_manager(self),
+                autocaster,
+                _lora_fold_generate(self, args, kwargs, retry = True),
+            ):
+                return self._old_generate(*args, **kwargs)
         finally:
             _clear_generation_caches(self)
 
@@ -2764,25 +2802,27 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
             else:
                 plan = _generic_decode_graphs.ineligible(self)
-            if plan != "graph":
-                output = _run(_eager_scope(), "eager")
-            else:
-                rng = _generic_decode_graphs.rng_state(input_ids.device)
-                out_of_memory = False
-                try:
+            rng = _generic_decode_graphs.rng_state(input_ids.device)
+            out_of_memory = False
+            try:
+                if plan != "graph":
+                    output = _run(_eager_scope(), "eager")
+                else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
-                except torch.cuda.OutOfMemoryError:
-                    if not _generic_decode_graphs.replayable(kwargs):
-                        raise
-                    out_of_memory = True
-                if out_of_memory:
-                    # Outside the handler: its traceback holds the failed call's frames (cache, graph
-                    # buffers), which would stay allocated through the redo.
-                    _generic_decode_graphs.redo_eagerly(self)
-                    _clear_generation_caches(self)
-                    _generic_decode_graphs.set_rng_state(rng)
-                    with _decode_graphs.eager_scope():
-                        output = _run(_eager_scope(), "eager", retry = True)
+            except torch.cuda.OutOfMemoryError:
+                if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
+                    raise
+                out_of_memory = True
+            if out_of_memory:
+                # Outside the handler: its traceback holds the failed call's frames (cache, graph
+                # buffers), which would stay allocated through the redo.
+                _generic_decode_graphs.redo_eagerly(self, graphed = plan == "graph")
+                _clear_generation_caches(self)
+                _generic_decode_graphs.set_rng_state(rng)
+                if compile_decode:
+                    decode_scope.eager = True
+                with _decode_graphs.eager_scope():
+                    output = _run(_eager_scope(), "eager", retry = True)
     finally:
         _clear_generation_caches(self)
 
@@ -2813,6 +2853,8 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
             with _decode_graphs.plan_scope("eager"):
                 return self._old_generate(*args, **kwargs)
         scope = _GraphDecodeSteps(self)
+        scope.caller_mask = kwargs.get("attention_mask")
+        scope.attentions = _wants_attentions(self, kwargs)
         with scope, _decode_graphs.plan_scope("graph"):
             out = self._old_generate(*args, **static)
             scope.keep = _generic_decode_graphs.keepable(self, static, out)
@@ -2958,6 +3000,158 @@ def _preprocessor_config_exists(
     )
 
 
+def _compat_chat_template(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    try:
+        from transformers.utils import cached_file
+
+        path = cached_file(
+            tokenizer_name,
+            "tokenizer-compat/chat_template.jinja",
+            token = token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            revision = revision,
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        if path is None:
+            return None
+        with open(path, "r", encoding = "utf-8") as f:
+            return f.read() or None
+    except Exception:
+        return None
+
+
+def _compat_tokenizer_dir(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    """Local folder of a repo's tokenizer-compat/ (a conventional tokenizer.json + Jinja template), else None. Qwen4's
+    root tokenizer is tiktoken remote code: without trust_remote_code transformers converts it only from a local
+    folder, so a Hub id finds no tokenizer at the root."""
+    try:
+        from transformers.utils import cached_file
+
+        found = None
+        for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja"):
+            path = cached_file(
+                tokenizer_name,
+                f"tokenizer-compat/{name}",
+                token = token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+            )
+            if name == "tokenizer.json":
+                if path is None:
+                    return None
+                found = os.path.dirname(path)
+        return found
+    except Exception:
+        return None
+
+
+_REMOTE_TOKENIZER_AUTO_MAP = (
+    ("tokenizer_config.json", "AutoTokenizer"),
+    ("processor_config.json", "AutoProcessor"),
+    ("preprocessor_config.json", "AutoProcessor"),
+)
+
+
+def _remote_tokenizer_import_error(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    try:
+        import json
+
+        from transformers.dynamic_module_utils import check_imports, get_relative_imports
+        from transformers.utils import cached_file
+
+        kwargs = dict(
+            token = token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            revision = revision,
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        for config_name, key in _REMOTE_TOKENIZER_AUTO_MAP:
+            path = cached_file(tokenizer_name, config_name, **kwargs)
+            if path is None:
+                continue
+            with open(path, "r", encoding = "utf-8") as f:
+                refs = (json.load(f).get("auto_map") or {}).get(key)
+            # AutoTokenizer maps to a [slow, fast] pair whose classes may live in different modules.
+            if not isinstance(refs, (list, tuple)):
+                refs = [refs]
+            # "other/repo--module.Class" lives in another repo; only this repo's code is checked.
+            pending = [
+                r.rsplit(".", 1)[0]
+                for r in refs
+                if isinstance(r, str) and "--" not in r and "." in r
+            ]
+            # transformers checks every relatively imported sibling module, so follow them too.
+            seen = set()
+            while pending:
+                module = pending.pop()
+                if module in seen:
+                    continue
+                seen.add(module)
+                module_file = cached_file(
+                    tokenizer_name, module.replace(".", "/") + ".py", **kwargs
+                )
+                if module_file is None:
+                    continue
+                try:
+                    check_imports(module_file)
+                except ImportError as error:
+                    return error
+                pending.extend(get_relative_imports(module_file))
+    except Exception:
+        return None
+    return None
+
+
+def _usable_compat_tokenizer_dir(
+    tokenizer_name,
+    trust_remote_code,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    kwargs = dict(
+        token = token, cache_dir = cache_dir, local_files_only = local_files_only, revision = revision
+    )
+    if trust_remote_code:
+        import_error = _remote_tokenizer_import_error(tokenizer_name, **kwargs)
+        if import_error is None:
+            return None
+    compat_dir = _compat_tokenizer_dir(tokenizer_name, **kwargs)
+    if trust_remote_code and compat_dir is not None:
+        print(
+            f"Unsloth: {tokenizer_name}'s own tokenizer code cannot be imported ({import_error}). "
+            "Using its tokenizer-compat/ tokenizer instead: the repo's remote tokenizer and chat "
+            "encoding code are not in use."
+        )
+    return compat_dir
+
+
 def _native_default_image_processor(
     load_path,
     model_type,
@@ -3067,15 +3261,28 @@ def _construct_vlm_processor_fallback(
             if image_processor is None:
                 raise
         # Load the tokenizer via PreTrainedTokenizerFast, bypassing the tokenizer_class check and resolving the cached snapshot first so transformers does not call model_info (#7481).
-        tok = _load_pretrained_tokenizer_fast(
-            tokenizer_name,
-            padding_side = "left",
-            token = token,
-            trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            local_files_only = local_files_only,
-            revision = revision,
-        )
+        try:
+            tok = _load_pretrained_tokenizer_fast(
+                tokenizer_name,
+                padding_side = "left",
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+            )
+        except Exception:
+            _compat_dir = _usable_compat_tokenizer_dir(
+                tokenizer_name,
+                trust_remote_code,
+                token = token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+            )
+            if _compat_dir is None:
+                raise
+            tok = _load_pretrained_tokenizer_fast(_compat_dir, padding_side = "left")
         # Read tokenizer_config.json for special tokens: prefer the local file (offline / local checkpoint dir), else hf_hub_download with local_files_only forwarded.
         try:
             import json as _json
@@ -3139,7 +3346,24 @@ def _construct_vlm_processor_fallback(
             import transformers
             proc_class = getattr(transformers, proc_class_name, None)
             if proc_class is not None:
-                processor = proc_class(image_processor = image_processor, tokenizer = tok)
+                proc_kwargs = {"image_processor": image_processor, "tokenizer": tok}
+                # Qwen3-VL-style processors (Qwen4 MoE) refuse a missing video_processor.
+                _get_attributes = getattr(proc_class, "get_attributes", None)
+                _attributes = (
+                    _get_attributes()
+                    if callable(_get_attributes)
+                    else getattr(proc_class, "attributes", ())
+                )
+                if "video_processor" in _attributes:
+                    from transformers import AutoVideoProcessor
+                    proc_kwargs["video_processor"] = AutoVideoProcessor.from_pretrained(
+                        load_path,
+                        token = token,
+                        cache_dir = cache_dir,
+                        local_files_only = local_files_only,
+                        revision = revision,
+                    )
+                processor = proc_class(**proc_kwargs)
                 if not getattr(processor, "chat_template", None) and getattr(
                     tok, "chat_template", None
                 ):
@@ -3535,6 +3759,9 @@ def _architecture_skip_modules(model_types):
         for name in ("altup_projections", "altup_unembed_projections"):
             skip.append(name)
             skip.extend(f"{name}.{i}" for i in range(8))
+    # Qwen4 hyper-connections mix every layer's residual streams, so NF4 rounding on them compounds (PR #21399).
+    if any(mt.startswith("qwen4") for mt in model_types):
+        skip.extend(("input_mix_weight_down", "input_mix_weight_up", "block_inject_weight"))
     return skip
 
 
@@ -4732,6 +4959,15 @@ class FastBaseModel:
                 "Unsloth: qwen4_exp fast_inference needs a newer unsloth_zoo. "
                 "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
             )
+        if (
+            fast_inference
+            and "qwen4_moe" in model_types
+            and not _zoo_supports_qwen4_moe_fast_inference()
+        ):
+            raise RuntimeError(
+                "Unsloth: qwen4_moe fast_inference needs a newer unsloth_zoo. "
+                "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
+            )
 
         if any(arch in VLLM_NON_LORA_VLM for arch in model_types):
             # mllama is still only in vllm v0, and vLLM V0 does not support LoRA on multimodal models. TODO: revisit once vLLM V1 supports Llama 3.2 (mllama).
@@ -5768,7 +6004,7 @@ class FastBaseModel:
         # ((1 + weight.float())); a float32 copy would stop sharing them with the rollout engine. DeepSeek-V4.1
         # (weight.float() * x) marks its vLLM-shared model the same way.
         if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1" and not (
-            (fast_inference and "qwen4_exp" in model_types)
+            (fast_inference and ("qwen4_exp" in model_types or "qwen4_moe" in model_types))
             or getattr(model, "_unsloth_vllm_shared_norms", False)
         ):
             for jj, (name, module) in enumerate(model.named_modules()):
@@ -5972,6 +6208,24 @@ class FastBaseModel:
                 f"needs the processor: `pip install {_audio_backend}`, then load again.",
                 file = sys.stderr,
             )
+        # Remote-code tokenizer without trust_remote_code has no Jinja template: use the repo's compat one.
+        if (
+            tokenizer is not None
+            and not trust_remote_code
+            and getattr(tokenizer, "chat_template", None) is None
+            and getattr(getattr(tokenizer, "tokenizer", tokenizer), "chat_template", None) is None
+        ):
+            _compat_template = _compat_chat_template(
+                tokenizer_name,
+                token = token,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                revision = _tokenizer_revision,
+            )
+            if _compat_template is not None:
+                tokenizer.chat_template = _compat_template
+                if hasattr(tokenizer, "tokenizer"):
+                    tokenizer.tokenizer.chat_template = _compat_template
         # Backwards compat: if the processor has no chat_template (old saves without chat_template.jinja) but the inner tokenizer does, copy it to the processor.
         if (
             hasattr(tokenizer, "tokenizer")
@@ -6084,15 +6338,28 @@ class FastBaseModel:
                         revision = _tokenizer_revision,
                     )
                 except Exception:
-                    return _load_pretrained_tokenizer_fast(
-                        tokenizer_name,
-                        padding_side = "left",
-                        token = token,
-                        trust_remote_code = trust_remote_code,
-                        cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = lfo,
-                        revision = _tokenizer_revision,
-                    )
+                    try:
+                        return _load_pretrained_tokenizer_fast(
+                            tokenizer_name,
+                            padding_side = "left",
+                            token = token,
+                            trust_remote_code = trust_remote_code,
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = lfo,
+                            revision = _tokenizer_revision,
+                        )
+                    except Exception:
+                        _compat_dir = _usable_compat_tokenizer_dir(
+                            tokenizer_name,
+                            trust_remote_code,
+                            token = token,
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = lfo,
+                            revision = _tokenizer_revision,
+                        )
+                        if _compat_dir is None:
+                            raise
+                        return _AutoTokenizer.from_pretrained(_compat_dir, padding_side = "left")
 
             _last_resort_err = None
             try:
@@ -6207,6 +6474,9 @@ class FastBaseModel:
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
+        if _gguf_packed_offload:
+            # The swap's disk tier reads packed blocks in place from the GGUF this record names.
+            _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)
@@ -6808,9 +7078,12 @@ class FastBaseModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = _prepare_model_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = _prepare_model_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."

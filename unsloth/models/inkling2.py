@@ -90,6 +90,19 @@ def is_inkling2_config(config) -> bool:
     return bool(_model_types(config) & INKLING2_MODEL_TYPES)
 
 
+# The release's float32 tensors, in checkpoint and transformers names; vLLM refuses a mismatched release dtype.
+_INKLING2_RELEASE_FLOAT32 = re.compile(
+    r"(^|\.)(attn_res\.|middle_cycle_cross_pass_|(attention|mlp|final|message)_input\.)"
+    r"|\.mlp\.gate\.(bias|e_score_correction_bias)$"
+    r"|_weight_(amax|outer_scale_denominator)$"
+)
+
+
+def inkling2_release_dtype(key, dtype):
+    import torch
+    return torch.float32 if _INKLING2_RELEASE_FLOAT32.search(key) else dtype
+
+
 def raise_if_merging_inkling2(model, save_method):
     """Only ``lora``, ``merged_16bit`` and GGUF exports are supported for Inkling 2: the merged 16-bit save is
     ``save_inkling2_merged_16bit``, which rewrites the checkpoint in its own layout. ``merged_4bit`` and the other

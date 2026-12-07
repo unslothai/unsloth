@@ -111,6 +111,34 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
         )
 
 
+def _guard_peft_bin_on_old_torch() -> None:
+    """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
+    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    try:
+        import torch
+        from packaging.version import Version
+
+        if Version(torch.__version__.split("+")[0]) >= Version("2.6"):
+            return
+        import peft.utils.save_and_load as peft_save_and_load
+    except Exception:
+        return
+    torch_load = getattr(peft_save_and_load, "torch_load", None)
+    if torch_load is None or getattr(torch_load, "_unsloth_old_torch_guard", False):
+        return
+    version = torch.__version__
+
+    def _guarded(f, *args, **kwargs):
+        raise RuntimeError(
+            f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
+            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
+        )
+
+    _guarded._unsloth_old_torch_guard = True
+    peft_save_and_load.torch_load = _guarded
+
+
 def _is_studio_output(path: Path) -> bool:
     # same scope as Studio Chat: downloads and merged exports keep the 4-bit default
     try:
@@ -1038,6 +1066,7 @@ def evaluate(
             model_args = {"pretrained": model}
             if effective_base:
                 model_args = {"pretrained": effective_base, "peft": model}
+                _guard_peft_bin_on_old_torch()
                 if _has_tokenizer_files(model):
                     model_args["tokenizer"] = model
                 typer.echo(f"Evaluating adapter '{model}' on base '{effective_base}'.")

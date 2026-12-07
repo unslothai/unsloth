@@ -47,6 +47,30 @@ def test_a_side_input_without_grad_does_not_count():
     assert bc._grad_side_inputs((), {"cross_attention_states": torch.ones(2, requires_grad = True)})
 
 
+def test_a_nested_side_input_with_grad_counts():
+    # Gemma 4 readers take shared_kv_states = {layer_type: (K, V)}.
+    k = torch.ones(2, requires_grad = True)
+    v = torch.ones(2)
+    assert bc._grad_side_inputs((), {"shared_kv_states": {"full_attention": (k, v)}})
+    assert bc._grad_side_inputs(((v, [k]),), {})
+    assert bc._grad_side_inputs((), {"position_embeddings": (v, k)})
+    frozen = {"full_attention": (v, v), "sliding_attention": [v]}
+    assert not bc._grad_side_inputs((torch.ones(2),), {"shared_kv_states": frozen})
+    loop = []
+    loop.append(loop)
+    assert not bc._grad_side_inputs((), {"cyclic": loop})
+
+
+def test_auto_keeps_graphs_off_for_a_nested_grad_side_input(monkeypatch):
+    layers, calls, _, timed = auto._harness(monkeypatch)
+    shared = {"full_attention": (torch.randn(2, 4, 8, requires_grad = True), torch.randn(2, 4, 8))}
+    for _ in range(6):
+        assert auto._step(layers, calls, shared_kv_states = shared) == ["plain", "plain"]
+    state = bc._CUDAGRAPH_STATE["auto"]
+    assert state["phase"] == "off" and "side input" in state["why"]
+    assert not timed
+
+
 H = 64
 
 
@@ -77,19 +101,45 @@ class SideGradCrossAttentionDecoderLayer(torch.nn.Module):
     forward = _forward
 
 
+def _nested_forward(
+    self,
+    hidden_states,
+    shared_kv_states = None,
+    **kwargs,
+):
+    return _forward(self, hidden_states, shared_kv_states["full_attention"][0])
+
+
+class EagerNested(torch.nn.Module):
+    __init__ = _init
+    forward = _nested_forward
+
+
+class SideGradNestedDecoderLayer(torch.nn.Module):
+    __init__ = _init
+    forward = _nested_forward
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
-@pytest.mark.parametrize("checkpoint", [False, True], ids = ["plain", "reentrant_checkpoint"])
-def test_forced_graphs_train_like_eager_with_a_grad_side_input(monkeypatch, checkpoint):
+@pytest.mark.parametrize(
+    "checkpoint, nested",
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids = ["plain", "reentrant_checkpoint", "nested_shared_kv", "nested_reentrant_checkpoint"],
+)
+def test_forced_graphs_train_like_eager_with_a_grad_side_input(monkeypatch, checkpoint, nested):
     from torch.utils.checkpoint import checkpoint as ckpt
 
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     torch._dynamo.reset()
-    bc._wrap(SideGradCrossAttentionDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
-    torch.manual_seed(0)
-    graphed = (
-        torch.nn.ModuleList(SideGradCrossAttentionDecoderLayer() for _ in range(3)).cuda().train()
+    graphed_cls, eager_cls = (
+        (SideGradNestedDecoderLayer, EagerNested)
+        if nested
+        else (SideGradCrossAttentionDecoderLayer, EagerCross)
     )
-    eager = torch.nn.ModuleList(EagerCross() for _ in range(3)).cuda().train()
+    bc._wrap(graphed_cls, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+    torch.manual_seed(0)
+    graphed = torch.nn.ModuleList(graphed_cls() for _ in range(3)).cuda().train()
+    eager = torch.nn.ModuleList(eager_cls() for _ in range(3)).cuda().train()
     eager.load_state_dict(graphed.state_dict())
     proj = {name: torch.nn.Linear(H, H).cuda() for name in ("graphed", "eager")}
     proj["eager"].load_state_dict(proj["graphed"].state_dict())
@@ -102,7 +152,13 @@ def test_forced_graphs_train_like_eager_with_a_grad_side_input(monkeypatch, chec
             cross = proj[name](img)  # the trained projector: its output takes a gradient
             y = x.clone().requires_grad_(checkpoint)
             for layer in layers:
-                if checkpoint:
+                if nested:
+                    # Gemma 4 shape: {layer_type: (K, V)}.
+                    call = lambda t, c, layer = layer: layer(
+                        t, shared_kv_states = {"full_attention": (c, img)}
+                    )
+                    y = ckpt(call, y, cross, use_reentrant = True) if checkpoint else call(y, cross)
+                elif checkpoint:
                     y = ckpt(
                         lambda t, c, layer = layer: layer(t, cross_attention_states = c),
                         y,
