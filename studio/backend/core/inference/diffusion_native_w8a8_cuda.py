@@ -693,7 +693,7 @@ def _gemm_launch(
                 if act:
                     _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
                 kw = dict(native = True, act = act)
-            tma = _tma_tile(index, m, res, act)
+            tma = _tma_tile(index, m, res, act, xq.shape[1])
             if tma is not None:
                 try:
                     out = g8._launch_tma(xq, wq, xs, ws, bias, tma, **kw)
@@ -725,12 +725,23 @@ def _gemm_launch(
     return reference_gemm(xq, wq, xs, ws, bias)
 
 
-def _tma_tile(index: Any, m: int, res: bool, act: int) -> Optional[tuple]:
-    """The probed TMA tile for an ``m``-row GEMM with this epilogue on card ``index``, else None (pointer loads)."""
+# Native GEMMs with K above this keep the pointer-load kernel. RTX 5090, M 4096 to 27280: K 3072 / 4096 (QKV, out, FFN
+# in) 1.00x to 1.10x faster on TMA; K 14336 / 16384 (FFN out, its 256x128x128 shape tile) 0.95x to 1.05x.
+_TMA_MAX_K = 6144
+
+
+def _tma_tile(
+    index: Any,
+    m: int,
+    res: bool,
+    act: int,
+    k: int = 0,
+) -> Optional[tuple]:
+    """The probed TMA tile for an ``m`` x ``k`` GEMM with this epilogue on card ``index``, else None (pointer loads)."""
     from . import diffusion_int8_gemm as g8
 
     tile = _STATE["tma"].get(index)
-    if tile is None or m < g8._SHAPE_MIN_M:
+    if tile is None or m < g8._SHAPE_MIN_M or k > _TMA_MAX_K:
         return None
     if (res and not _STATE["tma_res"].get(index)) or (act and not _STATE["tma_act"].get(index)):
         return None

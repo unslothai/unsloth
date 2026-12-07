@@ -130,6 +130,17 @@ def test_small_m_keeps_the_pointer_kernel(cr, monkeypatch):
     assert calls == [("ptr", _PTR, True, False, 0)]
 
 
+def test_deep_k_keeps_the_pointer_kernel(cr, monkeypatch):
+    """FFN-out class K (14336 / 16384) lost up to 5% on TMA on an RTX 5090: those GEMMs stay on pointer loads."""
+    from core.inference import diffusion_int8_gemm as g8
+
+    calls = _arm(cr, monkeypatch)
+    assert cr._gemm_launch(*_ops(4096, k = cr._TMA_MAX_K)) == "tma-out"
+    assert cr._gemm_launch(*_ops(4096, k = cr._TMA_MAX_K + 16)) == "ptr-out"
+    assert cr._gemm_launch(*_ops(g8._SHAPE_MIN_M, k = 14336)) == "ptr-out"
+    assert [c[0] for c in calls] == ["tma", "ptr", "ptr"]
+
+
 def test_unarmed_tma_keeps_the_pointer_kernel(cr, monkeypatch):
     calls = _arm(cr, monkeypatch, tma = None)
     assert cr._gemm_launch(*_ops(4096)) == "ptr-out"
