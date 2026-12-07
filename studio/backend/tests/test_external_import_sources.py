@@ -596,3 +596,82 @@ def test_a_saved_selection_applies_to_the_next_import(claude_home):
     assert saved["excluded"] == ["-Users-me-app"]
     client.post("/api/import/claude")
     assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None
+
+
+# Tools & setup
+
+
+def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(claude_home, codex_home):
+    from core import agents_md
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    (claude_home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "files": {
+                        "type": "stdio",
+                        "command": "npx",
+                        "args": ["-y", "server-files", "/tmp"],
+                        "env": {"TOKEN": "x"},
+                    },
+                    "docs": {
+                        "type": "http",
+                        "url": "https://mcp.example.com/mcp",
+                        "headers": {"Authorization": "Bearer y"},
+                    },
+                }
+            }
+        )
+    )
+    client = _client()
+    preview = client.get("/api/import/claude/setup").json()
+    assert (
+        preview["instructions"]["path"].endswith("CLAUDE.md")
+        and preview["instructions"]["imported"] is False
+    )
+    assert {(s["name"], s["local"], s["added"]) for s in preview["mcpServers"]} == {
+        ("files", True, False),
+        ("docs", False, False),
+    }
+
+    body = client.post(
+        "/api/import/claude",
+        json = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]},
+    ).json()
+    assert (body["new_chats"], body["instructions_added"], body["mcp_servers_added"]) == (
+        0,
+        True,
+        2,
+    )
+    assert "Always answer in haiku." in agents_md.read_memory()
+    servers = {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+    assert servers["files"]["url"] == "npx -y server-files /tmp"
+    assert json.loads(servers["files"]["headers_json"]) == {"TOKEN": "x"}
+    assert not servers["files"]["is_enabled"] and not servers["docs"]["is_enabled"]
+    # Nothing is added twice, and chats were left alone.
+    again = client.post(
+        "/api/import/claude",
+        json = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]},
+    ).json()
+    assert (again["instructions_added"], again["mcp_servers_added"]) == (False, 0)
+    assert agents_md.read_memory().count("haiku") == 1
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+    (codex_home).mkdir(parents = True, exist_ok = True)
+    (codex_home / "AGENTS.md").write_text("Prefer small diffs.")
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repl]\ncommand = "node"\nargs = ["repl.js"]\n\n[mcp_servers.off]\ncommand = "x"\nenabled = false\n'
+    )
+    codex_setup = client.get("/api/import/codex/setup").json()
+    assert [s["name"] for s in codex_setup["mcpServers"]] == ["repl"]
+    client.post("/api/import/codex", json = {"chats": False, "instructions": True})
+    memory = agents_md.read_memory()
+    assert (
+        "Always answer in haiku." in memory
+        and "## From Codex" in memory
+        and "Prefer small diffs." in memory
+    )

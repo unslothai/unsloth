@@ -4,20 +4,36 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-export const EXTERNAL_IMPORT_SOURCES = [
-  "cursor",
-  "claude",
-  "codex",
+// The tools most people bring chats from get their own rows; the rest share the Other apps picker.
+export const PRIMARY_IMPORT_SOURCES = ["claude", "codex", "cursor"] as const;
+export const OTHER_IMPORT_SOURCES = [
   "opencode",
+  "dsh",
+  "lmstudio",
+  "ollama",
+  "jan",
+  "pi",
+  "gemini",
+] as const;
+export const EXTERNAL_IMPORT_SOURCES = [
+  ...PRIMARY_IMPORT_SOURCES,
+  ...OTHER_IMPORT_SOURCES,
 ] as const;
 
 export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
+export type OtherImportSource = (typeof OTHER_IMPORT_SOURCES)[number];
 
 export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  dsh: "DeepSeek Harness",
+  lmstudio: "LM Studio",
+  ollama: "Ollama",
+  jan: "Jan",
+  pi: "Pi",
+  gemini: "Gemini CLI",
 };
 
 export type UnslothInstall = { path: string; chats: number };
@@ -31,6 +47,8 @@ export type ExternalImportResult = {
   newChats: number;
   messages: number;
   warnings: string[];
+  instructionsAdded: boolean;
+  mcpServersAdded: number;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -47,35 +65,72 @@ export function loadExternalImportStatus(
   return request(`/api/import/${source}/status`);
 }
 
-type ImportResponse = { new_chats: number; messages: number; warnings: string[] };
+type ImportResponse = {
+  new_chats: number;
+  messages: number;
+  warnings: string[];
+  instructions_added?: boolean;
+  mcp_servers_added?: number;
+};
 
 function toResult(result: ImportResponse): ExternalImportResult {
   return {
     newChats: result.new_chats,
     messages: result.messages,
     warnings: result.warnings,
+    instructionsAdded: result.instructions_added ?? false,
+    mcpServersAdded: result.mcp_servers_added ?? 0,
   };
 }
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
-/** `excluded` leaves those projects out now and on every later sync; omitted keeps the saved choice. */
+export type ExternalImportChoice = {
+  /** Projects to leave out now and on every later sync. */
+  excluded: string[];
+  /** False brings only the setup. */
+  chats: boolean;
+  instructions: boolean;
+  mcpServers: string[];
+};
+
+/** Omitting the choice imports chats with the saved project selection, and no setup. */
 export async function importExternalChats(
   source: ExternalImportSource,
-  excluded?: string[],
+  choice?: ExternalImportChoice,
 ): Promise<ExternalImportResult> {
   return toResult(
     await request<ImportResponse>(`/api/import/${source}`, {
       method: "POST",
-      ...(excluded
-        ? { headers: JSON_HEADERS, body: JSON.stringify({ excluded }) }
+      ...(choice
+        ? { headers: JSON_HEADERS, body: JSON.stringify(choice) }
         : {}),
     }),
   );
 }
 
+export type ExternalImportSetup = {
+  instructions: { path: string; chars: number; imported: boolean } | null;
+  mcpServers: Array<{
+    name: string;
+    address: string;
+    local: boolean;
+    added: boolean;
+  }>;
+};
+
+export function loadExternalImportSetup(
+  source: ExternalImportSource,
+): Promise<ExternalImportSetup> {
+  return request(`/api/import/${source}/setup`);
+}
+
 /** A project the source would import; key "" is chats outside any project. */
-export type ExternalImportProject = { key: string; name: string; chats: number };
+export type ExternalImportProject = {
+  key: string;
+  name: string;
+  chats: number;
+};
 
 export function loadExternalImportProjects(
   source: ExternalImportSource,
@@ -92,7 +147,9 @@ export type ExternalImportSourceState = {
 export type ExternalImportOverview = {
   autoSync: boolean;
   intervalMinutes: number;
-  sources: Partial<Record<ExternalImportSource | "unsloth", ExternalImportSourceState>>;
+  sources: Partial<
+    Record<ExternalImportSource | "unsloth", ExternalImportSourceState>
+  >;
 };
 
 export function loadExternalImportOverview(): Promise<ExternalImportOverview> {

@@ -11,6 +11,13 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
@@ -38,7 +45,11 @@ import {
 import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
-import { Download01Icon, FileImportIcon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSquare01Icon,
+  Download01Icon,
+  FileImportIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -51,10 +62,14 @@ import {
 import {
   EXTERNAL_IMPORT_LABELS,
   EXTERNAL_IMPORT_SOURCES,
+  type ExternalImportChoice,
   type ExternalImportOverview,
   type ExternalImportResult,
   type ExternalImportSource,
   type ExternalImportStatus,
+  OTHER_IMPORT_SOURCES,
+  type OtherImportSource,
+  PRIMARY_IMPORT_SOURCES,
   importExternalChats,
   loadExternalImportOverview,
   loadExternalImportStatus,
@@ -82,13 +97,23 @@ const SOURCE_ICONS: Record<
 > = {
   claude: { logo: "anthropic" },
   codex: { logo: "openai" },
+  cursor: { mark: "C", color: "#26251e" },
   opencode: {
     icon: "opencode-light.svg",
     darkIcon: "opencode-dark.svg",
     compact: true,
   },
-  cursor: { mark: "C", color: "#26251e" },
+  dsh: { logo: "deepseek" },
+  lmstudio: { mark: "LM", color: "#4f46e5" },
+  ollama: { logo: "ollama" },
+  jan: { mark: "J", color: "#0f172a" },
+  pi: { icon: "pi-light.svg", darkIcon: "pi-dark.svg", compact: true },
+  gemini: { logo: "gemini" },
 };
+
+function SourceLogo({ source }: { source: ExternalImportSource }) {
+  return <AgentIcon {...SOURCE_ICONS[source]} />;
+}
 
 function AppTile({ children }: { children: ReactNode }) {
   return (
@@ -111,6 +136,9 @@ export function ImportExportTab() {
   >({});
   const [externalImporting, setExternalImporting] =
     useState<ExternalImportSource | null>(null);
+  const [otherChoice, setOtherChoice] = useState<OtherImportSource | null>(
+    null,
+  );
   const [reviewSource, setReviewSource] = useState<ExternalImportSource | null>(
     null,
   );
@@ -178,9 +206,23 @@ export function ImportExportTab() {
     void refreshCount();
     void refreshOverview();
     const vars = { source };
+    // Setup rides along with the chats line; on its own it is the whole message.
+    const setupNote = [
+      result.instructionsAdded && t("settings.importExport.addedInstructions"),
+      result.mcpServersAdded > 0 &&
+        t("settings.importExport.addedMcpServers", {
+          count: result.mcpServersAdded,
+        }),
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (result.warnings.length > 0) {
       toast.warning(t("settings.chat.importedSourcePartial", vars), {
         description: result.warnings.join("\n"),
+      });
+    } else if (result.newChats === 0 && result.messages === 0 && setupNote) {
+      toast.success(t("settings.importExport.setupImported", vars), {
+        description: setupNote,
       });
     } else if (result.newChats === 0) {
       toast.success(
@@ -199,17 +241,18 @@ export function ImportExportTab() {
               ...vars,
               count: result.newChats,
             }),
+        setupNote ? { description: setupNote } : undefined,
       );
     }
   };
 
   const handleExternalImport = async (
     source: ExternalImportSource,
-    excluded: string[],
+    choice: ExternalImportChoice,
   ) => {
     setExternalImporting(source);
     try {
-      const result = await importExternalChats(source, excluded);
+      const result = await importExternalChats(source, choice);
       void refreshExternalStatus(source);
       await announceImport(result, EXTERNAL_IMPORT_LABELS[source]);
     } finally {
@@ -399,7 +442,11 @@ export function ImportExportTab() {
   const excludedBySource = Object.fromEntries(
     EXTERNAL_IMPORT_SOURCES.map((s) => [s, states[s]?.excluded ?? []]),
   );
-  const detected = EXTERNAL_IMPORT_SOURCES.filter((s) => externalStatus[s]);
+  const detected = PRIMARY_IMPORT_SOURCES.filter((s) => externalStatus[s]);
+  const otherFound = OTHER_IMPORT_SOURCES.filter((s) => externalStatus[s]);
+  const otherSource: OtherImportSource =
+    otherChoice ?? otherFound[0] ?? OTHER_IMPORT_SOURCES[0];
+  const otherDetected = Boolean(externalStatus[otherSource]);
   const lastImported = (ms: number | null | undefined) =>
     ms ? relative(new Date(ms).toISOString(), t, locale) : null;
   // No count here: the status probe counts files unopened (Codex subagents too); the review step has the real one.
@@ -475,7 +522,7 @@ export function ImportExportTab() {
               description={sourceSummary(source)}
               icon={
                 <AppTile>
-                  <AgentIcon {...SOURCE_ICONS[source]} />
+                  <SourceLogo source={source} />
                 </AppTile>
               }
             >
@@ -494,6 +541,71 @@ export function ImportExportTab() {
               </Button>
             </SettingsRow>
           ))}
+          <SettingsRow
+            label={t("settings.importExport.otherApps")}
+            description={
+              otherDetected
+                ? sourceSummary(otherSource)
+                : t("settings.importExport.notFound", {
+                    source: EXTERNAL_IMPORT_LABELS[otherSource],
+                  })
+            }
+            icon={
+              <AppTile>
+                <HugeiconsIcon
+                  icon={DashboardSquare01Icon}
+                  className="size-5"
+                />
+              </AppTile>
+            }
+          >
+            <div className="flex items-center gap-2">
+              <Select
+                value={otherSource}
+                onValueChange={(value) =>
+                  setOtherChoice(value as OtherImportSource)
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-48"
+                  aria-label={t("settings.importExport.otherApps")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {OTHER_IMPORT_SOURCES.map((source) => (
+                    <SelectItem key={source} value={source}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <SourceLogo source={source} />
+                        <span className="truncate">
+                          {EXTERNAL_IMPORT_LABELS[source]}
+                        </span>
+                        {!externalStatus[source] && (
+                          <span className="text-xs text-muted-foreground">
+                            {t("settings.importExport.notFoundShort")}
+                          </span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReviewSource(otherSource)}
+                disabled={!otherDetected || externalImporting !== null}
+              >
+                {externalImporting === otherSource && (
+                  <Spinner className="mr-1.5 size-3.5" />
+                )}
+                {externalImporting === otherSource
+                  ? t("settings.chat.importingAction")
+                  : t("settings.chat.importChatsAction")}
+              </Button>
+            </div>
+          </SettingsRow>
           <SettingsRow
             label={t("settings.importExport.unslothRow")}
             description={
@@ -709,7 +821,7 @@ export function ImportExportTab() {
         excludedBySource={excludedBySource}
         open={customizeOpen}
         onOpenChange={setCustomizeOpen}
-        onConfirm={async (source, excluded) => {
+        onConfirm={async (source, { excluded }) => {
           await saveExternalImportSelection(source, excluded);
           await refreshOverview();
           toast.success(
