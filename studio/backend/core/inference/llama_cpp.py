@@ -2543,6 +2543,21 @@ def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     return tail
 
 
+def _assistant_texts(messages: list) -> list[str]:
+    """Whitespace-normalised assistant content pieces; not reasoning, which a re-prompt may drop."""
+    texts = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            pieces = [part.get("text") for part in content if isinstance(part, dict)]
+        else:
+            pieces = [content]
+        texts += [" ".join(p.split()) for p in pieces if isinstance(p, str) and p.strip()]
+    return texts
+
+
 def _splice_live_tool_turns(
     thread_id: Optional[str], messages: list, incoming: list[str], model_key: Any
 ) -> list:
@@ -2580,8 +2595,13 @@ def _splice_live_tool_turns(
         tail = _live_tool_turn_tail(turn)
         if tail is None:
             continue
+        replayed = messages[start : user_at - 1]
         ids = _tool_result_ids(tail)
-        if ids is None or ids != _tool_result_ids(messages[start : user_at - 1]):
+        if ids is None or ids != _tool_result_ids(replayed):
+            continue
+        # A prose edit keeps the tool ids; answer text the turn never sent means one.
+        sent_text = "\n".join(_assistant_texts(tail))
+        if any(text not in sent_text for text in _assistant_texts(replayed)):
             continue
         plans.append((start, user_at - 1, tail))
     if not plans:

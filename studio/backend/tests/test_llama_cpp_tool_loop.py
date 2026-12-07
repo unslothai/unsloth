@@ -8733,6 +8733,26 @@ def test_exact_tool_replay_leaves_a_different_turn_alone(monkeypatch):
     assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "assistant", "user"]
 
 
+def test_exact_tool_replay_keeps_an_edited_turn(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-edited"
+    )
+    # Tool cards survive a prose edit with their ids; the edit must still reach the model.
+    edited = copy.deepcopy(replayed_turn)
+    edited[0]["content"] = "I will check two sources."
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *edited,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["content"] == "I will check two sources."
+    assert sent[: len(live)] != live
+
+
 def test_exact_tool_replay_kill_switch(monkeypatch):
     backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
         monkeypatch, "exact-replay-off"
