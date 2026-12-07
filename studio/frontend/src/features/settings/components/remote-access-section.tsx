@@ -304,12 +304,18 @@ export function RemoteAccessSection() {
     }
   };
 
-  const start = () => perform("start", startRemoteAccess);
+  const start = () => {
+    setHighlightNewUrl(false);
+    return perform("start", startRemoteAccess);
+  };
   const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
     status?.url ?? null,
     typeof window === "undefined" ? "" : window.location.origin,
   );
-  const stop = () => perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  const stop = () => {
+    setHighlightNewUrl(false);
+    return perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  };
   const restart = () => {
     setHighlightNewUrl(false);
     return perform(

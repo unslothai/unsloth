@@ -703,14 +703,20 @@ def _restart_lan_access_locked(app) -> dict:
         if not stop_lan_listener():
             raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
         clear_lan_listener_error()
+    from utils.process_lifetime import is_process_shutting_down
+
+    # the shutdown hook closes the listener without this lock, and must not be undone
+    if is_process_shutting_down():
+        raise RuntimeError("server_shutting_down")
     return _start_lan_access_locked(app)
 
 
 # Automatic mode binds each detected address, not 0.0.0.0 (that collides with the loopback
 # server and binds host-only interfaces), so addresses that appear later need a restart.
 _ADDRESS_REFRESH_INTERVAL = 5.0
-# Each poller owns its event; replaced and set only under _management_lock.
+# Each poller owns its event and app; replaced and set only under _management_lock.
 _address_poller_stop: threading.Event | None = None
+_address_poller_app = None
 # Addresses a poll restart still could not bind; retried only after they vanish, else every poll restarts.
 _unbindable_addresses: set[str] = set()
 
@@ -722,8 +728,11 @@ def _automatic_refresh_applies(app) -> bool:
 
 
 def _ensure_address_poller_locked(app) -> None:
-    global _address_poller_stop
+    global _address_poller_stop, _address_poller_app
 
+    if _address_poller_stop is not None and _address_poller_app is not app:
+        # a rerun server: the old poller would hold the slot for an app nobody serves
+        _stop_address_poller_locked()
     if _address_poller_stop is not None or not _automatic_refresh_applies(app):
         return
     status = lan_access_status(app)
@@ -731,6 +740,7 @@ def _ensure_address_poller_locked(app) -> None:
         return
     stop = threading.Event()
     _address_poller_stop = stop
+    _address_poller_app = app
     threading.Thread(
         target = _address_poller_loop,
         args = (app, stop),

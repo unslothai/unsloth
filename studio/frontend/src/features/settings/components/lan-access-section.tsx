@@ -376,8 +376,8 @@ export function LanAccessSection() {
     typeof window === "undefined" ? "" : window.location.origin,
   );
   const stop = () => perform("stop", stopLanAccess, disconnectsThisOrigin);
-  const restart = () =>
-    perform("restart", restartLanAccess, disconnectsThisOrigin);
+  // the same addresses come back, so a LAN origin stays reachable and polling keeps going
+  const restart = () => perform("restart", restartLanAccess);
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateLanAccessAutoStart(enabled));
 

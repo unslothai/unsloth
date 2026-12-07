@@ -54,6 +54,9 @@ def _app(**over):
     return SimpleNamespace(state = state)
 
 
+_REAL_ENSURE_POLLER = lan_settings._ensure_address_poller_locked
+
+
 @pytest.fixture(autouse = True)
 def stored_settings(monkeypatch):
     """Keep every test off the real listener state, password store and database."""
@@ -2132,3 +2135,52 @@ def test_restart_refuses_a_blocked_listener_instead_of_stopping_it(monkeypatch):
     with pytest.raises(RuntimeError, match = "admin_password_change_required"):
         lan_settings.restart_lan_access(app)
     assert stops == []
+
+
+def test_a_restart_during_shutdown_does_not_bring_the_listener_back(monkeypatch):
+    import utils.process_lifetime as process_lifetime
+
+    app = _app()
+    running = {"on": True}
+    starts = []
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {
+            "state": "online" if running["on"] else "off",
+            "can_start": not running["on"],
+            "can_stop": running["on"],
+            "managed_by": "settings" if running["on"] else None,
+            "block_reason": None,
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(
+        lan_access, "stop_lan_listener", lambda: running.__setitem__("on", False) or True
+    )
+    monkeypatch.setattr(lan_access, "start_lan_listener", lambda *a, **k: starts.append(True))
+    monkeypatch.setattr(lan_settings, "_server_loop", lambda state: object())
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: True)
+
+    with pytest.raises(RuntimeError, match = "server_shutting_down"):
+        lan_settings.restart_lan_access(app)
+    assert starts == []
+
+
+def test_a_new_app_replaces_the_previous_apps_address_poller(monkeypatch):
+    monkeypatch.setattr(lan_settings, "_automatic_refresh_applies", lambda app: True)
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(lan_settings, "_ADDRESS_REFRESH_INTERVAL", 3600.0)
+    old_app, new_app = _app(), _app()
+    with lan_settings._management_lock:
+        _REAL_ENSURE_POLLER(old_app)
+        old_stop = lan_settings._address_poller_stop
+        _REAL_ENSURE_POLLER(new_app)
+        assert old_stop.is_set()
+        assert lan_settings._address_poller_app is new_app
+        assert not lan_settings._address_poller_stop.is_set()
+        lan_settings._stop_address_poller_locked()
