@@ -302,3 +302,10 @@ test("the page renders no untranslated text", async () => {
   assert.match(PAGE, /return then\.toLocaleDateString\(locale, \{/);
   assert.match(PAGE, /formatRelativeTime\(locale, -dayDiff, "day"\)/);
 });
+
+test("project folders stay reachable in an empty project, and a menu-made folder files its chat", () => {
+  assert.doesNotMatch(PAGE, /chats\.length === 0 \? \(/);
+  assert.match(PAGE, /newProjectFolderAt\(project\.id, null, chat\.id\)/);
+  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog()"));
+  assert.match(commit.slice(0, commit.indexOf("\n  }\n")), /setChatProjectFolder\(dialog\.chatId, id\)/);
+});

@@ -253,7 +253,11 @@ export function ProjectsPage({
   const [deleting, setDeleting] = useState<ProjectRecord | null>(null);
   const [renamingChat, setRenamingChat] = useState<SidebarItem | null>(null);
   const [chatNameDraft, setChatNameDraft] = useState("");
-  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [folderDialog, setFolderDialog] = useState<
+    | { kind: "rename"; folderId: string }
+    | { kind: "create"; projectId: string; parentId: string | null; chatId?: string }
+    | null
+  >(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -559,30 +563,41 @@ export function ProjectsPage({
 
   function startFolderRename(folder: ProjectFolder) {
     setFolderNameDraft(folder.name);
-    setRenamingFolderId(folder.id);
+    setFolderDialog({ kind: "rename", folderId: folder.id });
   }
 
-  function newProjectFolderAt(projectId: string, parentId: string | null) {
-    const defaultName = t("projectsPage.newFolder");
-    const id = createProjectFolder(projectId, parentId, defaultName);
+  function newProjectFolderAt(
+    projectId: string,
+    parentId: string | null,
+    chatId?: string,
+  ) {
+    setFolderNameDraft(t("projectsPage.newFolder"));
+    setFolderDialog({ kind: "create", projectId, parentId, chatId });
+  }
+
+  function commitFolderDialog() {
+    const dialog = folderDialog;
+    const name = folderNameDraft.trim();
+    setFolderDialog(null);
+    if (!(dialog && name)) {
+      return;
+    }
+    if (dialog.kind === "rename") {
+      renameProjectFolder(dialog.folderId, name);
+      return;
+    }
+    const id = createProjectFolder(dialog.projectId, dialog.parentId, name);
     if (!id) {
       return;
     }
+    const parentId = dialog.parentId;
     if (parentId !== null) {
       setOpenFolderIds((prev) => new Set(prev).add(parentId));
     }
-    setFolderNameDraft(defaultName);
-    setRenamingFolderId(id);
-  }
-
-  function commitFolderRename() {
-    const id = renamingFolderId;
-    const name = folderNameDraft.trim();
-    setRenamingFolderId(null);
-    if (!id || !name) {
-      return;
+    if (dialog.chatId) {
+      setChatProjectFolder(dialog.chatId, id);
+      setOpenFolderIds((prev) => new Set(prev).add(id));
     }
-    renameProjectFolder(id, name);
   }
 
   function renderFolderRow(folder: ProjectFolder, depth: number) {
@@ -1052,10 +1067,11 @@ export function ProjectsPage({
                   >
                     {t("projectsPage.loadChatsFailed")}
                   </button>
-                ) : chats.length === 0 ? (
-                  <p className="py-1 pl-5 text-sm text-muted-foreground">{t("projectsPage.noChats")}</p>
                 ) : (
                   <>
+                    {chats.length === 0 && (
+                      <p className="py-1 pl-5 text-sm text-muted-foreground">{t("projectsPage.noChats")}</p>
+                    )}
                     {buildProjectChatEntries(
                       projectFolders,
                       folderByChatId,
@@ -1227,7 +1243,7 @@ export function ProjectsPage({
                                       </DropdownMenuItem>
                                     </>
                                   ) : (
-                                    <DropdownMenuItem onSelect={() => newProjectFolderAt(project.id, null)}>
+                                    <DropdownMenuItem onSelect={() => newProjectFolderAt(project.id, null, chat.id)}>
                                       <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
                                       <span>{t("projectsPage.newFolder")}</span>
                                     </DropdownMenuItem>
@@ -1353,16 +1369,22 @@ export function ProjectsPage({
       </Dialog>
 
       <Dialog
-        open={renamingFolderId !== null}
+        open={folderDialog !== null}
         onOpenChange={(open) => {
           if (!open) {
-            setRenamingFolderId(null);
+            setFolderDialog(null);
           }
         }}
       >
         <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{t("projectsPage.renameFolder")}</DialogTitle>
+            <DialogTitle>
+              {t(
+                folderDialog?.kind === "create"
+                  ? "projectsPage.newFolder"
+                  : "projectsPage.renameFolder",
+              )}
+            </DialogTitle>
           </DialogHeader>
           <Input
             value={folderNameDraft}
@@ -1370,7 +1392,7 @@ export function ProjectsPage({
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                commitFolderRename();
+                commitFolderDialog();
               }
             }}
             autoFocus
@@ -1383,14 +1405,14 @@ export function ProjectsPage({
             <Button
               type="button"
               variant="ghost"
-              onClick={() => setRenamingFolderId(null)}
+              onClick={() => setFolderDialog(null)}
             >
               {t("common.cancel")}
             </Button>
             <Button
               type="button"
               variant="dark"
-              onClick={() => commitFolderRename()}
+              onClick={() => commitFolderDialog()}
               disabled={!folderNameDraft.trim()}
             >
               {t("common.save")}
