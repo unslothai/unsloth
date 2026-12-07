@@ -289,3 +289,74 @@ def test_cohere_matching_tokenizer_json_is_untouched(tmp_path):
     assert fixed.backend_tokenizer.to_str() == before
     assert not getattr(fixed, "_unsloth_tokenizer_json_repaired", False)
     assert _ids(fixed, COHERE_PROBE) == _reference_ids(path, COHERE_PROBE)
+
+
+# Qwen3.5+ (#21115): v5.6-5.17 load these as Qwen2Tokenizer, which swaps [\p{L}\p{M}]+ for \p{L}+.
+QWEN2_REGEX = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
+    r"|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+QWEN35_REGEX = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
+    r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+QWEN_CORPUS = ["नमस्ते दुनिया ภาษาไทย café Hello world open(path)"] * 30
+QWEN_PROBE = "नमस्ते दुनिया ภาษาไทย"
+
+
+def _write_qwen_dir(path, regex):
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(regex), behavior = "isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
+        ]
+    )
+    tok.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(
+        vocab_size = 500,
+        special_tokens = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"],
+        initial_alphabet = pre_tokenizers.ByteLevel.alphabet(),
+    )
+    tok.train_from_iterator(QWEN_CORPUS, trainer = trainer)
+    path.mkdir(parents = True, exist_ok = True)
+    tok.save(str(path / "tokenizer.json"))
+    config = {
+        "tokenizer_class": "Qwen2Tokenizer",
+        "eos_token": "<|im_end|>",
+        "pad_token": "<|endoftext|>",
+        "unk_token": None,
+        "bos_token": None,
+        "chat_template": CHAT_TEMPLATE,
+    }
+    (path / "tokenizer_config.json").write_text(json.dumps(config))
+    return str(path)
+
+
+def test_qwen35_mark_regex_survives_qwen2_tokenizer_load(tmp_path):
+    path = _write_qwen_dir(tmp_path / "qwen35", QWEN35_REGEX)
+    loaded = AutoTokenizer.from_pretrained(path)
+    reference = _reference_ids(path, QWEN_PROBE)
+    if TRANSFORMERS_V5:
+        assert type(loaded).__name__ == "Qwen2Tokenizer"
+        assert _ids(loaded, QWEN_PROBE) != reference
+    for tok in (
+        tu._apply_post_load_tokenizer_fixes(loaded, fix_tokenizer = False),
+        tu.load_correct_tokenizer(path),
+    ):
+        assert _ids(tok, QWEN_PROBE) == reference
+        assert tok.decode(_ids(tok, QWEN_PROBE)) == QWEN_PROBE
+        assert tok.convert_tokens_to_ids("<|im_end|>") == 2
+        tok.save_pretrained(str(tmp_path / "saved"))
+        saved = json.loads((tmp_path / "saved" / "tokenizer.json").read_text())
+        assert saved["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] == QWEN35_REGEX
+
+
+def test_qwen2_regex_tokenizer_is_untouched(tmp_path):
+    path = _write_qwen_dir(tmp_path / "qwen2", QWEN2_REGEX)
+    loaded = AutoTokenizer.from_pretrained(path)
+    before = loaded.backend_tokenizer.to_str()
+    fixed = tu._apply_post_load_tokenizer_fixes(loaded, fix_tokenizer = True)
+    assert fixed.backend_tokenizer.to_str() == before
+    assert not getattr(fixed, "_unsloth_tokenizer_json_repaired", False)
+    assert _ids(fixed, QWEN_PROBE) == _reference_ids(path, QWEN_PROBE)

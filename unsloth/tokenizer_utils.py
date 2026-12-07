@@ -286,8 +286,9 @@ _BACKEND_ROUNDTRIP_PROBE = "Hello world, this is a test."
 _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
-# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya).
-_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer",))
+# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya;
+# Qwen3.5+ on 5.6-5.17, which load as Qwen2Tokenizer and lose the \p{M} letter class, #21115).
+_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
 
 
 def _backend_roundtrip(backend, text):
@@ -377,15 +378,15 @@ def _repair_one_tokenizer_backend(
     ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
     if not ref_ok:
         return False
+    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
+    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
+        return False
     try:
         if backend.get_vocab(with_added_tokens = False) != reference.get_vocab(
             with_added_tokens = False
         ):
             return False
     except Exception:
-        return False
-    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
-    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
         return False
     saved = (backend.model, backend.normalizer, backend.pre_tokenizer, backend.decoder)
     try:
