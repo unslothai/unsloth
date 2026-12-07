@@ -543,3 +543,38 @@ def test_sd_cpp_progress_moves_during_a_parallel_fetch(monkeypatch, tmp_path):
     assert end["bytes_downloaded"] == 1000
     assert end["phase"] == "finalizing"
     assert set(out) == {"diffusion_model", "llm"}
+
+
+def test_picked_component_files_download_together(monkeypatch, tmp_path):
+    import core.inference.diffusion as D
+    import core.inference.diffusion_comfy_components as C
+    import utils.hf_xet_fallback as xet
+
+    monkeypatch.setenv(WORKERS_ENV, "3")
+    live = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def _download(repo_id, filename, token, **kwargs):
+        assert isinstance(kwargs["cancel_event"], threading.Event)
+        with lock:
+            live["now"] += 1
+            live["peak"] = max(live["peak"], live["now"])
+        time.sleep(0.2)
+        with lock:
+            live["now"] -= 1
+        return str(tmp_path / filename)
+
+    seen = {}
+
+    def _plan(**kwargs):
+        refs = [types.SimpleNamespace(repo_id = "o/r", filename = f) for f in ("a", "b", "c")]
+        seen["paths"] = kwargs["resolve_hub_all"](refs)
+        return None
+
+    monkeypatch.setattr(xet, "hf_hub_download_with_xet_fallback", _download)
+    monkeypatch.setattr(D, "_component_index", lambda *a, **k: {})
+    monkeypatch.setattr(C, "plan_component_overrides", _plan)
+    fam = types.SimpleNamespace(name = "flux")
+    D.DiffusionBackend()._plan_component_overrides(fam, "o/dit", "o/base", ["o/r/a"], "o/r/c", None)
+    assert seen["paths"] == [str(tmp_path / f) for f in ("a", "b", "c")]
+    assert live["peak"] == 3

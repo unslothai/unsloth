@@ -6874,15 +6874,28 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        def _resolve_hub(ref: Any) -> str:
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+
+        def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
                 ref.repo_id,
                 ref.filename,
                 hf_token,
-                cancel_event = cancel_event if cancel_event is not None else self._cancel_event,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
+            )
+
+        def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
+            from core.inference.diffusion_download_pool import download_workers, run_downloads
+
+            # The picked encoders and VAE download together, like the base repo's files.
+            return run_downloads(
+                [functools.partial(_resolve_hub, ref) for ref in refs],
+                cancel = cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = 1 if local_files_only else download_workers(len(refs)),
             )
 
         overrides = plan_component_overrides(
@@ -6893,7 +6906,7 @@ class DiffusionBackend:
             family = fam.name,
             trusted_repo = _is_trusted_diffusion_repo,
             hf_token = hf_token,
-            resolve_hub = _resolve_hub if download else None,
+            resolve_hub_all = _resolve_hub_all if download else None,
         )
         if download and overrides is not None:
             # The load path: fit every file to its real class before anything resident is unloaded.
