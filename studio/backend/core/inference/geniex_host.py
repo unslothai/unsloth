@@ -8,7 +8,6 @@ import argparse
 import hmac
 import json
 import os
-import queue
 import re
 import shutil
 import socket
@@ -19,7 +18,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs
 
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 _HOP_HEADERS = {
@@ -414,6 +413,14 @@ class Serving:
         self.ctx: Optional[int] = None
         self.port: Optional[int] = None
         self.desired_load: Optional[dict[str, Any]] = None
+        # Bumped by load / unload / delete: a respawn that started before one must not commit.
+        self.generation = 0
+
+    def supersede(self) -> int:
+        """Drop the desired model and return the new generation; call with self.lock held."""
+        self.desired_load = None
+        self.generation += 1
+        return self.generation
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -822,8 +829,12 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             *,
             step_down_ctx: bool = False,
             prev_ctx: Optional[int] = None,
+            generation: int,
         ) -> tuple[Optional[dict[str, Any]], str]:
-            # Stop previous child BEFORE probing available RAM so freed weights count as headroom
+            with serving.lock:
+                if serving.generation != generation:
+                    return None, "Another load or unload replaced this model."
+            # Stop the previous child first so its freed RAM counts as headroom.
             serving.stop()
             eff_req_ctx = int(requested_ctx)
             if step_down_ctx:
@@ -948,17 +959,22 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     continue
 
                 with serving.lock:
-                    serving.process = process
-                    serving.model_id = row["id"]
-                    serving.tag = row["checkpoint"]
-                    serving.ctx = attempt_ctx
-                    serving.port = port
-                    serving.desired_load = {
-                        "row": row,
-                        "requested_ctx": int(requested_ctx),
-                        "flm_args": flm_args,
-                        "last_ctx": attempt_ctx,
-                    }
+                    superseded = serving.generation != generation
+                    if not superseded:
+                        serving.process = process
+                        serving.model_id = row["id"]
+                        serving.tag = row["checkpoint"]
+                        serving.ctx = attempt_ctx
+                        serving.port = port
+                        serving.desired_load = {
+                            "row": row,
+                            "requested_ctx": int(requested_ctx),
+                            "flm_args": flm_args,
+                            "last_ctx": attempt_ctx,
+                        }
+                if superseded:
+                    _kill_process_tree(process)
+                    return None, "Another load or unload replaced this model."
                 log(
                     f"Loaded {row['checkpoint']} ({row['id']}) tier={plan['tier']} "
                     f"ngl={attempt.get('ngl')} mtp={attempt.get('use_mtp')} "
@@ -988,6 +1004,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     ):
                         return serving.port, serving.tag, None
                     desired = serving.desired_load
+                    generation = serving.generation
                 if desired is None:
                     return None, None, None
                 log(
@@ -1000,6 +1017,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     desired.get("flm_args"),
                     step_down_ctx = step_down_ctx,
                     prev_ctx = desired.get("last_ctx"),
+                    generation = generation,
                 )
                 if result is not None:
                     with serving.lock:
@@ -1020,22 +1038,25 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 if isinstance(body.get("ctx_size"), int) and body.get("ctx_size") > 0
                 else (row.get("max_context_window") or 8192)
             )
+            with serving.lock:
+                generation = serving.supersede()
             result, last_error = self._start_serving(
                 row,
                 int(requested_ctx),
                 body.get("flm_args"),
-                step_down_ctx = False,
+                generation = generation,
             )
             if result is not None:
                 self._json(200, result)
                 return
             with serving.lock:
-                serving.desired_load = None
+                if serving.generation == generation:
+                    serving.desired_load = None
             self._error(500, f"Failed to load model '{row['id']}': {last_error}")
 
         def _unload(self, body: dict[str, Any]) -> None:
             with serving.lock:
-                serving.desired_load = None
+                serving.supersede()
             serving.stop()
             self._json(200, {"status": "success"})
 
@@ -1052,7 +1073,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             with serving.lock:
                 desired_id = (serving.desired_load or {}).get("row", {}).get("id")
                 if serving.model_id == row["id"] or desired_id == row["id"]:
-                    serving.desired_load = None
+                    serving.supersede()
             if serving.model_id == row["id"]:
                 serving.stop()
             code, output = geniex.run("remove", row["checkpoint"], "-y", timeout = 120.0)
@@ -1122,13 +1143,15 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                         content = raw or None,
                         headers = headers,
                     ) as upstream:
+                        # From here a failure is the client leaving or a mid-stream error, never a
+                        # reason to respawn geniex and replay the request.
+                        headers_sent = True
                         self.send_response(upstream.status_code)
                         for key, value in upstream.headers.items():
                             if key.lower() not in _HOP_HEADERS:
                                 self.send_header(key, value)
                         self.send_header("Connection", "close")
                         self.end_headers()
-                        headers_sent = True
                         if not is_stream or upstream.status_code != 200:
                             for chunk in upstream.iter_raw():
                                 self.wfile.write(chunk)
@@ -1186,7 +1209,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                                 self.wfile.write((line + "\n").encode("utf-8"))
                                 self.wfile.flush()
                     break
-                except (BrokenPipeError, ConnectionResetError) as exc:
+                except (BrokenPipeError, ConnectionResetError):
                     if (
                         not headers_sent
                         and req_attempt == 0

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -320,6 +321,8 @@ def _qualcomm_geniex_version() -> str:
             )
             done = subprocess.run(
                 [str(binary), "--version", "--skip-update"],
+                env = child_env_without_native_path_secret(),
+                stdin = subprocess.DEVNULL,
                 capture_output = True,
                 text = True,
                 encoding = "utf-8",

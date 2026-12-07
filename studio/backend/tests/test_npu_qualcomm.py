@@ -214,7 +214,12 @@ def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypa
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     cache = tmp_path / "geniex"
     assert gx.scan_studio_exports(cache) == 1
-    [manifest] = cache.glob("models/local/*/geniex.json")
+    [manifest] = cache.glob("models/studio-export/*/geniex.json")
+    # "local-" ids belong to the AMD Q4NX exports; an export here must never read as one.
+    from core.inference import npu_local_models
+
+    model_id = gh.safe_model_id(f"{json.loads(manifest.read_text())['Name']}:Q4_0")
+    assert not npu_local_models.is_local_id(model_id)
     linked = manifest.parent / "my-model-Q4_0.gguf"
     assert os.path.samefile(linked, exports / "my-model-Q4_0.gguf")
     data = json.loads(manifest.read_text())
@@ -320,3 +325,26 @@ def test_pull_streams_progress_then_complete(host):
     r = client.post("/v1/pull", json = {"model_name": "unsloth--Qwen3-4B-GGUF-Q4_0-NPU"})
     assert "event: progress" in r.text and "event: complete" in r.text
     assert ["pull", "unsloth/Qwen3-4B-GGUF:Q4_0"] in logged()
+
+
+def test_the_studio_backend_reads_the_geniex_version(host, monkeypatch):
+    from core.inference import npu_backend
+
+    monkeypatch.setattr(npu_backend, "subprocess", gh.subprocess)
+    monkeypatch.setattr(npu_backend, "_QUALCOMM_GENIEX_VERSION_CACHE", None)
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "secret")
+    assert npu_backend._qualcomm_geniex_version() == "v0.12.0 (GenieX)"
+
+
+def test_a_respawn_an_unload_superseded_never_serves(host, tmp_path):
+    _, serving, logged = host
+    with serving.lock:
+        stale = serving.generation
+        serving.supersede()
+    geniex = gh.GenieX(tmp_path)
+    handler = gh.make_handler(geniex, serving, "key")
+    [row] = [r for r in geniex.catalog() if r["checkpoint"] == "unsloth/Qwen3-0.6B-GGUF:Q4_0"]
+    result, error = handler._start_serving(handler, row, 4096, None, generation = stale)
+    assert result is None and "replaced" in error
+    assert not serving.alive()
+    assert not any(args[0] == "serve" for args in logged())

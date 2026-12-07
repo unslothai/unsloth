@@ -73,7 +73,8 @@ def derive_repo_name(source_path: Path) -> str:
         else stem_slug
     )
     digest = hashlib.sha1(os.path.normcase(str(source_path.parent)).encode("utf-8")).hexdigest()[:6]
-    return f"local/{slug[:48]}-{digest}"
+    # Not "local/": "local-" ids are the AMD Q4NX exports in npu_backend.
+    return f"studio-export/{slug[:48]}-{digest}"
 
 
 def _link(src: Path, dst: Path) -> None:
@@ -89,7 +90,7 @@ def _link(src: Path, dst: Path) -> None:
 def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_cache: Path) -> Path:
     parts = [p for p in repo_name.strip().replace("\\", "/").split("/") if p]
     if len(parts) == 1:
-        parts = ["local", parts[0]]
+        parts = ["studio-export", parts[0]]
     model_dir = geniex_cache / "models" / Path(*parts)
     model_dir.mkdir(parents = True, exist_ok = True)
 
