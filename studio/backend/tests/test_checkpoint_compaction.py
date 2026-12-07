@@ -624,36 +624,76 @@ def test_a_growing_epoch_starts_anew_rather_than_replay_without_its_instructions
     fitted, _ = _fit(messages)
     depth = llama_cpp._boundary_metadata(fitted, messages)["boundary_messages"]
     reports = []
-    while not reports or not reports[-1]["checkpoint_started"]:
+    for index in range(20):
         messages += [
-            {"role": "assistant", "content": f"Reply {len(reports)}. " + "y" * 300},
-            {"role": "user", "content": f"Next {len(reports)}."},
+            {"role": "assistant", "content": f"Reply {index}. " + "y" * 300},
+            {"role": "user", "content": f"Next {index}."},
         ]
         reports.append(_fit(messages, sticky_dropped = depth)[1])
+        if reports[-1]["checkpoint_started"]:
+            break
 
-    assert len(reports) > 2 and all(report["carried_forward_chars"] for report in reports)
+    assert reports[-1]["checkpoint_started"] and len(reports) > 2
+    assert all(report["carried_forward_chars"] for report in reports)
 
 
-def test_an_inline_recalled_followup_restates_the_turn_before_it():
+def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
     from core.inference import llama_cpp
 
+    pinned = {"role": "user", "content": "Use the deploy skill."}
+    branch = [
+        {"role": "system", "content": "you are helpful"},
+        pinned,
+        {"role": "assistant", "content": "Skill loaded."},
+        *_thread()[1:-1],
+        {"role": "user", "content": "Review this. " + "x" * 3400},
+    ]
+    kwargs = dict(headroom_ratio = 0.0, protected_message_ids = {id(pinned)})
+    fitted, reset = _fit(branch, **kwargs)
+    assert reset["checkpoint_started"] and reset["carried_forward_chars"] == 0 and pinned in fitted
+
+    later = [*branch, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}]
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    replayed, report = _fit(later, sticky_dropped = depth, **kwargs)
+
+    assert report["fits"] and not report["checkpoint_started"] and branch[-1] in replayed
+
+
+@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice"])
+def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
+    from core.inference import llama_cpp
+
+    followup = {"role": "user", "content": "continue"}
+    if case == "picture_only":
+        followup["content"] = [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+        ]
+    if case == "notice":
+        followup["content"] = "plan."
     branch = [
         *_thread()[:-1],
         {"role": "user", "content": "continue"},
         {"role": "assistant", "content": "Part 1: build."},
         {"role": "user", "content": "continue"},
         {"role": "assistant", "content": "Part 2: deploy."},
-        {"role": "user", "content": "continue"},
+        followup,
     ]
     recalled = llama_cpp._prefix_user_text(
-        branch[-1], "<recalled_conversation>\n</recalled_conversation>\n\n"
+        followup, "<recalled_conversation>\n</recalled_conversation>\n\n"
     )
+    conversation = [*branch[:-1], recalled]
+    if case == "notice":
+        conversation += [
+            *_exchange(1, "ok"),
+            {"role": "user", "content": "Call screenshot or click to act; do not only plan."},
+        ]
 
     fitted, report = _fit(
-        [*branch[:-1], recalled], checkpoint_source = branch, protected_message_ids = {id(recalled)}
+        conversation, checkpoint_source = branch, protected_message_ids = {id(recalled)}
     )
 
-    assert report["kept_turns"] == 1 and fitted[-3:] == [branch[-3], branch[-2], recalled]
+    at = next(index for index, message in enumerate(fitted) if message is recalled)
+    assert report["kept_turns"] == 1 and fitted[at - 2 : at] == branch[-3:-1]
 
 
 def test_a_reset_later_in_a_tool_loop_restates_the_previous_plain_turn():
@@ -3822,6 +3862,32 @@ def test_a_picture_sent_without_its_own_answer_is_restated():
 
     assert truncation["checkpoint_started"] and image in fitted
     assert [m["role"] for m in fitted] == ["system", "user", "assistant", "user"]
+
+
+def test_an_unusable_newer_picture_turn_does_not_hide_an_older_one():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("Diagram A.", payload = 2)
+    with_audio = _image_turn("Diagram B, narrated.", payload = 2)
+    with_audio["content"].append(
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
+    )
+    messages = [
+        _thread()[0],
+        image,
+        {"role": "assistant", "content": "Diagram A shows the flow."},
+        *_thread()[1:-1],
+        with_audio,
+        {"role": "assistant", "content": "Diagram B shows the stack."},
+        {"role": "user", "content": "What was in Diagram A?"},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and truncation["kept_turns"] == 1
+    assert image in fitted and with_audio not in fitted
 
 
 def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():

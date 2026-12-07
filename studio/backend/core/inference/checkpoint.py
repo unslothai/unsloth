@@ -382,9 +382,21 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
             return index
     # Newest first: an earlier turn may say the same thing ("continue").
     text = _text_of(target)
+    parts = target.get("content")
     for index in reversed(users):
         message = messages[index]
-        if message == target or (text.strip() and _text_of(message).endswith("\n" + text)):
+        content = message.get("content")
+        if (
+            message == target
+            or (text.strip() and _text_of(message).endswith("\n" + text))
+            # A picture-only message gets the recalled text as a part of its own.
+            or (
+                isinstance(parts, list)
+                and parts
+                and isinstance(content, list)
+                and content[1:] == parts
+            )
+        ):
             return index
     return None
 
@@ -471,7 +483,7 @@ def _recap_turns(
         if span is None or span[0] != start:
             # No text answer of its own: the picture alone.
             span = (start,)
-        if previous is not None and start in previous:
+        if turns and start in turns[0]:
             break
         if usable(span):
             turns.append(span)
@@ -625,12 +637,20 @@ def fit_checkpoint_context(
                 settled = (candidate, candidate_block, candidate_tokens, len(chosen))
         return settled
 
-    def _began_without_block(kept: list[dict], block: str) -> bool:
-        """Whether X beside the epoch's first turn already overflowed, so the epoch began without it."""
-        first = next((message for message in kept if message.get("role") == "user"), None)
+    def _opening_overflows(kept: list[dict], block: str) -> bool:
+        """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
+        without X; a replay then keeps going without it."""
+        alive = {id(message) for message in kept}
+        edge = 1 + max(
+            (index for index, message in enumerate(messages) if id(message) not in alive),
+            default = -1,
+        )
+        first = next(
+            (m for m in messages[edge:] if m.get("role") == "user" and id(m) in alive), None
+        )
         if first is None:
             return True
-        opening = [m for m in kept if m.get("role") in ("system", "developer")] + [first]
+        opening = kept[: next(i for i, message in enumerate(kept) if message is first) + 1]
         try:
             return count_tokens(_append_to_system(opening, block)) > prompt_target
         except (RuntimeError, ValueError):
@@ -660,7 +680,7 @@ def fit_checkpoint_context(
             dropped
             and block
             and current_tokens > prompt_target
-            and _began_without_block(fitted, block)
+            and _opening_overflows(fitted, block)
         ):
             # Else X outranks the epoch in force: a new one starts below and carries it.
             bare = _settle(fitted, prompt_target, restate = restate, with_block = False)
