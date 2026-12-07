@@ -498,3 +498,47 @@ def test_real_gemma4_unified_encoder_packs_bit_identical_float32(tmp_path, monke
         want = worker._pack_hidden_states(ref, inputs.input_ids, inputs.attention_mask)
     assert got.dtype is torch.float32 and want.dtype is torch.float32
     assert torch.equal(got, want)
+
+
+@linux_only
+@pytest.mark.parametrize("copies, floor_only", [(2, False), (1, True)])
+def test_host_copy_and_pin_checks_decide_as_the_widened_load(
+    hosted, monkeypatch, copies, floor_only
+):
+    """The pin (two copies) and owned-copy (one) checks price the narrow table as the float32 copy the load used to
+    hold: across the decision boundary they answer exactly as for the widened load, whose free memory is that copy
+    smaller."""
+    import core.inference.diffusion_memory as dm
+
+    model, _ = hosted()
+    monkeypatch.setenv(eh.EMBED_HOST_ENV, "0")
+    ref, _ = hosted()
+    monkeypatch.delenv(eh.EMBED_HOST_ENV)
+    assert eh.keep_on_host(model)
+    table = VOCAB * WIDTH * 4
+    assert worker._widened_table_bytes(model) == table and worker._widened_table_bytes(ref) == 0
+
+    # at scale (meta tensors): a 64 MiB float32 table and 300 MiB of other host weights
+    table_t = torch.empty(16 << 20, dtype = torch.float32, device = "meta")
+    rest = [torch.empty(150 << 20, dtype = torch.bfloat16, device = "meta")]
+    total_mib = 1 << 20
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total_mib)
+    reserve = (
+        dm._PIN_RESERVE_MIN_BYTES
+        if floor_only
+        else max(dm._PIN_RESERVE_MIN_BYTES, int((total_mib << 20) * dm._PIN_RESERVE_FRACTION))
+    )
+    edge_mib = (reserve + copies * ((64 + 300) << 20)) >> 20
+    flips = set()
+    for avail in range(edge_mib - 8, edge_mib + 9):
+        # the widened load held the table's float32 copy, so it saw that much less free memory
+        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda a = avail: a)
+        want = worker._host_fits([table_t, *rest], copies, floor_only)
+        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda a = avail: a + 64)
+        got = worker._host_fits(rest, copies, floor_only, 64 << 20)
+        assert got == want, avail
+        flips.add(want)
+        # without the widened price the narrow load would pin / own on a host the widened one refused
+        if not want:
+            assert worker._host_fits(rest, copies, floor_only)
+    assert flips == {True, False}

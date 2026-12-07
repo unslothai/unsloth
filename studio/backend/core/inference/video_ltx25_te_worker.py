@@ -832,7 +832,9 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             if p.device.type == "cpu" and name not in skip
         }
         buffers = {name: b for name, b in _named_buffers(model) if b.device.type == "cpu"}
-        if not _pin_fits_twice(list(host.values()) + list(buffers.values())):
+        if not _pin_fits_twice(
+            list(host.values()) + list(buffers.values()), _widened_table_bytes(model)
+        ):
             return 0
         return int(
             _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
@@ -851,7 +853,12 @@ def _own_host_copy(model: Any) -> bool:
 
     from core.inference.diffusion_te_embed_host import is_host_embedding
 
-    if not _host_fits(_owned_tensors(model), copies = 1, floor_only = True):
+    if not _host_fits(
+        _owned_tensors(model),
+        copies = 1,
+        floor_only = True,
+        widened_bytes = _widened_table_bytes(model),
+    ):
         # Base's streamed and CPU encodes kept the mapping too; a short host keeps it rather than risk the OOM killer.
         return False
     try:
@@ -904,17 +911,35 @@ def _owned_tensors(model: Any) -> list:
     return out
 
 
-def _pin_fits_twice(tensors: list) -> bool:
+def _pin_fits_twice(tensors: list, widened_bytes: int = 0) -> bool:
     """Whether host RAM holds a second copy of ``tensors`` above the pin reserve. The loaded encoder's tensors share
     storages, so the pinned chunks fill before the pageable copy is freed (24.9 -> 42.7 GB on an A100 host); on a host
     without that room the pin pushed the box into reclaim and encodes took 70-80 s instead of 22 s."""
-    return _host_fits(tensors, copies = 2)
+    return _host_fits(tensors, copies = 2, widened_bytes = widened_bytes)
+
+
+def _widened_table_bytes(model: Any) -> int:
+    """The float32 copy of an input embedding the load left narrow (``widen_rows``), 0 otherwise. The host-copy and
+    pin checks price it as that load held it (allocated, and part of what is copied), so they decide as before."""
+    import torch
+
+    from core.inference.diffusion_te_embed_host import WIDEN_ATTR
+
+    try:
+        emb = model.get_input_embeddings()
+        dtype = getattr(emb, "__dict__", {}).get(WIDEN_ATTR)
+        if dtype is None:
+            return 0
+        return int(emb.weight.numel()) * torch.empty((), dtype = dtype).element_size()
+    except Exception:  # noqa: BLE001 -- nothing left narrow to price
+        return 0
 
 
 def _host_fits(
     tensors: list,
     copies: int,
     floor_only: bool = False,
+    widened_bytes: int = 0,
 ) -> bool:
     """Whether host RAM holds ``copies`` more copies of ``tensors`` above the pin reserve. ``floor_only`` keeps just
     the reserve's fixed floor: the owned copy replaces a file mapping the encode would otherwise re-read. Mapped, its
@@ -937,7 +962,8 @@ def _host_fits(
         if floor_only
         else max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
     )
-    return (int(available) << 20) - int(copies) * need >= reserve
+    held = int(widened_bytes)
+    return (int(available) << 20) - held - int(copies) * (need + held) >= reserve
 
 
 class _Onload:
