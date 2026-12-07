@@ -887,12 +887,17 @@ async def test_mcp_server(
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
     callback_host = payload.oauth_callback_host
+    oauth = {}
     if use_oauth and payload.server_id:
         stored = mcp_servers_db.get_server(payload.server_id) or {}
         if stored.get("url") == url:
             if client_id and not client_secret and stored.get("oauth_client_id") == client_id:
                 client_secret = stored.get("oauth_client_secret")
-            callback_host = callback_host or stored.get("oauth_callback_host")
+            saved_host = stored.get("oauth_callback_host")
+            callback_host = callback_host or saved_host
+            # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
+            if stored.get("use_oauth") and callback_host != saved_host:
+                oauth["oauth_isolated"] = True
     stderr = StdioStderr()
     try:
         with capture_stdio_stderr(url, stderr):
@@ -910,6 +915,7 @@ async def test_mcp_server(
                     if use_oauth
                     else {}
                 ),
+                **oauth,
             )
     except Exception as exc:  # noqa: BLE001
         logger.error(

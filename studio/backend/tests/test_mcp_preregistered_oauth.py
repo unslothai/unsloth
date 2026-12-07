@@ -180,7 +180,11 @@ def test_callback_host_default_choice_and_what_a_change_clears(db, monkeypatch):
     monkeypatch.setattr(routes, "list_tools_async", lambda **kw: seen.update(kw) or asyncio.sleep(0, []))
     request = McpServerTestRequest(server_id = "cal", url = URL, use_oauth = True, oauth_client_id = "client-id")
     asyncio.run(routes.test_mcp_server(request, current_subject = "u"))
-    assert seen["oauth_callback_host"] == "localhost"
+    assert seen["oauth_callback_host"] == "localhost" and "oauth_isolated" not in seen
+    request.oauth_callback_host = "127.0.0.1"
+    asyncio.run(routes.test_mcp_server(request, current_subject = "u"))
+    assert seen["oauth_isolated"] is True
+    assert mcp_client._oauth(URL, oauth_isolated = True)._token_storage is not mcp_client._oauth_store()
     _update(use_oauth = False)
     _update(oauth_callback_host = "localhost")
     assert stored() is None

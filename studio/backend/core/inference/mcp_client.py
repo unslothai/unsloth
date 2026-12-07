@@ -765,10 +765,16 @@ def _oauth(
     oauth_client_id: Optional[str] = None,
     oauth_client_secret: Optional[str] = None,
     oauth_callback_host: Optional[str] = None,
+    oauth_isolated: bool = False,
 ):
     from fastmcp.client.auth import OAuth
 
-    store = _oauth_store()
+    if oauth_isolated:
+        from key_value.aio.stores.memory import MemoryStore
+
+        store = MemoryStore()
+    else:
+        store = _oauth_store()
     # A pre-registered client skips Dynamic Client Registration (Google's MCP servers have no /register).
     auth = OAuth(
         mcp_url = url,
