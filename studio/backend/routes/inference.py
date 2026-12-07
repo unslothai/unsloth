@@ -3963,7 +3963,8 @@ def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -
     from utils.keyless_api_access import APPROVED_DUMMY_BEARERS
 
     header = request.headers.get("authorization") or ""
-    credential = (header[7:] if header.lower().startswith("bearer ") else "").strip() or query_token
+    bearer = header[7:] if header.lower().startswith("bearer ") else ""
+    credential = bearer.strip() or (query_token or "").strip()
     if not credential or credential in APPROVED_DUMMY_BEARERS:
         return False
     if not credential.startswith(API_KEY_PREFIX):

@@ -720,6 +720,7 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
     assert not ri._caller_may_use_saved_key(padded, None)
     assert not ri._caller_may_use_saved_key(plain, None)
     assert not ri._caller_may_use_saved_key(plain, "not-needed")
+    assert not ri._caller_may_use_saved_key(plain, " ")
 
 
 def test_a_peer_redirect_is_not_followed_with_our_credential():
