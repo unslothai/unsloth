@@ -4,9 +4,9 @@
 """FLUX.3 Q / K prologue (float32 RMSNorm, RoPE, downcast) in one Triton kernel, bit-identical to the stock chain.
 
 The norm mirrors torch's CUDA ``_fused_rms_norm`` reduction order (fp16 / bf16 squares are exact in float32, so order
-alone fixes the sum). Triton before 3.7 spreads the per-lane partials over 2 lanes, 4 warps and 4 registers, so there the
-lanes are added in torch's shuffle tree explicitly (``explicit_lane_tree``); newer Triton's ``tl.sum`` is that tree. RoPE rounds each product and the sum to float32 (no FMA). Engaged per key only after a bitwise
-probe match and a timed win; anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``.
+alone fixes the sum); Triton < 3.7's ``tl.sum`` takes another lane order, so there the lanes are paired explicitly. RoPE
+rounds each product and the sum to float32 (no FMA). Engaged per key only after a bitwise probe match and a timed win;
+anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``.
 """
 
 from __future__ import annotations

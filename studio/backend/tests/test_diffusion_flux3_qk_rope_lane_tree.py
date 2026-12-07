@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The FLUX.3 Q / K kernel adds its 32 lane partials in torch's warp shuffle order on every Triton.
-
-torch's vectorized ``_fused_rms_norm`` row kernel is the same from 2.10 to 2.14: lane l sums 4 elements, then lanes
-pair up as l + 16, 8, 4, 2, 1. Triton 3.7+ lowers ``tl.sum`` over the lane axis to exactly that butterfly. Triton 3.5 /
-3.6 (torch 2.9 to 2.11) lay the partials out as 2 lanes x 4 warps x 4 registers, so the sum goes in another order
-and the bitwise probe always failed there. Older Triton now adds the pairs explicitly. Compiled on CPU, no GPU needed.
-"""
+"""The FLUX.3 Q / K kernel adds its 32 lane partials in torch's warp shuffle order (l + 16, 8, 4, 2, 1) on every
+Triton: 3.7+ lowers ``tl.sum`` to that butterfly, 3.5 / 3.6 do not, so there the pairs are explicit. CPU only."""
 
 from __future__ import annotations
 
@@ -40,7 +35,6 @@ def test_lane_tree_only_before_triton_3_7(version, tree):
 def test_launch_passes_the_once_per_process_choice():
     src = inspect.getsource(qr.launch)
     assert "TREE = explicit_lane_tree()," in src
-    # cached: decided once per process
     assert hasattr(qr.explicit_lane_tree, "cache_info")
 
 
@@ -67,7 +61,7 @@ def _compile_ttgir(
         from triton.backends.compiler import GPUTarget
         from triton.compiler import ASTSource
     except Exception:  # noqa: BLE001
-        pytest.skip("Triton compiler API not available")
+        pytest.skip(reason = "Triton compiler API not available")
     kernel = qr._kernel()
     consts = {"D": dim, "ROWS": qr._ROWS, "G": max(1, dim // 128)}
     if "TREE" in kernel.arg_names:
@@ -95,8 +89,8 @@ def _compile_ttgir(
             target = GPUTarget("cuda", arch, 32),
             options = {"num_warps": qr._WARPS, "enable_fp_fusion": False},
         )
-    except Exception as exc:  # noqa: BLE001 -- this Triton cannot target the arch on this host
-        pytest.skip(f"cannot compile for sm_{arch}: {type(exc).__name__}")
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(reason = f"this Triton cannot target sm_{arch}: {type(exc).__name__}")
     return compiled.asm["ttgir"]
 
 
