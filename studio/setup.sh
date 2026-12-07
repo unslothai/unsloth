@@ -2958,7 +2958,15 @@ _setup_find_installed_uv() {
             if [ -n "$_sfu_ver_file" ]; then
                 read -r _sfu_ver < "$_sfu_ver_file" 2>/dev/null || _sfu_ver=""
             fi
-            _setup_uv_is_astral "$_sfu_dir/uv" || continue
+            # Another program (#21474): keep it; the pinned uv goes beside Studio, not over it.
+            if ! _setup_uv_is_astral "$_sfu_dir/uv"; then
+                if [ -z "${_SETUP_UV_PATH_FOREIGN:-}" ]; then
+                    _SETUP_UV_PATH_FOREIGN="$_sfu_dir/uv"
+                    [ -n "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ] \
+                        || export UV_UNMANAGED_INSTALL="$STUDIO_HOME/uv"
+                fi
+                continue
+            fi
             if _setup_uv_version_at_least "$_sfu_ver" "$_SETUP_UV_MIN_VERSION"; then
                 _SETUP_UV_DIR="$_sfu_dir"
                 if [ -n "$_sfu_ver_file" ]; then rm -f "$_sfu_ver_file" 2>/dev/null || :; fi

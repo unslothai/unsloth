@@ -407,6 +407,31 @@ def test_setup_passes_over_another_uv_on_path(tmp_path):
     assert found == {"foreign": "", "old": "", "unmanaged": ""}
 
 
+@needs_bash
+def test_setup_keeps_another_uv_found_off_path(tmp_path):
+    studio = tmp_path / "studio"
+    other = _other_uv(tmp_path / ".local" / "bin")
+    script = f"""
+set -euo pipefail
+{_setup_helpers()}
+{_function(SETUP_SH, "_setup_find_installed_uv")}
+STUDIO_HOME='{studio}'
+_SETUP_UV_PATH_FOREIGN=""
+_setup_find_installed_uv && echo "found=$_SETUP_UV_DIR" || echo "found="
+echo "foreign=$_SETUP_UV_PATH_FOREIGN"
+echo "unmanaged=${{UV_UNMANAGED_INSTALL:-}}"
+"""
+    found = _run("bash", script, {"HOME": str(tmp_path), "PATH": BASE_PATH})
+    assert found == {"found": "", "foreign": str(other), "unmanaged": f"{studio}/uv"}
+
+    found = _run(
+        "bash",
+        script,
+        {"HOME": str(tmp_path), "PATH": BASE_PATH, "UV_INSTALL_DIR": str(tmp_path / "mine")},
+    )
+    assert (found["foreign"], found["unmanaged"]) == (str(other), "")
+
+
 def _setup_final_guard(
     path: str,
     foreign: str,
