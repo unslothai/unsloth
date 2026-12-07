@@ -1779,3 +1779,66 @@ def test_a_filler_turn_the_cut_inserts_never_proves_an_overflow():
         {id(first), id(last)},
     )
     assert proof is None
+
+
+def test_a_counted_suffix_that_fits_is_kept_over_a_deeper_cut(monkeypatch):
+    # Dense CJK middle, cheap ASCII ends: the probe counts a fitting suffix, then an overfull window.
+    messages = [
+        {"role": "user", "content": "a" * 16000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "中" * 4000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "b" * 2000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "c"},
+    ]
+
+    def count(candidate):
+        return sum(
+            len(c) // 8 if c.isascii() else len(c)
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]
+
+
+def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
+    # GPT-OSS renders a kept call's analysis once the final after it is cut, so the window can outgrow the history.
+    from core.inference.context_window import _counted_overflow
+
+    def call(index):
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{index}",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                }
+            ],
+        }
+
+    pinned_user = {"role": "user", "content": "go"}
+    pinned_result = {"role": "tool", "tool_call_id": "c1", "content": "r"}
+    messages = [
+        pinned_user,
+        call(1),
+        pinned_result,
+        call(2),
+        {"role": "tool", "tool_call_id": "c2", "content": "r" * 8000},
+        {"role": "assistant", "content": "final " * 2000},
+        {"role": "user", "content": "next " * 1500},
+    ]
+    proof = _counted_overflow(
+        messages,
+        1000,
+        lambda candidate: 10**6,
+        estimate_message_tokens,
+        {id(pinned_user), id(pinned_result)},
+    )
+    assert proof is None

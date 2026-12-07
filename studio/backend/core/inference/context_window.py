@@ -877,8 +877,9 @@ def _counted_overflow(
     count_tokens: Callable[[list[dict]], int],
     estimate_message: Callable[[dict], int],
     protected_message_ids: Optional[set[int]] = None,
-) -> Optional[tuple[list[dict], int, int]]:
-    """(window, dropped, tokens) for a newest window counted over target, else None.
+) -> Optional[tuple[list[dict], int, int, Optional[tuple[list[dict], int, int]]]]:
+    """(window, dropped, tokens, fitting) for a newest window counted over target, else None; fitting is the
+    largest counted window under target, as (window, dropped, tokens), or None.
 
     Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
     a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
@@ -887,6 +888,7 @@ def _counted_overflow(
         return None
     total = sum(estimate_message(m) for m in messages)
     alive = {id(m) for m in messages}
+    fitting = None
     span = target * 1.5
     while span < total:
         window, dropped = truncate_oldest_messages(
@@ -895,7 +897,7 @@ def _counted_overflow(
             protected_message_ids = protected_message_ids,
             estimate_message = estimate_message,
         )
-        if not dropped:
+        if not dropped or not _renders_as_in_history(messages, window, alive):
             return None
         tokens = count_tokens(window)
         # A filler turn the cut inserts is absent from the history; a whole prompt around one bounds its cost.
@@ -906,11 +908,30 @@ def _counted_overflow(
             else 0
         )
         if proven > target:
-            return window, dropped, tokens
+            return window, dropped, tokens, fitting
+        if tokens <= target:
+            fitting = (window, dropped, tokens)
         # Size the next window from the density just measured, so a dense tokenizer costs one more count.
         density = tokens / max(1, sum(estimate_message(m) for m in window))
         span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
     return None
+
+
+def _renders_as_in_history(messages: list[dict], window: list[dict], alive: set[int]) -> bool:
+    """Whether every kept turn renders as in the whole history: the history's own tail, with only
+    system, developer, user or filler turns kept ahead of it. An older assistant or tool turn kept
+    without the reply after it can render more (GPT-OSS shows a call's analysis once its final is gone)."""
+    kept = 0
+    while (
+        kept < len(window)
+        and kept < len(messages)
+        and window[len(window) - 1 - kept] is messages[len(messages) - 1 - kept]
+    ):
+        kept += 1
+    return all(
+        id(m) not in alive or m.get("role") in ("system", "developer", "user")
+        for m in window[: len(window) - kept]
+    )
 
 
 def _calibrated_total(
@@ -947,7 +968,7 @@ def fit_rolling_context(
     if proof is None:
         initial_tokens = current_tokens = count_tokens(fitted)
     else:
-        window, window_dropped, window_tokens = proof
+        window, window_dropped, window_tokens, fitting = proof
         initial_tokens = current_tokens = max(
             prompt_target + 1,
             _calibrated_total(
@@ -978,7 +999,8 @@ def fit_rolling_context(
             "fits": current_tokens <= prompt_target,
         }
 
-    if proof is not None and dropped_total == 0:
+    adopted = proof is not None and dropped_total == 0
+    if adopted:
         fitted, dropped_total, current_tokens = window, window_dropped, window_tokens
 
     # Phase two: take a chunk out rather than skimming to the brim, so the boundary can stay put.
@@ -1013,6 +1035,14 @@ def fit_rolling_context(
         fitted = candidate
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
+    # The probe already counted a larger window that fits; a bite priced on the overfull one cut past it.
+    if (
+        adopted
+        and fitting is not None
+        and fitting[2] <= trim_target
+        and len(fitting[0]) > len(fitted)
+    ):
+        fitted, dropped_total, current_tokens = fitting
 
     if current_tokens > prompt_target:
         if proof is not None:
