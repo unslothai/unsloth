@@ -433,8 +433,9 @@ def _embedded_media_slots(request_payload: dict[str, Any]) -> Iterator[tuple[dic
         if not isinstance(content, list):
             continue
         for part in content:
-            if part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
-                url = part["image_url"]
+            kind = part.get("type")
+            if kind in ("image_url", "video_url") and isinstance(part.get(kind), dict):
+                url = part[kind]
                 if isinstance(url.get("url"), str):
                     yield url, "url"
             elif part.get("type") == "input_audio" and part.get("studio_replay") is True:

@@ -235,8 +235,9 @@ def _sanitize_request(
         _admit_tool_access,
         _messages_have_embedded_image,
         _messages_have_input_audio,
+        _message_video_urls,
         _reject_unsupported_content_parts,
-        _request_has_video,
+        _request_video_rejection,
         _studio_audio_replay_parts,
     )
 
@@ -263,7 +264,7 @@ def _sanitize_request(
     external = any(raw.get(field) not in (None, "") for field in _EXTERNAL_ROUTING_FIELDS)
     if external:
         _admit_saved_connection(raw, http_request)
-    # This turn's media stays legacy. Earlier images and recordings are detached before persistence.
+    # This turn's media stays legacy. Earlier turns' media is detached before persistence.
     latest_user = max(
         (index for index, message in enumerate(request.messages) if message.role == "user"),
         default = 0,
@@ -275,12 +276,14 @@ def _sanitize_request(
             and (external or not _studio_audio_replay_parts(request))
         )
         or _messages_have_embedded_image(request.messages[latest_user:])
-        or _request_has_video(request)
+        or _message_video_urls(request.messages[latest_user:])
     ):
         raise HTTPException(
             status_code = 400,
             detail = "Media chat runs use the legacy streaming path",
         )
+    if rejection := _request_video_rejection(request):
+        raise HTTPException(status_code = rejection[0], detail = rejection[1])
     # UNSLOTH_STUDIO_DURABLE_TOOL_TURNS=0 hands the legacy stream the tool policy and checkpoint recall.
     from routes.inference import _checkpoint_recall_may_enable_tools, _effective_enable_tools
 

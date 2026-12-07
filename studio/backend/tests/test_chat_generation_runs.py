@@ -996,6 +996,42 @@ def test_a_recording_on_an_earlier_turn_is_rehydrated_in_place():
     )
 
 
+def test_a_clip_on_an_earlier_turn_is_admitted_without_storing_it():
+    from core.inference.chat_generation_runs import _attach_embedded_media, detach_embedded_media
+
+    clip = "data:video/mp4;base64,AAAAIGZ0eXBpc29t"
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Watch this"},
+                {"type": "video_url", "video_url": {"url": clip}},
+            ],
+        },
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": "What color was it?"},
+    ]
+    sanitized = _sanitize_request(_model(messages = messages))
+    media = detach_embedded_media(sanitized)
+    assert list(media.values()) == [clip]
+    assert clip not in json.dumps(sanitized)
+    _attach_embedded_media(sanitized, media)
+    assert sanitized["messages"][0]["content"][1]["video_url"] == {"url": clip}
+
+
+def test_a_clip_on_the_latest_turn_stays_legacy():
+    messages = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+        {
+            "role": "user",
+            "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}],
+        },
+    ]
+    with pytest.raises(Exception, match = "legacy streaming path"):
+        _sanitize_request(_model(messages = messages))
+
+
 def test_durable_audio_replay_cannot_mark_a_new_recording_as_history():
     messages = [
         {
