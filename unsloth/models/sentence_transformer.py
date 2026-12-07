@@ -272,9 +272,7 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
 
 
 def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs):
-    """The padding side the tokenizer was saved with (else its class default), as stock sentence-transformers loads it.
-
-    The tokenizer's own source comes first: with `tokenizer_name`, or an adapter falling back to the base tokenizer, it is not `model_name`."""
+    """The padding side the tokenizer was saved with; its own source is tried before `model_name`, which can differ."""
     from transformers.models.auto.tokenization_auto import get_tokenizer_config
 
     sources = []
@@ -282,13 +280,12 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
     if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
         sources.append((str(source), ""))
     sources.append((model_name, subfolder))
-    # FastModel's offline window has closed by now; a cache-only load must not reach the Hub here.
+    # FastModel's offline window has closed; a cache-only load must not reach the Hub.
     hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
     for name, folder in sources:
         try:
             side = get_tokenizer_config(name, subfolder = folder, **hub_kwargs).get("padding_side")
             if side is None and getattr(text_tokenizer, "is_fast", False):
-                # Without a config value a fast tokenizer takes tokenizer.json's padding direction.
                 side = _tokenizer_json_padding_side(name, folder, **hub_kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
@@ -1533,8 +1530,7 @@ class FastSentenceTransformer(FastModel):
             transformer_module.tokenizer = tokenizer
         transformer_module.do_lower_case = getattr(tokenizer, "do_lower_case", False)
 
-        # FastModel left-pads for generation, but CLS / weightedmean pooling and absolute positions need
-        # the checkpoint's own side, which is what stock sentence-transformers loads.
+        # FastModel left-pads for generation; CLS pooling and absolute positions need the checkpoint's side.
         text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         padding_side = _checkpoint_padding_side(
             text_tokenizer,

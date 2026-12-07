@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FastModel loads tokenizers left padded for generation; the FastModel route must pad like the checkpoint, as stock sentence-transformers does, or CLS pooling reads a pad token."""
-
 import pytest
 import torch
 
@@ -61,7 +59,6 @@ def _fast(
     from sentence_transformers import SentenceTransformer
     from transformers import AutoTokenizer, BertModel
 
-    # What FastModel.from_pretrained returns: the tokenizer is left padded for generation.
     model = BertModel.from_pretrained(folder).eval()
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder or folder, padding_side = "left")
     modules, _ = FastSentenceTransformer._load_modules(
@@ -124,7 +121,6 @@ def test_saving_keeps_the_restored_padding_side(tmp_path, merged_writer):
     tokenizer = _fast(folder).tokenizer
     export = tmp_path / "export"
     if merged_writer:
-        # Every merged / Hub / adapter writer in save.py saves the tokenizer inside this.
         with _left_padding_side(tokenizer):
             assert tokenizer.padding_side == "right"
             tokenizer.save_pretrained(export)
