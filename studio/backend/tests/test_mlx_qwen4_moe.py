@@ -705,6 +705,10 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     lm_bf16.sanitize(dict(tree_flatten(lm_bf16.parameters())))
     assert getattr(lm_bf16.config, "model_path", "unset") is not None
     np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mixed_case")), ref)
+    # The base model's MTP head grafted unchanged as an extra shard.
+    shutil.copytree(tmp_path / "lm", tmp_path / "lm_mtp")
+    mx.save_safetensors(str(tmp_path / "lm_mtp" / "model-mtp.safetensors"), _mtp_head())
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mtp")), ref)
     # Replaying sanitize on the loaded model (as unsloth-zoo's exports do) leaves it intact.
     converted.sanitize(dict(tree_flatten(converted.parameters())))
     np.testing.assert_array_equal(logits(converted), ref)
