@@ -839,8 +839,6 @@ export const vi = {
       "Đã sao chép lệnh. Hãy chạy lệnh trong terminal trên máy tính đang chạy Unsloth, rồi chuyển sang mức Cao.",
     ownerOnly:
       "Chỉ chủ sở hữu mới có thể cài đặt, từ máy tính đang chạy Unsloth.",
-    windowsNote:
-      "Cần một bước quản trị viên sau mỗi lần khởi động lại. MXC là bản xem trước, không phải ranh giới bảo mật.",
     running:
       "Đang thiết lập. Hãy chấp thuận yêu cầu nhập mật khẩu hoặc cấp quyền quản trị viên trên máy tính đang chạy Unsloth…",
     succeeded: "Sandbox của hệ điều hành đã sẵn sàng. Sandbox mức Cao đã bật.",

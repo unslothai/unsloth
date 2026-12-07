@@ -96,7 +96,11 @@ from .loader_utils import (
     warn_if_bitsandbytes_quantized_nothing,
 )
 from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
-from .float8_training import enable_fp8_lora, restore_fp8_lora_for_inference
+from .float8_training import (
+    enable_fp8_lora,
+    fp8_checkpoint_before_peft,
+    restore_fp8_lora_for_inference,
+)
 from ..utils.packing import (
     get_packed_info_from_kwargs,
     mask_packed_boundary_labels,
@@ -5824,6 +5828,7 @@ class FastLlamaModel:
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
 
+        fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         with (
             fast_lora_init() as fast,

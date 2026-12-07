@@ -760,7 +760,6 @@ export const fr = {
     copyFailed: "Impossible de copier la commande",
     copiedRunIt: "Commande copiée. Exécutez-la dans un terminal sur l'ordinateur qui fait tourner Unsloth, puis passez sur Élevé.",
     ownerOnly: "Seul le propriétaire peut l'installer, depuis l'ordinateur qui fait tourner Unsloth.",
-    windowsNote: "Demande une étape administrateur après chaque redémarrage. MXC est une préversion, pas une frontière de sécurité.",
     running: "Configuration en cours. Approuvez la demande de mot de passe ou d'administrateur sur l'ordinateur qui fait tourner Unsloth…",
     succeeded: "Le bac à sable du système est prêt. Sandbox Élevé est activé.",
     stillUnavailable: "La configuration est terminée, mais le bac à sable du système ne réussit toujours pas sa vérification.",
