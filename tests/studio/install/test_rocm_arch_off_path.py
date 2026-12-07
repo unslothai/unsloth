@@ -87,7 +87,11 @@ def _detect(
             "listdir",
             side_effect = lambda p: [] if "nvidia" in str(p) else real_listdir(p),
         ),
-        patch.object(prebuilt_mod.os, "access", side_effect = lambda p, mode = 0: str(p) in access_ok),
+        patch.object(
+            prebuilt_mod.os,
+            "access",
+            side_effect = lambda p, mode = 0: str(p).replace("\\", "/") in access_ok,
+        ),
         patch.dict(prebuilt_mod.os.environ, clean_env, clear = True),
     ):
         return prebuilt_mod.detect_host()
@@ -166,3 +170,12 @@ def test_an_all_hiding_mask_keeps_amd_smi_from_naming_an_arch(env):
     )
     assert host.has_rocm is True
     assert host.rocm_gfx_target is None
+
+
+def test_a_hip_mask_shadows_an_all_hiding_cuda_mask():
+    host = _detect(
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ONE},
+        env = {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "0"},
+    )
+    assert host.rocm_gfx_target == "gfx1201"

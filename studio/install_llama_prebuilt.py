@@ -3106,13 +3106,19 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             if not _targets:
                 continue
             _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
-            # amd-smi ignores ROCr/HIP masks and enumerates in its own order: under an all-hiding
-            # mask or with unlike adapters behind any mask, leave the arch unset.
+            # amd-smi ignores ROCr/HIP masks and has its own order: under an all-hiding mask, or
+            # unlike adapters behind any mask, leave the arch unset. HIP reads CUDA_VISIBLE_DEVICES
+            # only when HIP_VISIBLE_DEVICES is unset.
+            _hip_var = (
+                "HIP_VISIBLE_DEVICES"
+                if "HIP_VISIBLE_DEVICES" in os.environ
+                else "CUDA_VISIBLE_DEVICES"
+            )
             _masks = [
-                os.environ.get(_v)
-                for _v in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+                os.environ[_v].strip()
+                for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
+                if _v in os.environ
             ]
-            _masks = [_m.strip() for _m in _masks if _m is not None]
             if (
                 _cmd[0] == "amd-smi"
                 and _masks
