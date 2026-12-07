@@ -8665,6 +8665,8 @@ def _mapped_moe_cache_reads_on_device() -> bool:
     so llama-server fell back to host lookups ("cannot map the host experts") and b13042 decoded
     '///' (#22062)."""
     return sys.platform != "win32"
+
+
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
