@@ -214,6 +214,9 @@ class _FamilySpec:
     training_mu: Optional[Callable[..., Optional[float]]] = None
     # Timestep density scheme; "none" (uniform) where the reference trainer draws u uniformly (FLUX.3).
     timestep_density: str = "logit_normal"
+    # (transformer, cfg) right after add_adapter, before quantization, block swap and the optimizer: drops modules
+    # this family's training never runs. After the attach, so the LoRA init draws (and the run) stay unchanged.
+    after_adapter: Optional[Callable[..., Any]] = None
 
 
 def _gather_sigmas(sigma_table, indices, device, dtype, n_dim):
@@ -2258,6 +2261,116 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
     return transformer
 
 
+# Text-to-image training never passes image_cond_hidden_states, so the reference-image stream (its mode blocks,
+# modulations and input projection: about 0.67B parameters, 1.25 GiB in bf16) never runs; =1 keeps it anyway.
+FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
+_FLUX3_IMAGE_COND_DICTS = (
+    "x_embedders",
+    "early_stream_modulations",
+    "single_stream_modulations",
+    "mode_blocks",
+)
+
+
+# PEFT matches a str exclude_modules with re.fullmatch on the module name.
+_FLUX3_IMAGE_COND_LORA_EXCLUDE = r"mode_blocks\.image_cond\..*"
+
+
+def _flux3_keeps_image_cond() -> bool:
+    return (os.environ.get(FLUX3_TRAIN_IMAGE_COND_ENV) or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _resume_bundle_keeps(cfg, marker: str) -> bool:
+    """True when ``cfg`` resumes a bundle whose adapter may hold parameters under ``marker`` (it recorded them, or
+    its names are unknown): the resumed run must rebuild the same trainable set, or its state cannot load."""
+    path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
+    if not path:
+        return False
+    try:
+        from core.training.diffusion_checkpoint import (
+            checkpoint_step,
+            iter_valid_checkpoints,
+            read_checkpoint,
+            resolve_resume_dir,
+        )
+
+        root = resolve_resume_dir(path)
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        manifests = (
+            [explicit] if explicit is not None else [m for _p, m in iter_valid_checkpoints(root)]
+        )
+    except Exception:  # noqa: BLE001 -- unreadable: keep the old layout; the resume preflight reports the bundle
+        return True
+    for manifest in manifests:
+        names = manifest.get("optimizer_param_names") if isinstance(manifest, dict) else None
+        if not isinstance(names, list) or not names or any(marker in str(n) for n in names):
+            return True
+    return False
+
+
+def _flux3_drop_image_cond(transformer, cfg = None) -> int:
+    """Replace the reference-image (image_cond) stream with weightless stand-ins once the adapter is attached, so no
+    quantization, block swap, checkpointing budget or optimizer sees it. Returns the parameter count removed (0 =
+    nothing done). The prediction and every trained LoRA gradient are bitwise unchanged (the stream only runs with
+    image_cond_hidden_states); the saved adapter just lacks its never-trained (B = 0) image_cond layers.
+    UNSLOTH_FLUX3_TRAIN_IMAGE_COND=1, or resuming a bundle that trained them, keeps it."""
+    import torch
+
+    if _flux3_keeps_image_cond() or _resume_bundle_keeps(cfg, ".image_cond."):
+        return 0
+
+    class RemovedImageCond(torch.nn.Module):
+        """Stands in for the image_cond stream that text-to-image training dropped."""
+
+        def _refuse(self, *args, **kwargs):
+            raise RuntimeError(
+                "FLUX.3 text-to-image training dropped the reference-image (image_cond) stream; set "
+                f"{FLUX3_TRAIN_IMAGE_COND_ENV}=1 to keep it"
+            )
+
+        forward = _refuse
+        __iter__ = _refuse
+
+    dropped = 0
+    for dict_name in _FLUX3_IMAGE_COND_DICTS:
+        modules = getattr(transformer, dict_name, None)
+        if modules is None or "image_cond" not in modules:
+            continue
+        mod = modules["image_cond"]
+        if type(mod).__name__ == "RemovedImageCond":
+            continue
+        dropped += sum(p.numel() for p in mod.parameters())
+        modules["image_cond"] = RemovedImageCond()
+    if dropped:
+        # The saved adapter's config then says it holds no image_cond layers, so a loader adds none (and does not
+        # warn that the config's targets match layers the file lacks).
+        for config in (getattr(transformer, "peft_config", None) or {}).values():
+            if getattr(config, "exclude_modules", "") is None:
+                config.exclude_modules = _FLUX3_IMAGE_COND_LORA_EXCLUDE
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "xpu") and torch.xpu.is_available():
+                torch.xpu.empty_cache()
+        except Exception:  # noqa: BLE001 -- freeing is best effort
+            pass
+        import logging
+
+        logging.getLogger(__name__).info(
+            "flux.3: text-to-image training, %.2fB image_cond parameters dropped (%s=1 keeps them)",
+            dropped / 1e9,
+            FLUX3_TRAIN_IMAGE_COND_ENV,
+        )
+    transformer._unsloth_image_cond_dropped = dropped
+    return dropped
+
+
 def _flux3_encode_prompts(pipe, captions, device):
     import torch
 
@@ -3336,6 +3449,7 @@ _SPECS: dict[str, _FamilySpec] = {
         training_scheduler = _flux3_training_scheduler,
         save_takes_metadata = True,
         timestep_density = "none",
+        after_adapter = _flux3_drop_image_cond,
     ),
     "moss-image": _FamilySpec(
         family = "moss-image",
@@ -4487,6 +4601,8 @@ def _train_dit(
         )
 
     transformer.add_adapter(_lora_config())
+    if spec.after_adapter is not None:
+        spec.after_adapter(transformer, cfg)
     scaled_mm_calls0 = 0
     if fp16_amp:
         from core.training.diffusion_dit_fp16 import scaled_mm_stats
@@ -4578,6 +4694,8 @@ def _train_dit(
             base_precision, base_is_bnb = "nf4", True
             transformer.requires_grad_(False)
             transformer.add_adapter(_lora_config())
+            if spec.after_adapter is not None:
+                spec.after_adapter(transformer, cfg)
             gc_budget = None
             if cfg.gradient_checkpointing:
                 gc_budget = enable_budgeted_checkpointing(transformer, device)

@@ -798,7 +798,9 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
             str(out_dir), weight_name = DEFAULT_LORA_FILENAME, adapter_name = "trained"
         )
         adapted = {n for n, m in pipe.transformer.named_modules() if hasattr(m, "lora_A")}
-        # One block each of image, image_cond, text and single on the tiny config, 6 linears apiece.
-        assert len(adapted) == 6 * 4, family
+        # One block each of image, text and single on the tiny config, 6 linears apiece: text-to-image training
+        # dropped the image_cond stream, so its never-trained layers are not in the adapter.
+        assert len(adapted) == 6 * 3, family
+        assert not any(".image_cond." in n for n in adapted), family
         with_lora = _render(pipe, "trtcrd, a red tile", **kw)
         assert not torch.allclose(base, with_lora), family
