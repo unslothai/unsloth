@@ -46745,6 +46745,12 @@ class LlamaCppBackend:
             active_tools = tool_controller.active_tools()
             if not active_tools:
                 return None
+            # The fit's first count is then a newest window, not this whole history (#21257).
+            if (
+                sum(self._estimate_countable_message(m) for m in round_conversation)
+                > 1.5 * self._effective_context_length
+            ):
+                return None
             safe_tools = _round_tool_choice(active_tools)[0]
             reasoning_kw = _round_reasoning_kw()
 
