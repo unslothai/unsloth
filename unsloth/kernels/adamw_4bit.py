@@ -15,7 +15,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .adam8bit_blockwise import _run  # cached CompiledKernel launch (skips argument binding)
+from .adam8bit_blockwise import _run, bump_versions
 from .triton_launch import tag_compile_cache
 
 __all__ = ["adamw_32bit_sr_step", "MultiTensorPlan4bit", "MAX_GROUPS", "BLOCK"]
@@ -28,6 +28,15 @@ _CB = 1024
 _RG = 32
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
+
+
+@triton.jit
+def _sqrt_rn(x):
+    # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
+    # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
+    tiny = x < 1.1754943508222875e-38
+    y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
+    return tl.where(tiny, y * 2.3283064365386963e-10, y)
 
 
 @triton.jit
@@ -97,8 +106,8 @@ def _new_sqrt_v(g_ptr, vc_ptr, vs_ptr, col_ptr, tab_ptr, blk, bmask, cols, b2, o
     sq1 = tl.load(tab_ptr + 32 + (cv >> 4)) * n1
     g0 = tl.load(g_ptr + off0, mask = mask, other = 0.0).to(tl.float32)
     g1 = tl.load(g_ptr + off1, mask = mask, other = 0.0).to(tl.float32)
-    s0 = tl.sqrt_rn(b2 * (sq0 * sq0) + omb2 * (g0 * g0))
-    s1 = tl.sqrt_rn(b2 * (sq1 * sq1) + omb2 * (g1 * g1))
+    s0 = _sqrt_rn(b2 * (sq0 * sq0) + omb2 * (g0 * g0))
+    s1 = _sqrt_rn(b2 * (sq1 * sq1) + omb2 * (g1 * g1))
     return sq0, sq1, g0, g1, s0, s1, c0
 
 
@@ -249,7 +258,7 @@ def _adamw32_sr_kernel(
     tl.store(m_ptr + offs, m, mask = mask)
     tl.store(v_ptr + offs, v, mask = mask)
     p = tl.load(p_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
-    p = p * wd_factor - step_size * tl.div_rn(m, tl.sqrt_rn(v) * inv_sqrt_bc2 + eps)
+    p = p * wd_factor - step_size * tl.div_rn(m, _sqrt_rn(v) * inv_sqrt_bc2 + eps)
     _round_store(p_ptr, offs, p, mask, seed, IS_BF16)
 
 
@@ -267,6 +276,7 @@ def adamw_32bit_sr_step(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_
             E = _E32,
             num_warps = 4,
         )  # fmt: skip
+    bump_versions((p,))
 
 
 def _chunk_table(counts, device):

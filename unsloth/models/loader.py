@@ -36,6 +36,11 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
+from .inkling2_default_load import (
+    inkling2_default_load_device_map,
+    inkling2_default_load_scope,
+    resolve_inkling2_default_load,
+)
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
@@ -56,6 +61,7 @@ from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_piss
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
+from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
@@ -1265,6 +1271,7 @@ def _patch_from_pretrained_rope_fix():
 
 
 _patch_from_pretrained_rope_fix()
+patch_heap_walkers()
 
 
 def _vllm_unavailable_error():
@@ -1485,6 +1492,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -1492,6 +1500,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -1531,11 +1540,21 @@ class FastLanguageModel(FastLlamaModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
@@ -1544,6 +1563,8 @@ class FastLanguageModel(FastLlamaModel):
             qat_scheme = qat_scheme,
             token = token,
         )
+        # The dense / packed choice is made: a FastModel delegation must not redo the host-fit switch.
+        _gguf_dense = {"gguf_packed": False} if kwargs.get("gguf_file") and not _gguf_packed else {}
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
             kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
@@ -1649,6 +1670,7 @@ class FastLanguageModel(FastLlamaModel):
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
+                **_gguf_dense,
                 **kwargs,
             )
             if _gguf_packed_offload and not (
@@ -1736,6 +1758,24 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2225,6 +2265,7 @@ class FastLanguageModel(FastLlamaModel):
                 text_only = text_only,
                 *args,
                 **({"float8_training": fp8_request} if fp8_lora is not None else {}),
+                **_gguf_dense,
                 **kwargs,
             )
             return _mark_requested_float32(delegated, user_float32), tokenizer
@@ -2538,6 +2579,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -2546,6 +2588,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -2592,11 +2635,21 @@ class FastModel(FastBaseModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
@@ -2783,6 +2836,24 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:

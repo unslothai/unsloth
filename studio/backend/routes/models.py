@@ -1580,6 +1580,52 @@ def _get_snapshot_model_size_bytes(snapshot_path: str) -> Optional[int]:
     return total if total > 0 and not scan_failed else None
 
 
+def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
+    from hub.utils.hf_cache_state import validated_repo_cache_path
+
+    validated = validated_repo_cache_path(local_path, "model", repo_id)
+    if validated is None:
+        return False
+    repo_dir, selected = validated
+
+    def _model_gguf(path: Path) -> bool:
+        return path.suffix.lower() == ".gguf" and not path.name.lower().startswith("mmproj")
+
+    try:
+        if selected.is_file():
+            # `selected` resolves to an extensionless blob, so judge the name passed in.
+            return _model_gguf(Path(local_path))
+        root = selected if selected != repo_dir else repo_dir / "snapshots"
+        return any(_model_gguf(path) for path in root.rglob("*.gguf"))
+    except OSError:
+        return False
+
+
+def _training_gguf_choice(
+    model_name: str, prefer_local_cache: bool, local_path: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """(file, quant) a GGUF LoRA run on this cached repo trains, as /start resolves it with no gguf_variant."""
+    if not prefer_local_cache or not local_path or is_local_path(model_name):
+        return None, None
+    repo_id = canonical_model_repo_id(model_name)
+    if not _cached_snapshot_has_gguf(local_path, repo_id):
+        return None, None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+    from utils.models.gguf_training import hf_cache_origin, resolve_training_gguf
+    from utils.models.model_config import _quant_token_with_bpw
+
+    try:
+        snapshot = latest_snapshot_from_cache_path(local_path, "model", repo_id)
+        gguf = resolve_training_gguf(model_name, None, snapshot)
+    except Exception:  # a display hint must never break the config probe
+        return None, None
+    if not gguf:
+        return None, None
+    origin = hf_cache_origin(gguf)
+    filename = origin["filename"] if origin else os.path.basename(gguf)
+    return filename, _quant_token_with_bpw(filename)
+
+
 def _model_config_inspection_target(
     model_name: str,
     prefer_local_cache: bool,
@@ -1605,6 +1651,8 @@ def _model_config_inspection_target(
     if snapshot is None:
         # A cached Laya checkpoint has no config.json; the probes read it by repo id.
         if is_decision_model(model_name, hf_token, local_files_only = True):
+            return model_name
+        if _cached_snapshot_has_gguf(local_path, canonical_model_repo_id(model_name)):
             return model_name
         raise HTTPException(
             status_code = 404,
@@ -1720,6 +1768,9 @@ async def get_model_config(
                 hf_token,
             )
             config_dict = load_model_defaults(model_name)
+            training_gguf_file, training_gguf_quant = _training_gguf_choice(
+                model_name, prefer_local_cache, local_path
+            )
 
             # local_files_only would read config.json from the cache unauthorized; local folders keep it.
             probe_local_only = prefer_local_cache and (
@@ -1841,6 +1892,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                training_gguf_file = training_gguf_file,
+                training_gguf_quant = training_gguf_quant,
             )
 
     try:
@@ -3794,11 +3847,29 @@ async def get_kv_cache_estimate(
                             except Exception as e:
                                 logger.debug(f"draft depth default failed: {e}")
                                 _effective_draft_n_max = 0
+                        from core.inference.llama_cpp import _draft_cache_type_to_emit
+
+                        _draft_cache = spec_draft_cache_type
+                        if not _draft_cache:
+                            # The launch mirrors only on a Vulkan build with both flags; else f16 stays.
+                            try:
+                                _dc_caps = be.probe_server_capabilities() or {}
+                            except Exception:
+                                _dc_caps = {}
+                            if (
+                                _dc_caps.get("found")
+                                and _dc_caps.get("spec_draft_cache_k_flag")
+                                and _dc_caps.get("spec_draft_cache_v_flag")
+                                and LlamaCppBackend._is_vulkan_backend()
+                            ):
+                                _draft_cache = _draft_cache_type_to_emit(
+                                    None, cache_type_kv, [], os.environ
+                                )
                         spec = be._estimate_mtp_overhead_bytes(
                             n_ctx,
-                            # Draft K/V default to f16 at load; passing it keeps a quantized main cache from underpricing
-                            draft_cache_type_k = spec_draft_cache_type,
-                            draft_cache_type_v = spec_draft_cache_type,
+                            # The launch mirrors the main KV type onto the draft cache when none is named
+                            draft_cache_type_k = _draft_cache,
+                            draft_cache_type_v = _draft_cache,
                             drafter_path = drafter_path,
                             draft_weights_bytes = drafter_bytes,
                             n_parallel = n_parallel,
@@ -5035,6 +5106,7 @@ async def list_checkpoints(
                 lora_rank = metadata.get("lora_rank"),
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
+                gguf_base = metadata.get("gguf_base"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

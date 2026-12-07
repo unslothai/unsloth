@@ -75,23 +75,101 @@ def _physical_metal(monkeypatch):
     )
 
 
-def test_metal_keeps_the_text_encoder_off_the_gpu(monkeypatch):
-    # ggml Metal aborts on non-contiguous RMS_NORM with no CPU fallback (exits -6 on macOS).
+@pytest.fixture(autouse = True)
+def _metal_te_unlatched(monkeypatch):
+    monkeypatch.setattr(_sd_cpp_args_module, "_metal_te_cpu_latched", False, raising = False)
+
+
+def test_metal_runs_the_text_encoder_on_the_gpu_by_default(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
-    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert metal_text_encoder_flags() == []
     for other in ("linux", "win32"):
         monkeypatch.setattr("sys.platform", other)
         assert metal_text_encoder_flags() == []
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
     assert metal_text_encoder_flags() == []
+    for off in ("0", "false", "off"):
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", off)
+        assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+
+
+def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr("sys.platform", "linux")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is True
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
+    assert metal_text_encoder_flags() == []
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+
+
+def test_an_intel_mac_keeps_the_text_encoder_on_the_cpu(monkeypatch):
+    # Metal-mmapped weights stay file-backed only on unified memory: the Metal encoder default is Apple Silicon only.
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert _sd_cpp_args_module.metal_te_on_gpu() is False
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is False
+
+
+def test_an_unrecognised_switch_value_keeps_the_text_encoder_rung(monkeypatch):
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "auto")
+    assert metal_text_encoder_flags() == []
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is True
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
 
 
 def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
     files = SdCppModelFiles(diffusion_model = "/m/x.gguf")
+    server = build_sd_cpp_server_command(
+        binary = "sd-server", files = files, host = "127.0.0.1", port = 1234
+    )
+    cli = build_sd_cpp_command(
+        binary = "sd-cli",
+        files = files,
+        params = SdCppGenParams(prompt = "x"),
+        output_path = "/o/x.png",
+    )
+    video = build_sd_cpp_video_command(
+        binary = "sd-cli",
+        files = SdCppModelFiles(
+            diffusion_model = "/m/h3.gguf",
+            vae = "/m/video.safetensors",
+            llm = "/m/qwen.gguf",
+        ),
+        params = SdCppVideoGenParams(prompt = "x", width = 960, height = 544, num_frames = 124),
+        output_path = "/o/x.webm",
+    )
+    assert server.count("--clip-on-cpu") == 0
+    assert cli.count("--clip-on-cpu") == 0
+    assert video.count("--clip-on-cpu") == 0
+    dual = build_sd_cpp_server_command(
+        binary = "sd-server",
+        files = files,
+        host = "127.0.0.1",
+        port = 1234,
+        offload = offload_flags("model"),
+    )
+    # A low_vram policy that already puts it on the CPU keeps exactly one flag.
+    assert dual.count("--clip-on-cpu") == 1
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
     server = build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234
     )
@@ -122,6 +200,7 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
         offload = offload_flags("model"),
     )
     assert dual.count("--clip-on-cpu") == 1
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU")
     monkeypatch.setattr("sys.platform", "linux")
     assert "--clip-on-cpu" not in build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234

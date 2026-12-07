@@ -4,11 +4,12 @@
 """Streamed denoiser: each block runs both guidance branches while its weights are on the card, so a step uploads
 them once instead of once per branch. Every block call keeps its plain inputs and shapes, so outputs are
 bit-identical. UNSLOTH_DIFFUSION_CFG_PAIR=0 streams each branch on its own; UNSLOTH_DIFFUSION_CFG_PAIR_Q21=0 only
-Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan2.2-A14B's experts."""
+Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan's (a single streamed Wan then takes the doubled batch)."""
 
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Optional
 
 CFG_PAIR_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR"
@@ -26,8 +27,9 @@ PAIRED_CLASSES = {
     "WanTransformer3DModel": ("blocks", (0,)),
 }
 
-# Wan pairs only as an expert (Wan2.2-A14B); a single streamed Wan keeps the doubled batch it was measured with.
-EXPERT_ONLY = {"WanTransformer3DModel": CFG_PAIR_WAN_ENV}
+# Own kill switch per class. A single streamed Wan (2.1, 2.2 TI2V-5B) pairs too: its doubled batch picks other GEMM
+# tiles, so a render's latents depended on whether that batch had room (free VRAM, CUDA graphs armed), not the seed.
+CLASS_SWITCH = {"WanTransformer3DModel": CFG_PAIR_WAN_ENV}
 
 # (cache kwarg, block entry kwarg, mode kwarg, pairing mode): decode steps only read their branch's prefix K/V; the
 # prefill writes it and walks every block's processor, so it stays plain.
@@ -42,6 +44,10 @@ SHARED_PROLOGUE = {
 }
 
 _OFF = ("0", "off", "false", "no", "disable", "disabled")
+
+# Held while a denoiser's block list is swapped for the second branch's prologue / epilogue. A thread that walks the
+# module tree by name meanwhile (the cast cache writes beside the render) takes it, or it sees a one-block list.
+SWAP_LOCK = threading.RLock()
 
 
 def cfg_pair_enabled() -> bool:
@@ -106,7 +112,7 @@ def _spec(module: Any, expert: bool = False) -> Optional[tuple]:
         return None
     if cls.__name__ in BRANCH_CACHES and _off(CFG_PAIR_Q21_ENV):
         return None
-    if cls.__name__ in EXPERT_ONLY and (not expert or _off(EXPERT_ONLY[cls.__name__])):
+    if cls.__name__ in CLASS_SWITCH and _off(CLASS_SWITCH[cls.__name__]):
         return None
     return PAIRED_CLASSES.get(cls.__name__)
 
@@ -131,12 +137,10 @@ def pair_decline(
     if not cfg_pair_enabled():
         return f"{CFG_PAIR_ENV}=0"
     name = type(module).__name__
-    if name in EXPERT_ONLY and expert and _off(EXPERT_ONLY[name]):
-        return f"{EXPERT_ONLY[name]}=0"
+    if name in CLASS_SWITCH and _off(CLASS_SWITCH[name]):
+        return f"{CLASS_SWITCH[name]}=0"
     spec = _spec(module, expert)
     if spec is None:
-        if name in EXPERT_ONLY and not expert:
-            return f"a single {name} keeps the doubled batch (paired only as an expert)"
         return f"{name} has no paired block loop"
     import torch
 
@@ -257,14 +261,15 @@ class PairedForward:
             saved_shared = {name: mods[name] for name in shared_names}
             if set(shared_out) != set(shared_names):
                 raise NotPairable("the first branch skipped a shared prologue module")
-            mods[self.blocks_attr] = stand_in
-            for name in shared_names:
-                mods[name] = _replay(shared_out[name])
-            try:
-                return root_fn(**kwargs2)
-            finally:
-                mods[self.blocks_attr] = saved
-                mods.update(saved_shared)
+            with SWAP_LOCK:
+                mods[self.blocks_attr] = stand_in
+                for name in shared_names:
+                    mods[name] = _replay(shared_out[name])
+                try:
+                    return root_fn(**kwargs2)
+                finally:
+                    mods[self.blocks_attr] = saved
+                    mods.update(saved_shared)
 
         def paired(index: int, compute: Any) -> Any:
             def call(*a: Any, **k: Any) -> Any:

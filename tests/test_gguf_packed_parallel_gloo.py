@@ -183,7 +183,8 @@ def _build_new(
     gp = _gp()
     gp.patch_peft_for_gguf_packed_linears()
     if kind == "llama":
-        model = _llama_from_gguf(path)
+        if model is None:
+            model = _llama_from_gguf(path)
         lora = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
     elif kind == "moe_file":
         _moe_backend()
@@ -527,6 +528,80 @@ def _run_ep_load(kind, path, rank, world, rows, n):
     return model, value, got, census + (read,), before, after
 
 
+def _held_bytes(model):
+    seen, total = set(), 0
+    for t in list(model.parameters()) + list(model.buffers()):
+        if t.is_meta or t.untyped_storage().data_ptr() in seen:
+            continue
+        seen.add(t.untyped_storage().data_ptr())
+        total += t.untyped_storage().nbytes()
+    return total
+
+
+def _run_fsdp2_load(kind, path, rank, world, rows, n):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+    from unsloth_models_loader import load_models_module
+
+    load = load_models_module("fsdp2_load")
+    native = load_models_module("fsdp2_native")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("fsdp",))["fsdp"]
+    with load.fsdp2_sharded_loading(mesh):
+        base = _llama_from_gguf(path)
+    whole = _llama_from_gguf(path)
+    full = dict(whole.named_parameters())
+    chunks = [(k, p) for k, p in base.named_parameters() if load._preload(p) is not None]
+    exact = 0
+    for k, p in chunks:
+        start, stop = load._preload(p)["rows"]
+        exact += bool(p.dtype == torch.uint8 and torch.equal(p.data, full[k].data[start:stop]))
+    kept = sum(p.numel() for _, p in chunks)
+    read = (
+        len(chunks),
+        exact,
+        kept,
+        sum(full[k].numel() for k, _ in chunks),
+        _held_bytes(base),
+        _held_bytes(whole),
+        base.__dict__.get("_unsloth_fsdp2_load_stats", {}).get("gguf_packed", False),
+    )
+    del whole, full
+    model = _build_new(kind, path, model = base)
+    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
+    census = _packed_census(model)
+    codes = [p for p in model.parameters() if p.dtype == torch.uint8]
+    sharded_codes = [p for p in codes if isinstance(p, DTensor)]
+    stacks = max(census[1], sum(p.dim() == 3 for p in sharded_codes))
+    before = _count_packed_calls()
+    loss = _sum_loss(model, *rows[rank]) * world / n
+    loss.backward()
+    after = _count_packed_calls()
+    value = loss.detach() / world
+    dist.all_reduce(value)
+    got = {}
+    for k, p in model.named_parameters():
+        if p.grad is None:
+            continue
+        g = p.grad
+        if isinstance(g, DTensor):
+            g = g.full_tensor()
+        else:
+            g = g.clone()
+            dist.all_reduce(g)
+        got[_clean(k)] = g.detach().clone()
+    census = (census[0], stacks, len(sharded_codes), len(codes), read)
+    return model, float(value), got, census, before, after
+
+
+def _run_fsdp2_load_replicated(kind, path, rank, world, rows, n):
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    try:
+        return _run_fsdp2_load(kind, path, rank, world, rows, n)
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+
+
 def _run_pp(kind, path, rank, world):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
@@ -583,6 +658,8 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                     "fsdp2_replicated": _run_fsdp2_replicated,
                     "ep": _run_ep,
                     "ep_load": _run_ep_load,
+                    "fsdp2_load": _run_fsdp2_load,
+                    "fsdp2_load_replicated": _run_fsdp2_load_replicated,
                 }[route]
                 _, loss, got, census, before, after = run(kind, path, rank, world, rows, n)
                 out[route] = dict(loss = (loss, want_loss), **_compare(got, want))
@@ -629,6 +706,199 @@ def _case_offload_maps(rank, world, tmp, path, maps):
             ),
         }
     return out
+
+
+def _case_int8_codes_on_shard(rank, world, tmp, path):
+    """int8 codes prepared before shard_model (get_peft_model runs before the Trainer shards): sharding the blocks
+    frees them, so the next prepare decides again and refuses the DTensor."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _build("llama", path)
+    # LoRA bases only, as prepare_gguf_int8 picks them: shard_model decodes a packed output head.
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    for m in bases:
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_int8_ok"] = True
+        m.__dict__["_unsloth_gguf_int8_codes"] = (
+            packed,
+            packed._version,
+            torch.zeros(m.shape, dtype = torch.int8),
+            torch.ones(m.shape[0]),
+        )
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    try:
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True))
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    from torch.distributed.tensor import DTensor
+
+    sharded = [m for m in bases if isinstance(m._parameters["weight_packed"], DTensor)]
+    return {
+        "layers": len(bases),
+        "sharded": len(sharded),
+        "kept": sum(
+            "_unsloth_gguf_int8_ok" in m.__dict__ or "_unsloth_gguf_int8_codes" in m.__dict__
+            for m in sharded
+        ),
+        "refusals": sorted({gp._gguf_int8_refusal(m) for m in sharded}),
+    }
+
+
+def _case_replicated_offload_on_shard(rank, world, tmp, path):
+    """Offloaded blocks kept replicated (UNSLOTH_FSDP2_SHARD_PACKED=0) leave the offload in shard_model."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _build("llama", path)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    for m in bases:
+        # As _offload_gguf_packed leaves a layer (CPU ranks: home is the CPU).
+        m.__dict__["_unsloth_gguf_packed_home"] = m._parameters["weight_packed"].device
+        gp._GGUF_OFFLOADED_LAYERS.add(m)
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    try:
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True))
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    from torch.distributed.tensor import DTensor
+
+    offloaded = sum(
+        "_unsloth_gguf_packed_home" in m.__dict__ or m in gp._GGUF_OFFLOADED_LAYERS for m in bases
+    )
+    rollout = gp.restore_offloaded_gguf_packed(model, keep_host = True)
+    return {
+        "layers": len(bases),
+        "replicated": sum(not isinstance(m._parameters["weight_packed"], DTensor) for m in bases),
+        "offloaded": offloaded,
+        "rollout_copies": len(rollout),
+        "host_copies": sum("_unsloth_gguf_packed_host" in m.__dict__ for m in bases),
+    }
+
+
+def _tiny_packed_lora_model(
+    gp,
+    layers = 2,
+    dim = 64,
+):
+    """UnslothGGUFLinear blocks under a LoRA-style wrapper, built in memory (no GGUF loader / transformers)."""
+    q8_0 = gp._ref.GGML_TYPE_IDS["Q8_0"]
+    row_bytes = gp._ref.row_bytes(q8_0, dim)
+
+    class Lora(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base_layer = gp.UnslothGGUFLinear.from_packed(
+                torch.zeros(dim, row_bytes, dtype = torch.uint8),
+                q8_0,
+                in_features = dim,
+                out_features = dim,
+            )
+            self.lora_a = torch.nn.Parameter(torch.full((4, dim), 0.01))
+            self.lora_b = torch.nn.Parameter(torch.zeros(dim, 4))
+
+        def forward(self, x):
+            return self.base_layer(x) + (x @ self.lora_a.t()) @ self.lora_b.t()
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = Lora()
+            self.o_proj = Lora()
+
+        def forward(self, x):
+            return self.o_proj(self.q_proj(x))
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList([Block() for _ in range(layers)])
+
+        def forward(self, x):
+            for layer in self.layers:
+                x = layer(x)
+            return x
+
+    return Model()
+
+
+def _case_replicated_offload_other_home(rank, world, tmp):
+    """Blocks offloaded from another device (home cuda:0) and kept replicated on a CPU mesh go straight to the shard
+    device: nothing is copied to home, the int8 codes keyed on home are dropped, and a host copy kept by an earlier
+    rollout (no home) is released."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _tiny_packed_lora_model(gp)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    offloaded, kept = bases[::2], bases[1::2]
+    home = torch.device("cuda", 0)
+    for m in offloaded:
+        # As _offload_gguf_packed leaves a layer prepared on cuda:0: blocks in host RAM, codes keyed on home.
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_packed_home"] = home
+        m.__dict__["_unsloth_gguf_int8_codes"] = (
+            packed,
+            gp._packed_version(packed),
+            torch.empty(0, device = "meta"),
+        )
+        m.__dict__["_unsloth_gguf_int8_ok"] = True
+        gp._GGUF_OFFLOADED_LAYERS.add(m)
+    for m in kept:
+        # As restore_offloaded_gguf_packed(keep_host = True) leaves a layer: no home, the host copy kept.
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_packed_host"] = (packed.data.clone(), packed._version)
+    targets = []
+    to = torch.Tensor.to
+
+    def spy(self, *args, **kwargs):
+        if self.dtype == torch.uint8:
+            target = kwargs.get("device", args[0] if args else None)
+            if isinstance(target, (str, torch.device)):
+                targets.append(str(target))
+        return to(self, *args, **kwargs)
+
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    torch.Tensor.to = spy
+    try:
+        native.shard_model(
+            model,
+            native.FSDP2Config(
+                device = torch.device("cpu"), param_dtype = torch.float32, shard_frozen = True
+            ),
+        )
+    finally:
+        torch.Tensor.to = to
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    rollout = gp.restore_offloaded_gguf_packed(model, keep_host = True)
+    return {
+        "layers": len(bases),
+        "home_copies": [t for t in targets if t.startswith("cuda")],
+        "devices": sorted({str(m._parameters["weight_packed"].device) for m in bases}),
+        "offloaded": sum(
+            "_unsloth_gguf_packed_home" in m.__dict__ or m in gp._GGUF_OFFLOADED_LAYERS
+            for m in bases
+        ),
+        "codes": sum("_unsloth_gguf_int8_codes" in m.__dict__ for m in offloaded),
+        "int8_ok": [m.__dict__.get("_unsloth_gguf_int8_ok") for m in offloaded],
+        "host_copies": sum("_unsloth_gguf_packed_host" in m.__dict__ for m in bases),
+        "rollout_copies": len(rollout),
+    }
 
 
 def _worker(rank, world, tmp, case, kwargs):
@@ -782,6 +1052,17 @@ def _check(results, routes, kind):
                 _, _, sharded, blocks, local_experts = r["census"][:5]
                 assert sharded == blocks > 0 and local_experts == [2], (rank, r["census"])
                 assert r["lora_expert_grads"] > 0, (rank, route)
+            if route == "fsdp2_load_replicated":
+                _, _, sharded_codes, codes, read = r["census"]
+                assert read[0] > 0 and read[1] == read[0], (rank, read)
+                assert sharded_codes == 0 and codes > 0, (rank, r["census"])
+            if route == "fsdp2_load":
+                _, _, sharded_codes, codes, read = r["census"]
+                tensors, exact, kept, full, held, held_whole, flagged = read
+                assert tensors > 0 and exact == tensors and flagged, (rank, read)
+                assert 2 * kept <= full + 64 * tensors, (rank, read)
+                assert held < held_whole, (rank, read)
+                assert sharded_codes == codes > 0, (rank, r["census"])
             if route == "ep_load":
                 # Read at load: half of every stack's packed bytes, bitwise the whole stack's rows of this rank,
                 # marked for apply_expert_parallel (4 experts over ranks (0, 1)).
@@ -845,6 +1126,83 @@ def test_packed_gguf_sharded_under_fsdp2_matches_one_process(kind, tmp_path):
     with tempfile.TemporaryDirectory() as tmp:
         routes = ("fsdp2_packed", "fsdp2_capacity", "fsdp2_default", "fsdp2_replicated")
         results = _spawn("_case_routes", tmp, kind = kind, path = path, routes = routes)
+    _check(results, routes, kind)
+
+
+def test_fsdp2_sharding_frees_int8_codes_prepared_before_it(tmp_path):
+    _requirements("llama")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    from test_gguf_packed_lora import _write_llama_gguf
+
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_int8_codes_on_shard", tmp, path = str(path))
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["sharded"] and res["sharded"] == res["layers"], res
+        assert res["kept"] == 0, res
+        assert res["refusals"] == ["weight is a DTensor"], res
+
+
+def test_fsdp2_replicated_blocks_leave_the_host_ram_offload(tmp_path):
+    _requirements("llama")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    from test_gguf_packed_lora import _write_llama_gguf
+
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_offload_on_shard", tmp, path = str(path))
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["layers"] and res["replicated"] == res["layers"], res
+        assert res["offloaded"] == 0, res
+        assert res["rollout_copies"] == 0 and res["host_copies"] == 0, res
+
+
+def test_fsdp2_replicated_offload_from_another_device_goes_to_the_shard_device():
+    """home != shard device (prepared on cuda:0, sharded on a CPU mesh or onto cuda:LOCAL_RANK): the offloaded blocks
+    go straight to the shard device, never through home, and the codes keyed on home are dropped."""
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_offload_other_home", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["layers"] == 4, res
+        assert res["home_copies"] == [], res
+        assert res["devices"] == ["cpu"], res
+        assert res["offloaded"] == 0 and res["codes"] == 0, res
+        assert res["int8_ok"] == [False, False], res
+        assert res["host_copies"] == 0 and res["rollout_copies"] == 0, res
+
+
+@pytest.mark.parametrize("kind", ["llama", "moe_file"])
+def test_packed_gguf_fsdp2_sharded_load_matches_one_process(kind, tmp_path):
+    _requirements("moe" if kind == "moe_file" else kind)
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    if kind == "moe_file":
+        pytest.importorskip("transformers.models.qwen3_5_moe")
+        pytest.importorskip("gguf")
+        from test_gguf_packed_moe_export import _write_qwen35moe_gguf
+
+        path = tmp_path / "tiny-moe.gguf"
+        _write_qwen35moe_gguf(path)
+    else:
+        from test_gguf_packed_lora import _write_llama_gguf
+        path = tmp_path / "tiny.gguf"
+        _write_llama_gguf(path)
+    routes = ("fsdp2_load", "fsdp2_load_replicated") if kind == "moe_file" else ("fsdp2_load",)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_routes", tmp, kind = kind, path = str(path), routes = routes)
     _check(results, routes, kind)
 
 

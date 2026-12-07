@@ -3,12 +3,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import platform
 import sys
 from pathlib import Path
 
 from .engine_specs import Command, Launch, ServerEngine, register
 
+_LISTENER_FILE = "listener.json"
+
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
+# Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
+_INSTALLER_SHA256 = {
+    "install.sh": "d67f9fb21904dad2f19909452e67b79ba7f0fc93454b9447c3a02b91fc0002e4",
+    "install.ps1": "231b6323ecd99b42ac645056a9c5d162b2e1610ad6d4a8956b24de996c86dde9",
+}
 _FETCH = """
 import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout = 120) as response:
@@ -28,10 +38,21 @@ def _homes(env_path: Path) -> dict:
     }
 
 
+def qwen4_catalog_build(model, gguf_file):
+    """Only the official Hub selection may be resolved through Strata's signed catalog."""
+    if model != "unsloth/Qwen4-35B-A3B-GGUF":
+        return None
+    for build in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"):
+        if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
+            return build
+    return None
+
+
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
-    version = "0.2.23"
+    version = "0.2.27"
+    systems = ("Linux", "Windows")
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
@@ -40,22 +61,70 @@ class Strata(ServerEngine):
 
     def install(self, env_path, run, progress):
         feed = f"{_RELEASES}/v{self.version}"
-        installer = env_path / "install.sh"
+        windows = platform.system() == "Windows"
+        installer = env_path / ("install.ps1" if windows else "install.sh")
         progress("downloading", "Downloading Strata")
-        run([sys.executable, "-I", "-c", _FETCH, f"{feed}/install.sh", installer])
+        run([sys.executable, "-I", "-c", _FETCH, f"{feed}/{installer.name}", installer])
+        digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+        if digest != _INSTALLER_SHA256[installer.name]:
+            installer.unlink(missing_ok = True)
+            raise RuntimeError(
+                f"The Strata {self.version} installer does not match its pinned checksum."
+            )
         progress("installing", "Installing Strata")
-        # The installer verifies the checksum and signature itself.
-        run(["sh", installer], env = {**_homes(env_path), "STRATA_FEED": feed})
+        argv = (
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ]
+            if windows
+            else ["sh"]
+        )
+        env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"}
+        if windows:
+            # The feed check otherwise writes under %LOCALAPPDATA%\Strata.
+            env["STRATA_COMPONENTS_DIR"] = str(env_path / "components")
+            env["STRATA_RUNTIME_DIR"] = str(env_path / "runtime")
+        run([*argv, installer], env = env)
 
     def command(self, launch: Launch) -> Command:
+        windows = platform.system() == "Windows"
+        env = _homes(launch.env_path)
+        cli = [launch.env_path / "bin" / "strata"]
+        if windows:
+            current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
+            pointer = current / "current.txt"
+            if pointer.is_file():
+                current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
+            cli = [current / "python" / "python.exe", current / "strata.py"]
+            env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
+            # Scope launch --stop to this load, including when another terminal is serving.
+            env["LOCALAPPDATA"] = str(launch.workdir)
+            from .strata_native_server import LISTENER_ENV
+
+            env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
+        build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
+        model_args = (
+            ["--family", "qwen4-35b-a3b", "--model", build]
+            if build and not launch.model_path
+            else ["--model-path", launch.model_path]
+        )
         return Command(
             [
                 sys.executable,
                 "-I",
-                Path(__file__).with_name("strata_server.py"),
-                launch.env_path / "bin" / "strata",
-                "--model-path",
-                launch.model_path,
+                Path(__file__).with_name(
+                    "strata_native_server.py" if windows else "strata_server.py"
+                ),
+                *cli,
+                *(["--", "--data-dir", launch.env_path / "models"] if windows else []),
+                "--feed",
+                f"{_RELEASES}/v{self.version}/strata-feed.json",
+                *model_args,
                 "--context",
                 launch.context,
                 "--port",
@@ -71,8 +140,22 @@ class Strata(ServerEngine):
                 "--yes",
                 "--no-tui",
             ],
-            env = {**_homes(launch.env_path), "STRATA_API_KEY": launch.key},
+            env = {**env, "STRATA_API_KEY": launch.key},
         )
+
+    def owns_listener(self, workdir, port) -> bool:
+        import psutil
+
+        from .strata_native_server import listens
+        try:
+            record = json.loads((workdir / _LISTENER_FILE).read_text(encoding = "utf-8"))
+            process = psutil.Process(int(record["pid"]))
+            # A reused pid has another creation time.
+            if process.create_time() != record["created"]:
+                return False
+            return listens(process, port)
+        except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+            return False
 
     def ready(self, health, get) -> bool:
         return (

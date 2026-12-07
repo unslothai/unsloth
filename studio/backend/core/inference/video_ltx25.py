@@ -907,6 +907,8 @@ CONDITIONING_STATS: dict[str, int] = {
     "connector_runs": 0,
     "connector_reuses": 0,
     "released_rows_bytes": 0,
+    # Prompts a batched render encoded in one worker request (encode_rows_once).
+    "batch_row_encodes": 0,
 }
 
 
@@ -975,6 +977,8 @@ _PARK_HOST_ATTR = "_unsloth_ltx25_park_host"
 PARK_COMPANIONS_ENV = "UNSLOTH_LTX25_PARK_FOR_ENCODE"
 # "0" lends the denoiser's room once per prompt encode again, so a CFG request's two misses park and restore twice.
 ONE_LEASE_ENV = "UNSLOTH_LTX25_TE_ONE_LEASE"
+# "0" encodes a batched render's clips one worker request (one lease, one encoder onload) per clip again.
+BATCH_ONE_LEASE_ENV = "UNSLOTH_LTX25_BATCH_ONE_LEASE"
 
 
 def _module_tensors(module: Any) -> list:
@@ -1280,6 +1284,10 @@ class Ltx25TextEncoderClient:
         self.last_encode: dict[str, Any] = {}
         # encode_prompt calls, one per render: the second means a render (and the server's pins) has finished.
         self.renders = 0
+        # Extra cache slots a batched render holds until its clips have read their rows (encode_rows).
+        self._hold = 0
+        # Set while a batched render's clips encode: {"counted": bool}, so the render counts once.
+        self._batch_render: Optional[dict] = None
 
     def start(self) -> None:
         import multiprocessing as mp
@@ -1512,8 +1520,78 @@ class Ltx25TextEncoderClient:
                 "video.ltx25_te: encoded on %s %s", self.last_encode.get("device"), self.last_encode
             )
             self._cache.append((key, (embeds, mask)))
-            del self._cache[: -self._CACHE_ENTRIES]
+            del self._cache[: -(self._CACHE_ENTRIES + self._hold)]
             return (embeds.clone(), mask.clone()) if copy else (embeds, mask)
+
+    def encode_rows(
+        self,
+        prompts: list[str],
+        max_sequence_length: int,
+        cancel: Optional[threading.Event] = None,
+        *,
+        compact: Optional[bool] = None,
+    ) -> None:
+        """One worker request for several prompts, each encoded alone (a batch-1 forward, as its own ``encode``) under
+        one encoder onload; each row is cached under its own one-prompt key. The caller holds cache room for them."""
+        compact = compact_conditioning_enabled() if compact is None else bool(compact)
+        with self._lock:
+            if not self.alive():
+                logger.warning("video.ltx25_te: encoder worker not running; restarting it")
+                self.start()
+            cancel = cancel if cancel is not None else self.cancel_event
+            self.wait_ready(cancel)
+            self._seq += 1
+            seq = self._seq
+            if not self.config.get("resident"):
+                _release_cached_device_memory(self.config.get("device"))
+            self._cmd.put(
+                {
+                    "type": "encode",
+                    "id": seq,
+                    "prompts": list(prompts),
+                    "rows": True,
+                    "max_sequence_length": int(max_sequence_length),
+                    "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "pin_host": self.renders > 1,
+                    "compact": compact,
+                }
+            )
+            self._inflight = seq
+            while True:
+                try:
+                    msg = self._get(cancel, "encoding the prompts", request_id = seq)
+                except TextEncoderWorkerError:
+                    self._inflight = None
+                    raise
+                if msg.get("type") == "embeds" and msg.get("id") == seq:
+                    break
+            self._inflight = None
+            rows = msg.get("rows")
+            if not isinstance(rows, (list, tuple)) or len(rows) != len(prompts):
+                raise TextEncoderWorkerError(
+                    "The LTX-2.5 text encoder worker answered a per-row encode without one row per prompt."
+                )
+            self.last_encode = {
+                k: v for k, v in msg.items() if k not in ("type", "id", "rows", "embeds", "mask")
+            }
+            host = 0
+            for text, (embeds, mask) in zip(prompts, rows):
+                CONDITIONING_STATS[
+                    "compact_encodes" if getattr(embeds, "ndim", 3) == 2 else "full_encodes"
+                ] += 1
+                size = _tensor_bytes(embeds) + _tensor_bytes(mask)
+                CONDITIONING_STATS["host_bytes"] += size
+                host += size
+                self._cache.append((((text,), int(max_sequence_length), compact), (embeds, mask)))
+            self.last_encode["host_mib"] = round(host / 2**20, 2)
+            self.last_encode["rows"] = len(prompts)
+            logger.info(
+                "video.ltx25_te: encoded %d prompts on %s %s",
+                len(prompts),
+                self.last_encode.get("device"),
+                self.last_encode,
+            )
+            del self._cache[: -(self._CACHE_ENTRIES + self._hold)]
 
 
 def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> None:
@@ -1535,7 +1613,12 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
         device: Any = None,
         dtype: Any = None,
     ) -> tuple[Any, Any, Any, Any]:
-        client.renders = int(getattr(client, "renders", 0) or 0) + 1
+        scope = getattr(client, "_batch_render", None)
+        if scope is None or not scope.get("counted"):
+            # A batched render's clips count as the one render they are.
+            client.renders = int(getattr(client, "renders", 0) or 0) + 1
+            if scope is not None:
+                scope["counted"] = True
         device = device or pipe._execution_device
         dtype = dtype or getattr(getattr(pipe, "transformer", None), "dtype", None)
 
@@ -1637,6 +1720,80 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
             negative_prompt_attention_mask,
         )
 
+    import contextlib
+
+    @contextlib.contextmanager
+    def encode_rows_once(rows: list[dict]):
+        """Around a batched render's per-clip ``encode_prompt`` calls (``video_batch.per_row_encode``): ``rows`` are
+        the keyword arguments of the clips' calls that will reach this encoder. Their uncached prompts (positives, and
+        negatives under CFG) go to the worker in one request under one lease, each still encoded alone; the clips'
+        calls then read them from the client's cache. The render counts once."""
+        if (os.environ.get(BATCH_ONE_LEASE_ENV) or "").strip() == "0" or (
+            os.environ.get(ONE_LEASE_ENV) or ""
+        ).strip() == "0":
+            yield
+            return
+        texts: list[str] = []
+        lengths: set = set()
+        for row in rows:
+            if row.get("prompt_embeds") is not None:
+                continue
+            row_prompt = row.get("prompt")
+            row_prompt = [row_prompt] if isinstance(row_prompt, str) else list(row_prompt or [])
+            if len(row_prompt) != 1 or int(row.get("num_videos_per_prompt", 1) or 1) != 1:
+                # Not a one-clip call: it encodes on its own, as before.
+                continue
+            lengths.add(int(row.get("max_sequence_length", 1024)))
+            texts.append(str(row_prompt[0]).strip())
+            if (
+                row.get("do_classifier_free_guidance", True)
+                and row.get("negative_prompt_embeds") is None
+            ):
+                negative = row.get("negative_prompt") or ""
+                negative = [negative] if isinstance(negative, str) else list(negative)
+                texts.extend(str(n).strip() for n in negative)
+        is_cached = getattr(client, "cached", None)
+        encode_rows = getattr(client, "encode_rows", None)
+        if not (callable(is_cached) and callable(encode_rows) and hasattr(client, "_cache")):
+            yield
+            return
+        missing: list[str] = []
+        if len(lengths) == 1:
+            (length,) = lengths
+            for text in dict.fromkeys(texts):
+                if not is_cached([text], length):
+                    missing.append(text)
+        if len(missing) < 2:
+            # Nothing to share: each clip's call encodes (or reads its cache hit) as before.
+            missing = []
+        scope = {"counted": False}
+        client._batch_render = scope
+        client._hold = len(missing)
+        try:
+            if missing:
+                scope["counted"] = True
+                client.renders = int(getattr(client, "renders", 0) or 0) + 1
+                restore = lend_resident_dit_for_encode(pipe, client)
+                try:
+                    encode_rows(missing, length)
+                except BaseException:
+                    stop = getattr(client, "stop_if_busy", None)
+                    if restore is not None and callable(stop):
+                        stop()
+                    raise
+                finally:
+                    if restore is not None:
+                        restore()
+                CONDITIONING_STATS["batch_row_encodes"] += len(missing)
+            yield
+        finally:
+            client._batch_render = None
+            client._hold = 0
+            with client._lock:
+                del client._cache[: -client._CACHE_ENTRIES]
+
+    # video_batch.per_row_encode finds this through the encode_prompt wrappers' ``__wrapped__`` chain.
+    encode_prompt._unsloth_encode_rows = encode_rows_once
     pipe.encode_prompt = encode_prompt
     pipe._unsloth_ltx25_encoder = client
 

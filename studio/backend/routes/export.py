@@ -63,8 +63,8 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 
-async def _ensure_export_supported() -> None:
-    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated."""
+async def _ensure_export_supported(adapter: bool = False) -> None:
+    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated. adapter: also allowed where only adapters export (CPU-backend training)."""
     from utils.transformers_latest import is_install_in_progress
 
     if is_install_in_progress():
@@ -77,7 +77,9 @@ async def _ensure_export_supported() -> None:
 
     # Off-loop: detection is deferred past bind, so the first call can wait on a cold import.
     cap = await asyncio.to_thread(export_capability)
-    if not cap.get("export_supported", True):
+    if not cap.get("export_supported", True) and not (
+        adapter and cap.get("adapter_export_supported")
+    ):
         raise HTTPException(
             status_code = 400,
             detail = cap.get("export_unsupported_message")
@@ -140,7 +142,7 @@ async def load_checkpoint(
     validate_job_paths(request.model_dump())
     base_model = await asyncio.to_thread(_authorized_adapter_base, request.checkpoint_path)
     try:
-        await _ensure_export_supported()
+        await _ensure_export_supported(adapter = True)
         export_hf_token = _resolve_export_hf_token(request.hf_token, allow_ambient = allow_ambient)
         # Unset lets the backend pick 16-bit for a full fine-tune.
         load_in_4bit = request.load_in_4bit if "load_in_4bit" in request.model_fields_set else None
@@ -856,7 +858,7 @@ async def export_lora_adapter(
     """
     validate_job_paths(request.model_dump())
     try:
-        await _ensure_export_supported()
+        await _ensure_export_supported(adapter = True)
         backend = get_export_backend()
         success, message, output_path = await asyncio.to_thread(
             backend.export_lora_adapter,
