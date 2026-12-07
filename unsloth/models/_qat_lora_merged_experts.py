@@ -36,6 +36,8 @@ import os
 import warnings
 from collections import OrderedDict
 
+import weakref
+
 import torch
 
 __all__ = [
@@ -433,6 +435,13 @@ class _MergedStack:
         self.quantizer = quantizer
         self.transposed = transposed
         self.key = None
+        self.installed = None
+
+    def __getstate__(self):
+        # pickle / deepcopy: a weakref does not copy; the copy refreshes on its first forward.
+        state = dict(self.__dict__)
+        state["installed"] = None
+        return state
 
     @property
     def master(self):
@@ -568,6 +577,7 @@ class _MergedStack:
             return
         value = self.quantized(adapter, residual = adapter is not None)
         self.owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
+        self.installed = weakref.ref(self.owner._parameters[self.attr])
         self.key = self.key_for(adapter)
         _STATS["refreshes"] += 1
 
@@ -599,7 +609,9 @@ class _MergedStack:
                 return False  # the stack holds R + delta = Q(M): leave it
             w.unmerge()
         key = self.wanted_key()
-        if not force and key == self.key:
+        # FSDP2's unshard (recompute, the next accumulation step) puts its own parameter back, holding an older R.
+        installed = self.installed() if self.installed is not None else None
+        if not force and key == self.key and owner._parameters[self.attr] is installed:
             return False
         if self.follow_swap():
             key = self.wanted_key()
@@ -609,6 +621,7 @@ class _MergedStack:
         with torch.inference_mode(False), torch.no_grad():
             value = self.quantized(adapter, residual = adapter is not None)
             owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
+        self.installed = weakref.ref(owner._parameters[self.attr])
         self.key = self.wanted_key()
         _STATS["refreshes"] += 1
         return True

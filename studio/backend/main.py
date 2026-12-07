@@ -3139,6 +3139,24 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
+def _int8_full_finetuning() -> bool:
+    """Whether Full Finetuning may offer full_finetuning_precision 'int8'. Torch-free: an NVIDIA (not ROCm)
+    backend, every card compute capability 8.0+, and a Core that ships the int8 training kernels."""
+    try:
+        from core.training.low_precision import core_has_int8_full_finetuning
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        from utils.hardware.nvidia import int8_full_finetuning_hardware
+
+        return (
+            _backend_label(get_device()) == "cuda"
+            and int8_full_finetuning_hardware()
+            and core_has_int8_full_finetuning()
+        )
+    except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return False
+
+
 def _engine_checkpoint_formats() -> list[str]:
     """Checkpoint formats only a managed engine loads here (EXL3), so the Hub lists those models."""
     try:
@@ -3342,6 +3360,8 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         # FP8 kinds this torch runs dequantized: fp8_rowwise without a row-wise or tensorwise fp8 GEMM. Additive key.
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
+        # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
+        "int8_full_finetuning": _int8_full_finetuning(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }

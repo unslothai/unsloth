@@ -4636,7 +4636,7 @@ export const ar = {
       memory: "الذاكرة",
       optimizer: "المُحسِّن",
       optimizerTooltip:
-        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية.",
+        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية. عادةً ما يحتاج Lion وAdEMAMix إلى معدل تعلّم أقل من AdamW.",
       optimizerTooltipMlx:
         "خوارزمية التحسين. AdamW هو الخيار الافتراضي. يستخدم Lion ذاكرة أقل، لكنه يحتاج عادةً إلى معدل تعلم أقل.",
       lrScheduler: "مُجدوِل معدل التعلم",
@@ -4645,10 +4645,18 @@ export const ar = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطي",
@@ -4684,6 +4692,20 @@ export const ar = {
       offloadLayersTooltip: "يُبقي طبقات فك الترميز في ذاكرة النظام وينقل كل طبقة إلى وحدة معالجة الرسومات قبل تشغيلها مباشرة، فيمكن تدريب نموذج أكبر من ذاكرة الفيديو باستخدام LoRA. الوضع التلقائي ينقل إلى ذاكرة النظام أقل عدد من الطبقات يكفي لملاءمة النموذج، والعدد المحدد ينقل هذا العدد بالضبط. يتطلب نقاط التحقق للتدرج.",
       offloadOff: "إيقاف",
       offloadAuto: "تلقائي",
+      ggufInt8Base: "قاعدة GGUF بدقة int8",
+      ggufInt8BaseTooltip: "LoRA على ملف GGUF: تعمل أوزان القاعدة المجمّدة بدقة int8 لتدريب أسرع. على وحدة GPU واحدة تنتقل أوزان GGUF إلى ذاكرة RAM للنظام أثناء التدريب، فتحمل الـ GPU نحو 1 بايت لكل وزن بدلًا منها؛ مع عدة وحدات GPU، أو عند قلة RAM الحرة، تضيف نحو 1 بايت من VRAM لكل وزن. الوضع التلقائي يشغّلها حيث قيست أسرع وحيث تتسع النسخة في VRAM الحرة.",
+      ggufInt8On: "تشغيل",
+      loraBasePrecision: "دقة قاعدة LoRA",
+      loraBasePrecisionTooltip: "يُكمّم أوزان القاعدة المجمّدة أثناء تحميل النموذج بدقة 16 بت، بدلاً من QLoRA بدقة 4 بت. يحتفظ FP8 LoRA بقاعدة 16 بت وينفّذ ضرب المصفوفات بدقة FP8 (NVIDIA L4 / RTX 40 أو أحدث). يخزّن FP8 وFP8 block الأوزان بدقة FP8 (H100 أو أحدث). يخزّنها NVFP4 وMXFP4 في 4 بت. لـ LoRA فقط؛ ويُوقف QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "التدريب المراعي للتكميم: يحاكي صيغة التكميم هذه أثناء التدريب كي يبقى النموذج دقيقاً بعد تصديره بها. يتدرّب على قاعدة 16 بت، لذا يستهلك ذاكرة VRAM أكثر من QLoRA.",
+      fullFinetuningPrecision: "دقة الضبط الدقيق الكامل",
+      fullFinetuningPrecisionTooltip: "للضبط الدقيق الكامل فقط. يشغّل INT8 معظم عمليات ضرب المصفوفات في الطبقات الخطية بدقة INT8 بدلًا من 16 بت؛ وتبقى الأوزان والمحسِّن والنموذج المحفوظ بدقة 16 بت ولا يتغير استهلاك الذاكرة. قيس أسرع بنحو 1.3x لكل خطوة على RTX 3090 وRTX 5090 مع خسارة تقييم في حدود 0.2% تقريبًا؛ ولم تُقَس وحدات GPU الأخرى بعد. أكثر فائدة على وحدات GPU التي لا تدعم FP8 مثل RTX 30. NVIDIA فقط؛ يوقف QAT.",
+      precisionDefault: "افتراضي",
+      offloadOptimizerState: "نقل حالة المُحسِّن إلى الذاكرة",
+      offloadOptimizerStateTooltip: "يحتفظ بحالة المُحسِّن في ذاكرة النظام وينقلها إلى وحدة GPU في كل خطوة. يحرر معظم ذاكرة VRAM التي يستخدمها المُحسِّن، وهو أكثر فائدة في الضبط الدقيق الكامل. يستخدم المزيد من ذاكرة النظام ويجعل كل خطوة أبطأ قليلاً.",
+      asyncCheckpoint: "حفظ نقاط التحقق في الخلفية",
+      asyncCheckpointTooltip: "يكتب نقاط التحقق في الخلفية بينما يستمر التدريب، فلا يتوقف التدريب عند كل حفظ إلا لفترة قصيرة. يستخدم ذاكرة نظام إضافية للنسخة. عمليات FSDP2 والتوازي الموتري والأنبوبي والخبراء تحفظ بالطريقة العادية وترفض هذا الإعداد.",
       offloadCount: "عدد",
       offloadVramBudget: "حد ذاكرة الفيديو (GiB)",
       offloadVramBudgetTooltip: "أقصى ذاكرة فيديو يستخدمها هذا التدريب. الوضع التلقائي يفرّغ طبقات كافية للبقاء تحته، ويمكن لتدريبين مشاركة بطاقة واحدة بأخذ كل منهما جزءًا. اتركه فارغًا لاستخدام البطاقة كاملة.",
@@ -4751,6 +4773,8 @@ export const ar = {
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        cptLoraTargetRequired:
+          "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
           "تحتاج نماذج القرارات إلى الأعمدة state وquestions وgold (أو answers). الأعمدة الناقصة: {columns}.",
         decisionOwnerOnly: "يمكن لمالك Unsloth فقط ضبط نماذج القرارات.",

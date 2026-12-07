@@ -4549,7 +4549,7 @@ export const zhCN = {
       memory: "内存",
       optimizer: "优化器",
       optimizerTooltip:
-        "优化算法。8 位变体可降低内存占用。对视觉模型推荐 Fused。",
+        "优化算法。8 位变体可降低内存占用。对视觉模型推荐 Fused。Lion 和 AdEMAMix 通常需要比 AdamW 更低的学习率。",
       optimizerTooltipMlx:
         "优化算法。AdamW 是默认选项。Lion 占用的内存更少，但通常需要更低的学习率。",
       lrScheduler: "LR 调度器",
@@ -4558,10 +4558,18 @@ export const zhCN = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit（adamw_bnb_8bit）",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW（PyTorch）",
         adamwTorchFused: "AdamW（PyTorch Fused）",
+        adamwTorch8bit: "AdamW 8-bit（torchao）",
+        adamw4bitUnsloth: "AdamW 4-bit（Unsloth）",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "线性",
@@ -4594,6 +4602,20 @@ export const zhCN = {
       offloadLayersTooltip: "将解码器层保存在系统内存中，并在每层运行前传输到 GPU，从而用 LoRA 训练比显存更大的模型。自动只卸载必要的最少层数；填写数字则卸载该数量。需要启用梯度检查点。",
       offloadOff: "关闭",
       offloadAuto: "自动",
+      ggufInt8Base: "GGUF int8 基座",
+      ggufInt8BaseTooltip: "在 GGUF 文件上做 LoRA：冻结的基座权重以 int8 运行，训练更快。单 GPU 训练时 GGUF 权重会移到系统内存，显存中改为每个权重约 1 字节；多 GPU 或空闲内存不足时，每个权重额外占用约 1 字节显存。自动模式会在实测更快且副本能放入空闲显存时开启。",
+      ggufInt8On: "开启",
+      loraBasePrecision: "LoRA 基座精度",
+      loraBasePrecisionTooltip: "在加载 16 位模型时量化冻结的基座权重，替代 4 位 QLoRA。FP8 LoRA 保留 16 位基座，并以 FP8 执行矩阵乘法（NVIDIA L4 / RTX 40 或更新）。FP8 和 FP8 block 以 FP8 存储权重（H100 或更新）。NVFP4 和 MXFP4 以 4 位存储。仅限 LoRA；会关闭 QAT。",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "量化感知训练：训练时模拟此量化格式，使模型以该格式导出后仍保持准确。在 16 位基座上训练，因此比 QLoRA 占用更多显存。",
+      fullFinetuningPrecision: "全量微调精度",
+      fullFinetuningPrecisionTooltip: "仅用于全量微调。INT8 将线性层的大部分矩阵乘法改用 INT8 而非 16 位运行；权重、优化器和保存的模型仍为 16 位，显存占用不变。在 RTX 3090 和 RTX 5090 上实测每步约快 1.3 倍，评估损失差距约在 0.2% 以内；其他 GPU 尚未测量。在没有 FP8 的 GPU（如 RTX 30 系列）上最有用。仅限 NVIDIA；会关闭 QAT。",
+      precisionDefault: "默认",
+      offloadOptimizerState: "卸载优化器状态",
+      offloadOptimizerStateTooltip: "将优化器状态保存在系统内存中，并在每一步传输到 GPU。释放优化器占用的大部分显存，对全量微调帮助最大。会占用更多系统内存，并使每一步略微变慢。",
+      asyncCheckpoint: "后台保存检查点",
+      asyncCheckpointTooltip: "在训练继续进行时于后台写入检查点，因此每次保存只会短暂暂停训练。会额外占用系统内存来保存副本。FSDP2、张量、流水线和专家并行运行会照常保存，并拒绝此设置。",
       offloadCount: "数量",
       offloadVramBudget: "显存预算 (GiB)",
       offloadVramBudgetTooltip: "本次训练最多可使用的显存。自动会卸载足够的层以保持在此之下，两次训练也可以分享同一张显卡。留空则使用整张显卡。",
@@ -4666,6 +4688,8 @@ export const zhCN = {
         learningRatePositive: "请输入大于零的学习率。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        cptLoraTargetRequired:
+          "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
           "决策模型需要 state、questions 和 gold（或 answers）列。缺少：{columns}。",
         decisionOwnerOnly: "只有 Unsloth 所有者可以微调决策模型。",

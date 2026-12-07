@@ -4745,7 +4745,7 @@ export const th = {
       memory: "หน่วยความจำ",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน",
+        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน Lion และ AdEMAMix มักต้องใช้อัตราการเรียนรู้ต่ำกว่า AdamW",
       optimizerTooltipMlx:
         "อัลกอริทึมการปรับให้เหมาะสม ค่าเริ่มต้นคือ AdamW ส่วน Lion ใช้หน่วยความจำน้อยกว่าแต่มักต้องใช้อัตราการเรียนรู้ที่ต่ำกว่า",
       lrScheduler: "ตัวจัดกำหนดการ LR",
@@ -4754,10 +4754,18 @@ export const th = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4792,6 +4800,20 @@ export const th = {
         "เก็บเลเยอร์ตัวถอดรหัสไว้ใน RAM ของระบบและสตรีมแต่ละเลเยอร์ไปยัง GPU ก่อนที่จะทำงาน เพื่อให้เทรนโมเดลที่ใหญ่กว่า VRAM ด้วย LoRA ได้ อัตโนมัติจะย้ายออกน้อยที่สุดเท่าที่พอดี ส่วนการระบุจำนวนจะย้ายออกตามจำนวนนั้นพอดี ต้องเปิด Gradient Checkpointing",
       offloadOff: "ปิด",
       offloadAuto: "อัตโนมัติ",
+      ggufInt8Base: "ฐาน GGUF แบบ int8",
+      ggufInt8BaseTooltip: "LoRA บนไฟล์ GGUF: น้ำหนักฐานที่ตรึงไว้จะทำงานเป็น int8 เพื่อให้เทรนเร็วขึ้น บน GPU ตัวเดียว น้ำหนัก GGUF จะย้ายไปอยู่ใน RAM ของระบบระหว่างเทรน GPU จึงเก็บประมาณ 1 ไบต์ต่อน้ำหนักแทน เมื่อใช้หลาย GPU หรือ RAM ว่างไม่พอ จะใช้ VRAM เพิ่มประมาณ 1 ไบต์ต่อน้ำหนัก โหมดอัตโนมัติจะเปิดเมื่อวัดแล้วว่าเร็วกว่าและสำเนาพอดีกับ VRAM ที่ว่าง",
+      ggufInt8On: "เปิด",
+      loraBasePrecision: "ความแม่นยำของฐาน LoRA",
+      loraBasePrecisionTooltip: "ควอนไทซ์น้ำหนักฐานที่ถูกตรึงไว้ระหว่างโหลดโมเดล 16 บิต แทน QLoRA 4 บิต FP8 LoRA คงฐาน 16 บิตไว้และคูณเมทริกซ์ด้วย FP8 (NVIDIA L4 / RTX 40 ขึ้นไป) FP8 และ FP8 block เก็บน้ำหนักเป็น FP8 (H100 ขึ้นไป) NVFP4 และ MXFP4 เก็บเป็น 4 บิต ใช้กับ LoRA เท่านั้น และจะปิด QAT",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "การฝึกแบบคำนึงถึงการควอนไทซ์: จำลองรูปแบบควอนไทซ์นี้ระหว่างฝึก เพื่อให้โมเดลยังแม่นยำหลังส่งออกในรูปแบบนั้น ฝึกบนฐาน 16 บิต จึงใช้ VRAM มากกว่า QLoRA",
+      fullFinetuningPrecision: "ความแม่นยำของการปรับแต่งแบบเต็ม",
+      fullFinetuningPrecisionTooltip: "สำหรับการปรับแต่งแบบเต็มเท่านั้น INT8 รันการคูณเมทริกซ์ส่วนใหญ่ของเลเยอร์เชิงเส้นด้วย INT8 แทน 16 บิต ส่วนน้ำหนัก ออปติไมเซอร์ และโมเดลที่บันทึกยังคงเป็น 16 บิต และการใช้หน่วยความจำไม่เปลี่ยน วัดได้เร็วขึ้นประมาณ 1.3x ต่อสเต็ปบน RTX 3090 และ RTX 5090 โดย eval loss ต่างไม่เกินประมาณ 0.2% ยังไม่ได้วัด GPU อื่น เหมาะที่สุดกับ GPU ที่ไม่มี FP8 เช่น RTX 30 ใช้ได้กับ NVIDIA เท่านั้น และจะปิด QAT",
+      precisionDefault: "ค่าเริ่มต้น",
+      offloadOptimizerState: "ย้ายสถานะ optimizer ไปที่ RAM",
+      offloadOptimizerStateTooltip: "เก็บสถานะของ optimizer ไว้ใน RAM ของระบบและส่งไปยัง GPU ในแต่ละสเต็ป ช่วยคืน VRAM ส่วนใหญ่ของ optimizer ซึ่งช่วยได้มากที่สุดกับการ fine-tune แบบเต็ม ใช้ RAM ของระบบมากขึ้นและทำให้แต่ละสเต็ปช้าลงเล็กน้อย",
+      asyncCheckpoint: "บันทึก checkpoint เบื้องหลัง",
+      asyncCheckpointTooltip: "เขียน checkpoint ในเบื้องหลังขณะที่การเทรนดำเนินต่อไป ทำให้การบันทึกแต่ละครั้งหยุดการเทรนเพียงชั่วครู่ ใช้ RAM ของระบบเพิ่มสำหรับสำเนา การรันแบบ FSDP2, tensor, pipeline และ expert parallel จะบันทึกตามปกติและปฏิเสธการตั้งค่านี้",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -4845,6 +4867,8 @@ export const th = {
         learningRatePositive: "ป้อนอัตราการเรียนรู้ที่มากกว่าศูนย์",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        cptLoraTargetRequired:
+          "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:
           "โมเดลการตัดสินใจต้องมีคอลัมน์ state, questions และ gold (หรือ answers) ที่ขาดไป: {columns}",
         decisionOwnerOnly: "เฉพาะเจ้าของ Unsloth เท่านั้นที่ปรับแต่งโมเดลการตัดสินใจได้",

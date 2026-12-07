@@ -248,6 +248,61 @@ def test_read_resource_is_contained_utf8_and_paginated(isolated_skills):
 
 
 @pytest.mark.parametrize(
+    "resource",
+    [" fixture.json", "\u00a0fixture.json", "fixture.json\u00a0", " references/fixture.json"],
+)
+def test_read_skill_preserves_resource_filename(isolated_skills, monkeypatch, resource):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "reader")
+    expected = {
+        resource: {"marker": "SPACED_RESOURCE", "answer": 42},
+        resource.strip(): {"marker": "UNSPACED_RESOURCE", "answer": 7},
+    }
+    for name, content in expected.items():
+        path = root / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(content), encoding = "utf-8")
+
+    results = {
+        name: tools.execute_tool("read_skill", {"name": "reader", "resource": name})
+        for name in expected
+    }
+
+    for name, content in expected.items():
+        assert f"Resource: {name}\n" in results[name]
+        assert json.dumps(content) in results[name]
+
+
+def test_missing_spaced_resource_does_not_read_the_unspaced_file(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "not found"):
+        skills.read_skill_resource("reader", " fixture.json", home = home)
+
+
+@pytest.mark.parametrize("resource", ["fixture.json ", "\tfixture.json", "fixture.json\n", " \t"])
+def test_read_resource_rejects_invalid_whitespace_instead_of_trimming(isolated_skills, resource):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "inside the skill directory"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_empty_resource_still_reads_the_manifest(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    assert skills.read_skill_resource("reader", "", home = home) == skills.read_skill_resource(
+        "reader", home = home
+    )
+
+
+@pytest.mark.parametrize(
     "resource", ["data.jsonl", f"{tools._ATTACHMENTS_DIR}/85563b7dcbb0/data.jsonl"]
 )
 def test_missing_resource_says_attachments_are_not_skill_resources(isolated_skills, resource):
@@ -271,6 +326,18 @@ def test_missing_resource_lists_the_skill_files(isolated_skills):
         skills.read_skill_resource("lint", "dataset-lint.py", home = home)
 
     assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_preserves_spaced_filenames(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / " fixture.json").touch()
+    (root / "fixture.json").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill:  fixture.json, SKILL.md, fixture.json.")
 
 
 @pytest.mark.skipif(os.name != "nt", reason = "Windows hidden file attribute")

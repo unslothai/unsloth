@@ -425,6 +425,11 @@ class TestOptimizerBytes(unittest.TestCase):
     def test_sgd(self):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "sgd"), 4_000_000)
 
+    def test_adamw_4bit_unsloth_is_priced_below_8bit(self):
+        # 4-bit codes + scales: 1.0625 B per element (about half of adamw_8bit's 2.03), on adamw_8bit's calibration.
+        self.assertEqual(compute_optimizer_bytes(1_000_000, "adamw_4bit_unsloth"), 2_100_000)
+        self.assertEqual(compute_optimizer_bytes(7, "adamw_4bit_unsloth"), 14)
+
     def test_unknown_defaults_to_4(self):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "some_new_opt"), 4_000_000)
 

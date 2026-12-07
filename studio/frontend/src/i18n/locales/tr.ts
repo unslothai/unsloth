@@ -4948,7 +4948,7 @@ export const tr = {
       memory: "Bellek",
       optimizer: "Optimize Edici",
       optimizerTooltip:
-        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir.",
+        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir. Lion ve AdEMAMix genellikle AdamW'den daha düşük bir öğrenme oranı gerektirir.",
       optimizerTooltipMlx:
         "Optimizasyon algoritması. Varsayılan AdamW'dir. Lion daha az bellek kullanır ancak genellikle daha düşük bir öğrenme oranı gerektirir.",
       lrScheduler: "Öğrenme Oranı Zamanlayıcısı",
@@ -4957,10 +4957,18 @@ export const tr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -4999,6 +5007,20 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Tek GPU'da GGUF ağırlıkları eğitim sırasında sistem RAM'ine taşınır, böylece GPU onların yerine ağırlık başına yaklaşık 1 bayt tutar; birden fazla GPU'da ya da boş RAM yetersizse ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
+      loraBasePrecision: "LoRA taban hassasiyeti",
+      loraBasePrecisionTooltip: "16 bit model yüklenirken dondurulmuş taban ağırlıklarını 4 bit QLoRA yerine nicemler. FP8 LoRA 16 bit tabanı korur ve matris çarpımlarını FP8 ile yapar (NVIDIA L4 / RTX 40 veya daha yeni). FP8 ve FP8 block ağırlıkları FP8 olarak saklar (H100 veya daha yeni). NVFP4 ve MXFP4 onları 4 bitte saklar. Yalnızca LoRA; QAT'yi kapatır.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Nicemleme farkındalıklı eğitim: modelin bu biçimde dışa aktarıldığında doğru kalması için eğitim sırasında bu nicemlenmiş biçimi taklit eder. 16 bit taban üzerinde eğitir, bu yüzden QLoRA'dan fazla VRAM kullanır.",
+      fullFinetuningPrecision: "Tam ince ayar hassasiyeti",
+      fullFinetuningPrecisionTooltip: "Yalnızca tam ince ayar. INT8, doğrusal katmanların matris çarpımlarının çoğunu 16 bit yerine INT8 ile çalıştırır; ağırlıklar, optimize edici ve kaydedilen model 16 bit kalır, bellek kullanımı değişmez. RTX 3090 ve RTX 5090'da adım başına yaklaşık 1,3x daha hızlı ölçüldü, değerlendirme kaybı yaklaşık %0,2 içinde; diğer GPU'lar henüz ölçülmedi. En çok RTX 30 gibi FP8 olmayan GPU'larda işe yarar. Yalnızca NVIDIA; QAT'yi kapatır.",
+      precisionDefault: "Varsayılan",
+      offloadOptimizerState: "Optimizer durumunu boşalt",
+      offloadOptimizerStateTooltip: "Optimizer durumunu sistem RAM'inde tutar ve her adımda GPU'ya aktarır. Optimizer'ın VRAM'inin çoğunu boşaltır; en çok tam ince ayarda işe yarar. Daha fazla sistem RAM'i kullanır ve her adımı biraz yavaşlatır.",
+      asyncCheckpoint: "Checkpoint'leri arka planda kaydet",
+      asyncCheckpointTooltip: "Eğitim devam ederken checkpoint'leri arka planda yazar, böylece her kayıt eğitimi yalnızca kısa bir süre duraklatır. Kopya için ek sistem RAM'i kullanır. FSDP2, tensor, pipeline ve expert parallel çalıştırmaları normal şekilde kaydeder ve bu ayarı reddeder.",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:
@@ -5055,6 +5077,8 @@ export const tr = {
         learningRatePositive: "Sıfırdan büyük bir öğrenme oranı girin.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        cptLoraTargetRequired:
+          "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
           "Karar modelleri için state, questions ve gold (veya answers) sütunları gerekir. Eksik: {columns}.",
         decisionOwnerOnly:

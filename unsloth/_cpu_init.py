@@ -37,6 +37,12 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+# FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
+from .import_fixes import fix_transformers_fp8_modulelist_experts
+
+fix_transformers_fp8_modulelist_experts()
+del fix_transformers_fp8_modulelist_experts
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
@@ -72,6 +78,24 @@ def _load_by_file(alias, *parts):
             spec.loader.exec_module(module)
             sys.modules[name] = module
     return module
+
+
+def _patch_cpu_dora_factored_norm():
+    # GPU applies this patch via models/_utils.py, which CPU never imports. UNSLOTH_DORA_FACTORED_NORM=0 disables it.
+    import os
+    if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
+        return False
+    try:
+        dora = _load_by_file("_cpu_dora", "kernels", "dora.py")
+        # The traced NF4 dequant helpers import unsloth.utils (the GPU model stack). Plain Linear weights still
+        # trace, so a compiled DoRA forward does not graph-break in PEFT's dequantize_module_weight.
+        dora._nf4_helpers = lambda: None
+        return dora.patch_peft_dora_factored_norm()
+    except Exception:
+        return False
+
+
+_patch_cpu_dora_factored_norm()
 
 
 def _cpu_run_report():
@@ -375,10 +399,107 @@ except ImportError:
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
+import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
+
+
+def _install_cpu_muon():
+    # Stock trl.SFTConfig rejects optim = "muon" on CPU; unsloth_zoo's CPU rounding covers torch AdamW only.
+    import functools
+
+    from unsloth.optimizers.muon import (
+        _MUON_PLACEHOLDER,
+        UnslothMuon,
+        is_muon,
+        is_muon_8bit,
+        mark_muon,
+    )
+
+    config_cls = _SFTConfig
+    if isinstance(config_cls, type) and not getattr(config_cls, "_unsloth_accepts_muon", False):
+        original_init = config_cls.__init__
+
+        @functools.wraps(original_init)
+        def __init__(self, *args, **kwargs):
+            muon = is_muon(kwargs.get("optim", None))
+            eight_bit = is_muon_8bit(kwargs.get("optim", None))
+            if muon:
+                kwargs["optim"] = _MUON_PLACEHOLDER
+            original_init(self, *args, **kwargs)
+            if muon:
+                mark_muon(self, eight_bit = eight_bit)
+
+        config_cls.__init__ = __init__
+        config_cls._unsloth_accepts_muon = True
+
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = Trainer.create_optimizer
+    if getattr(original, "_unsloth_cpu_muon", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        optimizer = original(self, *args, **kwargs)
+        inner, seen = optimizer, set()
+        while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
+            seen.add(id(inner))
+            inner = inner.optimizer
+        if isinstance(inner, UnslothMuon):
+            try:
+                from unsloth.optimizers.bf16_stochastic_rounding import (
+                    enable_bf16_stochastic_rounding,
+                )
+                enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
+            except Exception as exc:
+                print(f"Unsloth: bfloat16 stochastic rounding was not enabled for Muon ({exc}).")
+        return optimizer
+
+    create_optimizer._unsloth_cpu_muon = True
+    Trainer.create_optimizer = create_optimizer
+
+
+_install_cpu_muon()
+
+
+def _install_cpu_adamw_4bit():
+    # Stock trl.SFTConfig rejects optim = "adamw_4bit_unsloth": build with the placeholder, then mark, like UnslothTrainingArguments.
+    import functools
+    from types import SimpleNamespace
+
+    from unsloth.optimizers.adamw_4bit import is_adamw_4bit, is_adamw_4bit_marked, mark_adamw_4bit
+
+    config_cls = _SFTConfig
+    if not isinstance(config_cls, type) or getattr(
+        config_cls, "_unsloth_accepts_adamw_4bit", False
+    ):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        incoming = SimpleNamespace(
+            optim = kwargs.get("optim", None), optim_args = kwargs.get("optim_args", None)
+        )
+        adamw_4bit = is_adamw_4bit(incoming.optim) or is_adamw_4bit_marked(incoming)
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
+        original_init(self, *args, **kwargs)
+        if adamw_4bit:
+            mark_adamw_4bit(self)
+
+    config_cls.__init__ = __init__
+    config_cls._unsloth_accepts_adamw_4bit = True  # also lets HfArgumentParser offer the name
+
+
+_install_cpu_adamw_4bit()
+del _install_cpu_muon, _install_cpu_adamw_4bit
 
 
 class UnslothTrainingArguments(_SFTConfig):
     _unsloth_accepts_muon = True
+    _unsloth_accepts_adamw_4bit = True
 
     def __init__(
         self,
@@ -397,17 +518,39 @@ class UnslothTrainingArguments(_SFTConfig):
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
+            is_muon_8bit,
             is_muon_marked,
             mark_muon,
             unmark_muon,
         )
 
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        from types import SimpleNamespace
+
+        # Read the marker before super().__init__, where the CPU normalization turns adamw_torch into adamw_torch_fused.
+        incoming = SimpleNamespace(
+            optim = kwargs.get("optim", None), optim_args = kwargs.get("optim_args", None)
+        )
+        adamw_4bit = is_adamw_4bit(incoming.optim) or is_adamw_4bit_marked(incoming)
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
-            mark_muon(self)
+            mark_muon(self, eight_bit = muon_8bit)
         else:
             unmark_muon(self)
 
