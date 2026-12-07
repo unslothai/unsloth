@@ -14,6 +14,8 @@ Object.assign(globalThis, { window: new EventTarget() });
 
 const Input = () => null;
 let slots: { value: unknown }[] = [];
+let refSlots: { current: unknown }[] = [];
+let refCursor = 0;
 let cursor = 0;
 let mounting = false;
 let puts: Record<string, unknown>[] = [];
@@ -28,6 +30,10 @@ const react = {
   useEffect(effect: () => void) {
     if (mounting) effect();
   },
+  useRef<T>(initial: T) {
+    const slot = (refSlots[refCursor++] ??= { current: initial });
+    return slot;
+  },
 };
 
 const section = loadWithStubs<typeof SectionModule>(
@@ -39,6 +45,9 @@ const section = loadWithStubs<typeof SectionModule>(
     "@/components/ui/input": { Input },
     "@/components/ui/switch": { Switch: () => null },
     "@/i18n": { useT: () => (key: string) => key },
+    "./idle-draft": await import(
+      "../src/features/settings/components/idle-draft.ts"
+    ),
     "../api/openai-auto-switch": {
       loadOpenAIAutoSwitchSettings: async () => ({ ...stored }),
       updateOpenAIAutoSwitchSettings: async (update: Record<string, unknown>) => {
@@ -47,6 +56,7 @@ const section = loadWithStubs<typeof SectionModule>(
         stored = { ...stored, ...update };
         return { ...stored };
       },
+      subscribeOpenAIAutoSwitchSettings: () => () => {},
     },
     "./settings-row": { SettingsRow: () => null },
     "./settings-section": { SettingsSection: () => null },
