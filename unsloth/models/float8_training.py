@@ -848,6 +848,7 @@ def int8_lora_auto_expected(
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
+    device = None,
 ) -> bool:
     """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load."""
     import os
@@ -856,13 +857,17 @@ def int8_lora_auto_expected(
             return False
         if full_finetuning or qat_scheme is not None or fast_inference:
             return False
+        # int8_lora_from_env ignores an explicit request under a parallel layout too.
+        if _parallel_layout_requested():
+            return False
+        index = torch.cuda.current_device() if device is None else int(device)
         if int8_lora_requested():
-            return int8_lora_unavailable() is None
+            gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+            return int8_lora_unavailable(gpu, device = torch.device("cuda", index)) is None
         if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return False
-        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or _parallel_layout_requested():
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
             return False
-        index = torch.cuda.current_device()
         capability = tuple(torch.cuda.get_device_capability(index))
         gpu = _precision.gpu_class(capability)
         if gpu not in INT8_LORA_AUTO_CLASSES or capability not in INT8_LORA_AUTO_CAPABILITIES:
@@ -935,7 +940,8 @@ def _loaded_base_kind(model):
 
 
 def _fp8_block_linear(module) -> bool:
-    if not isinstance(module, torch.nn.Linear):
+    # A grouped FP8 linear runs n_groups block-diagonal matmuls; as a dense nn.Linear it would mix the groups.
+    if not isinstance(module, torch.nn.Linear) or getattr(module, "n_groups", None) is not None:
         return False
     weight = getattr(module, "weight", None)
     scale = getattr(module, "weight_scale_inv", None)
@@ -950,10 +956,20 @@ def _fp8_block_linear(module) -> bool:
     )
 
 
+def _owns_fp8_tensor(module) -> bool:
+    return any(
+        tensor is not None and tensor.dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+        for tensor in (*module._parameters.values(), *module._buffers.values())
+    )
+
+
 def _fp8_base_convertible(model) -> bool:
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
+            # FP8 experts / embeddings would stay FP8 once the quantization config is dropped.
+            if _owns_fp8_tensor(module):
+                return False
             continue
         # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
         if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
@@ -1031,6 +1047,63 @@ def _drop_fp8_quantization_config(model):
             module.is_quantized = False
         except Exception:
             pass
+
+
+def _fp8_checkpoint_to_16bit(model):
+    """A block FP8 checkpoint Unsloth loaded in place of its 16-bit copy for the int8 base, which then stayed off:
+    dequantize every FP8 Linear so training runs on the 16-bit base the load asked for."""
+    owner = _model_attr(model, "_unsloth_fp8_kept_for_int8", bool)
+    if owner is not True:
+        return 0
+    layers = [m for m in model.modules() if _fp8_block_linear(m)]
+    for module in model.modules():
+        if module.__dict__.get("_unsloth_fp8_kept_for_int8"):
+            module.__dict__["_unsloth_fp8_kept_for_int8"] = False
+    # FP8 outside block Linears (experts, embeddings) cannot go 16 bit here: keep the whole checkpoint FP8.
+    if not layers or any(_owns_fp8_tensor(m) and not _fp8_block_linear(m) for m in model.modules()):
+        return 0
+    dtype = _fp8_compute_dtype(model)
+    if dtype not in (torch.bfloat16, torch.float16):
+        dtype = torch.bfloat16
+    for module in layers:
+        _fp8_linear_to_16bit(module, dtype)
+    _drop_fp8_quantization_config(model)
+    print(
+        f"Unsloth: the int8 LoRA base is off for this run, so the FP8 checkpoint's {len(layers)} layers were "
+        "dequantized to 16 bit. Load the 16-bit repo to train on its original weights."
+    )
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return len(layers)
+
+
+def fp8_checkpoint_kept_for_int8(model, recipe):
+    """After a load that kept a block FP8 checkpoint for the int8 base: remember it, or go 16 bit if int8 is off."""
+    if model is None:
+        return model
+    try:
+        model.__dict__["_unsloth_fp8_kept_for_int8"] = True
+    except Exception:
+        return model
+    if not is_int8_lora_recipe(recipe):
+        _fp8_checkpoint_to_16bit(model)
+    return model
+
+
+def fp8_checkpoint_before_peft(
+    model,
+    lora_config = None,
+    qat_scheme = None,
+):
+    """Adapters the int8 base refuses (DoRA, QAT, weight-dependent inits) need the 16-bit base before PEFT wraps it."""
+    init = getattr(lora_config, "init_lora_weights", True)
+    if (
+        qat_scheme is not None
+        or getattr(lora_config, "use_dora", False)
+        or not (init is True or init is False or init == "gaussian")
+    ):
+        return _fp8_checkpoint_to_16bit(model)
+    return 0
 
 
 def int8_lora_from_env(
@@ -1746,10 +1819,11 @@ def _int8_fp8_bases(model, kernels, is_hp, tower_skips):
             return None
         bases[id(base)] = dtype
     if set(bases) != fp8:
-        print(
-            "Unsloth: not every FP8 layer of this checkpoint is a LoRA base the int8 kernels take; "
-            "the base stays in FP8."
-        )
+        if _model_attr(model, "_unsloth_fp8_kept_for_int8", bool) is not True:
+            print(
+                "Unsloth: not every FP8 layer of this checkpoint is a LoRA base the int8 kernels take; "
+                "the base stays in FP8."
+            )
         return None
     return bases
 
@@ -1786,11 +1860,15 @@ def enable_fp8_lora(
                 f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {kernels.MIN_HIDDEN}, where it "
                 "was measured slower than bfloat16); training stays in 16 bit. UNSLOTH_INT8_LORA_MIN_HIDDEN=0 forces it."
             )
+            _fp8_checkpoint_to_16bit(model)
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
             _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
             return []
     tower_skips = _int8_tower_skips(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None
+    if int8 and from_fp8 is None:
+        # Not every FP8 layer converts: a checkpoint kept for the int8 base goes 16 bit like the copy it replaced.
+        _fp8_checkpoint_to_16bit(model)
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
