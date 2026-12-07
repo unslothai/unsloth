@@ -32,7 +32,6 @@ _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
-# The idle UI checks once an hour, so a status read waits briefly for the manifest; slower lookups fail open and a failed one is retried at most once a minute.
 _MANIFEST_WAIT_SECONDS = 5.0
 _manifests: dict[tuple[str, Optional[str]], dict] = {}
 _manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
@@ -187,7 +186,6 @@ def _host_has_prebuilt(
     tag: Optional[str],
     force_refresh: bool = False,
 ) -> bool:
-    """Whether the newest release publishes a bundle for this host, and on Linux whether this host's glibc meets the manifest floor of at least one of its bundles (the installer still checks the one it picks). Unknown names (offline, or a pinned tag) can only be answered by the installer, so they count as available. An explicit request is never downgraded to CPU by the installer, so only it is checked."""
     if not names:
         return True
     installer = _installer()
