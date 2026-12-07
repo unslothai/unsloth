@@ -580,9 +580,6 @@ def test_unsloth_routes_import_by_path(tmp_path, monkeypatch):
     assert client.get("/api/import/unsloth/candidates").status_code == 200
 
 
-# Review, selection and automatic sync
-
-
 def _client():
     app = FastAPI()
     app.include_router(router, prefix = "/api/import")
@@ -603,7 +600,6 @@ def test_a_reviewed_import_leaves_out_unchecked_projects_and_remembers_it(claude
     body = client.post("/api/import/claude", json = {"excluded": ["-Users-me-api"]}).json()
     assert body["new_chats"] == 1
     assert _thread(claude.SOURCE, "b") is None
-    # A plain re-import (and sync) keeps the selection; new chats elsewhere still land.
     _cwd_session(claude_home, "-Users-me-app", "c", "/Users/me/app")
     assert client.post("/api/import/claude").json()["new_chats"] == 1
     assert _thread(claude.SOURCE, "b") is None
@@ -678,5 +674,4 @@ def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monke
 
     assert sync.sync_all()["claude"].new_chats == 0
     assert _thread(claude.SOURCE, "s1") is None
-    # A deliberate import into an empty Studio still brings them back.
     assert client.post("/api/import/claude").json()["new_chats"] == 1

@@ -58,7 +58,6 @@ def set_excluded(key: str, excluded: list[str]) -> None:
 
 
 def preview(key: str, home: Optional[Path] = None) -> list[dict]:
-    """Projects the source would import, with chat counts, for the review step."""
     source = sources()[key]
     return [
         {"key": project_key(p), "name": p.name, "chats": len(p.sessions)}

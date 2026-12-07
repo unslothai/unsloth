@@ -22,10 +22,7 @@ import {
   loadExternalImportProjects,
 } from "../api/external-import";
 
-/**
- * Pick which of a source's projects come in. "import" runs the import with that choice;
- * "customize" only saves it for the next import and sync, one source at a time.
- */
+/** "import" imports with the chosen projects; "customize" only saves the choice for later imports and syncs. */
 export function ImportReviewDialog({
   mode,
   sources,

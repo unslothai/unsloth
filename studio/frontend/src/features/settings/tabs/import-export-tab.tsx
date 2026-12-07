@@ -105,7 +105,6 @@ export function ImportExportTab() {
   const navigate = useNavigate();
   const [count, setCount] = useState<number | null>(null);
   const [overview, setOverview] = useState<ExternalImportOverview | null>(null);
-  // A source's row appears only once its probe reports conversations.
   const [externalStatus, setExternalStatus] = useState<
     Partial<Record<ExternalImportSource, ExternalImportStatus>>
   >({});
@@ -402,7 +401,6 @@ export function ImportExportTab() {
   const detected = EXTERNAL_IMPORT_SOURCES.filter((s) => externalStatus[s]);
   const lastImported = (ms: number | null | undefined) =>
     ms ? relative(new Date(ms).toISOString(), t, locale) : null;
-  // No count here: the status probe counts files unopened (Codex subagents too); the review step has the real one.
   const sourceSummary = (source: ExternalImportSource) => {
     const when = lastImported(states[source]?.lastImportedAt);
     return when
