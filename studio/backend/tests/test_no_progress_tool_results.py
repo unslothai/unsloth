@@ -372,7 +372,6 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
 
 
 def _thread_with_completed_calls(count: int, body_chars: int = 12000) -> list[dict]:
-    """Several finished edit_file calls, oldest first, then the user's follow-up."""
     thread: list[dict] = [{"role": "user", "content": "Build the site"}]
     for index in range(count):
         thread.append(
@@ -409,9 +408,6 @@ def _thread_with_completed_calls(count: int, body_chars: int = 12000) -> list[di
 
 
 def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(monkeypatch):
-    """#21522: compacting every call rewrote history from the oldest one, so llama-server
-    re-processed ~100K cached tokens; the newest call alone frees enough here."""
-
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
 
@@ -464,7 +460,6 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
 
 
 def test_the_compaction_log_names_where_the_prompt_first_changes():
-    """#21522: the log alone must tie a cache miss to the compaction."""
     before = _thread_with_completed_calls(2)
     after = [*before[:3], dict(before[3]), *before[4:]]
     note = _lc._compaction_change_note(before, after, lambda prefix: 100 * len(prefix))

@@ -941,7 +941,6 @@ def _three_completed_calls(body_chars = 6000):
 
 
 def test_free_chars_takes_the_newest_calls_and_leaves_the_cached_prefix_alone():
-    """#21522: llama-server reuses its cache only up to the first change, so the oldest call stays."""
     messages = _three_completed_calls()
     fitted, compacted = compact_completed_tool_arguments(messages, free_chars = 1)
     assert compacted == 1

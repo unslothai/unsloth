@@ -402,7 +402,6 @@ def turn_is_servable(
 
 
 def turn_overflow_tokens(context_length: int, prompt_tokens: int) -> int:
-    """Tokens a prompt must lose before `turn_is_servable` accepts it; 0 once it does."""
     if context_length <= 1:
         return 0
     return max(
@@ -707,9 +706,7 @@ def compact_completed_tool_arguments(
     free_chars: Optional[int] = None,
 ) -> tuple[list[dict], int]:
     """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    only answered calls; protect_last keeps trailing messages unchanged. `free_chars` takes the
-    newest calls first and stops once their arguments shrank by that much, so the prompt changes
-    as late as it can (llama-server reuses the cache only up to the first change)."""
+    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
     answered = _executed_call_sites(messages)
     if not answered:
         return messages, 0
@@ -766,8 +763,7 @@ def compact_completed_tool_arguments(
     return out, len(replacements)
 
 
-# Characters of arguments one token is taken to cover when sizing a newest-first compaction. Code
-# and prose run 3-4; the exact recount in `compact_newest_tool_arguments` catches any shortfall.
+# Chars per token, roughly 3-4 for code and prose; the exact recount catches any shortfall.
 _ARG_CHARS_PER_TOKEN = 4
 
 
@@ -778,8 +774,6 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Compacts only the newest completed calls that free about `tokens_to_free`, so the cached
-    prompt before them is still reused; every call, as before, when `fits` rejects that or raises."""
     every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
     if not every_count:
         return messages, 0
@@ -798,7 +792,7 @@ def compact_newest_tool_arguments(
 
 
 def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:
-    """Index of the first message a compaction replaced (it keeps the rest by identity), or None."""
+    """Index of the first replaced message; compactions must keep the rest by identity."""
     for index, (old, new) in enumerate(zip(before, after)):
         if old is not new:
             return index

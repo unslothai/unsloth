@@ -1720,8 +1720,7 @@ def _compaction_headroom_tokens(
     max_tokens: Optional[int],
     compaction_headroom_ratio: Optional[float] = None,
 ) -> int:
-    """Extra room a mid-loop argument compaction frees, the rolling fit's headroom share: freeing
-    only the shortfall would rewrite history again on the very next tool call."""
+    """Freeing only the shortfall rewrites history again on the next tool call, so add headroom."""
     budget = prompt_budget(context_length, max_tokens)
     return int(budget * _effective_headroom_ratio(compaction_headroom_ratio))
 
@@ -1729,7 +1728,6 @@ def _compaction_headroom_tokens(
 def _compaction_change_note(
     before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
 ) -> str:
-    """Where a compaction first changed the prompt: llama-server re-processes everything after it."""
     index = first_changed_message(before, after)
     if index is None:
         return ""
