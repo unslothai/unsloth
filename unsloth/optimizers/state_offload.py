@@ -117,6 +117,15 @@ def _pin_budget_bytes():
     return max(0, available - reserve) // _local_world_size()
 
 
+class _PinBudget:
+    """One cap shared by the offloaders of one optimizer (layer-wise optimizers hold one per weight)."""
+
+    def __init__(self):
+        self.limit = None
+        self.read = False
+        self.pinned = {}  # (param, key) -> pinned bytes it holds
+
+
 def _unpin_at_end():
     return os.environ.get(_ENV + "_UNPIN_AT_END", "1").strip().lower() not in (
         "0",
@@ -656,13 +665,13 @@ class _StateOffloader:
         optimizer,
         pin_memory = True,
         chunk_bytes = None,
+        pin_budget = None,
     ):
         self.optimizer = optimizer
         self.pin_memory = pin_memory
         self.pageable = {}  # (param, key) -> failed pin attempts
-        self.pinned = {}  # (param, key) -> pinned bytes it holds
-        self.pin_budget = None
-        self.pin_budget_read = False
+        self.budget = pin_budget if pin_budget is not None else _PinBudget()
+        self.pinned = self.budget.pinned
         self.unpinned_bytes = 0
         self.pin_failures = 0
         self.chunk_bytes = chunk_bytes if chunk_bytes is not None else _chunk_bytes()
@@ -824,19 +833,20 @@ class _StateOffloader:
     def _pin_allowed(self, entry, nbytes):
         """Whether pinning `nbytes` more for `entry` stays within the host budget; past it the entry stays pageable."""
         global _PIN_BUDGET_NOTICE
-        if not self.pin_budget_read:
-            self.pin_budget_read = True
-            self.pin_budget = _pin_budget_bytes()
-        if self.pin_budget is None:
+        budget = self.budget
+        if not budget.read:
+            budget.read = True
+            budget.limit = _pin_budget_bytes()
+        if budget.limit is None:
             return True
         used = sum(self.pinned.values()) - self.pinned.get(entry, 0)
-        if used + nbytes <= self.pin_budget:
+        if used + nbytes <= budget.limit:
             return True
         self.pageable[entry] = _PIN_ATTEMPTS  # over the cap: no retries
         if not _PIN_BUDGET_NOTICE:
             _PIN_BUDGET_NOTICE = True
             print(
-                f"Unsloth: offloaded optimizer state past {self.pin_budget / _GIB:.1f} GB (this rank's share of free "
+                f"Unsloth: offloaded optimizer state past {budget.limit / _GIB:.1f} GB (this rank's share of free "
                 "host RAM) stays in pageable memory so the OS can swap it; set "
                 f"{_ENV}_PIN_GB to change the cap."
             )
@@ -869,6 +879,8 @@ class _StateOffloader:
             self.pinned.pop(entry, None)
             if entry in self.buffers:
                 self.pageable[entry] = 0  # pageable now; the next offload retries the pin
+        if not self.pinned:
+            self.budget.read = False  # the next run measures free RAM again
         self.aliases.clear()  # zero-copy aliases point at the released blocks
         self.offloaded_bytes = sum(_nbytes(b) for b in self.buffers.values())
         self.unpinned_bytes += released
@@ -1632,7 +1644,7 @@ class _StateOffloader:
 
     def _empty_host(self, entry, shape, dtype):
         buffer = None
-        nbytes = torch.Size(shape).numel() * torch.empty((), dtype = dtype).element_size()
+        nbytes = torch.Size(shape).numel() * dtype.itemsize
         if self.pin_memory and self._pin_allowed(entry, nbytes):
             _request_exact_pinned()
             try:
@@ -1847,6 +1859,7 @@ def offload_optimizer_state(
     optimizer,
     pin_memory = True,
     chunk_bytes = None,
+    _pin_budget = None,
 ):
     """Keep `optimizer`'s state on the host between steps. Idempotent; returns the offloader or None."""
     optimizer = _innermost(optimizer)
@@ -1856,7 +1869,8 @@ def offload_optimizer_state(
     layerwise = getattr(optimizer, "optimizer_dict", None)
     if isinstance(layerwise, dict):
         unique = {id(o): o for o in layerwise.values()}.values()
-        offloaders = [offload_optimizer_state(o, pin_memory, chunk_bytes) for o in unique]
+        budget = _PinBudget()
+        offloaders = [offload_optimizer_state(o, pin_memory, chunk_bytes, budget) for o in unique]
         offloaders = [o for o in offloaders if o is not None]
         return offloaders or None
     existing = getattr(optimizer, "_unsloth_state_offloader", None)
@@ -1870,7 +1884,9 @@ def offload_optimizer_state(
 
     # The fused 8-bit AdamW (flat_adamw8bit) runs stock under an offloader; drop its packed buffers.
     optimizer.__dict__.pop("_unsloth_flat_plans", None)
-    offloader = _StateOffloader(optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes)
+    offloader = _StateOffloader(
+        optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes, pin_budget = _pin_budget
+    )
     # Step hooks, not a step override: accelerate swaps the instance's step on each fp16 step.
     optimizer.register_step_pre_hook(offloader._pre_step)
     optimizer.register_step_post_hook(offloader._post_step)

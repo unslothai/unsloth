@@ -196,3 +196,29 @@ def test_trainer_unpins_at_train_end(monkeypatch):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END", "0")
     other = _Trainer(optimizer)
     assert module.install_optimizer_state_offload(other) and other.callbacks == []
+
+
+class _LayerWise(torch.optim.Optimizer):
+    def __init__(self, params):
+        self.optimizer_dict = {p: torch.optim.SGD([p], lr = 0.1) for p in params}
+        super().__init__(params, {"lr": 0.1})
+
+
+def test_layerwise_optimizers_share_one_budget(monkeypatch):
+    module = _module()
+    fake = _FakePin()
+    monkeypatch.setattr(torch, "empty", fake)
+    per = 256 * 4
+    monkeypatch.setattr(module, "_pin_budget_bytes", lambda: per)
+    meta = [torch.nn.Parameter(torch.zeros(256, device = "meta")) for _ in range(3)]
+    offloaders = module.offload_optimizer_state(_LayerWise(meta))
+    assert len(offloaders) == 3 and len({id(o.budget) for o in offloaders}) == 1
+    # One weight's state fits the cap; the other weights' optimizers see it as used.
+    params = [torch.nn.Parameter(torch.zeros(256)) for _ in range(3)]
+    budget = module._PinBudget()
+    owners = [
+        module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_budget = budget) for p in params
+    ]
+    buffers = [o._host_buffer(p, "exp_avg", torch.zeros(256)) for o, p in zip(owners, params)]
+    assert [fake.is_pinned(b) for b in buffers] == [True, False, False]
+    assert sum(budget.pinned.values()) == per
