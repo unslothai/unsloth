@@ -48,7 +48,8 @@ import {
 } from "@/features/settings/api/lan-access-state";
 import { isTauri } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
-import { PlayIcon, QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import QRCode from "react-qr-code";
@@ -446,11 +447,17 @@ export function LanAccessSection() {
           onClick={stopAction ? stop : start}
           disabled={actionDisabled}
         >
-          <HugeiconsIcon
-            icon={stopAction ? StopIcon : PlayIcon}
-            className="size-3.5 fill-current"
-          />
+          {stopAction ? (
+            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+          ) : null}
           {actionLabel}
+          {stopAction ? null : (
+            <HugeiconsIcon
+              icon={ChevronRightStandardIcon}
+              strokeWidth={2}
+              className="size-3.5"
+            />
+          )}
         </Button>
       </SettingsRow>
 
