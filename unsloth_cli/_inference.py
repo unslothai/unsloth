@@ -360,6 +360,31 @@ def quiet_if_nonzero_mlx_rank():
             os.close(saved_stderr_fd)
 
 
+class _Reply(str):
+    # Carries the answer apart from reasoning, so literal tags in it are not taken for reasoning.
+    def __new__(
+        cls,
+        text: str,
+        answer: Optional[str] = None,
+    ):
+        reply = super().__new__(cls, text)
+        reply.answer = text if answer is None else answer
+        return reply
+
+
+def _answer_outside_thoughts(text: str, provenance: dict) -> str:
+    spans = [{"at": 0, **wrap} for wrap in provenance.get("wraps", ())]
+    spans += provenance.get("later", ())
+    answer, pos = "", 0
+    for span in spans:
+        answer += text[pos : span["at"]]
+        end = span["at"] + len(_THINK_OPEN) + span["len"]
+        if not text.startswith("</think>", end):
+            return answer
+        pos = end + len("</think>")
+    return answer + text[pos:]
+
+
 def visible_text(
     text: str,
     show_thinking: bool,
@@ -367,6 +392,8 @@ def visible_text(
 ) -> str:
     if show_thinking:
         return text
+    if isinstance(text, _Reply):
+        return _Reply(text.answer)
     text = _THINK_BLOCK.sub("", text)
     # Hold back an unclosed trailing <think> so reasoning never leaks mid-stream.
     open_idx = text.find(_THINK_OPEN)
@@ -663,13 +690,17 @@ class ChatBackend:
             msgs = list(messages)
             if system_prompt:
                 msgs = [{"role": "system", "content": system_prompt}, *msgs]
+            provenance: dict = {}
             return self._watch_metadata(
                 self._backend.generate_chat_completion(
                     messages = msgs,
                     max_tokens = max_new_tokens,
                     enable_thinking = enable_thinking,
+                    reasoning_provenance = provenance,
                     **sampling,
-                )
+                ),
+                provenance,
+                parse_inline = bool(thinking),
             )
         holder: dict = {}
         several = bool(
@@ -694,11 +725,14 @@ class ChatBackend:
             stream = self._backend.generate_chat_response(**gen_kwargs)
         return self._watch_stats(stream, holder)
 
-    def _watch_metadata(self, stream):
+    def _watch_metadata(self, stream, provenance: dict, parse_inline: bool):
         """llama-server closes a turn with a metadata event carrying the finish reason."""
         for chunk in stream:
             if isinstance(chunk, dict) and chunk.get("type") == "metadata":
                 self.reply_hit_token_limit = chunk.get("finish_reason") == "length"
+            # A thinking turn the server split nothing out of may still carry inline <think> reasoning.
+            if isinstance(chunk, str) and (provenance or not parse_inline):
+                chunk = _Reply(chunk, _answer_outside_thoughts(chunk, provenance))
             yield chunk
 
     def _watch_stats(self, stream, holder: dict):
@@ -1434,9 +1468,16 @@ class HttpChatBackend:
 
         self.reply_hit_token_limit = False
 
+        def whole(text):
+            # An emoji can arrive as lone surrogate halves across deltas.
+            if text and "\ud800" <= text[-1] <= "\udbff":
+                text = text[:-1]
+            return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
         def cumulative():
             # Accumulate SSE deltas into the full-text-so-far form; re-wrap delta.reasoning_content in think tags for visible_text.
             text = ""
+            answer = ""
             thinking = False
             saw_finish = False
             with resp:
@@ -1500,11 +1541,8 @@ class HttpChatBackend:
                     if not (reasoning or delta):
                         continue
                     text += delta or ""
-                    # An emoji can arrive as lone surrogate halves across deltas.
-                    visible = text
-                    if "\ud800" <= visible[-1] <= "\udbff":
-                        visible = visible[:-1]
-                    yield visible.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                    answer += delta or ""
+                    yield _Reply(whole(text), whole(answer))
             if not saw_finish:
                 raise RuntimeError("Stream ended before the reply completed.")
 
