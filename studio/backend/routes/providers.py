@@ -1409,6 +1409,24 @@ def cached_catalog_model_context(namespace: str, model: str) -> int | None:
     return min(limits, default = None)
 
 
+def cached_catalog_chat_context(provider_type: str, model: str) -> int | None:
+    # Chat's window for a connection model: resolveModelCatalogEntry in model-catalog.ts.
+    global _model_catalog_cache
+    if _model_catalog_cache is None:
+        _model_catalog_cache = _read_model_catalog_file()
+    namespace = {"openai_codex": "openai", "qwencloud": "qwen"}.get(provider_type, provider_type)
+    bucket = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace) or {}
+    candidates = catalog_lookup_ids(provider_type, model)
+    if provider_type == "ollama" and candidates and candidates[0].find(":") > 0:
+        candidates.append(candidates[0].split(":", 1)[0])
+    for candidate in candidates:
+        entry = bucket.get(candidate) if isinstance(bucket, dict) else None
+        context = entry.get("context") if isinstance(entry, dict) else None
+        if isinstance(context, int) and not isinstance(context, bool) and context > 0:
+            return context
+    return None
+
+
 def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:
     global _model_catalog_cache
     if _model_catalog_cache is None:

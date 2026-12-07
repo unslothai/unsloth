@@ -1417,6 +1417,112 @@ def test_a_connection_run_gets_the_same_instructions_as_a_local_one(monkeypatch)
     assert external.payload.messages[0].content == local.payload.messages[0].content
 
 
+def _facts_a_run_reads(monkeypatch, **task):
+    from core import chat_memory
+
+    producer = FakeProducer(completion("Fine."))
+    generate(monkeypatch, producer, make_task(**task))
+    payload = producer.payload
+    chat_memory.apply_to_request(payload, 8192)
+    assert chat_memory.offer(payload.thread_id) == []
+    system = payload.messages[0].content
+    return [line for line in system.splitlines() if line.startswith(("personal.", "project."))]
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
+    from core import chat_memory
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    _project_with("   ")
+    chat_memory.update(None, "units", "The user prefers metric units.", 0)
+    chat_memory.update("proj-1", "stack", "This project uses PostgreSQL.", 0)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-2",
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "projectId": "proj-1",
+        }
+    )
+    personal = 'personal.units: "The user prefers metric units."'
+    project = 'project.stack: "This project uses PostgreSQL."'
+
+    assert _facts_a_run_reads(monkeypatch) == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t2", threadId = "chat-1") == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t3", threadId = "chat-2") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t4", projectId = "proj-1") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t5", threadId = "chat-1", mcpServerIds = ["srv"]) == [
+        personal
+    ]
+
+    studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t8") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t9", threadId = "chat-2") == []
+
+
+def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypatch):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "DS", "provider_type": "deepseek"}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(
+        provider_routes,
+        "_model_catalog_cache",
+        {"fetched_at": 1, "providers": {"deepseek": {"deepseek-chat": {"context": 128000}}}},
+    )
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": 96000,
+            "context_window": 128000,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+    studio_db.upsert_chat_settings({"autoCompactEnabled": False})
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(id = "task-2", threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+    plain = ChatCompletionRequest.model_validate(
+        {"messages": [{"role": "user", "content": "Hi"}], "thread_id": "chat-1"}
+    )
+    assert facts(producer.payload) == facts(plain) != facts(chat)
+
+
 @pytest.mark.usefixtures("projects_home")
 def test_a_run_reads_the_memory_and_project_of_the_account_it_runs_for(monkeypatch):
     from core import agents_md
