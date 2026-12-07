@@ -107,8 +107,7 @@ def test_collected_heap_still_freezes(scope):
 def test_caller_frozen_heap_left_alone(scope):
     gc.freeze()
     assert scope._heap_frozen()
-    # Frozen objects can die mid-scope (another thread's garbage), so the count may drop by a few:
-    # assert the scope made no freeze / unfreeze call instead of comparing counts.
+    # Frozen objects can die mid-scope, so assert no freeze / unfreeze call, not the count.
     calls, freeze, unfreeze = [], gc.freeze, gc.unfreeze
     gc.freeze, gc.unfreeze = (lambda: calls.append("freeze")), (lambda: calls.append("unfreeze"))
     try:
