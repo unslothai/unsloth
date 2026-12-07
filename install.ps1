@@ -10713,7 +10713,11 @@ print(*pair)
             substep "cu130 + Python 3.13: installing torch 2.13, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
         if ($SkipTorch) {
-            substep "skipping PyTorch (--no-torch flag set)." "Yellow"
+            if ($TauriMode) {
+                substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "Yellow"
+            } else {
+                substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "Yellow"
+            }
         } elseif ($ROCmIndexUrl) {
             Write-TauriLog "STEP" "Installing PyTorch (AMD ROCm Windows)"
             substep "installing PyTorch from $(Remove-IndexUrlCredentials $ROCmIndexUrl)..."
