@@ -2569,6 +2569,12 @@ def test_route_accepts_a_stored_default_conditioning_cache_on_resume(
     r = client.post("/api/train/diffusion/start", json = stored)
     assert r.status_code == 200, r.text
     assert client._fake.started_with["cond_cache_dir"] == stored["cond_cache_dir"]
+    r = client.post(
+        "/api/train/diffusion/start",
+        json = {**stored, "cond_cache_dir": stored["cond_cache_dir"] + "/"},
+    )
+    assert r.status_code == 200, r.text
+    assert client._fake.started_with["cond_cache_dir"] == stored["cond_cache_dir"]
 
     # Also when the default cache has been switched off since.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_TRAIN_COND_CACHE", "0")
