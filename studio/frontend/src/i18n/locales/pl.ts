@@ -2589,6 +2589,11 @@ export const pl = {
         timeFormatSystem: "Domyślny systemowy",
         timeFormat12: "12-godzinny",
         timeFormat24: "24-godzinny",
+        timeZone: "Strefa czasowa",
+        timeZoneDescription: "Pokazuj godziny w wybranej strefie czasowej.",
+        timeZoneSystem: "Domyślna systemowa",
+        timeZoneSearch: "Szukaj stref czasowych",
+        timeZoneNoResults: "Brak pasujących stref czasowych",
       },
       notifications: {
         sectionTitle: "Powiadomienia",
