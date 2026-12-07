@@ -39,6 +39,7 @@ type UiInput = {
   seed_drop_columns?: unknown;
   seed_preview_rows?: unknown;
   seed_total_rows?: unknown;
+  hf_seed_selection?: unknown;
   local_file_name?: unknown;
   unstructured_upload_uid?: unknown;
   unstructured_file_ids?: unknown;
@@ -431,6 +432,9 @@ export function importRecipePayload(
         .filter((row): row is Record<string, unknown> => isRecord(row))
         .map((row) => ({ ...row }))
     : undefined;
+  const hfSeedSelection = isRecord(ui?.hf_seed_selection)
+    ? ui.hf_seed_selection
+    : undefined;
   const uiLocalFileName = readString(ui?.local_file_name) ?? undefined;
   const preserveUnstructuredUploads =
     options.preserveUnstructuredUploads === true;
@@ -504,6 +508,8 @@ export function importRecipePayload(
           : payloadSeedDropColumns,
       seed_preview_rows: uiSeedPreviewRows,
       seed_total_rows: uiSeedTotalRows,
+      hfSubset: readString(hfSeedSelection?.subset) ?? undefined,
+      hfSplit: readString(hfSeedSelection?.split) ?? undefined,
       local_file_name: uiLocalFileName,
       unstructuredUploadUid: uiUnstructuredUploadUid,
       unstructuredFileIds: uiUnstructuredFileIds,

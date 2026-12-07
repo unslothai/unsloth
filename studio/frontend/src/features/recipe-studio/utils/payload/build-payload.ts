@@ -430,6 +430,13 @@ export function buildRecipePayload(
         ...(firstSeed && {
           seed_preview_rows: firstSeed.seed_preview_rows ?? [],
         }),
+        ...(firstSeed?.seed_source_type === "hf" &&
+          (firstSeed.hf_subset || firstSeed.hf_split) && {
+            hf_seed_selection: {
+              subset: firstSeed.hf_subset || undefined,
+              split: firstSeed.hf_split || undefined,
+            },
+          }),
         ...(firstSeed?.seed_total_rows !== undefined && {
           seed_total_rows: firstSeed.seed_total_rows,
         }),
