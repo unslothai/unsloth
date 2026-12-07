@@ -17,15 +17,31 @@ type TaskbarProgress = {
 export function taskbarProgressFor(
   state: Pick<
     TrainingRuntimeState,
-    "phase" | "isTrainingRunning" | "progressPercent"
+    | "phase"
+    | "isTrainingRunning"
+    | "progressPercent"
+    | "currentStep"
+    | "totalSteps"
   >,
 ): TaskbarProgress {
   if (state.phase === "error") {
     // Full so the red bar shows even when a run fails before its first step.
     return { status: "Error", progress: 100 };
   }
-  if (state.phase === "training" && state.progressPercent > 0) {
-    return { status: "Normal", progress: Math.round(state.progressPercent) };
+  // Off the Train page only the status poll runs: it moves steps, not progressPercent.
+  const percent = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round(
+        state.totalSteps > 0
+          ? (state.currentStep / state.totalSteps) * 100
+          : state.progressPercent,
+      ),
+    ),
+  );
+  if (state.phase === "training" && percent > 0) {
+    return { status: "Normal", progress: percent };
   }
   if (isTrainingRunActive(state)) {
     return { status: "Indeterminate" };
