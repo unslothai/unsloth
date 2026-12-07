@@ -73,3 +73,53 @@ def test_planned_record_reports_the_strict_family(monkeypatch):
     src = inspect.getsource(plan)
     assert "ds.tf32_wanted(family)" in src
     assert "family keeps its fp32 layers strict" in src
+
+
+def _tf32_flags():
+    import torch
+    return torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+
+
+@pytest.fixture
+def tf32_on():
+    import torch
+
+    before = _tf32_flags()
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    yield
+    torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = before
+
+
+def test_render_scope_turns_inherited_tf32_off_and_restores(monkeypatch, tf32_on):
+    import types
+
+    from core.inference import diffusion_speed as ds
+
+    monkeypatch.delenv(ds.TF32_ENV, raising = False)
+    with ds.family_render_tf32_scope(types.SimpleNamespace(strict_fp32 = True), "cuda:0"):
+        assert _tf32_flags() == (False, False)
+    assert _tf32_flags() == (True, True)
+
+
+@pytest.mark.parametrize(
+    "env, strict, device",
+    [(None, False, "cuda"), ("1", True, "cuda"), (None, True, "cpu"), (None, True, None)],
+)
+def test_render_scope_noop(monkeypatch, tf32_on, env, strict, device):
+    import types
+
+    from core.inference import diffusion_speed as ds
+
+    if env is None:
+        monkeypatch.delenv(ds.TF32_ENV, raising = False)
+    else:
+        monkeypatch.setenv(ds.TF32_ENV, env)
+    with ds.family_render_tf32_scope(types.SimpleNamespace(strict_fp32 = strict), device):
+        assert _tf32_flags() == (True, True)
+
+
+def test_video_render_enters_the_tf32_scope():
+    from core.inference import video
+    src = inspect.getsource(video)
+    assert "stack.enter_context(family_render_tf32_scope(fam, state.device))" in src
