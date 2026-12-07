@@ -5091,7 +5091,156 @@ def move_install_dir_aside(
         remove_tree(src)
 
 
+# A volume mounted AT the install dir cannot be renamed (EBUSY), so its contents are swapped instead,
+# as docker/unsloth_llama_update.sh does. "1" / "0" overrides the detection.
+IN_PLACE_SWAP_ENV = "UNSLOTH_LLAMA_UPDATE_IN_PLACE"
+IN_PLACE_BACKUP_PREFIX = ".unsloth-old-"
+IN_PLACE_NEW_PREFIX = ".unsloth-new-"
+STUDIO_OWNED_MARKER = ".unsloth-studio-owned"
+MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+_MOUNTINFO_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+
+
+def _listed_in_mountinfo(path: Path) -> bool:
+    """Whether Linux lists ``path`` as a mount point, as mountpoint(1) checks; catches a
+    same-filesystem bind mount, which ``os.path.ismount`` and ``st_dev`` both miss."""
+    try:
+        text = MOUNTINFO_PATH.read_text(encoding = "utf-8", errors = "surrogateescape")
+    except OSError:
+        return False
+    target = os.path.realpath(path)
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if len(fields) > 4 and target == _MOUNTINFO_ESCAPE_RE.sub(
+            lambda m: chr(int(m.group(1), 8)), fields[4]
+        ):
+            return True
+    return False
+
+
+def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
+    """Whether ``install_dir`` is a mount point (or crosses a filesystem boundary), so renaming it fails."""
+    if _is_link_or_junction(install_dir) or not install_dir.is_dir():
+        return False
+    override = os.environ.get(IN_PLACE_SWAP_ENV, "").strip()
+    if override in ("0", "1"):
+        return override == "1"
+    if os.name == "nt":
+        return False
+    try:
+        if os.path.ismount(install_dir) or _listed_in_mountinfo(install_dir):
+            return True
+        return install_dir.stat().st_dev != install_dir.parent.stat().st_dev
+    except OSError:
+        return False
+
+
+def _in_place_swap_entries(install_dir: Path) -> list[str]:
+    """Entries the swap moves: everything except its own work and backup dirs."""
+    return sorted(
+        name
+        for name in os.listdir(install_dir)
+        if not name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX))
+    )
+
+
+def _restore_in_place_backup(install_dir: Path, backup_dir: Path, *, drained: bool) -> None:
+    """Put the old entries back; raises if any could not be restored (the backup then stays)."""
+    if drained:
+        # Every old entry is in the backup, so whatever sits in the install dir is new.
+        for name in _in_place_swap_entries(install_dir):
+            path = install_dir / name
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+    for name in sorted(os.listdir(backup_dir)):
+        target = install_dir / name
+        if target.is_symlink() or target.exists():
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        os.replace(backup_dir / name, target)
+    backup_dir.rmdir()
+
+
+def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+    """``activate_install_tree`` for a mount point: swap the CONTENTS, keeping the old ones until confirmed."""
+    tag = f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.getpid()}"
+    backup_dir = install_dir / f"{IN_PLACE_BACKUP_PREFIX}{tag}"
+    new_dir = install_dir / f"{IN_PLACE_NEW_PREFIX}{tag}"
+    log(f"{install_dir} is a mount point; swapping its contents in place")
+    drain_started = False
+    drained = False
+    try:
+        try:
+            # Staging sits beside the mount, usually on another filesystem: bring it inside
+            # first so every later step is a same-filesystem rename.
+            activate_staged_dir(staging_dir, new_dir)
+            if (install_dir / STUDIO_OWNED_MARKER).exists() and not (
+                new_dir / STUDIO_OWNED_MARKER
+            ).exists():
+                (new_dir / STUDIO_OWNED_MARKER).touch()
+            backup_dir.mkdir()
+            drain_started = True
+            log(f"moving existing install entries to {backup_dir.name}")
+            for name in _in_place_swap_entries(install_dir):
+                os.replace(install_dir / name, backup_dir / name)
+            drained = True
+            log(f"activating staged install {new_dir.name} -> {install_dir}")
+            for name in sorted(os.listdir(new_dir)):
+                os.replace(new_dir / name, install_dir / name)
+            log(f"confirming activated install tree at {install_dir}")
+            confirm_install_tree(install_dir, host)
+            log(f"activated install tree confirmed at {install_dir}")
+        except Exception as exc:
+            log(f"in-place activation failed: {exc}")
+            details = textwrap.shorten(str(exc), width = 200, placeholder = "...")
+            if not drain_started:
+                raise PrebuiltFallback(
+                    "staged prebuilt validation passed but the staged tree could not be moved "
+                    f"into the mounted install; previous install left in place ({details})"
+                ) from exc
+            try:
+                _restore_in_place_backup(install_dir, backup_dir, drained = drained)
+            except Exception as restore_exc:
+                log(f"restoring the previous install entries also failed: {restore_exc}")
+                raise PrebuiltFallback(
+                    "staged prebuilt validation passed but activation and rollback failed; "
+                    f"previous install kept at {backup_dir} ({details})"
+                ) from exc
+            log("restored previous install entries")
+            if is_busy_lock_error(exc):
+                raise BusyInstallConflict(
+                    "staged prebuilt validation passed but the existing install could not be replaced "
+                    "because llama.cpp appears to still be in use; restored previous install "
+                    f"({details})"
+                ) from exc
+            raise PrebuiltFallback(
+                "staged prebuilt validation passed but activation failed; restored previous install "
+                f"({details})"
+            ) from exc
+        # Confirmed: the backup and anything an interrupted earlier swap left are no longer needed.
+        for name in os.listdir(install_dir):
+            if name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX)):
+                try:
+                    remove_tree_logged(install_dir / name, "in-place swap leftover")
+                except Exception as cleanup_exc:
+                    log(f"non-fatal: in-place swap cleanup failed: {cleanup_exc}")
+        stale = prune_stale_install_side_paths(install_dir)
+        if stale:
+            log(f"removed {stale} install tree(s) left behind by earlier failed updates")
+    finally:
+        remove_tree(new_dir)
+        remove_tree(staging_dir)
+        prune_install_staging_root(install_dir)
+
+
 def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+    if install_dir_needs_in_place_swap(install_dir):
+        activate_install_tree_in_place(staging_dir, install_dir, host)
+        return
     rollback_dir: Path | None = None
     failed_dir: Path | None = None
     had_existing = False

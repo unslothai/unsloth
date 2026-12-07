@@ -33,6 +33,7 @@ import type { TrainingStartRequest } from "../types/api";
 import type { TrainingConfigState, TrainingConfigStore } from "../types/config";
 import type { CheckFormatResponse } from "../types/datasets";
 import { cacheLocalPathMatchesSelection } from "./cache-reference";
+import { offloadForLayout } from "./parallel-plan";
 import {
   createDatasetCacheUsabilityIdentity,
   trainingDatasetCacheRejections,
@@ -583,14 +584,24 @@ function enterFreshTrainingTransport(
   if (!freshTrainingConfigValid(attempt)) {
     return null;
   }
+  const built = buildTrainingStartPayload(
+    attempt.config,
+    hfToken,
+    getCachedSystemInfo(),
+    usePlatformStore.getState().isCpuTrainingHost(),
+  );
+  const parallelFields = currentParallelRequestFields();
+  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
   const payload = {
-    ...buildTrainingStartPayload(
-      attempt.config,
-      hfToken,
-      getCachedSystemInfo(),
-      usePlatformStore.getState().isCpuTrainingHost(),
-    ),
-    ...currentParallelRequestFields(),
+    ...built,
+    ...parallelFields,
+    ...(offloadLayers === built.offload_layers
+      ? {}
+      : {
+          offload_layers: offloadLayers,
+          offload_vram_gb: null,
+          offload_vram_gb_per_device: null,
+        }),
   };
   return attempt.enterTransport() ? payload : null;
 }

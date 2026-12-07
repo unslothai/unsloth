@@ -4955,6 +4955,13 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
+# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
+# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+_QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
+_CUDA_SPARSE_QUANT_KV_BUILD = 13029
+_CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
+_CUDA_SPARSE_QUANT_KV_MIN_SM = 75
 
 
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
@@ -6639,6 +6646,13 @@ def _paravirtual_metal_allowed() -> bool:
         "true",
         "yes",
     )
+
+
+_USE_ALL_GPUS_ENV = "UNSLOTH_GGUF_USE_ALL_GPUS"
+
+
+def _gguf_use_all_gpus() -> bool:
+    return os.environ.get(_USE_ALL_GPUS_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
 def _names_look_virtual(names: str) -> bool:
@@ -12514,6 +12528,50 @@ class LlamaCppBackend:
             if ran < floor:
                 return False
         return True
+
+    @classmethod
+    def _cuda_quant_kv_decodes_near_f16(
+        cls,
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+    ) -> bool:
+        """A managed unslothai CUDA prebuilt carrying #501, every planned card (and the arch the bundle
+        runs on it) sm_75+. Unknown marker, build, backend or caps: False. Never raises."""
+        switch = _moe_switch(_QWEN4_KV_CUDA_STEP_ENV)
+        if switch != "auto":
+            return switch == "on"
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            from utils.prebuilt.llama_backend import marker_backend
+
+            binary = binary or cls._find_llama_server_binary()
+            if not binary:
+                return False
+            marker = read_install_marker(binary) or {}
+            repo = marker.get("binary_repo") or marker.get("published_repo")
+            tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+            match = re.match(r"b(\d+)-mix-", tag)
+            if (
+                repo != _CUDA_SPARSE_QUANT_KV_REPO
+                or not match
+                or int(match.group(1)) < _CUDA_SPARSE_QUANT_KV_BUILD
+                or marker_backend(marker) != "cuda"
+            ):
+                return False
+            caps = cls._cuda_compute_caps()
+            ids = list(caps) if gpu_ids is None else [int(i) for i in gpu_ids]
+            if not ids or any(i not in caps for i in ids):
+                return False
+            sms = cls._installed_llama_cuda_sms(binary)
+            for i in ids:
+                sm = caps[i]
+                ran = max((s for s in sms if s <= sm), default = 0) if sms else sm
+                if ran < _CUDA_SPARSE_QUANT_KV_MIN_SM:
+                    return False
+            return True
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
+            logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
+            return False
 
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
         support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
@@ -29706,6 +29764,7 @@ class LlamaCppBackend:
                 _host_input_embd = 0
                 # Raised on tensor downgrade; bound before try so --fit-on except path has it.
                 _layer_min_gpus = 1
+                _use_all_gpus_only = False
                 # Reject after the try; raising inside would be swallowed into the --fit-on fallback.
                 _vulkan_explicit_unmatched = False
                 _vulkan_requested_ids: list[int] = []
@@ -30750,6 +30809,14 @@ class LlamaCppBackend:
                     # Run before the probe, which is gated on not tensor_parallel but must answer for any load that ends layer-split, so the downgrades must come first.
                     if preserve_multi_gpu_on_layer:
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
+                    if _gguf_use_all_gpus() and gpu_memory_mode != "manual" and len(gpus) >= 2:
+                        _use_all_gpus_only = not (tensor_parallel or preserve_multi_gpu_on_layer)
+                        _layer_min_gpus = max(_layer_min_gpus, len(gpus))
+                        logger.info(
+                            "%s=1: Auto placement uses all %d usable GPU(s) for the layer split.",
+                            _USE_ALL_GPUS_ENV,
+                            len(gpus),
+                        )
 
                     if tensor_parallel and self._tensor_quant_kv_unsupported_binary(
                         binary, _planned_cache_pair
@@ -32384,6 +32451,18 @@ class LlamaCppBackend:
                                     ) = _kv_step_saved
                                     cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
 
+                            # #501 covers one KV stream only: per-slot streams keep the f16 floor.
+                            _kv_step_cuda_q8 = (
+                                _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
+                                and self._cuda_quant_kv_decodes_near_f16(
+                                    binary, gpu_ids = [g[0] for g in gpus]
+                                )
+                            )
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -32396,10 +32475,24 @@ class LlamaCppBackend:
                                 ),
                                 f16_enough = (
                                     _QWEN4_KV_F16_ENOUGH_CTX
-                                    if _qwen4_ctx_policy and not explicit_ctx
+                                    if _qwen4_ctx_policy
+                                    and not explicit_ctx
+                                    and not _kv_step_cuda_q8
                                     else 0
                                 ),
                             )
+                            if (
+                                _kv_step_cuda_q8
+                                and _kv_step_chosen is not None
+                                and _kv_step_reaches[0][1] >= _QWEN4_KV_F16_ENOUGH_CTX
+                            ):
+                                logger.info(
+                                    f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but this CUDA build "
+                                    "(unslothai/llama.cpp#501) decodes q8_0 near f16 speed on sm_75+, "
+                                    f"so the step aims at {_kv_step_target:,} "
+                                    f"({_QWEN4_KV_CUDA_STEP_ENV}=off keeps the floor)."
+                                )
                             if (
                                 _qwen4_ctx_policy
                                 and not explicit_ctx
@@ -36431,8 +36524,23 @@ class LlamaCppBackend:
                     self._auto_tensor_parallel = False
                     # > 1 only when a tensor request was downgraded but kept multi-GPU.
                     self._layer_preserves_tensor_intent = _layer_min_gpus > 1
-                    if _auto_tp_dropped:
+                    # The opt-in floor alone is not a tensor intent; repeats must still reuse.
+                    if _auto_tp_dropped or _use_all_gpus_only:
                         self._layer_preserves_tensor_intent = False
+                    _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
+                    if (
+                        gpu_memory_mode != "manual"
+                        and gpu_indices
+                        and not _gguf_use_all_gpus()
+                        and len(_pool_ids) > len(gpu_indices)
+                    ):
+                        logger.info(
+                            "Auto placement chose %d of %d GPU(s) (the fewest that hold the "
+                            "model and context); set %s=1 or GPU Memory = Manual to use all.",
+                            len(gpu_indices),
+                            len(_pool_ids),
+                            _USE_ALL_GPUS_ENV,
+                        )
 
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
                 _draft_device = (
@@ -46714,6 +46822,12 @@ class LlamaCppBackend:
             active_tools = tool_controller.active_tools()
             if not active_tools:
                 return None
+            # The fit's first count is then a newest window, not this whole history (#21257).
+            if (
+                sum(self._estimate_countable_message(m) for m in round_conversation)
+                > 1.5 * self._effective_context_length
+            ):
+                return None
             safe_tools = _round_tool_choice(active_tools)[0]
             reasoning_kw = _round_reasoning_kw()
 
@@ -48155,7 +48269,10 @@ class LlamaCppBackend:
                             and not _is_reprompt_repeat(_stripped, _last_reprompt_text)
                             # _stripped is what gets replayed; intent text may be a short tail.
                             and len(_stripped) < _REPROMPT_MAX_CHARS
-                            and _is_short_intent_without_action(_intent_text)
+                            # Promoted reasoning is a display fallback; the model did not ask the user.
+                            and _is_short_intent_without_action(
+                                _intent_text, shown = bool(_visible_answer)
+                            )
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
