@@ -12,7 +12,6 @@ import { resolveOwnerProviderLogo } from "./provider-logos";
 // Under Recommended, iconless models (no provider logo, e.g. Ornith, Inkling) show once they clear this many likes.
 const MIN_ICONLESS_MODEL_LIKES = 30;
 
-/** Unsloth uploads the host runs skip the likes curation: new releases start with few likes. */
 export function matchesRecommendedBrowse(
   result: HfModelResult,
   quantFormats: readonly string[],
@@ -25,8 +24,7 @@ export function matchesRecommendedBrowse(
       ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
         null ||
         (result.likes ?? 0) >= MIN_ICONLESS_MODEL_LIKES) &&
-        ((runnable && ownerOf(result.id).toLowerCase() === "unsloth") ||
-          hasRecommendedCheckpointLikes(result)))) &&
+        hasRecommendedCheckpointLikes(result))) &&
     runnable
   );
 }

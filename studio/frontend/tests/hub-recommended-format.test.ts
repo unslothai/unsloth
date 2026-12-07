@@ -66,8 +66,10 @@ test("Recommended lists every GGUF and only the checkpoints this GPU runs native
   assert.equal(matchesRecommended(nvfp4, ["fp8", "nvfp4"]), true);
 });
 
-test("Recommended browsing lists checkpoints only from 10 likes", async () => {
+test("Recommended browsing lists checkpoints past 30 likes, Unsloth's from 10", async () => {
   assert.equal(hasRecommendedCheckpointLikes({ ...gguf, likes: 0 }), true);
+  assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 30 }), false);
+  assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 31 }), true);
   assert.equal(hasRecommendedCheckpointLikes(fp8), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 9 }), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 10 }), true);
@@ -92,7 +94,7 @@ test("Recommended browsing lists checkpoints only from 10 likes", async () => {
   const rule = await readSrcAsync("features/hub/lib/recommended-browse.ts");
   assert.match(
     rule,
-    /\(!browsing \|\|[\s\S]{0,240}\(\(runnable && ownerOf\(result\.id\)\.toLowerCase\(\) === "unsloth"\) \|\|\s*hasRecommendedCheckpointLikes\(result\)\)\)\) &&\s*runnable/,
+    /\(!browsing \|\|[\s\S]{0,240}hasRecommendedCheckpointLikes\(result\)\)\) &&\s*runnable/,
   );
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(

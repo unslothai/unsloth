@@ -203,8 +203,10 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Recommended browsing lists every GGUF but only checkpoints with at least this many likes.
-export const MIN_RECOMMENDED_CHECKPOINT_LIKES = 10;
+// Recommended browsing lists every GGUF but only checkpoints with more than this many likes.
+export const MIN_RECOMMENDED_CHECKPOINT_LIKES = 30;
+// Unsloth's own non-GGUF uploads need only this many: new MLX / FP8 / NVFP4 releases start with few likes.
+export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
 export function hasRecommendedCheckpointLikes(result: {
   id: string;
@@ -217,7 +219,13 @@ export function hasRecommendedCheckpointLikes(result: {
     isGgufLike(result.id) ||
     (result.isGguf &&
       !result.tags?.some((tag) => tag.toLowerCase() === "safetensors"));
-  return isGgufRepo || (result.likes ?? 0) >= MIN_RECOMMENDED_CHECKPOINT_LIKES;
+  const likes = result.likes ?? 0;
+  return (
+    isGgufRepo ||
+    likes > MIN_RECOMMENDED_CHECKPOINT_LIKES ||
+    (result.id.toLowerCase().startsWith("unsloth/") &&
+      likes >= MIN_UNSLOTH_CHECKPOINT_LIKES)
+  );
 }
 
 // Inference-only quant formats Unsloth cannot fine-tune. Matched on the repo
