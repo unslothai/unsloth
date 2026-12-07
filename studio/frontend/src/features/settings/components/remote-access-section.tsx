@@ -384,7 +384,12 @@ export function RemoteAccessSection() {
         message={
           requestError ??
           remoteAccessErrorMessage(status?.error) ??
-          (status?.configurationError
+          // Unconfigured: the named tunnel panel already explains setup.
+          (status?.configurationError &&
+          !(
+            status.configurationError === "named_setup_required" &&
+            !status.named.configuration
+          )
             ? namedTunnelErrorMessage(status.configurationError, t)
             : null)
         }
@@ -410,8 +415,12 @@ export function RemoteAccessSection() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="quick">{t("settings.namedTunnel.quick")}</SelectItem>
-            <SelectItem value="named">{t("settings.namedTunnel.named")}</SelectItem>
+            <SelectItem value="quick">
+              {t("settings.namedTunnel.quick")}
+            </SelectItem>
+            <SelectItem value="named">
+              {t("settings.namedTunnel.named")}
+            </SelectItem>
           </SelectContent>
         </Select>
       </SettingsRow>
