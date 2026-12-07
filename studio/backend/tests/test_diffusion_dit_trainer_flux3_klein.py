@@ -802,8 +802,7 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
             )
         assert not [w for w in caught if "modules" in str(w.message)], family
         adapted = {n for n, m in pipe.transformer.named_modules() if hasattr(m, "lora_A")}
-        # One block each of image, text and single on the tiny config, 6 linears apiece: text-to-image training
-        # dropped the image_cond stream, so its never-trained layers are not in the adapter.
+        # One block each of image, text and single, 6 linears apiece; the image_cond layers are dropped.
         assert len(adapted) == 6 * 3, family
         assert not any(".image_cond." in n for n in adapted), family
         with_lora = _render(pipe, "trtcrd, a red tile", **kw)

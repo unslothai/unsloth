@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: FLUX.3 Klein Base text-to-image LoRA training drops the reference-image (image_cond) stream once the
-adapter is attached. The stream only runs with image_cond_hidden_states, which training never passes, so the
-prediction and every trained LoRA gradient must stay bitwise identical while its weights, LoRA layers and block-swap
-list disappear."""
-
 from __future__ import annotations
 
 import copy
@@ -25,13 +20,12 @@ CTX = 32
 def _transformer_cls():
     try:
         from diffusers import Flux3Transformer2DModel
-    except Exception as exc:  # noqa: BLE001 -- diffusers older than 0.42 (the CPU CI shard)
+    except Exception as exc:  # noqa: BLE001 -- diffusers older than 0.42 (CPU CI)
         pytest.skip(f"diffusers FLUX.3 classes unavailable: {exc}")
     return Flux3Transformer2DModel
 
 
 def _adapted(seed = 0, rank = 4):
-    """A random tiny FLUX.3 with the trainer's LoRA attached (same seed = same base and same LoRA init draws)."""
     from peft import LoraConfig
 
     T = _transformer_cls()
@@ -60,7 +54,6 @@ def _adapted(seed = 0, rank = 4):
 
 
 def _step(t):
-    """One training-style forward + backward through the trainer's FLUX.3 forward; returns (pred, {name: grad})."""
     g = torch.Generator().manual_seed(7)
     noisy = torch.randn(2, C, 4, 4, generator = g)
     pes = [torch.randn(1, 80, CTX, generator = g), torch.randn(1, 80, CTX, generator = g)]
@@ -73,7 +66,6 @@ def _step(t):
 
 
 def _train_b(t):
-    # Trained B (non-zero) so every LoRA layer shapes the prediction and receives a gradient.
     with torch.no_grad():
         g = torch.Generator().manual_seed(3)
         for n, p in sorted(t.named_parameters()):
@@ -83,14 +75,12 @@ def _train_b(t):
 
 def test_the_flux3_spec_drops_image_cond_after_the_adapter():
     assert dit._SPECS[FAMILY].after_adapter is dit._flux3_drop_image_cond
-    # Every other family keeps its modules.
     assert all(s.after_adapter is None for f, s in dit._SPECS.items() if f != FAMILY)
 
 
 def test_dropping_keeps_the_prediction_and_every_lora_gradient_bitwise(monkeypatch):
     monkeypatch.delenv(dit.FLUX3_TRAIN_IMAGE_COND_ENV, raising = False)
     full, dropped = _adapted(), _adapted()
-    # Attached first, so the LoRA init draws are the ones the full model got.
     removed = dit._flux3_drop_image_cond(dropped)
     assert removed > 0
     full_lora = {n: p for n, p in full.named_parameters() if "lora_" in n}
@@ -98,7 +88,6 @@ def test_dropping_keeps_the_prediction_and_every_lora_gradient_bitwise(monkeypat
         if "lora_" in n:
             assert torch.equal(p, full_lora[n]), n
     _train_b(full)
-    # Same B on the layers both keep.
     with torch.no_grad():
         for n, p in dropped.named_parameters():
             if "lora_B" in n:
@@ -110,7 +99,6 @@ def test_dropping_keeps_the_prediction_and_every_lora_gradient_bitwise(monkeypat
     pred_full, grads_full = _step(full)
     pred_drop, grads_drop = _step(dropped)
     assert torch.equal(pred_full, pred_drop)
-    # The image_cond LoRA layers never got a gradient in the full model either.
     assert not any(".image_cond." in n for n in grads_full)
     assert grads_full.keys() == grads_drop.keys() and grads_full
     for n in grads_full:
@@ -139,7 +127,6 @@ def test_dropping_removes_the_stream_weights_lora_layers_and_swap_list(monkeypat
         "single_transformer_blocks",
     ]
     assert t._unsloth_image_cond_dropped == cond
-    # Idempotent.
     assert dit._flux3_drop_image_cond(t) == 0
 
 
@@ -173,7 +160,7 @@ def test_the_switch_keeps_the_stream(monkeypatch):
     "names, keeps",
     [
         (["mode_blocks.image_cond.0.attn.to_q.lora_A.default.weight", "x"], True),
-        (None, True),  # an older bundle without recorded names: keep its layout
+        (None, True),
         (["mode_blocks.image.0.attn.to_q.lora_A.default.weight"], False),
     ],
 )
@@ -190,13 +177,10 @@ def test_resuming_keeps_the_stream_only_when_the_bundle_trained_it(
     cfg = SimpleNamespace(resume_from_checkpoint = str(tmp_path))
     t = _adapted()
     assert (dit._flux3_drop_image_cond(t, cfg) == 0) == keeps
-    # A fresh run never looks at checkpoints.
     assert dit._flux3_drop_image_cond(_adapted(), SimpleNamespace(resume_from_checkpoint = None)) > 0
 
 
 def test_the_saved_adapter_loads_and_matches_the_full_runs_adapter(tmp_path, monkeypatch):
-    """The dropped run's adapter lacks only the image_cond layers, which were B = 0 (no-op) in the full run: both
-    load into a fresh model and give the same prediction, with and without a reference image."""
     try:
         from diffusers.loaders import Flux3LoraLoaderMixin
     except ImportError as exc:
@@ -209,7 +193,7 @@ def test_the_saved_adapter_loads_and_matches_the_full_runs_adapter(tmp_path, mon
     with torch.no_grad():
         g = torch.Generator().manual_seed(3)
         for n, p in sorted(full.named_parameters()):
-            # Training leaves the image_cond B at zero: no gradient ever reaches it.
+            # image_cond B stays zero in training: no gradient reaches it.
             if "lora_B" in n and ".image_cond." not in n:
                 p.copy_(torch.randn(p.shape, generator = g) * 0.1)
         for n, p in dropped.named_parameters():
@@ -230,7 +214,6 @@ def test_the_saved_adapter_loads_and_matches_the_full_runs_adapter(tmp_path, mon
             str(d / DEFAULT_LORA_FILENAME), return_lora_metadata = True
         )
         assert any(".image_cond." in k for k in sd) == (i == 0)
-        # The dropped run's config targets only the layers its file holds: a loader adds none and stays quiet.
         if i == 1:
             targets = next(v for k, v in meta.items() if k.endswith("target_modules"))
             assert targets and not any(".image_cond." in str(n) for n in targets)

@@ -214,8 +214,7 @@ class _FamilySpec:
     training_mu: Optional[Callable[..., Optional[float]]] = None
     # Timestep density scheme; "none" (uniform) where the reference trainer draws u uniformly (FLUX.3).
     timestep_density: str = "logit_normal"
-    # (transformer, cfg) right after add_adapter, before quantization, block swap and the optimizer: drops modules
-    # this family's training never runs. After the attach, so the LoRA init draws (and the run) stay unchanged.
+    # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
     after_adapter: Optional[Callable[..., Any]] = None
 
 
@@ -2261,8 +2260,7 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
     return transformer
 
 
-# Text-to-image training never passes image_cond_hidden_states, so the reference-image stream (its mode blocks,
-# modulations and input projection: about 0.67B parameters, 1.25 GiB in bf16) never runs; =1 keeps it anyway.
+# Text-to-image training never passes image_cond_hidden_states, so the image_cond stream never runs; =1 keeps it.
 FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
 _FLUX3_IMAGE_COND_DICTS = (
     "x_embedders",
@@ -2282,8 +2280,7 @@ def _flux3_keeps_image_cond() -> bool:
 
 
 def _resume_bundle_keeps(cfg, marker: str) -> bool:
-    """True when ``cfg`` resumes a bundle whose adapter may hold parameters under ``marker`` (it recorded them, or
-    its names are unknown): the resumed run must rebuild the same trainable set, or its state cannot load."""
+    """True when a resumed bundle may hold ``marker`` params (recorded, unknown or unreadable); its state needs them."""
     path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
     if not path:
         return False
@@ -2300,7 +2297,7 @@ def _resume_bundle_keeps(cfg, marker: str) -> bool:
         manifests = (
             [explicit] if explicit is not None else [m for _p, m in iter_valid_checkpoints(root)]
         )
-    except Exception:  # noqa: BLE001 -- unreadable: keep the old layout; the resume preflight reports the bundle
+    except Exception:  # noqa: BLE001
         return True
     for manifest in manifests:
         names = manifest.get("optimizer_param_names") if isinstance(manifest, dict) else None
@@ -2310,19 +2307,12 @@ def _resume_bundle_keeps(cfg, marker: str) -> bool:
 
 
 def _flux3_drop_image_cond(transformer, cfg = None) -> int:
-    """Replace the reference-image (image_cond) stream with weightless stand-ins once the adapter is attached, so no
-    quantization, block swap, checkpointing budget or optimizer sees it. Returns the parameter count removed (0 =
-    nothing done). The prediction and every trained LoRA gradient are bitwise unchanged (the stream only runs with
-    image_cond_hidden_states); the saved adapter just lacks its never-trained (B = 0) image_cond layers.
-    UNSLOTH_FLUX3_TRAIN_IMAGE_COND=1, or resuming a bundle that trained them, keeps it."""
     import torch
 
     if _flux3_keeps_image_cond() or _resume_bundle_keeps(cfg, ".image_cond."):
         return 0
 
     class RemovedImageCond(torch.nn.Module):
-        """Stands in for the image_cond stream that text-to-image training dropped."""
-
         def _refuse(self, *args, **kwargs):
             raise RuntimeError(
                 "FLUX.3 text-to-image training dropped the reference-image (image_cond) stream; set "
@@ -2343,8 +2333,7 @@ def _flux3_drop_image_cond(transformer, cfg = None) -> int:
         dropped += sum(p.numel() for p in mod.parameters())
         modules["image_cond"] = RemovedImageCond()
     if dropped:
-        # Saved config targets exactly the layers the file holds: exclude_modules is ignored (and warned about) when
-        # a loader injects from a state_dict, so suffix targets would make every load warn about image_cond.
+        # Pin target_modules to the kept layers: state_dict loaders ignore exclude_modules and warn about it.
         adapted = {n for n, m in transformer.named_modules() if hasattr(m, "lora_A")}
         for config in (getattr(transformer, "peft_config", None) or {}).values():
             config.target_modules = set(adapted)
@@ -2354,7 +2343,7 @@ def _flux3_drop_image_cond(transformer, cfg = None) -> int:
                 torch.cuda.empty_cache()
             elif hasattr(torch, "xpu") and torch.xpu.is_available():
                 torch.xpu.empty_cache()
-        except Exception:  # noqa: BLE001 -- freeing is best effort
+        except Exception:  # noqa: BLE001
             pass
         import logging
 
