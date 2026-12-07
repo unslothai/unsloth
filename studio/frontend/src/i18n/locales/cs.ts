@@ -838,8 +838,6 @@ export const cs = {
       "Příkaz byl zkopírován. Spusťte ho v terminálu na počítači, na kterém běží Unsloth, a potom přepněte na úroveň Vysoká.",
     ownerOnly:
       "Nainstalovat ho může pouze vlastník, a to z počítače, na kterém běží Unsloth.",
-    windowsNote:
-      "Po každém restartu vyžaduje krok s oprávněním správce. MXC je jen ve verzi preview a nepředstavuje bezpečnostní hranici.",
     running:
       "Probíhá nastavení. Na počítači, na kterém běží Unsloth, potvrďte výzvu k zadání hesla nebo k udělení oprávnění správce…",
     succeeded:
@@ -3809,6 +3807,16 @@ export const cs = {
       sourceUpToDate: "Konverzace ze zdroje {source} jsou již aktuální.",
       importedSourcePartial:
         "Některé konverzace ze zdroje {source} se nepodařilo importovat.",
+      importFromUnsloth: "Importovat z jiné instalace Unsloth",
+      importFromUnslothDescription:
+        "Slučte chaty a projekty z jiné instalace Unsloth, například starší nebo kopie z jiného počítače.",
+      importFromUnslothDialogDescription:
+        "Chaty a projekty se zkopírují vedle vašich. Opakovaný import stejné složky přidá jen to, co je nové.",
+      importFromUnslothFolder: "Složka Unsloth",
+      importFromUnslothFolderHint:
+        "Složka obsahující studio.db, obvykle .unsloth/studio v domovské složce druhé instalace.",
+      importFromUnslothFound: "Nalezeno v tomto počítači",
+      importFromUnslothChatCount: "Chaty: {count}",
       clearHistory: "Vymazat historii chatů",
       clearHistoryDescription: "Smazat historii chatů z tohoto zařízení.",
       clearAction: "Vymazat",
@@ -4585,6 +4593,7 @@ export const cs = {
       advancedSettings: "Pokročilá nastavení",
       defaultAdvancedSettings: "Výchozí",
       nonDefaultAdvancedSettings: "Nevýchozí: {count}",
+      ggufQuant: "Kvantizace GGUF",
     },
     datasetPicker: {
       noun: "datové sady",
@@ -4932,6 +4941,8 @@ export const cs = {
       drafterDraftSteps: "Návrhové tokeny",
       maxSteps: "Maximum kroků",
       epochs: "Epochy",
+      modelDefaultsReplacedEdits:
+        "Použito doporučené nastavení pro {model}. Nahrazeno: {fields}.",
       useMaxSteps: "Použít Maximum kroků",
       useEpochs: "Použít epochy",
       stepGuidancePass: "Přibližně {steps} kroků je jeden průchod vašimi {rows} řádky při efektivní dávce {batch}.",

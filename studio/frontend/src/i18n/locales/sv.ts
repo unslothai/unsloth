@@ -798,8 +798,6 @@ export const sv = {
     copiedRunIt:
       "Kommandot kopierat. Kör det i en terminal på datorn som kör Unsloth och växla sedan till Hög.",
     ownerOnly: "Endast ägaren kan installera den, från datorn som kör Unsloth.",
-    windowsNote:
-      "Kräver ett administratörssteg efter varje omstart. MXC är en förhandsversion, inte en säkerhetsgräns.",
     running:
       "Konfigurerar. Godkänn lösenords- eller administratörsfrågan på datorn som kör Unsloth…",
     succeeded: "OS-sandlådan är klar. Sandlåda Hög är på.",
@@ -3697,6 +3695,16 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      importFromUnsloth: "Importera från en annan Unsloth-installation",
+      importFromUnslothDescription:
+        "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",
+      importFromUnslothDialogDescription:
+        "Chattar och projekt kopieras in bredvid dina egna. Om du importerar samma mapp igen läggs bara det som är nytt till.",
+      importFromUnslothFolder: "Unsloth-mapp",
+      importFromUnslothFolderHint:
+        "Mappen som innehåller studio.db, vanligtvis .unsloth/studio i den andra installationens hemmapp.",
+      importFromUnslothFound: "Hittades på den här datorn",
+      importFromUnslothChatCount: "{count} chattar",
       clearHistory: "Rensa chatthistorik",
       clearHistoryDescription: "Ta bort chatthistorik från denna enhet.",
       clearAction: "Rensa",
@@ -4457,6 +4465,7 @@ export const sv = {
       advancedSettings: "Avancerade inställningar",
       defaultAdvancedSettings: "Standardvärden",
       nonDefaultAdvancedSettings: "{count} ändrade från standard",
+      ggufQuant: "GGUF-kvantisering",
     },
     datasetPicker: {
       noun: "datauppsättningar",
@@ -4794,6 +4803,8 @@ export const sv = {
       drafterDraftSteps: "Utkasttokens",
       maxSteps: "Maxsteg",
       epochs: "Epoker",
+      modelDefaultsReplacedEdits:
+        "Rekommenderade inställningar för {model} har tillämpats. Ersatte: {fields}.",
       useMaxSteps: "Använd maxsteg",
       useEpochs: "Använd epoker",
       stepGuidancePass: "Ungefär {steps} steg är ett varv över dina {rows} rader med en effektiv batch på {batch}.",

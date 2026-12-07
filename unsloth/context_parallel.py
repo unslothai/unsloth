@@ -3649,6 +3649,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         ref_model = getattr(self, "ref_model", None)
         _check_cp_trainer(self, size, backend, [self.model, ref_model])
         manager = ContextParallelManager(size, backend)
+        # context_parallel_size in DPOConfig / GRPOConfig alone (no UNSLOTH_CP_SIZE at import), as for SFT.
+        from .nccl_env import apply_ulysses_graph_register_env
+
+        apply_ulysses_graph_register_env(ulysses = True)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)

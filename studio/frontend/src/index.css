@@ -5090,6 +5090,28 @@ html[data-chat-font] .aui-root {
 	grid-column: 2;
 }
 
+/* Two actions share one row instead of stacking. The class is set where the toast is shown, so no :has(). */
+[data-sonner-toast][data-styled='true'].toast-action-pair {
+	grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-content] {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-button] {
+	grid-column: 1;
+	grid-row: 2;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-cancel] {
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: start;
+	margin: 0 !important;
+}
+
 [data-sonner-toast][data-styled='true']:has([data-close-button]) {
 	padding-right: calc(52px * var(--ui-space-scale, 1)) !important;
 }
@@ -7997,6 +8019,9 @@ html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
+}
+html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
+  --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
 }
 /* The base dropdown shadows are !important inside @layer utilities, which beats any unlayered !important; only a more specific rule in that layer wins. */
 @layer utilities {

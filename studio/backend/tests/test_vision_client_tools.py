@@ -611,9 +611,11 @@ def test_a_processor_body_that_cannot_advertise_empties_the_healing_catalog():
     assert text_catalog
 
 
-def test_the_worker_forwards_the_processor_template_to_the_parent():
+@pytest.mark.parametrize("key", ["processor_template", "renderer_reasoning"])
+def test_the_worker_forwards_template_info_to_the_parent(key):
     """This whitelist is the ONLY way the body reaches the route; omitting the key
-    profiles image turns from the tokenizer template (#10092)."""
+    profiles image turns from the tokenizer template (#10092), and hides a Python
+    renderer's reasoning controls."""
     import ast
     import pathlib
 
@@ -628,7 +630,7 @@ def test_the_worker_forwards_the_processor_template_to_the_parent():
         literals = {k.value for k in node.keys if isinstance(k, ast.Constant)}
         if "has_template" in literals and "format_type" in literals:
             keys |= literals
-    assert "processor_template" in keys, sorted(keys)
+    assert key in keys, sorted(keys)
 
 
 def test_a_replay_only_processor_body_is_not_authorized_for_healing():

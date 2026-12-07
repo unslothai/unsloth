@@ -80,6 +80,8 @@ def _text_config(**over):
         ple_layer_ids = [2],
         tie_word_embeddings = False,
         layer_types = ["linear_attention"] * 3 + ["indexed_attention"],
+        output_gate_type = "silu",
+        split_ngram_parts = 128,
     )
     t.update(over)
     return t
@@ -264,7 +266,7 @@ def test_mlx_vlm_builds_the_vision_tower():
         pytest.skip("installed mlx-vlm ships qwen4_moe, so no alias is installed")
     cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     assert V.MODEL_REMAPPING["qwen4_moe"] == "qwen4_exp"
-    for model_type in ("qwen4_moe_vision", "qwen4_moe"):
+    for model_type in ("qwen4_moe_vision", "qwen4_moe", "Qwen4_Moe_Vision"):
         vc = cfg_mod.VisionConfig.from_dict(
             {
                 "model_type": model_type,
@@ -533,6 +535,7 @@ def _save_tiny_mlx_vlm(
         "intermediate_size": 64,
         "out_hidden_size": 64,
         "num_position_embeddings": 64,
+        "patch_size": 16,
     }
     config = dict(
         _config(ple_embed_dim = 128, linear_key_head_dim = 32, linear_value_head_dim = 32, **over),
@@ -659,6 +662,7 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     assert no_ple.quantization_path_aliases(inject) == (
         "own." + inject,
         "model.layers.0.attn_hyper_connection.input_mix_weight_down",
+        "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_down",
     )
     save_weights(tmp_path / "saved_no_ple", no_ple)
     shutil.copy(tmp_path / "lm_no_ple" / "config.json", tmp_path / "saved_no_ple")
@@ -683,6 +687,33 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     assert np.isfinite(ref).all()
     converted = load_model(tmp_path / "lm")
     np.testing.assert_array_equal(logits(converted), ref)
+    for name, src in (("bf16", "vlm"), ("bf16", "lm"), ("mixed_case", "lm")):
+        shutil.copytree(tmp_path / src, tmp_path / f"{src}_{name}")
+        weights = mx.load(str(tmp_path / f"{src}_{name}" / "model.safetensors"))
+        config = json.loads((tmp_path / f"{src}_{name}" / "config.json").read_text())
+        if name == "mixed_case":
+            config["model_type"], config["text_config"]["model_type"] = (
+                "Qwen4_Moe",
+                "Qwen4_Moe_Text",
+            )
+        else:
+            for key in [k for k in weights if ".ngram_embedding." in k and k.endswith(".scales")]:
+                p = key[: -len(".scales")]
+                spec = config["quantization"].pop(p)
+                weights[f"{p}.weight"] = mx.dequantize(
+                    weights[f"{p}.weight"],
+                    weights.pop(key),
+                    weights.pop(f"{p}.biases"),
+                    group_size = spec["group_size"],
+                    bits = spec["bits"],
+                ).astype(mx.bfloat16)
+        mx.save_safetensors(str(tmp_path / f"{src}_{name}" / "model.safetensors"), weights)
+        (tmp_path / f"{src}_{name}" / "config.json").write_text(json.dumps(config))
+    lm_bf16 = load_model(tmp_path / "lm_bf16")
+    np.testing.assert_array_equal(logits(lm_bf16), logits(load_model(tmp_path / "vlm_bf16")))
+    lm_bf16.sanitize(dict(tree_flatten(lm_bf16.parameters())))
+    assert getattr(lm_bf16.config, "model_path", "unset") is not None
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mixed_case")), ref)
     # The base model's MTP head grafted unchanged as an extra shard.
     shutil.copytree(tmp_path / "lm", tmp_path / "lm_mtp")
     mx.save_safetensors(str(tmp_path / "lm_mtp" / "model-mtp.safetensors"), _mtp_head())
@@ -690,6 +721,17 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     # Replaying sanitize on the loaded model (as unsloth-zoo's exports do) leaves it intact.
     converted.sanitize(dict(tree_flatten(converted.parameters())))
     np.testing.assert_array_equal(logits(converted), ref)
+    zoo_utils = (
+        importlib.import_module("unsloth_zoo.mlx.utils") if _has("unsloth_zoo.mlx.utils") else None
+    )
+    if hasattr(zoo_utils, "_mlx_measure_norm_offsets"):
+        lm = {
+            k: v
+            for f in sorted((tmp_path / "lm").glob("*.safetensors"))
+            for k, v in mx.load(str(f)).items()
+        }
+        replay = lambda probe: zoo_utils._mlx_sanitize_probe(converted, probe)
+        assert zoo_utils._mlx_measure_norm_offsets(replay, lm) == {}
     # A merged save writes the converted model's own tree with the checkpoint's config.
     save_weights(tmp_path / "saved", converted)
     shutil.copy(tmp_path / "lm" / "config.json", tmp_path / "saved")
@@ -710,8 +752,18 @@ def test_native_mlx_vlm_qwen4_moe_still_converts_the_mlx_lm_layout(monkeypatch):
         )
         monkeypatch.setitem(sys.modules, "mlx_vlm.models.qwen4_moe", native)
     model_cls = importlib.import_module("mlx_vlm.models.qwen4_moe").Model
+    text_cls = getattr(
+        _has("mlx_vlm.models.qwen4_moe_text")
+        and importlib.import_module("mlx_vlm.models.qwen4_moe_text"),
+        "Model",
+        None,
+    )
+    if text_cls is not None:
+        unwrapped = getattr(text_cls.sanitize, "__wrapped__", text_cls.sanitize)
+        monkeypatch.setattr(text_cls, "sanitize", unwrapped)
     assert Q._patch_mlx_vlm()
     assert getattr(model_cls.sanitize, "_unsloth_qwen4_moe", False)
+    assert text_cls is None or getattr(text_cls.sanitize, "_unsloth_qwen4_moe", False)
 
 
 @needs_vlm
