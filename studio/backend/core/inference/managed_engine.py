@@ -121,7 +121,6 @@ def validate_load(engine: str, request) -> list[int]:
         raise ValueError("Select distinct, non-negative GPU indices.")
     if engine == "strata":
         from .engine_strata import Strata
-
         reason = Strata.full_install_reason()
         if reason:
             raise ValueError(reason)
