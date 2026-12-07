@@ -4450,6 +4450,74 @@ def test_gpu_bundle_that_lists_no_gpu_falls_back(
         )
 
 
+def test_cuda_bundle_fallback_names_why_its_backend_did_not_load(tmp_path, monkeypatch):
+    reason = "libggml-cuda.so: undefined symbol: cudaMemcpyBatchAsync, version libcudart.so.12"
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "cuda_backend_load_error", lambda *a, **k: reason)
+    with pytest.raises(PrebuiltFallback, match = "undefined symbol: cudaMemcpyBatchAsync"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+            listing = False,
+        )
+
+
+def _fake_venv_cuda_runtime(tmp_path: Path, monkeypatch) -> Path:
+    prefix = tmp_path / "venv"
+    runtime = prefix / "lib" / "python3.13" / "site-packages" / "nvidia" / "cuda_runtime" / "lib"
+    runtime.mkdir(parents = True)
+    (runtime / "libcudart.so.12").write_bytes(b"")
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.sys, "prefix", str(prefix))
+    return runtime
+
+
+def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
+    """The launcher loads the venv's libcudart (12.6 under a cu126 PyTorch) ahead of /usr/local/cuda-*,
+    so a check that found a newer system copy first passed bundles that then ran on the CPU."""
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    system_runtime = tmp_path / "usr_local_cuda_12_8" / "lib64"
+    system_runtime.mkdir(parents = True)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    server_path = bin_dir / "llama-server"
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.setattr(
+        src, "linux_runtime_dirs_for_required_libraries", lambda libs: [str(system_runtime)]
+    )
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+
+    env = src._list_devices_env(server_path, tmp_path / "install", linux_host(), "cuda12")
+
+    dirs = env["LD_LIBRARY_PATH"].split(os.pathsep)
+    assert dirs[0] == str(bin_dir.resolve())
+    assert dirs.index(str(venv_runtime.resolve())) < dirs.index(str(system_runtime.resolve()))
+
+
+def test_cuda_list_devices_env_leaves_non_cuda_lines_alone(tmp_path, monkeypatch):
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+
+    env = src._list_devices_env(bin_dir / "llama-server", tmp_path / "install", linux_host(), None)
+
+    assert str(venv_runtime.resolve()) not in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "dlopen probe is Linux only")
+def test_cuda_backend_load_error_reports_the_loader_message(tmp_path):
+    src = INSTALL_LLAMA_PREBUILT
+    server_path = tmp_path / "llama-server"
+    assert src.cuda_backend_load_error(server_path, dict(os.environ)) is None
+    (tmp_path / "libggml-cuda.so").write_bytes(b"not an ELF file")
+    reason = src.cuda_backend_load_error(server_path, dict(os.environ))
+    assert reason is not None and "libggml-cuda.so" in reason
+
+
 def _windows_cuda12_runtime_dir(tmp_path: Path, monkeypatch) -> None:
     runtime = tmp_path / "cuda12_dlls"
     runtime.mkdir()
