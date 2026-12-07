@@ -196,6 +196,8 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import { ggufQuantLabel } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -2757,6 +2759,11 @@ function VideoGenerator({
     }
   }, []);
 
+  // Read at restore time without rebuilding restoreSettings on every status poll.
+  const restoreStatusRef = useRef(status);
+  useEffect(() => {
+    restoreStatusRef.current = status;
+  }, [status]);
   // Load a clip's recipe back into the form inputs.
   const restoreSettings = useCallback(
     (video: GalleryVideo) => {
@@ -2826,6 +2833,10 @@ function VideoGenerator({
           ? `Settings restored. Add ${conditioned} again to reproduce this clip.`
           : "Settings restored to inputs",
       );
+      const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
+      if (reloadModel) {
+        toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
+      }
     },
     [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown],
   );

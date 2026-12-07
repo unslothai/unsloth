@@ -455,17 +455,134 @@ _OVERFLOW_LIMITS = [(4, 512), (512, 4)]
 
 def _resident_embedding_gguf(studio_embedder, client):
     studio_embedder.setattr(inference_route, "_cancelable_nonstreaming_client", client)
-    studio_embedder.setattr(
-        inference_route,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_embedding_gguf = True,
-            base_url = "http://llama.test",
-            context_length = 512,
-            model_identifier = "org/E-GGUF",
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_embedding_gguf = True,
+        base_url = "http://llama.test",
+        context_length = 512,
+        model_identifier = "org/E-GGUF",
     )
+    studio_embedder.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    return backend
+
+
+_QWEN_EMBEDDING_REPO = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+
+
+@pytest.fixture
+def qwen_gguf_proxy(studio_embedder):
+    import httpx
+
+    vectors = [[3.0, 4.0] + [0.0] * 1021 + [12.0], [0.0, 5.0, 12.0] + [0.0] * 1020 + [5.0]]
+    payload = {
+        "object": "list",
+        "model": _QWEN_EMBEDDING_REPO,
+        "data": [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
+        ],
+        "usage": {"prompt_tokens": 5, "total_tokens": 5},
+    }
+    upstream = SimpleNamespace(payload = payload, status = 200, forwarded = [])
+
+    class _Client:
+        async def post(self, _url, **kwargs):
+            upstream.forwarded.append(kwargs["json"])
+            return httpx.Response(upstream.status, content = json.dumps(upstream.payload))
+
+        async def aclose(self):
+            return None
+
+    backend = _resident_embedding_gguf(studio_embedder, _Client)
+    backend.hf_repo = _QWEN_EMBEDDING_REPO
+    backend.model_identifier = _QWEN_EMBEDDING_REPO
+    return upstream, backend
+
+
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+@pytest.mark.parametrize("dimensions", [None, 32, 128, 1023, 1024])
+def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimensions):
+    upstream, _ = qwen_gguf_proxy
+    native = [item["embedding"] for item in upstream.payload["data"]]
+    if encoding_format == "base64":
+        for item, vector in zip(upstream.payload["data"], native):
+            item["embedding"] = base64.b64encode(np.asarray(vector, dtype = "<f4").tobytes()).decode()
+    body = {
+        "model": f"{_QWEN_EMBEDDING_REPO}:Q8_0",
+        "input": ["alpha", "beta"],
+        "encoding_format": encoding_format,
+    }
+    if dimensions is not None:
+        body["dimensions"] = dimensions
+
+    response = _call(body)
+    assert "dimensions" not in upstream.forwarded[0]
+    if dimensions in (None, 1024):
+        assert response == upstream.payload
+        return
+    assert {**response, "data": upstream.payload["data"]} == upstream.payload
+    assert [row["index"] for row in response["data"]] == [0, 1]
+    for row, vector in zip(response["data"], native):
+        expected = np.asarray(vector[:dimensions])
+        result = row["embedding"]
+        if encoding_format == "base64":
+            result = np.frombuffer(base64.b64decode(result, validate = True), dtype = "<f4")
+        assert len(result) == dimensions
+        np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
+
+
+def test_qwen_gguf_loaded_from_cache_supports_shortening(
+    qwen_gguf_proxy, studio_embedder, tmp_path
+):
+    from hub.utils import hf_cache_state
+
+    _, backend = qwen_gguf_proxy
+    repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
+    blob = repo / "blobs" / "weights"
+    blob.parent.mkdir(parents = True)
+    blob.touch()
+    snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    snapshot.parent.mkdir(parents = True)
+    snapshot.symlink_to(blob)
+    studio_embedder.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors: [tmp_path])
+    backend.hf_repo = None
+    backend.model_identifier = backend.gguf_path = str(snapshot)
+
+    payload = _call({"input": ["alpha", "beta"], "dimensions": 128})
+    assert [len(row["embedding"]) for row in payload["data"]] == [128, 128]
+
+
+@pytest.mark.parametrize("dimensions", [0, 31, 1025, 128.0, "128", True])
+def test_qwen_gguf_rejects_unsupported_dimensions(qwen_gguf_proxy, dimensions):
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": dimensions})
+    assert error.status_code == 400
+    assert "'dimensions' is not supported" in error.detail
+
+
+@pytest.mark.parametrize("hf_repo", [None, "other/Qwen3-Embedding-0.6B-GGUF"])
+def test_qwen_gguf_dimensions_require_the_loaded_models_source(qwen_gguf_proxy, hf_repo):
+    _, backend = qwen_gguf_proxy
+    backend.hf_repo = hf_repo
+    error = _http_error({"model": _QWEN_EMBEDDING_REPO, "input": "alpha", "dimensions": 128})
+    assert error.status_code == 400
+
+
+@pytest.mark.parametrize("bad_row", [[1.0] * 128, "not base64", [float("nan")] + [0.0] * 1023])
+def test_qwen_gguf_rejects_a_malformed_shortened_batch(qwen_gguf_proxy, bad_row):
+    upstream, _ = qwen_gguf_proxy
+    upstream.payload["data"][1]["embedding"] = bad_row
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": 128})
+    assert error.status_code == 400
+
+
+def test_qwen_gguf_dimensions_keep_upstream_error(qwen_gguf_proxy):
+    upstream, _ = qwen_gguf_proxy
+    upstream.status = 503
+    upstream.payload = {"error": {"message": "model is loading"}}
+    response = asyncio.run(
+        inference_route.openai_embeddings(_Request({"input": "alpha", "dimensions": 128}), "tester")
+    )
+    assert response.status_code == 503
+    assert json.loads(response.body) == upstream.payload
 
 
 @pytest.mark.parametrize("ubatch, n_ctx", _OVERFLOW_LIMITS)

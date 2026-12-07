@@ -602,3 +602,27 @@ def test_moss_casts_a_frozen_int8_projection_input_to_the_dense_dtype(dtype):
 
     m = fi8.FrozenInt8Linear(nn.Linear(64, 32, bias = False).to(dtype))
     assert _compute_dtype(m) == dtype
+
+
+@pytest.mark.parametrize(
+    "convert, want",
+    [
+        (lambda m: m.float(), torch.float32),
+        (lambda m: m.half(), torch.float16),
+        (lambda m: m.to(torch.float16), torch.float16),
+        (lambda m: m.to("cpu", torch.float32), torch.float32),
+        (lambda m: m.to("cpu"), torch.bfloat16),
+        (lambda m: m.requires_grad_(False), torch.bfloat16),
+    ],
+)
+def test_compute_dtype_follows_an_explicit_module_dtype_conversion(convert, want):
+    pytest.importorskip("diffusers")
+    from core.inference.diffusion_moss_image import _compute_dtype
+
+    m = fi8.FrozenInt8Linear(nn.Linear(64, 32, bias = True).to(torch.bfloat16))
+    convert(m)
+    assert m.weight.dtype == torch.int8
+    assert m.compute_dtype == want and _compute_dtype(m) == want
+    if want != torch.bfloat16:
+        assert m.bias.dtype == want
+    assert fi8._OWNERS[m.weight]() is m

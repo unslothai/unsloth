@@ -141,6 +141,18 @@ def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
     assert memory.context("chat", 16384)["facts"] == [personal]
 
 
+def test_full_personal_and_project_memory_reach_a_large_window(db):
+    for project in (None, "p"):
+        revision = 0
+        for i in range(10):
+            revision = memory.update(project, "fact_" + str(i), "x" * 190, revision)
+        assert memory.read(project)["used_bytes"] > 1900
+    result = memory.context("project-chat", 131072)
+    assert result["omitted"] == 0
+    assert result["text"].count("personal.fact_") == result["text"].count("project.fact_") == 10
+    assert memory.context("project-chat", 16384)["omitted"] > 0
+
+
 def _routed(**fields):
     from state.tool_policy import reset_tool_policy
     from routes.inference import _explicit_studio_tool_loop_requested

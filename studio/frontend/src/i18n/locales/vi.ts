@@ -131,6 +131,10 @@ export const vi = {
     removeFromMessage: "Xóa khỏi tin nhắn",
   },
   browser: {
+    lanGrant: {
+      title: "Cho phép trang web trong mạng riêng này?",
+      description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+    },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",
       description:
@@ -693,6 +697,12 @@ export const vi = {
       clearDataFailed: "Không thể xóa dữ liệu trang web. Hãy thử lại.",
     },
   },
+  toolApproval: {
+    sandboxed: "Vẫn chạy trong sandbox của hệ điều hành. Chỉ thấy: {paths}.",
+    sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
+    readOnly: "{path} (chỉ đọc)",
+    writable: "{path} (ghi được)",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",
@@ -829,8 +839,6 @@ export const vi = {
       "Đã sao chép lệnh. Hãy chạy lệnh trong terminal trên máy tính đang chạy Unsloth, rồi chuyển sang mức Cao.",
     ownerOnly:
       "Chỉ chủ sở hữu mới có thể cài đặt, từ máy tính đang chạy Unsloth.",
-    windowsNote:
-      "Cần một bước quản trị viên sau mỗi lần khởi động lại. MXC là bản xem trước, không phải ranh giới bảo mật.",
     running:
       "Đang thiết lập. Hãy chấp thuận yêu cầu nhập mật khẩu hoặc cấp quyền quản trị viên trên máy tính đang chạy Unsloth…",
     succeeded: "Sandbox của hệ điều hành đã sẵn sàng. Sandbox mức Cao đã bật.",
@@ -1559,7 +1567,7 @@ export const vi = {
       personalization: "Cá nhân hóa",
       voice: "Giọng nói",
       connections: "Kết nối",
-      data: "Dữ liệu",
+      data: "Dữ liệu & lưu trữ",
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
@@ -3080,6 +3088,14 @@ export const vi = {
         autoOpenDescription: "Mở một bảng nhỏ khi có lưu lượng API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tải bộ xử lý trên mọi nhân.",
+        ramHint: "Bộ nhớ hệ thống đang dùng trên tổng số.",
+        swapHint: "Bộ nhớ bị chuyển ra đĩa vì thiếu RAM. Dùng nhiều sẽ làm mô hình chậm lại.",
+        vramHint: "Bộ nhớ GPU đang dùng trên tổng số.",
+        gpuLoadHint: "GPU đang bận đến mức nào.",
+        temperatureHint: "Nhiệt độ GPU. Card quá nóng sẽ chạy chậm lại.",
+        powerHint: "Công suất GPU đang dùng so với giới hạn.",
         disk: "Ổ đĩa",
         modelsDisk: "Ổ đĩa chứa mô hình",
         vram: "VRAM",
@@ -3273,6 +3289,16 @@ export const vi = {
           "Nơi lưu các mô hình đã tải xuống. Hãy thay đổi để không lưu mô hình trên ổ đĩa hệ thống. Chỉ áp dụng cho các lượt tải xuống mới. Các mô hình bạn đã có vẫn ở nguyên vị trí.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face thư mục mô hình đường dẫn vị trí tải xuống bộ nhớ đệm lưu trữ ổ đĩa di chuyển",
+        projectsFolder: {
+          label: "Vị trí mặc định cho các dự án mới",
+          description: "Nơi tạo không gian làm việc cho các dự án mới. Các dự án hiện có vẫn giữ nguyên vị trí.",
+          chooseTitle: "Chọn thư mục dự án",
+          chooseAction: "Dùng cho các dự án mới",
+          saved: "Đã cập nhật thư mục dự án",
+          loadError: "Không thể tải thư mục dự án",
+          saveError: "Không thể cập nhật thư mục dự án",
+          keywords: "Thư mục dự án projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Chỉ lượt tải xuống mới",
         environmentManaged: "Được quản lý bởi biến môi trường {variable}.",
         locationFree: "Còn trống {free}",
@@ -3784,6 +3810,16 @@ export const vi = {
       sourceUpdated: "Đã thêm {count} tin nhắn mới từ {source}.",
       sourceUpToDate: "Các cuộc trò chuyện {source} đã được cập nhật đầy đủ.",
       importedSourcePartial: "Không thể nhập một số cuộc trò chuyện {source}.",
+      importFromUnsloth: "Nhập từ một bản cài đặt Unsloth khác",
+      importFromUnslothDescription:
+        "Gộp các cuộc trò chuyện và dự án từ một bản cài đặt Unsloth khác, chẳng hạn bản cũ hơn hoặc bản sao từ máy tính khác.",
+      importFromUnslothDialogDescription:
+        "Các cuộc trò chuyện và dự án được sao chép vào cùng với của bạn. Nhập lại cùng thư mục chỉ thêm những gì mới.",
+      importFromUnslothFolder: "Thư mục Unsloth",
+      importFromUnslothFolderHint:
+        "Thư mục chứa studio.db, thường là .unsloth/studio trong thư mục chính của bản cài đặt kia.",
+      importFromUnslothFound: "Tìm thấy trên máy tính này",
+      importFromUnslothChatCount: "{count} cuộc trò chuyện",
       clearHistory: "Xóa lịch sử trò chuyện",
       clearHistoryDescription: "Xóa lịch sử trò chuyện khỏi thiết bị này.",
       clearAction: "Xóa",
@@ -3907,7 +3943,7 @@ export const vi = {
           "{count} cuộc trò chuyện đã lưu trữ và các tin nhắn của chúng sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
         deleting: "Đang xóa...",
       },
-      title: "Dữ liệu",
+      title: "Dữ liệu & lưu trữ",
       backToData: "Quay lại Dữ liệu",
       exportFailed: "Không thể xuất cuộc trò chuyện",
       description:
@@ -4562,6 +4598,7 @@ export const vi = {
       advancedSettings: "Cài đặt nâng cao",
       defaultAdvancedSettings: "Mặc định",
       nonDefaultAdvancedSettings: "{count} mục khác mặc định",
+      ggufQuant: "Lượng tử hóa GGUF",
     },
     datasetPicker: {
       noun: "tập dữ liệu",
@@ -4616,7 +4653,10 @@ export const vi = {
       reasonTypeMismatch:
         "Mô hình này không khớp với loại huấn luyện đã chọn ở bước trước.",
       reasonEmptyId: "Hãy nhập ID mô hình hoặc đường dẫn mô hình cục bộ.",
-      reasonGguf: "Không thể dùng mô hình GGUF để huấn luyện.",
+      reasonGguf:
+        "Chỉ có thể huấn luyện GGUF đã được tải xuống trên thiết bị này. Hãy tải xuống trong Trò chuyện trước.",
+      reasonGgufNeedsLora:
+        "Huấn luyện trên GGUF sẽ huấn luyện một LoRA trên chính trọng số của GGUF. Hãy chọn LoRA làm phương pháp huấn luyện.",
       reasonAdapter:
         "Không thể dùng đầu ra adapter làm mô hình gốc để huấn luyện.",
       reasonNotTrainable: "Mô hình trên thiết bị này không huấn luyện được.",
@@ -4904,6 +4944,8 @@ export const vi = {
       drafterDraftSteps: "Token nháp",
       maxSteps: "Số bước tối đa",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Đã áp dụng cài đặt được đề xuất cho {model}. Đã thay thế: {fields}.",
       useMaxSteps: "Dùng số bước tối đa",
       useEpochs: "Dùng epoch",
       stepGuidancePass: "Khoảng {steps} bước là một lượt qua {rows} dòng của bạn với batch hiệu dụng {batch}.",
@@ -4950,7 +4992,7 @@ export const vi = {
       memory: "Bộ nhớ",
       optimizer: "Trình tối ưu hóa",
       optimizerTooltip:
-        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác.",
+        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác. Lion và AdEMAMix thường cần tốc độ học thấp hơn AdamW.",
       optimizerTooltipMlx:
         "Thuật toán tối ưu hóa. AdamW là mặc định. Lion dùng ít bộ nhớ hơn nhưng thường cần tốc độ học thấp hơn.",
       lrScheduler: "Bộ lập lịch LR",
@@ -4959,10 +5001,18 @@ export const vi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Tuyến tính",
@@ -4982,6 +5032,10 @@ export const vi = {
         "Số lần duyệt toàn bộ tập dữ liệu. Đặt 0 để chạy theo số bước tối đa.",
       saveSteps: "Số bước giữa các lần lưu",
       saveStepsTooltip: "Lưu checkpoint sau mỗi N bước. Đặt 0 để tắt.",
+      keepLatestCheckpoints: "Giới hạn số checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Giữ số checkpoint mới nhất theo thiết lập và xóa các checkpoint cũ hơn. Tắt để giữ tất cả checkpoint.",
+      checkpointLimit: "Số checkpoint cần giữ",
       evalSteps: "Số bước giữa các lần đánh giá",
       evalStepsTooltip:
         "Tỷ lệ trên tổng số bước huấn luyện giữa các lần đánh giá (0-1). Đặt 0 để tắt đánh giá. Ví dụ: 0.01 = đánh giá sau mỗi 1% số bước.",
@@ -4995,6 +5049,20 @@ export const vi = {
         "Giữ các lớp decoder trong RAM hệ thống và truyền từng lớp sang GPU ngay trước khi chạy, để mô hình lớn hơn VRAM của bạn vẫn huấn luyện được với LoRA. Tự động sẽ chuyển ít lớp nhất có thể để vừa; nhập số lượng sẽ chuyển đúng bấy nhiêu lớp. Cần bật gradient checkpointing.",
       offloadOff: "Tắt",
       offloadAuto: "Tự động",
+      ggufInt8Base: "Nền int8 cho GGUF",
+      ggufInt8BaseTooltip: "LoRA trên tệp GGUF: các trọng số nền bị đóng băng chạy ở int8 để huấn luyện nhanh hơn. Trên một GPU, các trọng số GGUF được chuyển sang RAM hệ thống trong lúc huấn luyện, nên GPU chỉ giữ khoảng 1 byte cho mỗi trọng số thay cho chúng; với nhiều GPU, hoặc khi RAM trống quá ít, dùng thêm khoảng 1 byte VRAM cho mỗi trọng số. Tự động sẽ bật ở nơi đã đo được nhanh hơn và bản sao vừa trong VRAM trống.",
+      ggufInt8On: "Bật",
+      loraBasePrecision: "Độ chính xác nền LoRA",
+      loraBasePrecisionTooltip: "Lượng tử hóa trọng số nền được đóng băng khi tải mô hình 16 bit, thay cho QLoRA 4 bit. FP8 LoRA giữ nền 16 bit và chạy phép nhân ma trận bằng FP8 (NVIDIA L4 / RTX 40 trở lên). FP8 và FP8 block lưu trọng số ở FP8 (H100 trở lên). NVFP4 và MXFP4 lưu ở 4 bit. Chỉ cho LoRA; tắt QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Huấn luyện nhận biết lượng tử hóa: mô phỏng định dạng lượng tử này khi huấn luyện để mô hình vẫn chính xác sau khi xuất ở định dạng đó. Huấn luyện trên nền 16 bit nên dùng nhiều VRAM hơn QLoRA.",
+      fullFinetuningPrecision: "Độ chính xác tinh chỉnh toàn bộ",
+      fullFinetuningPrecisionTooltip: "Chỉ dành cho tinh chỉnh toàn bộ. INT8 chạy phần lớn phép nhân ma trận của các lớp tuyến tính ở INT8 thay vì 16-bit; trọng số, bộ tối ưu và mô hình đã lưu vẫn là 16-bit, mức dùng bộ nhớ không đổi. Đo được nhanh hơn khoảng 1,3x mỗi bước trên RTX 3090 và RTX 5090, loss đánh giá chênh trong khoảng 0,2%; các GPU khác chưa được đo. Hữu ích nhất trên GPU không có FP8, như RTX 30. Chỉ NVIDIA; tắt QAT.",
+      precisionDefault: "Mặc định",
+      offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
+      offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",
+      asyncCheckpoint: "Lưu checkpoint trong nền",
+      asyncCheckpointTooltip: "Ghi checkpoint trong nền khi quá trình huấn luyện vẫn tiếp tục, nên mỗi lần lưu chỉ tạm dừng huấn luyện trong chốc lát. Dùng thêm RAM hệ thống cho bản sao. Các lượt chạy FSDP2, tensor, pipeline và expert parallel lưu như bình thường và từ chối cài đặt này.",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5050,6 +5118,8 @@ export const vi = {
         learningRatePositive: "Hãy nhập tốc độ học lớn hơn 0.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        cptLoraTargetRequired:
+          "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
           "Mô hình quyết định cần các cột state, questions và gold (hoặc answers). Còn thiếu: {columns}.",
         decisionOwnerOnly:
@@ -5376,6 +5446,8 @@ export const vi = {
     sectionBundled: "Đi kèm",
     sectionBundledHint: "Được cung cấp cùng Unsloth. Chỉ đọc.",
     linked: "Liên kết",
+    agentOnly: "Chỉ dành cho tác tử",
+    agentOnlyHint: "user-invocable: false. Mô hình có thể tải kỹ năng này, nhưng kỹ năng không xuất hiện trong menu @.",
     discardTitle: "Hủy bỏ thay đổi?",
     discardDescription: "Các chỉnh sửa chưa lưu của {name} sẽ bị mất.",
     discard: "Hủy bỏ",
@@ -5478,7 +5550,7 @@ export const vi = {
       auto: "Dịch khi bạn nhập",
       autoDescription: "Tự động bắt đầu khi mô hình đã được tải.",
       saveHistory: "Lưu lịch sử",
-      saveHistoryDescription: "Chỉ lưu trong trình duyệt này.",
+      saveHistoryDescription: "Được lưu trong Unsloth và dùng chung trên mọi thiết bị của bạn.",
       showPrompt: "Hiển thị lời nhắc",
       showPromptDescription: "Xem hướng dẫn chính xác được gửi đến mô hình.",
       keepNames: "Giữ tên gốc",
@@ -5486,14 +5558,14 @@ export const vi = {
         "Hiển thị cách viết gốc của mỗi tên ngay sau tên đó, ví dụ डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Chưa lưu vào Lịch sử: bộ nhớ của trình duyệt đã đầy.",
+      notSaved: "Không lưu được vào Lịch sử.",
       title: "Lịch sử",
       search: "Tìm trong lịch sử",
       empty: "Các bản dịch của bạn sẽ xuất hiện ở đây.",
       noMatches: "Không có bản dịch nào khớp.",
       clearAll: "Xóa tất cả",
       clearTitle: "Xóa lịch sử dịch?",
-      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu khỏi trình duyệt này.",
+      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu trên tất cả thiết bị của bạn.",
       delete: "Xóa bản dịch",
       export: "Xuất",
       chatRecent: "Trò chuyện với các bản dịch gần đây",
@@ -5594,15 +5666,13 @@ export const vi = {
       projectNone: "Không có",
       model: "Mô hình",
       modelLoaded: "Mô hình bất kỳ đang được nạp",
-      modelOnDevice: "Trên thiết bị này",
       modelNote:
         "Nếu mô hình này chưa được nạp khi tác vụ chạy, Unsloth sẽ hỏi bạn trước.",
       modelNoteAllowed:
         "Chỉ nạp mô hình này khi bạn không dùng Unsloth, sau đó khôi phục lại mô hình bạn đang dùng.",
-      modelEmpty:
-        "Tải xuống một mô hình trong Trung tâm mô hình hoặc thêm kết nối để chọn mô hình khác.",
       modelMissing: "{model} (không có trên thiết bị này)",
       modelIncompatible: "{model} (không hỗ trợ đầu ra văn bản)",
+      modelAdapter: "{model} là một adapter. Hãy chọn mô hình mà bạn đã hợp nhất hoặc xuất nó vào.",
       allowLoad: "Tự động chuyển khi tôi không dùng",
       allowLoadHint:
         "Khi đến giờ chạy tác vụ và bạn đã không dùng Unsloth trong 5 phút, Unsloth sẽ nạp mô hình này mà không hỏi, chạy tác vụ, rồi chuyển lại mô hình bạn đang dùng. Nếu lúc đó bạn đang dùng Unsloth hoặc đang huấn luyện, lượt chạy sẽ bị bỏ qua và mô hình của bạn được giữ nguyên. Khi tắt, Unsloth sẽ hỏi trước khi nạp.",
@@ -6216,7 +6286,8 @@ export const vi = {
     monitor: {
       dragHandleLabel:
         "Di chuyển bảng giám sát trực tiếp. Phím mũi tên để dịch chuyển nhẹ, nhấp đúp để đặt lại.",
-      resizeHint: "Kéo một cạnh hoặc góc để đổi chiều rộng. Nhấp đúp để đặt lại.",
+      dragHint: "Kéo để di chuyển. Nhấp đúp để đặt lại vị trí.",
+      resizeHint: "Kéo một cạnh hoặc góc để đổi kích thước. Nhấp đúp để đặt lại.",
       reconnecting: "Đang kết nối lại...",
     },
   },

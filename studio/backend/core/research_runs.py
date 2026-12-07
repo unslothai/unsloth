@@ -26,7 +26,12 @@ import httpx
 from auth import storage as auth_storage
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
-from core.inference.message_content import message_text_with_pastes
+from core.inference.marco_reasoning import is_marco_deepresearch
+from core.inference.message_content import (
+    content_to_text,
+    message_text_with_pastes,
+    pasted_text_body,
+)
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
@@ -65,9 +70,13 @@ from core.research.citations import (
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
+    _ATTACHMENTS_PROMPT,
+    _MARCO_REPORT_GRAMMAR,
+    _MARCO_REPORT_INSTRUCTION,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
 )
@@ -94,6 +103,14 @@ _URL_BLOCK = re.compile(
     r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
+_ATTACHMENT_WRAPPER_LINE = re.compile(
+    r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]"
+    r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]"
+    r"|PDF (?:has no readable text|file could not be read): [^\n]*"
+    r"|Slide \d+|Sheet: [^\t\n]*|\[Truncated: [^\n]*\]|\[Evidence truncated\]"
+    r"|<(?:attachment|pasted_text) name=[^\n]*>|</(?:attachment|pasted_text)>)$",
+    re.MULTILINE,
+)
 _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"^(?:gpt-6-astra(?:[-.]|$)|gpt-5(?:[-.]|$)|gpt-4\.5(?:[-.]|$)|"
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
@@ -109,6 +126,7 @@ _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
+_MAX_ATTACHMENT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
@@ -318,14 +336,15 @@ def _research_question_context(
     thread_id: str,
     user_message_id: str,
     override: str = "",
-) -> tuple[str, str]:
-    """The handoff override folds in the conversation and wins; the raw user message is the fallback."""
+) -> tuple[str, str, str]:
+    """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
-    question = override.strip() or _extract_text(user or {})
+    user_text = _extract_text(user or {})
+    question = override.strip() or user_text
     if not user:
-        return question, "[]"
+        return question, "[]", user_text
 
     ancestors: list[dict] = []
     seen = {user_message_id}
@@ -356,7 +375,54 @@ def _research_question_context(
         if remaining <= 0:
             break
     turns.reverse()
-    return question, json.dumps(turns, ensure_ascii = False)
+    return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _fit_conversation_context(context: str, limit: int) -> str:
+    if len(context) <= limit or limit < len("[]"):
+        return context[:limit]
+    remaining = limit - len("[]")
+    turns: list[dict[str, str]] = []
+    for turn in reversed(json.loads(context)):
+        cost = len(json.dumps(turn, ensure_ascii = False)) + (len(", ") if turns else 0)
+        if cost > remaining:
+            separator = len(", ") if turns else 0
+            low, high = 0, len(turn["content"])
+            while low < high:
+                mid = (low + high + 1) // 2
+                candidate = {**turn, "content": turn["content"][:mid]}
+                if len(json.dumps(candidate, ensure_ascii = False)) + separator <= remaining:
+                    low = mid
+                else:
+                    high = mid - 1
+            content = turn["content"][:low]
+            if content:
+                turns.append({**turn, "content": content})
+            break
+        turns.append(turn)
+        remaining -= cost
+    turns.reverse()
+    return json.dumps(turns, ensure_ascii = False)
+
+
+def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
+    by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
+    texts: list[str] = []
+    seen: set[str] = set()
+    message = by_id.get(user_message_id)
+    while message is not None and str(message["id"]) not in seen:
+        seen.add(str(message["id"]))
+        attachments = message.get("attachments")
+        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+            for attachment in reversed(attachments):
+                if not isinstance(attachment, dict):
+                    continue
+                text = content_to_text(attachment.get("content")).strip()
+                if text and (pasted_text_body(text) or text) not in question:
+                    texts.append(text)
+        parent_id = message.get("parentId")
+        message = by_id.get(parent_id) if isinstance(parent_id, str) else None
+    return list(dict.fromkeys(reversed(texts)))
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -384,6 +450,13 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _uses_local_marco(run: dict) -> bool:
+    inference = _run_inference_request(run)
+    return not _external_provider_run(inference) and is_marco_deepresearch(
+        inference.get("model") or run["config"].get("model")
+    )
 
 
 def _served_window_key(inference: dict[str, Any]) -> tuple[Any, Any]:
@@ -1724,6 +1797,30 @@ class ResearchSupervisor:
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
     ) -> tuple[str, str, str | None, dict[str, int] | None]:
+        config = run["config"]
+        inference = config.get("inferenceRequest") or {}
+        model = inference.get("model") or config.get("model") or ""
+        local_marco = _uses_local_marco(run)
+        marco_report = False
+        if local_marco and phase in ("synthesis", "synthesis_recovery"):
+            from routes.inference import get_llama_cpp_backend
+
+            llama = get_llama_cpp_backend()
+            marco_report = llama.is_loaded and is_marco_deepresearch(llama.model_identifier)
+            if marco_report:
+                messages = [
+                    {
+                        **messages[0],
+                        "content": messages[0]["content"] + "\n" + _MARCO_REPORT_INSTRUCTION,
+                    },
+                    {
+                        **messages[1],
+                        "content": messages[1]["content"]
+                        + "\n\nWrite the final cited Markdown report now.",
+                    },
+                    *messages[2:],
+                ]
+                enable_thinking = False
         call_id = uuid.uuid4().hex
         expires = (
             datetime.now(timezone.utc) + timedelta(seconds = _MODEL_CALL_KEY_LIFETIME_SECONDS)
@@ -1740,13 +1837,11 @@ class ResearchSupervisor:
             # Pinned to the claiming account: the username could name a recreated namesake.
             account_id = None if account.is_owner else account.account_id,
         )
-        config = run["config"]
-        inference = config.get("inferenceRequest") or {}
         omit_sampling = inference.get("providerType") == "custom" and await asyncio.to_thread(
             _custom_responses_rejects_sampling, inference
         )
         payload: dict[str, Any] = {
-            "model": inference.get("model") or config.get("model") or "",
+            "model": model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -1758,6 +1853,8 @@ class ResearchSupervisor:
         }
         if not omit_sampling:
             payload["temperature"] = inference.get("temperature", 0.2)
+        if marco_report:
+            payload["grammar"] = _MARCO_REPORT_GRAMMAR
 
         # _sanitize_config already admits only enabled saved studio-tools-capable connections.
         if inference.get("providerType"):
@@ -1807,6 +1904,10 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+            if phase == "planning" and local_marco:
+                payload["response_format"] = _planner_response_format(
+                    int(config["budgets"]["maxSteps"])
+                )
         report = ""
         reasoning = ""
         pending_report = ""
@@ -1969,7 +2070,7 @@ class ResearchSupervisor:
                             # Only reachable before a body byte is touched, so a re-send cannot duplicate report text.
                             if (
                                 not _external_provider_run(inference)
-                                and payload.get("response_format") == {"type": "json_object"}
+                                and "response_format" in payload
                                 and isinstance(exc, httpx.HTTPStatusError)
                                 and await _response_format_unsupported(exc.response)
                             ):
@@ -2073,9 +2174,15 @@ class ResearchSupervisor:
                                     json_mode
                                     and phase in ("decision", "synthesis_audit")
                                     and isinstance(error, dict)
-                                    and error.get("code") == "structured_output_failed"
+                                    and (
+                                        error.get("code") == "structured_output_failed"
+                                        or (
+                                            local_marco
+                                            and _stream_error.server_message
+                                            == "input is nested more than 64 levels deep"
+                                        )
+                                    )
                                 ):
-                                    # Provider-rejected JSON takes the malformed-reply fallback.
                                     await self._check_active(run["id"])
                                     logger.warning(
                                         "research.structured_output_failed run_id=%s phase=%s",
@@ -2336,7 +2443,7 @@ class ResearchSupervisor:
                 return
 
     async def _plan(self, run: dict) -> None:
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, _user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
@@ -2362,36 +2469,48 @@ class ResearchSupervisor:
                 ),
             )
         ]
-        planning_context = conversation_context[
-            : _trimmable_budget(
+        planning_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
-            )
-        ]
-        response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": planner_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Prior conversation context as JSON (oldest to newest; use it only to "
-                        "resolve references in the latest request):\n"
-                        f"{_shield_untrusted(planning_context)}\n\n"
-                        f"Latest research request:\n{_shield_untrusted(planning_question)}"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "planning",
-            max_tokens = 4096,
-            enable_thinking = False,
-            preview_labels = True,
+            ),
         )
-        plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+        messages = [
+            {"role": "system", "content": planner_system},
+            {
+                "role": "user",
+                "content": (
+                    "Prior conversation context as JSON (oldest to newest; use it only to "
+                    "resolve references in the latest request):\n"
+                    f"{_shield_untrusted(planning_context)}\n\n"
+                    f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                ),
+            },
+        ]
+        attempts = 2 if _uses_local_marco(run) else 1
+        for attempt in range(attempts):
+            response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
+                run,
+                messages,
+                json_mode = True,
+                report_progress = False,
+                phase = "planning",
+                max_tokens = 4096,
+                enable_thinking = False,
+                preview_labels = True,
+            )
+            try:
+                plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+                break
+            except ValueError:
+                if attempt == attempts - 1:
+                    raise
+                # Marco can satisfy the shape with punctuation in every string.
+                await self._check_active(run["id"])
+                messages[1]["content"] += (
+                    "\n\nFill in the plan now. Write a descriptive title for each step and "
+                    "a concrete public search query. Do not use punctuation placeholders."
+                )
         try:
             result = await asyncio.to_thread(
                 db.set_plan,
@@ -2466,16 +2585,21 @@ class ResearchSupervisor:
         failed_fetches: set[str] = set()
         completed_steps = 0
         step_error = ""
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        attachments = await asyncio.to_thread(
+            _research_attachments, run["threadId"], run["userMessageId"], question
+        )
         question_urls = [
             url
             for url in dict.fromkeys(
-                _question_url(question, match) for match in _QUESTION_URL.finditer(question)
+                _question_url(text, match)
+                for text in dict.fromkeys((user_text, question))
+                for match in _QUESTION_URL.finditer(text)
             )
             if check_url_access(url, website_policy)[0]
         ]
@@ -2639,11 +2763,12 @@ class ResearchSupervisor:
                 evidence_chars = _trimmable_budget(
                     decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
                 )
-                decision_context = conversation_context[
-                    : _trimmable_budget(
+                decision_context = _fit_conversation_context(
+                    conversation_context,
+                    _trimmable_budget(
                         decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
-                    )
-                ]
+                    ),
+                )
                 (
                     decision,
                     decision_reasoning,
@@ -2984,8 +3109,16 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
+        attachments_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            # Undeduplicated: a paste already inlined in the question is still the user's material.
+            attached = await asyncio.to_thread(
+                _research_attachments, run["threadId"], run["userMessageId"], ""
+            )
+            readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable:
+                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            attachments_are_only_evidence = all(text in attachments for text in readable)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -3004,11 +3137,14 @@ class ResearchSupervisor:
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
         )
         plan_json = json.dumps(run["plan"], ensure_ascii = False)
+        attachments_prompt = _ATTACHMENTS_PROMPT if attachments else ""
         audit_system = _system_prompt_with_instructions(
-            _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt,
             run["config"],
         )
-        report_system = _system_prompt_with_instructions(_REPORT_SYSTEM_PROMPT, run["config"])
+        report_system = _system_prompt_with_instructions(
+            _REPORT_SYSTEM_PROMPT + attachments_prompt, run["config"]
+        )
         catalog_chars = len("\n".join(web_entries)) + len("\n".join(document_entries))
         source_catalog, document_source_catalog = _fit_synthesis_catalogs(
             web_entries,
@@ -3024,8 +3160,39 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        attachment_text = (
+            _bounded_synthesis_evidence(
+                attachments,
+                min(
+                    _MAX_ATTACHMENT_CHARS,
+                    _trimmable_budget(
+                        total_budget,
+                        max(len(audit_system), len(report_system))
+                        + len(question)
+                        + len(plan_json)
+                        + len(source_catalog)
+                        + len(document_source_catalog),
+                        _MAX_SYNTHESIS_EVIDENCE_CHARS,
+                    )
+                    // 2,
+                ),
+            )
+            if attachments
+            else ""
+        )
+        if (
+            attachments_are_only_evidence
+            and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
+        ):
+            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+        attachments_block = (
+            f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
+            if attachment_text
+            else ""
+        )
         audit_scaffold_chars = (
             len(audit_system)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3037,13 +3204,14 @@ class ResearchSupervisor:
             audit_scaffold_chars,
             _run_inference_request(run),
         )
-        audit_conversation_context = conversation_context[
-            : _trimmable_budget(
+        audit_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         (
             audit_response,
             audit_reasoning,
@@ -3064,6 +3232,7 @@ class ResearchSupervisor:
                         f"</conversation_context_json>\n\n"
                         f"<research_question>\n{_shield_untrusted(question)}\n"
                         f"</research_question>\n\n"
+                        f"{attachments_block}"
                         f"<approved_plan>\n"
                         f"{_shield_untrusted(plan_json)}\n"
                         f"</approved_plan>\n\n"
@@ -3103,6 +3272,7 @@ class ResearchSupervisor:
                 continue
         report_scaffold_chars = (
             len(report_system)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3114,16 +3284,17 @@ class ResearchSupervisor:
             report_scaffold_chars,
             _run_inference_request(run),
         )
-        synthesis_conversation_context = conversation_context[
-            : _trimmable_budget(
+        synthesis_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 report_scaffold_chars
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         synthesis_messages = [
             {
                 "role": "system",
@@ -3137,6 +3308,7 @@ class ResearchSupervisor:
                     f"</conversation_context_json>\n\n"
                     f"<research_question>\n{_shield_untrusted(question)}\n"
                     f"</research_question>\n\n"
+                    f"{attachments_block}"
                     f"<approved_plan>\n{_shield_untrusted(plan_json)}\n"
                     f"</approved_plan>\n\n"
                     f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"

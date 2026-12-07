@@ -11,6 +11,7 @@ import {
   finishExternalJob,
 } from "@/features/hub/download-manager/external-jobs";
 import { startVisibilityPoll } from "@/features/hub/download-manager/visibility-poll";
+import { engineDisplayName } from "../../../lib/managed-engine.ts";
 import { enginePollDelayMs } from "./engine-poll-delay";
 
 export function useEngines(enabled = true, background = false) {
@@ -31,7 +32,7 @@ export function useEngines(enabled = true, background = false) {
               if (!isExternalJob(key))
                 startExternalJob({
                   key,
-                  repoId: engine.engine === "vllm" ? "vLLM" : "SGLang",
+                  repoId: engineDisplayName(engine.engine, result),
                   variant: engine.version,
                   expectedBytes: 0,
                   cancel: () => changeEngine(engine.engine, "cancel"),

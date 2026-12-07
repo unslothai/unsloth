@@ -17,6 +17,9 @@ const PLAN_DEBOUNCE_MS = 400;
 /** The /start fields the planner reads (contract section 3); the rest of the form cannot move the plan. */
 const PLAN_FIELDS = [
   "model_name",
+  // A GGUF selection: the backend sizes the GGUF /start would train.
+  "model_format",
+  "model_local_path",
   "training_type",
   "load_in_4bit",
   "batch_size",
@@ -66,6 +69,9 @@ export function useParallelPlan(systemGpuCount: number): void {
           s.isDatasetImage,
           s.isDatasetAudio,
           s.modelType,
+          s.modelFormat,
+          s.modelKnownCached,
+          s.modelLocalPath,
         ])
       : null,
   );

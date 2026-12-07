@@ -644,8 +644,7 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	// Outside the workspace the wash stops at <body>, whose opaque fill would hide the copy.
-	assert.match(lens, /node && node !== workspace && node !== document\.body;/);
+	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	// The lens paints at z-index -1, so each host is its own stacking context.
 	assert.match(css, /\[data-glass-lens-host\] \{\n  isolation: isolate;\n\}\n\[data-glass-lens-host="static"\] \{\n  position: relative;\n\}/);

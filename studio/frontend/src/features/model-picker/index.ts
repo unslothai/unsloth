@@ -30,7 +30,10 @@ export {
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
-export { SidebarModelConfig } from "./components/sidebar-model-config";
+export {
+  SidebarFailedLoadConfig,
+  SidebarModelConfig,
+} from "./components/sidebar-model-config";
 export { ModelInfo } from "./components/model-info";
 export { hubRepoIdFor } from "./components/model-info-facts";
 export type { ModelPickTarget } from "./components/model-selector/types";
@@ -43,7 +46,11 @@ export {
   type ApiModelOverrides,
 } from "./api/model-overrides";
 export { useActiveModelConfig } from "./hooks/use-active-model-config";
-export { useVllmAvailable, useVllmPlatform } from "./hooks/use-vllm-available";
+export {
+  useCheckpointEngineInstalled,
+  useVllmAvailable,
+  useVllmPlatform,
+} from "./hooks/use-vllm-available";
 export { ManagedEngineOfferDialog } from "./components/managed-engine-offer-dialog";
 export {
   confirmManagedEngineIfNeeded,
@@ -59,7 +66,7 @@ export type {
 } from "./components/model-selector";
 export { modelConfigInstanceKey } from "./model-config/config-signature";
 export { modelConfigDraftKey } from "./model-config/model-config-draft";
-export { splitQuantSuffix } from "./model-config/model-identity";
+export { ggufQuantLabel, splitQuantSuffix } from "./model-config/model-identity";
 export {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,

@@ -3,6 +3,9 @@
 
 import {
   type ContextView,
+  branchSignature,
+  contextBreakdownKey,
+  contextBreakdownScope,
   countContext,
   contextReportBranch,
   deriveContextView,
@@ -76,7 +79,10 @@ export function ContextPanel({
           key={remoteId}
           threadId={remoteId}
           contextLength={memoryContextLength}
-          onChange={() => setMemoryRevision((revision) => revision + 1)}
+          onChange={() => {
+            useContextReportStore.getState().setBreakdown(null, null);
+            setMemoryRevision((revision) => revision + 1);
+          }}
         />
       ) : (
         <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
@@ -135,12 +141,25 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   // The report describes the branch it was asked under.
   const branch = useMemo(() => aui.thread().getState().messages, [aui]);
-  const [count, setCount] = useState<Count>({ state: "loading" });
+  const cached = useMemo(() => {
+    const runtime = useChatRuntimeStore.getState();
+    const key = contextBreakdownKey(contextBreakdownScope(runtime), branchSignature(branch));
+    const { breakdown: reuse, breakdownKey } = useContextReportStore.getState();
+    const usage = runtime.contextUsage;
+    const shownTotal = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? null;
+    const fresh =
+      reuse && breakdownKey === key && reuse.used === shownTotal && reuse.window === runtime.loadedContextLength;
+    return { key, view: fresh ? reuse : null };
+  }, [branch]);
+  const [count, setCount] = useState<Count>(() =>
+    cached.view ? { state: "done", view: cached.view } : { state: "loading" },
+  );
 
   useEffect(() => {
     if (onDismiss) ref.current?.scrollIntoView({ block: "nearest" });
   }, [onDismiss]);
   useEffect(() => {
+    if (cached.view) return;
     let cancelled = false;
     countContext(
       branch,
@@ -155,6 +174,7 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
             counted,
             useChatRuntimeStore.getState().loadedContextLength,
           );
+        if (view) useContextReportStore.getState().setBreakdown(view, cached.key);
         setCount(view ? { state: "done", view } : { state: "error" });
       },
       (error: unknown) => {
@@ -168,7 +188,7 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
     return () => {
       cancelled = true;
     };
-  }, [aui, branch, remoteId]);
+  }, [aui, branch, cached, remoteId]);
 
   const view = count.state === "done" ? count.view : null;
   const labels = {

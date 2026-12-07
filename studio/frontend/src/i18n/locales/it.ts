@@ -128,6 +128,10 @@ export const it = {
     removeFromMessage: "Rimuovi dal messaggio",
   },
   browser: {
+    lanGrant: {
+      title: "Consentire questo sito della rete privata?",
+      description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+    },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",
       description: "Per mantenere la chat reattiva, solo tre pagine nascoste con testo inserito restano in esecuzione. Continuando verrà scaricata {pages} e il testo non salvato potrebbe andare perso. Annulla torna alla scheda precedente.",
@@ -627,6 +631,12 @@ export const it = {
       clearDataFailed: "Impossibile cancellare i dati dei siti. Riprova.",
     },
   },
+  toolApproval: {
+    sandboxed: "Resta nella sandbox del sistema. Vede solo: {paths}.",
+    sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
+    readOnly: "{path} (sola lettura)",
+    writable: "{path} (scrivibile)",
+  },
   computerUse: {
     label: "Uso del computer",
     pill: "Computer",
@@ -747,7 +757,6 @@ export const it = {
     copyFailed: "Impossibile copiare il comando",
     copiedRunIt: "Comando copiato. Eseguilo in un terminale del computer dove gira Unsloth, poi passa ad Alto.",
     ownerOnly: "Solo il proprietario può installarla, dal computer su cui gira Unsloth.",
-    windowsNote: "Richiede un passaggio da amministratore dopo ogni riavvio. MXC è un'anteprima, non un confine di sicurezza.",
     running: "Configurazione in corso. Approva la richiesta di password o di amministratore sul computer su cui gira Unsloth…",
     succeeded: "La sandbox del sistema è pronta. Sandbox Alto è attivo.",
     stillUnavailable: "La configurazione è terminata, ma la sandbox del sistema non supera ancora la verifica.",
@@ -1280,7 +1289,7 @@ export const it = {
       personalization: "Personalizzazione",
       voice: "Voce",
       connections: "Connessioni",
-      data: "Dati",
+      data: "Dati e archivio",
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
@@ -2742,6 +2751,14 @@ export const it = {
           "Apre un piccolo pannello quando arriva traffico API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carico del processore su tutti i core.",
+        ramHint: "Memoria di sistema in uso, sul totale.",
+        swapHint: "Memoria spostata su disco perché la RAM non bastava. Un uso intenso rallenta i modelli.",
+        vramHint: "Memoria della GPU in uso, sul totale.",
+        gpuLoadHint: "Quanto è impegnata la GPU.",
+        temperatureHint: "Temperatura della GPU. Una scheda troppo calda rallenta.",
+        powerHint: "Potenza assorbita dalla GPU, rispetto al suo limite.",
         disk: "Disco",
         modelsDisk: "Disco dei modelli",
         vram: "VRAM",
@@ -2927,6 +2944,16 @@ export const it = {
         modelsFolderHint: "Dove vengono salvati i modelli scaricati. Cambialo per tenere i modelli fuori dall'unità di sistema. Vale solo per i nuovi download: i modelli che hai già restano dove sono.",
         modelsFolderKeywords:
           "cartella modelli directory percorso posizione download scaricati cache archiviazione disco unità spostare sposta hugging face models folder path storage",
+        projectsFolder: {
+          label: "Posizione predefinita per i nuovi progetti",
+          description: "Dove vengono creati gli spazi di lavoro dei nuovi progetti. I progetti esistenti rimangono nella loro posizione.",
+          chooseTitle: "Scegli la cartella dei progetti",
+          chooseAction: "Usa per i nuovi progetti",
+          saved: "Cartella dei progetti aggiornata",
+          loadError: "Impossibile caricare la cartella dei progetti",
+          saveError: "Impossibile aggiornare la cartella dei progetti",
+          keywords: "Cartella dei progetti projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Solo i nuovi download",
         environmentManaged: "Gestita dalla variabile d'ambiente {variable}.",
         locationFree: "Disponibili: {free}",
@@ -3408,6 +3435,16 @@ export const it = {
       sourceUpdated: "Aggiunti {count} nuovi messaggi da {source}.",
       sourceUpToDate: "Le conversazioni di {source} sono già aggiornate.",
       importedSourcePartial: "Alcune conversazioni di {source} non sono state importate.",
+      importFromUnsloth: "Importa da un'altra installazione di Unsloth",
+      importFromUnslothDescription:
+        "Unisci chat e progetti da un'altra installazione di Unsloth, ad esempio una più vecchia o una copia da un altro computer.",
+      importFromUnslothDialogDescription:
+        "Chat e progetti vengono copiati accanto ai tuoi. Importando di nuovo la stessa cartella si aggiunge solo ciò che è nuovo.",
+      importFromUnslothFolder: "Cartella di Unsloth",
+      importFromUnslothFolderHint:
+        "La cartella che contiene studio.db, di solito .unsloth/studio nella cartella home dell'altra installazione.",
+      importFromUnslothFound: "Trovato su questo computer",
+      importFromUnslothChatCount: "{count} chat",
       clearHistory: "Cancella la cronologia delle chat",
       clearHistoryDescription:
         "Elimina la cronologia delle chat da questo dispositivo.",
@@ -3523,7 +3560,7 @@ export const it = {
         deleteArchivedWarning: "{count} chat archiviate e i relativi messaggi verranno eliminati definitivamente. Questa azione non può essere annullata.",
         deleting: "Eliminazione...",
       },
-      title: "Dati",
+      title: "Dati e archivio",
       backToData: "Torna a Dati",
       exportFailed: "Impossibile esportare le chat",
       description:
@@ -4312,6 +4349,7 @@ export const it = {
       advancedSettings: "Impostazioni avanzate",
       defaultAdvancedSettings: "Predefinite",
       nonDefaultAdvancedSettings: "{count} non predefinite",
+      ggufQuant: "Quantizzazione GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4369,7 +4407,9 @@ export const it = {
         "Questo modello non corrisponde al tipo di addestramento selezionato nel passaggio precedente.",
       reasonEmptyId: "Inserisci l'ID di un modello o un percorso locale.",
       reasonGguf:
-        "I modelli GGUF non possono essere usati per l'addestramento.",
+        "Si può addestrare solo un GGUF già scaricato su questo dispositivo. Scaricalo prima in Chat.",
+      reasonGgufNeedsLora:
+        "L'addestramento su un GGUF addestra una LoRA sui pesi del GGUF stesso. Scegli LoRA come metodo di addestramento.",
       reasonAdapter:
         "Gli output degli adattatori non possono essere usati come modelli di base per l'addestramento.",
       reasonNotTrainable:
@@ -4650,6 +4690,8 @@ export const it = {
       drafterDraftSteps: "Token di bozza",
       maxSteps: "Step massimi",
       epochs: "Epoche",
+      modelDefaultsReplacedEdits:
+        "Impostazioni consigliate applicate per {model}. Sostituito: {fields}.",
       useMaxSteps: "Usa gli step massimi",
       useEpochs: "Usa le epoche",
       stepGuidancePass: "Circa {steps} passi sono un passaggio sulle tue {rows} righe con un batch effettivo di {batch}.",
@@ -4697,7 +4739,7 @@ export const it = {
       memory: "Memoria",
       optimizer: "Ottimizzatore",
       optimizerTooltip:
-        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione.",
+        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione. Lion e AdEMAMix di solito richiedono un learning rate più basso di AdamW.",
       optimizerTooltipMlx:
         "Algoritmo di ottimizzazione. AdamW è il predefinito. Lion usa meno memoria ma di solito richiede un tasso di apprendimento più basso.",
       lrScheduler: "Pianificazione del tasso di apprendimento",
@@ -4706,10 +4748,18 @@ export const it = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bit",
         pagedAdamw8bit: "Paged AdamW 8 bit",
-        adamwBnb8bit: "AdamW BNB 8 bit",
+        adamwBnb8bit: "AdamW 8 bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bit (Unsloth)",
+        lion8bit: "Lion 8 bit",
+        pagedLion8bit: "Paged Lion 8 bit",
+        ademamix8bit: "AdEMAMix 8 bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineare",
@@ -4729,6 +4779,10 @@ export const it = {
         "Numero di passaggi completi sul dataset. Imposta 0 per procedere in base agli step massimi.",
       saveSteps: "Step fra i salvataggi",
       saveStepsTooltip: "Salva un checkpoint ogni N step. 0 per disattivare.",
+      keepLatestCheckpoints: "Limita i checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Conserva il numero indicato di checkpoint più recenti ed elimina quelli precedenti. Disattiva per conservarli tutti.",
+      checkpointLimit: "Numero di checkpoint da conservare",
       evalSteps: "Step fra le valutazioni",
       evalStepsTooltip:
         "Frazione degli step totali fra due valutazioni (0-1). Imposta 0 per disattivare la valutazione. Per esempio 0,01 = valuta ogni 1% degli step.",
@@ -4741,6 +4795,20 @@ export const it = {
       offloadLayersTooltip: "Mantiene i livelli del decoder nella RAM di sistema e trasferisce ciascuno alla GPU subito prima dell'esecuzione, così un modello più grande della tua VRAM si addestra con LoRA. Auto ne scarica il minimo necessario; un numero ne scarica esattamente quanti. Richiede il gradient checkpointing.",
       offloadOff: "Disattivato",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA su un file GGUF: i pesi base congelati vengono eseguiti in int8 per un addestramento più veloce. Su una sola GPU i pesi GGUF passano nella RAM di sistema durante l'addestramento, quindi la GPU tiene circa 1 byte per peso al loro posto; con più GPU, o con poca RAM libera, usa circa 1 byte di VRAM in più per peso. Auto lo attiva dove è stato misurato più veloce e la copia entra nella VRAM libera.",
+      ggufInt8On: "Attivo",
+      loraBasePrecision: "Precisione della base LoRA",
+      loraBasePrecisionTooltip: "Quantizza i pesi base congelati mentre il modello a 16 bit viene caricato, invece di QLoRA a 4 bit. FP8 LoRA mantiene una base a 16 bit ed esegue le moltiplicazioni di matrici in FP8 (NVIDIA L4 / RTX 40 o successive). FP8 e FP8 block salvano i pesi in FP8 (H100 o successive). NVFP4 e MXFP4 li salvano a 4 bit. Solo LoRA; disattiva il QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Addestramento consapevole della quantizzazione: simula questo formato quantizzato durante l'addestramento, così il modello resta accurato una volta esportato in esso. Addestra su una base a 16 bit, quindi usa più VRAM di QLoRA.",
+      fullFinetuningPrecision: "Precisione del fine-tuning completo",
+      fullFinetuningPrecisionTooltip: "Solo fine-tuning completo. INT8 esegue la maggior parte delle moltiplicazioni matriciali dei layer lineari in INT8 invece che a 16 bit; pesi, ottimizzatore e modello salvato restano a 16 bit e l'uso di memoria non cambia. Misurato circa 1,3x più veloce per step su RTX 3090 e RTX 5090, con loss di valutazione entro circa lo 0,2%; le altre GPU non sono ancora misurate. Più utile sulle GPU senza FP8, come le RTX 30. Solo NVIDIA; disattiva QAT.",
+      precisionDefault: "Predefinito",
+      offloadOptimizerState: "Scarica lo stato dell'ottimizzatore",
+      offloadOptimizerStateTooltip: "Mantiene lo stato dell'ottimizzatore nella RAM di sistema e lo trasferisce alla GPU a ogni passo. Libera la maggior parte della VRAM dell'ottimizzatore, utile soprattutto per il fine-tuning completo. Usa più RAM di sistema e rende ogni passo un po' più lento.",
+      asyncCheckpoint: "Salvataggio checkpoint in background",
+      asyncCheckpointTooltip: "Scrive i checkpoint in background mentre l'addestramento continua, così ogni salvataggio lo mette in pausa solo brevemente. Usa RAM di sistema aggiuntiva per la copia. Le esecuzioni FSDP2, tensor, pipeline ed expert parallel salvano normalmente e rifiutano questa opzione.",
       offloadCount: "Numero",
       offloadVramBudget: "Budget VRAM (GiB)",
       offloadVramBudgetTooltip: "La VRAM massima che questo addestramento può usare. Auto scarica abbastanza livelli per restare sotto, e due addestramenti possono condividere una scheda. Vuoto usa tutta la scheda.",
@@ -4786,6 +4854,8 @@ export const it = {
           "Inserisci un tasso di apprendimento maggiore di zero.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        cptLoraTargetRequired:
+          "Seleziona almeno un modulo di proiezione, come q_proj. embed_tokens e lm_head si addestrano insieme a LoRA, non da soli.",
         decisionColumnsMissing:
           "I modelli decisionali richiedono le colonne state, questions e gold (o answers). Mancano: {columns}.",
         decisionOwnerOnly:
@@ -5109,6 +5179,8 @@ export const it = {
     sectionBundled: "Incluse",
     sectionBundledHint: "Fornite con Unsloth. Sola lettura.",
     linked: "Collegamento",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. Il modello può caricare questa competenza, ma non viene proposta nel menu @.",
     discardTitle: "Scartare le modifiche?",
     discardDescription: "Le modifiche non salvate a {name} andranno perse.",
     discard: "Scarta",
@@ -5210,7 +5282,7 @@ export const it = {
       auto: "Traduci mentre scrivi",
       autoDescription: "Si avvia automaticamente quando il modello è caricato.",
       saveHistory: "Salva cronologia",
-      saveHistoryDescription: "Conservata solo in questo browser.",
+      saveHistoryDescription: "Salvata in Unsloth e condivisa su tutti i tuoi dispositivi.",
       showPrompt: "Mostra prompt",
       showPromptDescription: "Vedi le istruzioni esatte inviate al modello.",
       keepNames: "Mantieni i nomi originali",
@@ -5218,14 +5290,14 @@ export const it = {
         "Mostra l'ortografia originale di ogni nome dopo di esso, ad esempio डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Non salvata nella cronologia: lo spazio di archiviazione del browser è pieno.",
+      notSaved: "Non salvata nella cronologia.",
       title: "Cronologia",
       search: "Cerca nella cronologia",
       empty: "Le tue traduzioni appaiono qui.",
       noMatches: "Nessuna traduzione corrisponde.",
       clearAll: "Cancella tutto",
       clearTitle: "Cancellare la cronologia delle traduzioni?",
-      clearDescription: "Rimuove da questo browser tutte le traduzioni salvate.",
+      clearDescription: "Questa azione rimuove tutte le traduzioni salvate su tutti i tuoi dispositivi.",
       delete: "Elimina traduzione",
       export: "Esporta",
       chatRecent: "Chatta con le traduzioni recenti",
@@ -5325,12 +5397,11 @@ export const it = {
       projectNone: "Nessuno",
       model: "Modello",
       modelLoaded: "Il modello caricato in quel momento",
-      modelOnDevice: "Su questo dispositivo",
       modelNote: "Se questo modello non è caricato quando l’attività parte, Unsloth chiede prima.",
       modelNoteAllowed: "Passa a questo modello solo mentre non usi Unsloth, poi torna al tuo.",
-      modelEmpty: "Scarica un modello da Model Hub o aggiungi una connessione per sceglierne un altro.",
       modelMissing: "{model} (non su questo dispositivo)",
       modelIncompatible: "{model} (non supporta la produzione di testo)",
+      modelAdapter: "{model} è un adattatore. Scegli il modello in cui l’hai unito o esportato.",
       allowLoad: "Cambia automaticamente quando non ci sono",
       allowLoadHint:
         "Quando questa attività è in scadenza e non usi Unsloth da 5 minuti, carica questo modello senza chiedere, esegue l'attività e poi torna al modello che avevi. Se in quel momento stai usando Unsloth o è in corso un addestramento, l'esecuzione viene saltata e il tuo modello resta com'è. Se è disattivato, Unsloth chiede prima di caricarlo.",
@@ -5891,7 +5962,8 @@ export const it = {
     monitor: {
       dragHandleLabel: "Sposta il monitor in tempo reale. I tasti freccia lo spostano leggermente, il doppio clic lo reimposta.",
       reconnecting: "Riconnessione...",
-      resizeHint: "Trascina un lato o un angolo per cambiare la larghezza. Doppio clic la ripristina.",
+      dragHint: "Trascina per spostare. Doppio clic per ripristinare la posizione.",
+      resizeHint: "Trascina un lato o un angolo per cambiare la dimensione. Doppio clic la ripristina.",
     },
   },
   projectsPage: {

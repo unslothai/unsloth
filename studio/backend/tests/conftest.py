@@ -16,6 +16,7 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+import collections
 import contextlib
 import errno
 import functools
@@ -23,6 +24,7 @@ import itertools
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -116,6 +118,24 @@ def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(scan_folders, "is_denied_system_path", is_denied_system_path)
 
 
+@pytest.fixture
+def tmp_grants_allowed(monkeypatch, tmp_path_factory):
+    """Lets an approved sandbox grant name a path under pytest's base temp (macOS denies /private/var)."""
+    from storage import studio_db
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = studio_db.is_denied_system_path
+
+    def is_denied_system_path(path):
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        return False if inside else real(path)
+
+    monkeypatch.setattr(studio_db, "is_denied_system_path", is_denied_system_path)
+
+
 @pytest.fixture(scope = "session", autouse = True)
 def _plain_structlog_tracebacks():
     """Without setup_logging, structlog's default rich formatter lexes each frame's file from line 1:
@@ -153,6 +173,33 @@ def _plain_structlog_tracebacks():
             setattr(renderer, attr, formatter)
 
 
+@functools.lru_cache(maxsize = 1)
+def _unsloth_zoo_installed() -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("unsloth_zoo")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse = True)
+def _muon_stand_in_without_unsloth():
+    """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
+    (the Studio backend shards) importing it raises in unsloth/_gpu_init.py, the worker logs that
+    instead of building a config, and trainer tests see none. Real modules already loaded win."""
+    if "unsloth.optimizers.muon" in sys.modules or _unsloth_zoo_installed():
+        yield
+        return
+    try:
+        from ._muon_stand_in import use_muon_stand_in
+    except ImportError:
+        from _muon_stand_in import use_muon_stand_in
+    with pytest.MonkeyPatch.context() as mp:
+        use_muon_stand_in(mp)
+        yield
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     """Tests fake the host's RAM; on a Windows runner the real commit headroom would otherwise leak
@@ -183,6 +230,12 @@ def _dspark_auto_build_gate_open(request):
 def _no_vae_structural_verdict_cache(monkeypatch):
     """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
+
+
+@pytest.fixture(autouse = True)
+def _no_stored_vae_decode_plans(monkeypatch):
+    """Kept Wan decode plans persist in Studio's cache root; tests opt in with their own file."""
+    monkeypatch.setenv("UNSLOTH_VIDEO_VAE_PLAN_STORE", "0")
 
 
 def _cuda_device_info_from_the_test_torch():
@@ -351,6 +404,13 @@ def _sd_cpp_windows_rocm_ignores_the_host_dlls(monkeypatch):
 def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
     # The CPU-only GGUF rule would refuse mocked GPU-path loads here; tests of the rule delete this env.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+
+
+@pytest.fixture(autouse = True)
+def _linux_idle_card_limits(monkeypatch):
+    # Multi-GPU decision tables assume Linux idle limits; Windows/WSL-rule tests delete these.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "1024")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "5")
 
 
 @pytest.fixture(autouse = True)
@@ -1442,19 +1502,22 @@ def api_key(studio_server):
 
 
 @pytest.fixture(scope = "session")
-def linkable_temp_base(tmp_path_factory):
+def linkable_temp_base():
     """Scratch under the home dir: macOS temp paths under /private/var are denied as system dirs."""
-    basetemp = tmp_path_factory.getbasetemp()
     root = Path.home() / ".unsloth-test-tmp"
-    base = root / basetemp.name
-    base.mkdir(parents = True, exist_ok = True)
-    for stale in root.iterdir():
-        if stale.name != basetemp.name and not (basetemp.parent / stale.name).exists():
-            shutil.rmtree(stale, ignore_errors = True)
+    root.mkdir(parents = True, exist_ok = True)
+    # Concurrent pytest sessions (and interrupted runs) must never share cleanup ownership.
+    base = Path(tempfile.mkdtemp(prefix = "session-", dir = root))
     try:
         yield base
     finally:
         shutil.rmtree(base, ignore_errors = True)
+
+
+@pytest.fixture
+def linkable_tmp_path(linkable_temp_base):
+    """An isolated directory accepted by the real local-folder validators on every OS."""
+    return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
 
 
 @pytest.fixture
@@ -1791,3 +1854,12 @@ def _kernel_lock_dir(tmp_path_factory):
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
     # Tests never take (or create) the environment's real kernel install locks.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
+
+
+@pytest.fixture(autouse = True)
+def _fresh_remote_image_cache(monkeypatch):
+    # Each test owns its fetch stub, so a URL another test fetched must not answer from cache.
+    route = sys.modules.get("routes.inference")
+    if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
+        monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
+        monkeypatch.setattr(route, "_remote_image_cache_chars", 0)
