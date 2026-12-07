@@ -5598,7 +5598,7 @@ export function ComposerModelPicker({
           side="top"
           className="tooltip-compact flex items-center gap-1.5"
         >
-          {chipDetail ?? "Select model"}
+          {chipDetail ?? "Select effort"}
           {modelPickerShortcut && !pane ? (
             <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
               {modelPickerShortcut}
