@@ -524,3 +524,191 @@ def test_a_non_reasoning_model_never_trades_context_for_residency():
     plans = {None: 131072, "q8_0": 98304, "q4_0": 120000}
     spills = {None: True, "q8_0": False, "q4_0": False}
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+
+
+# Qwen4 on a CUDA prebuilt with unslothai/llama.cpp#501: q8_0 decodes near f16, so no 131K f16 floor.
+QWEN4_TARGET = lc._QWEN4_KV_STEP_AUTO_TARGET_CTX
+_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
+_NEW_CUDA = {
+    "published_repo": "unslothai/llama.cpp",
+    "release_tag": "b13029-mix-3d14997",
+    "binary_repo": "unslothai/llama.cpp",
+    "binary_release_tag": "b13029-mix-3d14997",
+    "backend": "cuda",
+}
+_OLD_CUDA = {
+    **_NEW_CUDA,
+    "release_tag": "b13019-mix-d3b4684",
+    "binary_release_tag": "b13019-mix-d3b4684",
+}
+
+
+def _gate(
+    monkeypatch,
+    marker,
+    caps = None,
+    sms = None,
+):
+    import utils.llama_cpp_freshness as freshness
+
+    monkeypatch.delenv(_CUDA_STEP_ENV, raising = False)
+    monkeypatch.setattr(freshness, "read_install_marker", lambda _path: marker)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_cuda_compute_caps",
+        staticmethod(lambda: {0: 86} if caps is None else caps),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_llama_cuda_sms", staticmethod(lambda _binary = None: sms)
+    )
+
+
+def _qwen4_plan(
+    tmp_path,
+    monkeypatch,
+    marker,
+    *,
+    caps = None,
+    qwen4 = True,
+    **load_kwargs,
+):
+    _gate(monkeypatch, marker, caps)
+    if qwen4:
+        monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    # f16 plans ~150K on this card, q8_0 the whole 262K.
+    return _plan(tmp_path, 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs)[1]
+
+
+def test_qwen4_on_a_cuda_501_build_steps_to_q8_at_the_whole_target(tmp_path, monkeypatch):
+    cmd = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA)
+    old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA)
+
+    assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) == QWEN4_TARGET, cmd
+    assert _kv(old) == (None, None) and 140_000 < _ctx(old) < QWEN4_TARGET, old
+
+
+@pytest.mark.parametrize(
+    "marker, caps",
+    [
+        (_OLD_CUDA, None),
+        ({**_NEW_CUDA, "backend": "rocm"}, None),
+        ({**_NEW_CUDA, "backend": "vulkan"}, None),
+        ({**_NEW_CUDA, "backend": "metal"}, None),
+        (_NEW_CUDA, {0: 61}),
+        (None, None),
+    ],
+    ids = ["old_build", "rocm", "vulkan", "metal", "sm_61", "custom_build"],
+)
+def test_qwen4_keeps_the_f16_floor_off_a_fast_cuda_build(tmp_path, monkeypatch, marker, caps):
+    cmd = _qwen4_plan(tmp_path, monkeypatch, marker, caps = caps)
+
+    assert _kv(cmd) == (None, None) and 140_000 < _ctx(cmd) < QWEN4_TARGET, cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs, env",
+    [
+        (dict(cache_type_kv = "f16"), {}),
+        (dict(extra_args = ["--flash-attn", "off"]), {}),
+        (dict(gpu_memory_mode = "manual"), {}),
+        ({}, {"UNSLOTH_KV_STEP": "off"}),
+        ({}, {_CUDA_STEP_ENV: "off"}),
+    ],
+    ids = ["user_kv", "fa_off", "manual", "kv_step_off", "cuda_step_off"],
+)
+def test_qwen4_no_step_conditions_hold_on_a_fast_cuda_build(
+    tmp_path, monkeypatch, load_kwargs, env
+):
+    old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA, **load_kwargs)
+    new = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA)
+    _gate(monkeypatch, _NEW_CUDA)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd = _plan(tmp_path / "gated", 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs)[
+        1
+    ]
+
+    assert _kv(new) == ("q8_0", "q8_0"), new
+    assert "q8_0" not in cmd and "q4_0" not in cmd, cmd
+    if not env:
+        assert _strip_port(cmd) == _strip_port(old), (cmd, old)
+
+
+def test_qwen4_tensor_parallel_is_not_stepped_on_a_fast_cuda_build(tmp_path, monkeypatch):
+    two = [(0, 24_000, 24_576), (1, 24_000, 24_576)]
+    _gate(monkeypatch, _NEW_CUDA, caps = {0: 86, 1: 86})
+    monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    _, cmd = _plan(
+        tmp_path,
+        8,
+        backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = two),
+        tensor_parallel = True,
+    )
+
+    assert "q8_0" not in cmd and "q4_0" not in cmd, cmd
+
+
+def test_a_non_qwen4_model_is_unchanged_on_a_fast_cuda_build(tmp_path, monkeypatch):
+    new = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA, qwen4 = False)
+    old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA, qwen4 = False)
+
+    assert _kv(new) == (None, None), new
+    assert _strip_port(new) == _strip_port(old), (new, old)
+
+
+def test_the_cuda_step_switch_forces_either_way(tmp_path, monkeypatch):
+    _gate(monkeypatch, _OLD_CUDA)
+    monkeypatch.setenv(_CUDA_STEP_ENV, "on")
+    assert LlamaCppBackend._cuda_quant_kv_decodes_near_f16("/fake/llama-server")
+    _gate(monkeypatch, _NEW_CUDA)
+    monkeypatch.setenv(_CUDA_STEP_ENV, "off")
+    assert not LlamaCppBackend._cuda_quant_kv_decodes_near_f16("/fake/llama-server")
+
+
+@pytest.mark.parametrize(
+    "marker, caps, sms, gpu_ids, expected",
+    [
+        (_NEW_CUDA, {0: 86}, None, [0], True),
+        (_NEW_CUDA, {0: 75}, frozenset({75, 80, 86}), [0], True),
+        ({**_NEW_CUDA, "binary_release_tag": "b13500-mix-0000000"}, {0: 90}, None, None, True),
+        (_NEW_CUDA, {0: 86, 1: 61}, None, [0, 1], False),
+        (_NEW_CUDA, {0: 86, 1: 61}, None, [0], True),
+        (_NEW_CUDA, {0: 86}, None, [0, 1], False),
+        (_NEW_CUDA, {}, None, [0], False),
+        (_NEW_CUDA, {0: 86}, frozenset({61}), [0], False),
+        (_OLD_CUDA, {0: 86}, None, [0], False),
+        ({"release_tag": "b13029-mix-3d14997", "backend": "cuda"}, {0: 86}, None, [0], False),
+        (
+            {**_NEW_CUDA, "binary_repo": "ggml-org/llama.cpp", "binary_release_tag": "b13100"},
+            {0: 86},
+            None,
+            [0],
+            False,
+        ),
+        ({**_NEW_CUDA, "binary_release_tag": "b13100"}, {0: 86}, None, [0], False),
+        ({**_NEW_CUDA, "backend": "cpu"}, {0: 86}, None, [0], False),
+        (None, {0: 86}, None, [0], False),
+    ],
+    ids = [
+        "sm86",
+        "sm75",
+        "later_build_all_cards",
+        "one_old_card",
+        "old_card_not_planned",
+        "unknown_card",
+        "no_caps",
+        "pascal_only_bundle",
+        "pre_501_build",
+        "no_repo",
+        "upstream_binaries",
+        "bare_tag",
+        "cpu_bundle",
+        "no_marker",
+    ],
+)
+def test_the_cuda_quant_kv_gate(monkeypatch, marker, caps, sms, gpu_ids, expected):
+    _gate(monkeypatch, marker, caps, sms)
+    assert (
+        LlamaCppBackend._cuda_quant_kv_decodes_near_f16("/fake/llama-server", gpu_ids = gpu_ids)
+        is expected
+    )
