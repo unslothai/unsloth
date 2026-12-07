@@ -15519,10 +15519,9 @@ def _run_code_tool_backgroundable(
                 f'"{duplicate.label}"}}, or stop it first to run it again.'
             )
             # The id is the model's only handle on the running copy, so it outlasts the wording.
-            return (
-                refusal
-                if _model_text_fits(refusal)
-                else f"Already running as task {duplicate.label}."
+            shorter = (f"Already running as task {duplicate.label}.", duplicate.label)
+            return next(
+                (text for text in (refusal, *shorter) if _model_text_fits(text)), duplicate.label
             )
     explicit = arguments.get("background") is True
     if effective_timeout is None:
@@ -24642,8 +24641,10 @@ def _drain_process_output(
             except subprocess.TimeoutExpired:
                 pass
         elif handoff is not None and handoff.declined == "exited":
-            # It ended while the handoff was being decided: a finished call, not a timeout.
+            # It ended while the handoff was being decided: a finished call, not a timeout. The
+            # window has passed, so only the grace and busy caps below bound the rest of the read.
             timed_out = False
+            timeout = None
     if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.

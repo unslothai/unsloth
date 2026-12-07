@@ -709,7 +709,10 @@ def test_labels_are_reserved_when_drawn_and_never_reused(monkeypatch):
 
 
 @posix_only
-def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(thread_id, monkeypatch):
+@pytest.mark.parametrize("code, expected", [(0, "finished"), (7, "Exit code 7:\nfinished")])
+def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
+    thread_id, monkeypatch, code, expected
+):
     from core.inference import tools
 
     measure = tools._model_text_fits
@@ -721,12 +724,23 @@ def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(thread_
     monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
     result, _ = _run(
         "terminal",
-        {"command": "sleep 1.2; echo built > report.txt; echo finished"},
+        {"command": f"sleep 1.2; echo built > report.txt; echo finished; exit {code}"},
         thread_id,
         timeout = 1,
         session_id = thread_id,
     )
-    assert "background" not in result
-    assert result.startswith("finished")
-    assert "__FILES__" in result and "report.txt" in result
+    body, envelope = tools._split_ui_envelope(result)
+    assert body.strip() == expected, result  # no timeout line, and the real exit code
+    assert "report.txt" in envelope
     assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_a_duplicate_refusal_in_a_full_chat_is_the_task_id(thread_id):
+    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
+    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    label = _label(first)
+    for budget in (6, 10, 14):
+        again, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = budget)
+        assert label in again
+        assert again == label or _fits(again, budget), (budget, again)
