@@ -25,6 +25,7 @@ import importlib
 import importlib.util
 import math
 import os
+import re
 
 __all__ = [
     "AUTO",
@@ -173,6 +174,8 @@ _OPTIM_STATE_BYTES = {
     "paged_ademamix_32bit": 12,
     "ademamix_8bit": 3,
     "paged_ademamix_8bit": 3,
+    # 4-bit codes for m and v plus a float32 scale per 128 elements each (optimizers/adamw_4bit.py)
+    "adamw_4bit_unsloth": 1.0625,
 }
 
 
@@ -1188,6 +1191,42 @@ def _is_quantizable(key, shape):
     )
 
 
+_NGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?ple_embedding\.ngram_embedding)\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
+)
+_ENGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
+)
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+_SMALL_TABLE_BYTES = 256 << 20
+
+
+def _off_gpu_table_keys(tensors, full_finetuning = False):
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
+        return set()
+    engram_off = os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ngram_off = not (full_finetuning and mode not in ("disk", "ram"))
+    tables = {}
+    for key, dt, shape in tensors:
+        m = (_NGRAM_TABLE_KEY.match(key) if ngram_off else None) or (
+            _ENGRAM_TABLE_KEY.match(key) if engram_off else None
+        )
+        if m:
+            keys, nbytes = tables.get(m["table"], ([], 0))
+            keys.append(key)
+            tables[m["table"]] = (
+                keys,
+                nbytes + (math.prod(shape) if shape else 1) * _DTYPE_BYTES.get(dt, 2),
+            )
+    return {
+        k
+        for keys, nbytes in tables.values()
+        if mode != "auto" or nbytes > _SMALL_TABLE_BYTES
+        for k in keys
+    }
+
+
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
                         hidden_size = None, fp8 = "kept"):  # fmt: skip
@@ -1211,7 +1250,10 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
         raise ValueError("quantizing on load is not sized without the loader's skip modules")
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
+    off_gpu = _off_gpu_table_keys(tensors, full_finetuning)
     for key, dt, shape in tensors:
+        if key in off_gpu:
+            continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)
         if dt in _PACKED:
@@ -1939,6 +1981,10 @@ def _trainer_optim(training_args, optimizer = None):
         item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
     ):
         return "adamw_flash"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_4bit" for item in optim_args.split(",")
+    ):
+        return "adamw_4bit_unsloth"
     if optim == "adamw_torch" and any(
         item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
     ):

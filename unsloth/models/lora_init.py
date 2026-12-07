@@ -19,13 +19,19 @@ _FLOATS = (torch.float32, torch.float16, torch.bfloat16)
 
 @contextlib.contextmanager
 def _tf32(enabled):
+    # torch >= 2.9: reading allow_tf32 raises once fp32_precision was set (transformers 5 tf32=True), and writing it
+    # pins matmul off "none" so a later global fp32_precision="tf32" no longer reaches it. The new API restores exactly.
     flags = torch.backends.cuda.matmul
-    old = flags.allow_tf32
-    flags.allow_tf32 = enabled
+    if hasattr(flags, "fp32_precision"):
+        name, value = "fp32_precision", "tf32" if enabled else "ieee"
+    else:
+        name, value = "allow_tf32", enabled
+    old = getattr(flags, name)
+    setattr(flags, name, value)
     try:
         yield
     finally:
-        flags.allow_tf32 = old
+        setattr(flags, name, old)
 
 
 _EPS32 = torch.finfo(torch.float32).eps / 2  # unit roundoff u

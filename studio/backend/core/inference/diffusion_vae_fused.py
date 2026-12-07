@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -562,7 +563,7 @@ _NO_SCOPE = contextlib.nullcontext()
 def _on_card(t: Any) -> Any:
     """Triton launches on the current device: a tensor on another card fails the launch."""
     torch = _torch()
-    if not t.is_cuda or torch.compiler.is_compiling():
+    if not t.is_cuda or _thread_compiling():
         return _NO_SCOPE
     index = t.device.index
     # same card (every single-card render): no device switch, ~1 us instead of ~4 us per launch
@@ -659,7 +660,7 @@ def group_norm_act(
             CPG = cpg, ACT = bool(act), HAS_IN_BIAS = in_bias is not None, BLOCK_P = block_p2, BLOCK_C = block_c,
             num_warps = 4,
         )  # fmt: skip
-    if on_kernel is not None and not torch.compiler.is_compiling():
+    if on_kernel is not None and not _thread_compiling():
         on_kernel()  # read by the structural calibration: only a completed Triton launch counts
     out = out.permute(0, 4, 1, 2, 3)  # B, C, T', H', W'
     shape = x.shape
@@ -875,7 +876,7 @@ def lever_on(env: str) -> bool:
 
 
 def _count(name: str) -> None:
-    if not _torch().compiler.is_compiling():
+    if not _thread_compiling():
         ENGAGED[name] = ENGAGED.get(name, 0) + 1
 
 
@@ -915,6 +916,19 @@ def conv3d_t1(
     out = conv_frames(x, conv.weight, bias, conv.stride, conv.padding, conv.dilation)
     if out is None:
         out = F.conv3d(x, conv.weight, bias, conv.stride, conv.padding, conv.dilation)
+    return out
+
+
+_WINO_ATTR = "_unsloth_wino_cuda"
+
+
+def _winograd_conv(conv: Any, p: Any, bias: Any) -> Any:
+    """``diffusion_vae_winograd.maybe_conv`` (None: run cuDNN); counted ``winograd`` when it ran."""
+    from . import diffusion_vae_winograd as wino
+
+    out = wino.maybe_conv(conv, p, bias)
+    if out is not None:
+        _count("winograd")
     return out
 
 
@@ -976,14 +990,28 @@ def causal_conv(
         # not conv2d: the strided last-tap slice measured 2.3x slower on Qwen-Image
         y = rms_norm_act(x, norm, act, in_bias = in_bias)  # also the cache: stays unpadded
         return F.conv3d(y, conv.weight[:, :, -1:], bias, conv.stride, spatial, conv.dilation), y
+    # Wan residual-block convs: the spatial Winograd conv where this card's race chose it (diffusion_vae_winograd)
+    wino = (
+        not _thread_compiling()
+        and norm is not None
+        and act
+        and not prepad
+        and getattr(conv, _WINO_ATTR, None) is not None
+        and conv_pad == (0, 1, 1)
+    )
     if lever_on(CAUSAL_TAIL_ENV):
         p, new_cache = rms_norm_act(
             x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad, tail = 2
         )
         _count("causal_tail")
-        return F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation), new_cache
+        out = _winograd_conv(conv, p, bias) if wino else None
+        if out is None:
+            out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+        return out, new_cache
     p = rms_norm_act(x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad)
-    out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+    out = _winograd_conv(conv, p, bias) if wino else None
+    if out is None:
+        out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
     new_cache = p[:, :, -2:]
     if prepad:
         new_cache = new_cache[:, :, :, ph : p.shape[3] - ph, pw : p.shape[4] - pw]
@@ -1189,6 +1217,56 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+# Fused passes read conv weights directly, skipping a layerwise-cast hook (LTX-2.5 low-RAM: bf16 stored, float32 run);
+# the cast runs around the fused call as the hooks would. "0": the fused call sees the stored dtype (stock fallback).
+STORAGE_CAST_ENV = "UNSLOTH_VAE_FUSED_STORAGE_CAST"
+
+
+def cast_hook_dtypes(module: Any) -> Optional[tuple]:
+    """(storage, compute) dtypes of a layerwise-cast hook on ``module`` itself, else None."""
+    registry = getattr(module, "_diffusers_hook", None)
+    for hook in (getattr(registry, "hooks", None) or {}).values():
+        storage = getattr(hook, "storage_dtype", None)
+        compute = getattr(hook, "compute_dtype", None)
+        if storage is not None and compute is not None and storage != compute:
+            return storage, compute
+    return None
+
+
+def _storage_cast_params(module: Any) -> list:
+    """(param, storage, compute) for each own parameter of a cast-hooked module under ``module``."""
+    out = []
+    for sub in module.modules():
+        dtypes = cast_hook_dtypes(sub)
+        if dtypes is not None:
+            out.extend((p, *dtypes) for p in sub.parameters(recurse = False))
+    return out
+
+
+def _with_storage_cast(module: Any, fast: Any) -> Any:
+    """``fast`` with every hooked parameter under ``module`` at its compute dtype for the call, restored after."""
+    found: list = []
+
+    def run(*args, **kwargs):
+        if not found:
+            found.append(_storage_cast_params(module))
+        params = found[0]
+        if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
+            return fast(*args, **kwargs)
+        stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
+        try:
+            for p, data, compute in stored:
+                p.data = data.to(compute)
+            if stored:
+                _count("storage_cast")
+            return fast(*args, **kwargs)
+        finally:
+            for p, data, _ in stored:
+                p.data = data
+
+    return run
+
+
 def _guard(
     module: Any,
     fast: Any,
@@ -1198,6 +1276,7 @@ def _guard(
     oom_stock: bool = False,
 ) -> None:
     """Falls back to stock for good once fast raises what stock does not; causal-cache state is restored before the stock retry; OOM retries stock once."""
+    fast = _with_storage_cast(module, fast)
 
     def forward(*args, **kwargs):
         if getattr(module, "_unsloth_vae_fused_failed", False):
@@ -1605,7 +1684,7 @@ def _wan_folded_upsample(
     """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
     under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
     torch = _torch()
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     if torch.is_grad_enabled() and (conv.weight.requires_grad or x.requires_grad):
         return None
@@ -3406,7 +3485,7 @@ def _plain(t: Any) -> Any:
 
 def _compiling() -> bool:
     try:
-        return bool(_torch().compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

@@ -18,6 +18,7 @@ import weakref
 from typing import Any, Optional
 
 from .diffusion_autoopt.patches import source_digest
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_STEP_ENV = "UNSLOTH_DIFFUSION_Q21_FAST_STEP"
 COMPACT_KV_ENV = "UNSLOTH_DIFFUSION_Q21_COMPACT_KV"
@@ -33,7 +34,8 @@ _CLASS = "QwenImage21Transformer2DModel"
 
 # Stock diffusers sources the fast forward relies on; any drift falls back to the stock forward.
 _FINGERPRINTS: dict[str, frozenset] = {
-    "forward": frozenset({"7c1fd48f75efbe41"}),
+    # 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+    "forward": frozenset({"7c1fd48f75efbe41", "8788e29f4f074ce7"}),
     # 0.41.0; main d42ebf9c builds the same int64 block ids from a Python list instead of a tensor-repeats
     # repeat_interleave (Neuron lowering), so the ids are equal element for element.
     "build_token_metadata": frozenset({"51818c1674e0d406", "9282e4c4803957f8"}),
@@ -193,13 +195,12 @@ def warming_mixed_lengths():
 
 
 def _note_mixed_forward(model: Any, rows: int) -> None:
-    import torch
     from .diffusion_batch_race import stance_forced_eager
 
     # A forced-eager forward compiled nothing: marking it would let a later request compile this signature.
     if stance_forced_eager():
         return
-    if not torch.compiler.is_compiling() and _blocks_compiled(model):
+    if not _thread_compiling() and _blocks_compiled(model):
         model.__dict__.setdefault(MIXED_WARM_ATTR, set()).add(int(rows))
 
 
@@ -728,7 +729,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
     ):
         if kv_cache_mode == GRAPH_STEP_MODE:
             return _graph_step(self, **kv_cache)
-        if torch.is_grad_enabled() or torch.compiler.is_compiling() or fast_step_disabled():
+        if torch.is_grad_enabled() or _thread_compiling() or fast_step_disabled():
             return stock_inner(
                 self,
                 hidden_states,
@@ -995,7 +996,7 @@ def share_prefix_rows(entries: Any) -> int:
     import torch
 
     oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return 0
     if torch.cuda.is_available() and _capturing_on(torch.device("cuda")):
         return 0

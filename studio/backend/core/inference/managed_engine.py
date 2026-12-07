@@ -955,6 +955,8 @@ class ManagedEngine:
                     command, child_env, cwd = self._server_command(
                         info, env, gpu_ids, options, model, model_path, port, cancel_event
                     )
+                    if self.engine == "strata" and sys.platform == "win32":
+                        stdin = subprocess.PIPE
                 elif info.get("host") == "wsl":
                     command, child_env = self._wsl_command(
                         info, env, gpu_ids, options, trust_remote_code, model, model_path, port
@@ -1097,9 +1099,12 @@ class ManagedEngine:
                         self._cancel.wait(0.25)
                         continue
                     # The port was released before the engine binds it: probe (with the key) only our own listener.
-                    if not LlamaCppBackend._health_listener_is_ours(
-                        self.process, int(self.base_url.rsplit(":", 1)[1])
-                    ):
+                    port_number = int(self.base_url.rsplit(":", 1)[1])
+                    if not (
+                        self.server is not None
+                        and self._workdir is not None
+                        and self.server.owns_listener(self._workdir, port_number)
+                    ) and not LlamaCppBackend._health_listener_is_ours(self.process, port_number):
                         self._cancel.wait(0.25)
                         continue
                     try:
@@ -1174,7 +1179,16 @@ class ManagedEngine:
             child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
         child_env["PYTHONNOUSERSITE"] = "1"
         _point_tls_at_studio_ca_bundle(child_env)
-        local = model_path or self._local_snapshot(model, env, options)
+        local = model_path
+        if not local:
+            from .engine_strata import qwen4_catalog_build
+
+            # Strata setup prepares its GGUF trunk and PLE table and verifies the signed
+            # catalog weights. Fetching a second HF snapshot here wastes tens of GB.
+            if self.engine != "strata" or not qwen4_catalog_build(
+                model, (options or {}).get("gguf_file")
+            ):
+                local = self._local_snapshot(model, env, options)
         if self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
             raise RuntimeError("Model load cancelled")
         runs = engine_root() / self.engine / "run"
@@ -1183,7 +1197,7 @@ class ManagedEngine:
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
-                model_path = str(local),
+                model_path = str(local or ""),
                 served_name = model,
                 port = port,
                 key = self.key,
@@ -1402,10 +1416,10 @@ class ManagedEngine:
                     )
                 graceful = False
                 if self.process.stdin is not None:
-                    # WSL: closing the pipe makes the guest runner stop the engine's process group.
+                    # Closing the pipe asks the launcher to stop its managed server.
                     try:
                         self.process.stdin.close()
-                        self.process.wait(timeout = 15)
+                        self.process.wait(timeout = self.server.stop_timeout if self.server else 15)
                         graceful = True
                     except (OSError, subprocess.TimeoutExpired):
                         pass
