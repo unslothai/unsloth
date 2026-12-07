@@ -1679,7 +1679,9 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
-# gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
+# gfx1151 (ROCm): bitsandbytes 0.51 fuses 2 to 512 rows (its own cap) and beats dequantize + GEMM there (Qwen3-4B / 8B
+# projections, bf16 and fp16; 2x+ to 64 rows, 1.8x for 8B at 512, 4B bf16 5% slower at 512 only); 0.50 fuses only up
+# to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
 # sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
@@ -1695,9 +1697,12 @@ _BNB_GEMM_4BIT_ARCH_RULES = {
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
-# gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
+_BNB_GEMM_4BIT_ROCM_RULE = (512, True, True)
+# UNSLOTH_BNB_GEMM_4BIT=1 on any other arch.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
-_BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+_BNB_GEMM_4BIT_MAX_ROWS = max(
+    _BNB_GEMM_4BIT_ROCM_RULE[0], *(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+)
 _BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
@@ -1779,7 +1784,14 @@ def _bnb_gemm_4bit_device_rule(device):
     if rule is None:
         rule = _BNB_GEMM_4BIT_OTHER_RULE
         try:
-            if not _is_rocm_torch(torch):
+            if _is_rocm_torch(torch):
+                arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+                if arch in _BNB_GEMM_4BIT_ROCM_ARCHS:
+                    rule = _BNB_GEMM_4BIT_ROCM_RULE
+                    # Forced on: every shape up to the rows fused, as on a CUDA table arch.
+                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                        rule = (rule[0], True, False)
+            else:
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
                 forced = os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
@@ -1807,8 +1819,13 @@ def _bnb_picks_fused(X, quant_state, rows):
     if take is None:
         try:
             from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+
             N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
-            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+            # gemm_4bit dequantizes itself above its row cap (ROCm: 256 on 0.50, 512 on 0.51).
+            max_m = getattr(_bnb_cuda_ops, "_gemm_4bit_custom_max_m", None)
+            take = (max_m is None or rows <= max_m) and bool(
+                _bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K)
+            )
         except Exception:
             take = False
         if picks is None or len(picks) > 256:
