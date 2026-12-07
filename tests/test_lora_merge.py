@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA merges (CPU checks): an FP8 base merges onto its dequantized weight, and merge_and_unload with
-UNSLOTH_MERGE_ROUNDING=stochastic keeps a low learning rate delta that round to nearest into bfloat16 drops."""
-
 import pytest
 import torch
 import torch.nn as nn
@@ -132,8 +129,7 @@ def _small_delta_model(seed = 0):
     model[0].weight.data = (torch.randn(256, 512, generator = g) * 0.05).to(torch.bfloat16)
     model = get_peft_model(model, LoraConfig(r = 8, lora_alpha = 8, target_modules = ["0"]))
     lora = model.base_model.model[0]
-    # A few low learning rate steps: a coherent delta of 3e-5, about a tenth of a bfloat16 ulp of W (2**-8 to
-    # 2**-10 here), which round to nearest drops from every element.
+    # Coherent delta of 3e-5, below half a bfloat16 ulp for most of W, so round to nearest drops it.
     lora.lora_A["default"].weight.data = torch.full((8, 512), 0.0625)
     lora.lora_B["default"].weight.data = torch.full((256, 8), 6e-5)
     for p in lora.parameters():
@@ -144,7 +140,7 @@ def _small_delta_model(seed = 0):
 
 
 def _nearest(W, delta):
-    # PEFT's own merge: the bfloat16 delta added to the bfloat16 weight, rounded to nearest.
+    # PEFT's own merge: bfloat16 delta added to bfloat16 weight.
     return W.to(torch.bfloat16) + delta.to(torch.bfloat16)
 
 
@@ -153,12 +149,9 @@ def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert merged.dtype == torch.bfloat16
-    # Round to nearest keeps under a sixth of the delta (only elements whose ulp is small enough).
     assert (_nearest(W, delta).float() - W).mean() < delta.mean() / 6
-    # Stochastic rounding moves each element by delta on average.
     shift = (merged.float() - W).mean()
     torch.testing.assert_close(shift, delta.mean(), atol = 0, rtol = 0.1)
-    # So a row sum, what a matmul with a constant input sees, keeps the delta too.
     rows = (merged.float() - W).sum(1) / delta.sum(1)
     assert rows.mean().item() == pytest.approx(1.0, abs = 0.1)
 
@@ -182,7 +175,6 @@ def test_merge_and_unload_reproducible(monkeypatch):
 
 
 def test_merge_adapter_keeps_peft_rounding(monkeypatch):
-    # Only the final merge changes rounding: merge_adapter / unmerge_adapter stay round to nearest.
     monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
     model, W, delta = _small_delta_model()
     model.merge_adapter()

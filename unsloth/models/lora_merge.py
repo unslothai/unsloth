@@ -1,16 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT LoRA merges into FP8 bases and the rounding of a final 16-bit merge.
+"""FP8 bases are densified for the merge and restored on unmerge: PEFT's add raises on float8 (no type promotion).
 
-PEFT merges as ``base.weight.data + delta``. On an FP8 base (transformers FP8Linear / FbgemmFp8Linear) that
-raises (float8 has no type promotion) and would ignore the scale anyway: the merge densifies the base into the
-16-bit nn.Linear it decodes to, and unmerging every adapter restores the original codes and scales.
-
-``UNSLOTH_MERGE_ROUNDING=stochastic`` makes ``merge_and_unload`` merge in float32 and stochastically round,
-seeded by the module name: it keeps a delta below half a 16-bit ulp of W that round to nearest drops, but adds
-noise, and across trained Qwen3 adapters it lowered merged-vs-unmerged KL in only 3 of 12 cases, so round to
-nearest stays the default. merge_adapter / unmerge_adapter always round to nearest.
+UNSLOTH_MERGE_ROUNDING=stochastic (final merge only, seeded by module name) keeps sub-ulp deltas but
+lowered merged-vs-unmerged KL in only 3 of 12 Qwen3 adapters, so round to nearest stays the default.
 """
 
 import contextvars
@@ -152,7 +146,7 @@ def patch_peft_lora_merge() -> bool:
                     try:
                         upcast = weight.data.float()
                     except torch.OutOfMemoryError:
-                        # No room for the float32 copy: PEFT's round to nearest merge still fits.
+                        # No room for a float32 copy: fall back to PEFT's nearest merge.
                         weight = None
                     else:
                         dtype = weight.dtype
