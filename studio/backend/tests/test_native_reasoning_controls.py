@@ -308,7 +308,8 @@ def test_none_effort_renders_a_closed_thinking_prefill(native_renderer, enable_t
     assert prompt.endswith("<|im_start|>assistant\n<think></think>")
 
 
-def test_explicit_thinking_gate_wins_over_none_effort(native_renderer):
+def test_none_effort_turns_thinking_off_beside_an_enabled_gate(native_renderer):
+    # The response parser treats "none" as Off for this style, so the render must too.
     from core.inference.chat_template_helpers import apply_chat_template_for_generation
 
     prompt = apply_chat_template_for_generation(
@@ -317,8 +318,49 @@ def test_explicit_thinking_gate_wins_over_none_effort(native_renderer):
         enable_thinking = True,
         reasoning_effort = "none",
     )
-    assert prompt.startswith("effort=high\nHello")
-    assert prompt.endswith("<|im_start|>assistant\n<think>")
+    assert prompt.startswith("effort=off\nHello")
+    assert prompt.endswith("<|im_start|>assistant\n<think></think>")
+
+
+@pytest.mark.parametrize(
+    "effort, rendered",
+    [("minimal", "low"), ("medium", "low"), ("max", "xhigh"), ("bogus", "high")],
+)
+def test_api_efforts_outside_the_native_levels_are_clamped(native_renderer, effort, rendered):
+    from core.inference.chat_template_helpers import apply_chat_template_for_generation
+    prompt = apply_chat_template_for_generation(
+        native_renderer,
+        [{"role": "user", "content": "Hello"}],
+        enable_thinking = True,
+        reasoning_effort = effort,
+    )
+    assert prompt.startswith(f"effort={rendered}\nHello")
+
+
+def test_disabled_gate_beside_an_effort_renders_off(native_renderer):
+    from core.inference.chat_template_helpers import apply_chat_template_for_generation
+
+    prompt = apply_chat_template_for_generation(
+        native_renderer,
+        [{"role": "user", "content": "Hello"}],
+        enable_thinking = False,
+        reasoning_effort = "high",
+    )
+    assert prompt.startswith("effort=off\nHello")
+    assert prompt.endswith("<think></think>")
+
+
+def test_mlx_rejects_a_template_override_the_native_renderer_would_ignore():
+    from core.inference.mlx_inference import (
+        MLX_TEMPLATE_PYTHON_RENDERER,
+        _template_override_status,
+    )
+
+    targets, status = _template_override_status(
+        "{{ messages }}", TokenizerWrapper(Qwen4Tokenizer()), None
+    )
+    assert targets == []
+    assert status["reason"] == MLX_TEMPLATE_PYTHON_RENDERER
 
 
 @pytest.mark.parametrize("effort", ["low", "high", "xhigh"])

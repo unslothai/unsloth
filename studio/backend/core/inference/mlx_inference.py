@@ -3690,6 +3690,10 @@ MLX_TEMPLATE_CALLABLE = (
     "the installed mlx-lm supplies this model's template as code rather than text, "
     "and prefers it over any override"
 )
+MLX_TEMPLATE_PYTHON_RENDERER = (
+    "this model builds its prompt in Python code that ignores chat templates, "
+    "so an override would have no effect"
+)
 MLX_TEMPLATE_NAMED_SET = (
     "this model ships a set of named templates rather than one, and replacing the "
     "set with a single template would lose its tool-calling variant"
@@ -3813,6 +3817,12 @@ def _template_override_status(override, tokenizer, processor):
     if any(getattr(c, "_chat_template", None) is not None for c in rendering):
         # apply_chat_template prefers a callable template over the attribute, so an assignment would be inert.
         status["reason"] = MLX_TEMPLATE_CALLABLE
+        return [], status
+    from core.inference.chat_template_helpers import native_reasoning_flags
+
+    if any(native_reasoning_flags(c) for c in rendering):
+        # Qwen4's Python renderer never reads chat_template, so an assignment would be inert.
+        status["reason"] = MLX_TEMPLATE_PYTHON_RENDERER
         return [], status
     if any(isinstance(value, (dict, list)) for _, value in blocked):
         status["reason"] = MLX_TEMPLATE_NAMED_SET

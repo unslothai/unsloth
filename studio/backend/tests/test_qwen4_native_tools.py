@@ -24,6 +24,16 @@ from .test_native_reasoning_controls import (
     zoo_tokenizer_wrapper,
 )
 
+# The assistant branch of the released Inkling 2 template, trimmed to what replay detection reads.
+INKLING_TEMPLATE = (
+    "{%- for message in messages -%}"
+    '{%- if message.role == "assistant" and message.reasoning_content -%}'
+    '{{- "<|message_model|><|content_thinking|>" ~ message.reasoning_content ~ "<|end_message|>" -}}'
+    "{%- endif -%}"
+    '{{- "<|message_user|><|content_text|>" ~ message.content ~ "<|end_message|>" -}}'
+    "{%- endfor -%}"
+)
+
 
 TOOL = {
     "type": "function",
@@ -235,14 +245,15 @@ def test_effective_worker_template_wins_over_native_replay_metadata(template):
     assert replays_reasoning_content(None, info) is False
 
 
-@pytest.mark.parametrize("rejection_reason", [None, "The renderer rejected this override"])
-def test_requested_override_controls_replay_only_if_accepted(rejection_reason):
+def test_shipped_template_keeps_controlling_replay_beside_an_accepted_override():
+    # A tool turn whose schemas the override drops renders through the shipped template.
     from core.inference.chat_template_helpers import replays_reasoning_content
-
-    info = _native_model_info()
-    info["chat_template_override_requested"] = "{{ messages }}"
-    info["chat_template_override_reason"] = rejection_reason
-    assert replays_reasoning_content(None, info) is bool(rejection_reason)
+    info = {
+        "chat_template_info": {"template": INKLING_TEMPLATE},
+        "chat_template_override_requested": "{{ messages }}",
+        "chat_template_override_reason": None,
+    }
+    assert replays_reasoning_content(None, info) is True
 
 
 def test_live_native_renderer_wins_over_stale_unsupported_metadata(native_renderer):

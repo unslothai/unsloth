@@ -1332,12 +1332,7 @@ def chat_render_target(processor, tokenizer = None):
 
 
 def _native_qwen4_parameters(tokenizer) -> set[str]:
-    """Explicit keyword parameters of the verified native Qwen4 renderer.
-
-    Qwen4's controls live in tokenization_qwen4.py / encoding_qwen4.py. Match the
-    loaded method, not a checkpoint name, and unwrap only known delegating renderers.
-    Unknown renderers and active template overrides keep template-based classification.
-    """
+    """Keyword parameters of Qwen4's tokenization_qwen4 renderer, matched by method not repo name; else empty."""
     seen = set()
     while tokenizer is not None and id(tokenizer) not in seen:
         seen.add(id(tokenizer))
@@ -1355,8 +1350,7 @@ def _native_qwen4_parameters(tokenizer) -> set[str]:
                 module == "mlx_lm.tokenizer_utils"
                 and owner == "TokenizerWrapper.apply_chat_template"
             ) or (
-                # FastMLXModel patches this method to return HF-compatible encodings;
-                # it still delegates to the same inner tokenizer when no override is set.
+                # FastMLXModel's patch still delegates to the inner tokenizer.
                 module == "unsloth_zoo.mlx.loader"
                 and name
                 == "_patch_mlx_tokenizer_call.<locals>.tokenizer_wrapper_apply_chat_template"
@@ -1412,11 +1406,7 @@ def native_reasoning_flags(tokenizer) -> dict:
 
 
 def native_tool_capabilities(tokenizer) -> dict:
-    """Qwen4 renders schemas/results and the function XML our tool loop parses.
-
-    Its native encoder consumes reasoning_content when replaying assistant turns.
-    A tools kwarg on an unknown renderer is not evidence of this protocol.
-    """
+    """Qwen4 writes the function XML our tool loop parses and replays thoughts via reasoning_content."""
     required = {"tools", "enable_thinking", "reasoning_effort", "preserve_thinking"}
     if not required <= _native_qwen4_parameters(tokenizer):
         return {}
@@ -1844,22 +1834,17 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Read the active renderer's reasoning replay contract, including worker metadata."""
+    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides.
+    A template-less native renderer (Qwen4) reports its contract through worker metadata."""
     if template is None and tokenizer is None and isinstance(model_info, dict):
         info = model_info.get("chat_template_info") or {}
-        override = model_info.get("chat_template_override_requested")
+        template = info.get("template")
         if (
-            isinstance(override, str)
-            and override.strip()
-            and not model_info.get("chat_template_override_reason")
+            template is None
+            and (info.get("native_tool_capabilities") or {}).get("replays_reasoning_content")
+            is True
         ):
-            template = override
-        else:
-            template = info.get("template")
-            native = info.get("native_tool_capabilities")
-            if template is None and isinstance(native, dict):
-                if native.get("replays_reasoning_content") is True:
-                    return True
+            return True
     if template is not None:
         markers = detect_reasoning_channel_markers_from_template(template, tools)
     else:
@@ -3226,11 +3211,17 @@ def apply_chat_template_for_generation(
     A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
 
-    if reasoning_effort == "none" and native_reasoning_flags(tokenizer):
-        # Qwen4 rejects "none" even with thinking disabled. Its boolean gate handles Off;
-        # pass it explicitly because mlx-lm otherwise inserts its own thinking default.
-        enable_thinking = False if enable_thinking is None else enable_thinking
-        reasoning_effort = None
+    _native = native_reasoning_flags(tokenizer) if reasoning_effort is not None else {}
+    if _native:
+        # Qwen4 raises on any effort outside its own levels and on enable_thinking=False beside one.
+        # Off goes through the boolean gate, explicit because mlx-lm otherwise inserts its own default.
+        if reasoning_effort == "none" or enable_thinking is False:
+            enable_thinking, reasoning_effort = False, None
+        else:
+            from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+            reasoning_effort = _clamp_reasoning_effort_to_levels(
+                reasoning_effort, _native["reasoning_effort_levels"]
+            )
     for template in _selected_chat_template_strings(tokenizer, tools):
         messages = prepare_image_turn_boundaries(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)

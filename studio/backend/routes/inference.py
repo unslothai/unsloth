@@ -39489,6 +39489,26 @@ async def produce_openai_chat_completions(
         and _sf_supports_tools
         and ((payload.tools and len(payload.tools) > 0) or _sf_has_tool_msgs)
     )
+    if (
+        _sf_client_tools
+        and payload.tool_choice not in (None, "auto", "none")
+        and _sf_image_tpl is None
+        and (
+            (_sf_model_info.get("chat_template_info") or {}).get("native_tool_capabilities") or {}
+        ).get("supports_tools")
+        is True
+        and _sf_rendered_features(backend, _sf_model_info, payload.tools)[1] is None
+    ):
+        # A forced call needs a template-derived call prefix; a Python renderer (Qwen4) has none.
+        raise _reject(
+            400,
+            openai_error_body(
+                "This model renders chat in Python and supports tool_choice 'auto' and 'none' only.",
+                status = 400,
+                code = "unsupported_parameter",
+                param = "tool_choice",
+            ),
+        )
     _sf_response_format = _response_format_beside_tools(
         payload, payload.tools if _sf_client_tools else None
     )
