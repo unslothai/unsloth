@@ -1842,3 +1842,23 @@ def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
         {id(pinned_user), id(pinned_result)},
     )
     assert proof is None
+
+
+def test_a_mixed_density_cut_refills_to_the_turns_that_fit(monkeypatch):
+    # The first probe already overflows, so the bite runs on its density and cuts past the recent exchange.
+    messages = []
+    for content in ("a" * 12000, "中" * 4000, "中" * 971):
+        messages += [{"role": "user", "content": content}, {"role": "assistant", "content": "ok"}]
+    messages.append({"role": "user", "content": "next"})
+
+    def count(candidate):
+        return 10 + sum(
+            5 + (len(c) // 8 if c.isascii() else len(c))
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]

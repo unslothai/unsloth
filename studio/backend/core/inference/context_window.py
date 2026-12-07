@@ -877,9 +877,8 @@ def _counted_overflow(
     count_tokens: Callable[[list[dict]], int],
     estimate_message: Callable[[dict], int],
     protected_message_ids: Optional[set[int]] = None,
-) -> Optional[tuple[list[dict], int, int, Optional[tuple[list[dict], int, int]]]]:
-    """(window, dropped, tokens, fitting) for a newest window counted over target, else None; fitting is the
-    largest counted window under target, as (window, dropped, tokens), or None.
+) -> Optional[tuple[list[dict], int, int]]:
+    """(window, dropped, tokens) for a newest window counted over target, else None.
 
     Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
     a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
@@ -888,7 +887,6 @@ def _counted_overflow(
         return None
     total = sum(estimate_message(m) for m in messages)
     alive = {id(m) for m in messages}
-    fitting = None
     span = target * 1.5
     while span < total:
         window, dropped = truncate_oldest_messages(
@@ -908,9 +906,7 @@ def _counted_overflow(
             else 0
         )
         if proven > target:
-            return window, dropped, tokens, fitting
-        if tokens <= target:
-            fitting = (window, dropped, tokens)
+            return window, dropped, tokens
         # Size the next window from the density just measured, so a dense tokenizer costs one more count.
         density = tokens / max(1, sum(estimate_message(m) for m in window))
         span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
@@ -968,7 +964,7 @@ def fit_rolling_context(
     if proof is None:
         initial_tokens = current_tokens = count_tokens(fitted)
     else:
-        window, window_dropped, window_tokens, fitting = proof
+        window, window_dropped, window_tokens = proof
         initial_tokens = current_tokens = max(
             prompt_target + 1,
             _calibrated_total(
@@ -1035,14 +1031,29 @@ def fit_rolling_context(
         fitted = candidate
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
-    # The probe already counted a larger window that fits; a bite priced on the overfull one cut past it.
-    if (
-        adopted
-        and fitting is not None
-        and fitting[2] <= trim_target
-        and len(fitting[0]) > len(fitted)
-    ):
-        fitted, dropped_total, current_tokens = fitting
+    if adopted and current_tokens <= trim_target:
+        # Bites price turns by the window's density, which a mixed history can over-cut: refill the
+        # deepest cut that still fits, between the overfull window and this cut (fewer cut, more tokens).
+        # Cuts snap to whole turns, so `upper` bounds the cut sizes not yet tried.
+        lo, upper = window_dropped, dropped_total
+        mid = upper - 1
+        while upper - lo > 1:
+            candidate, cut = truncate_oldest_messages(
+                messages,
+                1.0,
+                protected_message_ids = protected_message_ids,
+                min_dropped = mid,
+                estimate_message = estimate_message,
+            )
+            if cut < dropped_total:
+                tokens = count_tokens(candidate)
+                if tokens > trim_target:
+                    lo = cut
+                    mid = (lo + upper) // 2
+                    continue
+                fitted, dropped_total, current_tokens = candidate, cut, tokens
+            upper = mid
+            mid = (lo + upper) // 2
 
     if current_tokens > prompt_target:
         if proof is not None:
