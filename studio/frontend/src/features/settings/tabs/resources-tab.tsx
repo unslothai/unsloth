@@ -61,6 +61,7 @@ import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -281,9 +282,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
@@ -1443,6 +1442,7 @@ export function ResourcesTab() {
               {t("settings.resources.storage.changeAction")}
             </Button>
           </SettingsCardRow>
+          {isOwner ? <ProjectsHomeSetting /> : null}
           <CacheStorageRows cache={cache} />
         </SettingsCard>
       </SettingsSection>

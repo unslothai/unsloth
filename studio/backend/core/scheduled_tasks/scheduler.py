@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.inference.message_content import with_attachments
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -191,6 +192,7 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
 def _run_instructions(task: dict, now_ms: int) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
+    from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
@@ -199,9 +201,18 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     # Read as Chat does: a snapshot or prompt of the wrong type is absent.
     chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
     chat_prompt = chat_settings.get("systemPrompt")
+    global_prompt = get_client_preferences().get("globalSystemPrompt")
+    global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
+    global_text = global_prompt.get("systemPrompt")
     parts = [
         f"<agents_md>\n{agents_md}\n</agents_md>" if agents_md else "",
         f"<project_instructions>\n{instructions}\n</project_instructions>" if instructions else "",
+        _resolve_prompt_variables(
+            global_text if isinstance(global_text, str) else "",
+            global_prompt.get("systemVariables"),
+            task,
+            now_ms,
+        ).strip(),
         _resolve_prompt_variables(
             chat_prompt if isinstance(chat_prompt, str) else "",
             chat_settings.get("systemVariables"),
@@ -215,6 +226,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
 
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
 def _target_chat(task: dict) -> Optional[dict]:
@@ -274,8 +286,7 @@ def _shown_branch(messages: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
-def _message_text(message: dict) -> str:
-    content = message.get("content")
+def _message_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     parts = content if isinstance(content, list) else []
@@ -295,17 +306,33 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         return [], None
     branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
     turns: list[dict] = []
+    pieces: list[tuple[str, str]] = []
     for message in branch:
-        text = _message_text(message)
+        typed = _message_text(message.get("content"))
+        attached = _message_text(with_attachments({**message, "content": None}))
+        text = "\n".join(part for part in (typed, attached) if part)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            was_typed, was_attached = pieces[-1]
+            pieces[-1] = (
+                f"{was_typed}\n\n{typed}".strip(),
+                f"{was_attached}\n\n{attached}".strip(),
+            )
         else:
             turns.append({"role": message["role"], "content": text})
+            pieces.append((typed, attached))
     kept: list[dict] = []
     total = 0
-    for turn in reversed(turns[-_HISTORY_TURNS:]):
+    recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
+    for turn, (typed, attached) in reversed(recent):
+        room = _HISTORY_CHARS - total
+        if len(turn["content"]) > room and attached and (len(typed) < room or not kept):
+            both = "\n".join(part for part in (typed, attached) if part)
+            head = both[: max(room - len(_ATTACHMENT_CUT_NOTE), len(typed))]
+            head = head[: max(head.rfind("\n"), len(typed))]
+            turn = {**turn, "content": head.strip() + _ATTACHMENT_CUT_NOTE}
         total += len(turn["content"])
         if total > _HISTORY_CHARS and kept:
             break
@@ -313,8 +340,6 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
-    if kept and kept[-1]["role"] == "user":
-        kept.pop()
     return kept, (branch[-1]["id"] if branch else None)
 
 
@@ -401,13 +426,33 @@ def _speech_only(llama: Any, orchestrator: Any) -> bool:
     return bool(info.get("is_audio"))
 
 
+# Translate's models (frontend lib/translation-models.ts): Chat reads their slot as empty, so a run does too.
+_TRANSLATION_ONLY_REPOS = frozenset(
+    {
+        "unslothai/hy-mt3-1.8b-gguf",
+        "unslothai/hy-mt3-7b-gguf",
+        "unslothai/hy-mt3-30b-a3b-gguf",
+        "unslothai/hy-mt3-1.8b-fp8",
+        "unslothai/hy-mt3-7b-fp8",
+        "unslothai/hy-mt3-30b-a3b-fp8",
+        "unsloth/hy-mt2-1.8b-gguf",
+        "unsloth/hy-mt2-7b-gguf",
+    }
+)
+
+
+def _translation_only(name: Optional[str]) -> bool:
+    return (name or "").strip().lower() in _TRANSLATION_ONLY_REPOS
+
+
 def _slot_model(slot: Any) -> Optional[str]:
     if _speech_only(slot.llama, slot.orchestrator):
         return None
     if getattr(slot.llama, "is_loaded", False) and getattr(slot.llama, "model_identifier", None):
-        return str(slot.llama.model_identifier)
-    name = getattr(slot.orchestrator, "active_model_name", None)
-    return str(name) if name else None
+        name = slot.llama.model_identifier
+    else:
+        name = getattr(slot.orchestrator, "active_model_name", None)
+    return str(name) if name and not _translation_only(name) else None
 
 
 def _sole_kept_model() -> Optional[str]:
@@ -423,6 +468,7 @@ def _sole_kept_model() -> Optional[str]:
             account_access.managed_account() and account_access.resident_hidden("chat", primary)
         )
         and not _speech_only(get_llama_cpp_backend(), _peek_inference_backend())
+        and not _translation_only(primary)
     ):
         return None
     names = [name for name in map(_slot_model, model_slots.visible()) if name]
@@ -447,12 +493,16 @@ def _model_is_loaded(model: str) -> bool:
     )
 
 
-# Levels the request accepts; a template may list others, which a run never sends.
+# Levels Lowest/Highest may pick; a template may list others, which they never send.
 _EFFORT_LEVELS = ("minimal", "low", "medium", "high", "max", "xhigh")
 
 
-def _reasoning_fields(effort: Optional[str], connection: bool, on_loaded_model: bool) -> dict:
-    """The request fields for a task's thinking effort; None keeps the model's default."""
+def _reasoning_fields(
+    effort: Optional[str],
+    connection: bool,
+    flags: Optional[dict] = None,
+) -> dict:
+    """Request fields for a task's effort (None: the model's default) given the model's ``flags``."""
     if effort is None:
         return {}
     relative = {"off": "none", "lowest": "low", "highest": "high"}
@@ -460,33 +510,31 @@ def _reasoning_fields(effort: Optional[str], connection: bool, on_loaded_model: 
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
         return {"enable_thinking": True, "reasoning_effort": effort}
-    backend = None
-    if on_loaded_model:
-        from routes.inference import get_llama_cpp_backend
-        backend = get_llama_cpp_backend()
-        if not getattr(backend, "is_loaded", False):
-            backend = None
-    if backend is None:
+    if flags is None:
         if effort == "off":
             return {"enable_thinking": False}
         return {
             "enable_thinking": True,
             "reasoning_effort": "low" if effort == "lowest" else "high",
         }
-    if not backend.supports_reasoning:
+    if not flags.get("supports_reasoning"):
         return {}
-    style = backend.reasoning_style
+    style = flags.get("reasoning_style")
+    levels = [
+        level
+        for level in (flags.get("reasoning_effort_levels") or ["low", "medium", "high"])
+        if level in _EFFORT_LEVELS
+    ] or ["low", "high"]
     if effort == "off":
-        if backend.reasoning_always_on or style == "reasoning_effort":
+        if flags.get("reasoning_always_on"):
             return {}
+        if style == "reasoning_effort":
+            # Effort-only templates ignore enable_thinking: name the level, "none" when offered.
+            offers_none = "none" in (flags.get("reasoning_effort_levels") or ())
+            return {"reasoning_effort": "none" if offers_none else levels[0]}
         return {"enable_thinking": False}
     if style == "enable_thinking":
         return {"enable_thinking": True}
-    levels = [
-        level
-        for level in (backend.reasoning_effort_levels or ["low", "medium", "high"])
-        if level in _EFFORT_LEVELS
-    ] or ["low", "high"]
     fields = {"reasoning_effort": levels[0] if effort == "lowest" else levels[-1]}
     if style == "enable_thinking_effort":
         fields["enable_thinking"] = True
@@ -662,18 +710,23 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def _tool_fields(web_search: bool) -> dict:
-    """Web search only, never python or terminal: nobody is there to approve a call, so "off" never prompts."""
+def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
+    """Use only tools explicitly enabled on the task, with no interactive approval."""
     from state.tool_policy import get_tool_policy
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
-    if not web_search or get_tool_policy() is False:
+    if get_tool_policy() is False:
+        if mcp_enabled:
+            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+        web_search = False
+    if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
         # means every built-in, python and terminal included.
         return {"tool_choice": "none", "enabled_tools": []}
     return {
         "enable_tools": True,
-        "enabled_tools": ["web_search"],
+        "enabled_tools": ["web_search"] if web_search else [],
+        "mcp_enabled": mcp_enabled,
         "permission_mode": "off",
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
@@ -693,7 +746,7 @@ async def generate_answer(
     cancel_event: threading.Event,
     holder: Optional[SwapHolder] = None,
 ) -> Answer:
-    """Ask the chat model to do the task; web search is the only tool a run may use."""
+    """Ask the chat model to do the task with its explicitly selected tools."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -707,6 +760,7 @@ async def generate_answer(
     from models.inference import ChatCompletionRequest
     from routes.inference import (
         _chat_completion_from_connection_stream,
+        _loaded_slot_ident,
         _relay_split_thinking,
         allow_model_switch_for_request,
         load_alongside_for_request,
@@ -752,6 +806,7 @@ async def generate_answer(
         activity.reserve()
         producer: Optional[asyncio.Future] = None
         response = None
+        mcp_thread: Optional[str] = None
         try:
             # Also bounds a stuck model load or unload so one wait cannot block other tasks.
             try:
@@ -766,6 +821,8 @@ async def generate_answer(
             # Built once admitted: a model kept alongside is chosen as it stands now, not before a load or unload.
             if not task.get("model") and (kept := _sole_kept_model()):
                 model_fields = {"model": kept}
+            elif not task.get("model") and _translation_only(_loaded_slot_ident()):
+                raise RunFailed("no_model")
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 instructions, (history, chat_parent_id) = await asyncio.wait_for(
@@ -776,6 +833,16 @@ async def generate_answer(
                 )
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
+            tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            if history and history[-1]["role"] == "user":
+                # Strict chat templates need alternating roles; the task prompt is a user turn.
+                history.append(
+                    {
+                        "role": "assistant",
+                        "content": "[No assistant reply was recorded for the preceding message.]",
+                    }
+                )
             payload = ChatCompletionRequest.model_validate(
                 {
                     "messages": [
@@ -791,19 +858,23 @@ async def generate_answer(
                         if history
                         else {}
                     ),
-                    **_tool_fields(bool(task.get("webSearch"))),
+                    **tool_fields,
                     **model_fields,
-                    **_reasoning_fields(
-                        task.get("reasoningEffort"),
-                        provider is not None,
-                        # Only the primary's levels are known here: a model kept beside it gets the generic fields.
-                        on_loaded_model = not allow_switch
-                        and (
-                            not model_fields.get("model") or _primary_serves(model_fields["model"])
-                        ),
+                    **(
+                        _reasoning_fields(task.get("reasoningEffort"), True)
+                        if provider is not None
+                        else {}
                     ),
                 }
             )
+            if provider is None:
+                # Resolved by the chat route against the model that serves the run, once loaded or routed.
+                payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+
+            if mcp_server_ids:
+                payload._scheduled_mcp_server_ids = mcp_server_ids
+                # Stateful MCP sessions last one run, closed in release().
+                payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
 
@@ -871,6 +942,11 @@ async def generate_answer(
 
             def release(*_: Any) -> None:
                 activity.finish(request.scope)
+                if mcp_thread is not None:
+                    from core.inference.tools import close_mcp_thread_sessions
+
+                    # Off the loop: past the cleanup queue's cap a close runs inline.
+                    loop.run_in_executor(None, close_mcp_thread_sessions, mcp_thread)
                 if producer is None:
                     end_in_process_request(request.scope, answered = False)
 
@@ -977,6 +1053,7 @@ def save_chat(task: dict, run: dict, answer: Answer, started_at: int, finished_a
                     "createdAt": answered_at,
                 },
             ],
+            return_rows = False,
         )
     except Exception:
         # Never leave an empty chat behind.

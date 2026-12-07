@@ -4180,6 +4180,7 @@ def _run_validate_prebuilt_choice(
     monkeypatch.setattr(src, "preflight_macos_installed_binaries", lambda *a, **k: None)
     monkeypatch.setattr(src, "ensure_repo_shape", lambda *a, **k: None)
     monkeypatch.setattr(src, "write_prebuilt_metadata", lambda *a, **k: None)
+    monkeypatch.setattr(src, "bundle_lists_vulkan_device", lambda *a, **k: True)
     monkeypatch.setattr(
         src,
         "validate_quantize",
@@ -4302,6 +4303,20 @@ def test_probe_routed_vulkan_bundle_that_lists_a_gpu_is_kept(tmp_path, monkeypat
     assert _run_vulkan_device_gate(monkeypatch, tmp_path, required = True, listed = True) == [True]
 
 
+def test_sycl_bundle_that_lists_no_sycl_gpu_falls_back(tmp_path, monkeypatch):
+    with pytest.raises(PrebuiltFallback, match = "lists no SYCL GPU"):
+        _run_vulkan_device_gate(
+            monkeypatch, tmp_path, required = False, listed = False, install_kind = "linux-sycl"
+        )
+
+
+def test_sycl_bundle_that_lists_a_sycl_gpu_is_kept(tmp_path, monkeypatch):
+    listings = _run_vulkan_device_gate(
+        monkeypatch, tmp_path, required = False, listed = True, install_kind = "linux-sycl"
+    )
+    assert listings == [True]
+
+
 @pytest.mark.parametrize(
     "required, install_kind",
     [(False, "linux-vulkan"), (True, "linux-arm64")],
@@ -4343,6 +4358,309 @@ def test_bundle_lists_vulkan_device_missing_binary_is_no_gpu(tmp_path):
     missing = tmp_path / "llama-server"
     assert (
         INSTALL_LLAMA_PREBUILT.bundle_lists_vulkan_device(missing, tmp_path, linux_host()) is False
+    )
+
+
+def _run_gpu_device_gate(
+    monkeypatch,
+    tmp_path,
+    *,
+    host,
+    install_kind,
+    listing = None,
+):
+    src = INSTALL_LLAMA_PREBUILT
+    server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
+    calls = []
+    if listing is not None:
+
+        def fake_listing(*args, **kwargs):
+            calls.append((args, kwargs))
+            return listing
+
+        monkeypatch.setattr(src, "bundle_lists_vulkan_device", fake_listing)
+    monkeypatch.setattr(
+        src, "preferred_source_archive", lambda *a, **k: ("repo", "ref", None, False)
+    )
+    monkeypatch.setattr(src, "hydrate_source_tree", lambda *a, **k: None)
+    monkeypatch.setattr(src, "install_from_archives", lambda *a, **k: (server_path, server_path))
+    monkeypatch.setattr(src, "runtime_payload_is_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(src, "preflight_linux_installed_binaries", lambda *a, **k: None)
+    monkeypatch.setattr(src, "preflight_macos_installed_binaries", lambda *a, **k: None)
+    monkeypatch.setattr(src, "ensure_repo_shape", lambda *a, **k: None)
+    monkeypatch.setattr(src, "write_prebuilt_metadata", lambda *a, **k: None)
+    monkeypatch.setattr(src, "_RUN_STAGED_PREBUILT_VALIDATION", False)
+    bundle_name = f"app-b9998-{install_kind}.tar.gz"
+    source_archive = tmp_path / "source.tar.gz"
+    bundle_archive = tmp_path / "bundle.tar.gz"
+    source_archive.write_bytes(b"source")
+    bundle_archive.write_bytes(b"bundle")
+    choice = asset_choice(
+        name = bundle_name,
+        url = "file://bundle",
+        repo = "local",
+        tag = "b9998",
+        source_label = "local",
+        is_ready_bundle = True,
+        install_kind = install_kind,
+        runtime_line = "cuda12" if "cuda" in install_kind else None,
+        expected_sha256 = "ab" * 32,
+    )
+    src.validate_prebuilt_choice(
+        choice,
+        host,
+        tmp_path / "install",
+        tmp_path / "work",
+        tmp_path / "stories260K.gguf",
+        requested_tag = "b9998",
+        llama_tag = "b9998",
+        release_tag = "b9998",
+        approved_checksums = approved_checksums_for(
+            "b9998",
+            source_archive = source_archive,
+            bundle_archive = bundle_archive,
+            bundle_name = bundle_name,
+        ),
+        prebuilt_fallback_used = False,
+        quantized_path = tmp_path / "stories260K-q4.gguf",
+    )
+    return calls
+
+
+_NVIDIA_HOST = dict(has_physical_nvidia = True, has_usable_nvidia = True, compute_caps = ["75"])
+
+
+@pytest.mark.parametrize(
+    "install_kind, host_kwargs, label",
+    [
+        ("linux-cuda", _NVIDIA_HOST, "CUDA"),
+        ("linux-arm64-cuda", _NVIDIA_HOST, "CUDA"),
+    ],
+)
+def test_gpu_bundle_that_lists_no_gpu_falls_back(
+    tmp_path, monkeypatch, install_kind, host_kwargs, label
+):
+    with pytest.raises(PrebuiltFallback, match = f"lists no {label} GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**host_kwargs),
+            install_kind = install_kind,
+            listing = False,
+        )
+
+
+def test_cuda_bundle_fallback_names_why_its_backend_did_not_load(tmp_path, monkeypatch):
+    reason = "libggml-cuda.so: undefined symbol: cudaMemcpyBatchAsync, version libcudart.so.12"
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "cuda_backend_load_error", lambda *a, **k: reason)
+    with pytest.raises(PrebuiltFallback, match = "undefined symbol: cudaMemcpyBatchAsync"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+            listing = False,
+        )
+
+
+def _fake_venv_cuda_runtime(tmp_path: Path, monkeypatch) -> Path:
+    prefix = tmp_path / "venv"
+    runtime = prefix / "lib" / "python3.13" / "site-packages" / "nvidia" / "cuda_runtime" / "lib"
+    runtime.mkdir(parents = True)
+    (runtime / "libcudart.so.12").write_bytes(b"")
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.sys, "prefix", str(prefix))
+    return runtime
+
+
+def _cuda_list_devices_order(tmp_path, monkeypatch, tegra: bool) -> list[str]:
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    system_runtime = tmp_path / "usr_local_cuda_12_8" / "lib64"
+    system_runtime.mkdir(parents = True)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    monkeypatch.setattr(src, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.setattr(
+        src, "linux_runtime_dirs_for_required_libraries", lambda libs: [str(system_runtime)]
+    )
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    env = src._list_devices_env(
+        bin_dir / "llama-server", tmp_path / "install", linux_host(), "cuda12"
+    )
+    dirs = env["LD_LIBRARY_PATH"].split(os.pathsep)
+    assert dirs[0] == str(bin_dir.resolve())
+    return [d for d in dirs if d in (str(venv_runtime.resolve()), str(system_runtime.resolve()))]
+
+
+def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = False)
+    assert "venv" in order[0] and "usr_local" in order[1]
+
+
+def test_cuda_list_devices_env_keeps_system_cuda_first_on_jetson(tmp_path, monkeypatch):
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = True)
+    assert "usr_local" in order[0] and "venv" in order[1]
+
+
+def test_cuda_list_devices_env_leaves_non_cuda_lines_alone(tmp_path, monkeypatch):
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+
+    env = src._list_devices_env(bin_dir / "llama-server", tmp_path / "install", linux_host(), None)
+
+    assert str(venv_runtime.resolve()) not in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "dlopen probe is Linux only")
+def test_cuda_backend_load_error_reports_the_loader_message(tmp_path):
+    src = INSTALL_LLAMA_PREBUILT
+    server_path = tmp_path / "llama-server"
+    assert src.cuda_backend_load_error(server_path, dict(os.environ)) is None
+    (tmp_path / "libggml-cuda.so").write_bytes(b"not an ELF file")
+    reason = src.cuda_backend_load_error(server_path, dict(os.environ))
+    assert reason is not None and "libggml-cuda.so" in reason
+
+
+def _windows_cuda12_runtime_dir(tmp_path: Path, monkeypatch) -> None:
+    runtime = tmp_path / "cuda12_dlls"
+    runtime.mkdir()
+    for name in ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"):
+        (runtime / name).write_bytes(b"")
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "windows_runtime_dirs", lambda: [str(runtime)])
+
+
+def test_windows_cuda_bundle_that_lists_no_gpu_falls_back(tmp_path, monkeypatch):
+    _windows_cuda12_runtime_dir(tmp_path, monkeypatch)
+    with pytest.raises(PrebuiltFallback, match = "lists no CUDA GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = windows_host(**_NVIDIA_HOST),
+            install_kind = "windows-cuda",
+            listing = False,
+        )
+
+
+def test_windows_cuda_bundle_without_a_runtime_is_left_to_the_wheel_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "windows_runtime_dirs", lambda: [])
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = windows_host(**_NVIDIA_HOST),
+        install_kind = "windows-cuda",
+        listing = False,
+    )
+    assert calls == []
+
+
+def test_gpu_bundle_that_lists_its_gpu_is_kept_and_checked_once(tmp_path, monkeypatch):
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = linux_host(**_NVIDIA_HOST),
+        install_kind = "linux-cuda",
+        listing = True,
+    )
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[3] is INSTALL_LLAMA_PREBUILT._LISTED_CUDA_DEVICE_RE
+    assert kwargs == {"runtime_line": "cuda12"}
+
+
+@pytest.mark.parametrize(
+    "install_kind, host_kwargs",
+    [
+        ("linux-cuda", dict(has_physical_nvidia = True, has_usable_nvidia = False)),
+        # ROCm bundles are not checked yet (no real-host evidence for the probe environment).
+        ("linux-rocm", dict(has_rocm = True)),
+        ("linux-cpu", _NVIDIA_HOST),
+        ("linux-vulkan", _NVIDIA_HOST),
+    ],
+    ids = ["cuda-no-usable-gpu", "rocm-bundle", "cpu-bundle", "vulkan-bundle"],
+)
+def test_gpu_device_gate_skips_hosts_and_bundles_it_does_not_cover(
+    tmp_path, monkeypatch, install_kind, host_kwargs
+):
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = linux_host(**host_kwargs),
+        install_kind = install_kind,
+        listing = False,
+    )
+    assert calls == []
+
+
+def _fake_dlopen_server(tmp_path: Path) -> Path:
+    """A llama-server that, like a GGML_BACKEND_DL build, lists CUDA0 only when libcudart.so.12 is on LD_LIBRARY_PATH."""
+    server = tmp_path / "install" / "build" / "bin" / "llama-server"
+    server.parent.mkdir(parents = True, exist_ok = True)
+    server.write_text(
+        "#!/bin/sh\n"
+        'echo "Available devices:"\n'
+        "IFS=:; for d in $LD_LIBRARY_PATH; do\n"
+        '  if [ -f "$d/libcudart.so.12" ]; then echo "  CUDA0: Tesla T4 (15095 MiB, 14930 MiB free)"; exit 0; fi\n'
+        "done\n"
+        'echo "  (none)"\n',
+        encoding = "utf-8",
+    )
+    server.chmod(0o755)
+    return server
+
+
+def _pip_cuda12_runtime(tmp_path: Path) -> Path:
+    site_dir = tmp_path / "site-packages"
+    for sub, names in (
+        ("cuda_runtime", ("libcudart.so.12",)),
+        ("cublas", ("libcublas.so.12", "libcublasLt.so.12")),
+    ):
+        lib = site_dir / "nvidia" / sub / "lib"
+        lib.mkdir(parents = True, exist_ok = True)
+        for name in names:
+            (lib / name).write_bytes(b"")
+    return site_dir
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
+def test_cuda_bundle_whose_backend_cannot_load_falls_back(tmp_path, monkeypatch):
+    _fake_dlopen_server(tmp_path)
+    src = INSTALL_LLAMA_PREBUILT
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    monkeypatch.setattr(src, "linux_runtime_dirs_for_required_libraries", lambda required: [])
+    with pytest.raises(PrebuiltFallback, match = "lists no CUDA GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
+def test_cuda_bundle_with_the_runtime_in_pip_wheels_is_kept(tmp_path, monkeypatch):
+    _fake_dlopen_server(tmp_path)
+    site_dir = _pip_cuda12_runtime(tmp_path)
+    src = INSTALL_LLAMA_PREBUILT
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.setattr(
+        src,
+        "linux_runtime_dirs_for_required_libraries",
+        lambda required: [str(p) for p in sorted(site_dir.glob("nvidia/*/lib"))],
+    )
+    assert (
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+        )
+        == []
     )
 
 
@@ -7338,3 +7656,165 @@ def test_a_reused_marker_takes_the_walk_back_this_run_made():
     assert not set(patch(marker, None)) & {"walked_back_from", "walked_back_on_macos"}
     retired = patch(recorded, None)
     assert retired["walked_back_from"] is None and retired["walked_back_on_macos"] is None
+
+
+# A published bundle can ship without the DiffusionGemma visual-server (b12540's macOS
+# bundles do). Re-extracting that same bundle never backfills it, so without a record
+# every update re-downloaded and re-validated a complete install.
+_NO_VS_MAC = "llama-b12540-mix-c4017f9-bin-macos-arm64.tar.gz"
+
+
+def _bundle_only(choice: AssetChoice, *extra: tuple[str, str, tuple[str, str]]):
+    return release_checksums((choice.name, choice.expected_sha256, PREBUILT), *extra)
+
+
+def _published_mac_choice(name: str = _NO_VS_MAC) -> AssetChoice:
+    return asset_choice(name = name, install_kind = "macos-arm64", source_label = "published")
+
+
+def _write_published_marker(install_dir: Path, asset: str, **extra) -> Path:
+    M = INSTALL_LLAMA_PREBUILT
+    install_dir.mkdir(parents = True, exist_ok = True)
+    marker = {
+        "asset": asset,
+        "source": "published",
+        "backend": M.backend_for_install_kind("macos-arm64"),
+        **extra,
+    }
+    path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
+    path.write_text(json.dumps(marker), encoding = "utf-8")
+    return path
+
+
+def test_a_bundle_without_the_visual_server_is_recorded_and_stops_the_backfill(
+    tmp_path: Path,
+) -> None:
+    M = INSTALL_LLAMA_PREBUILT
+    host = macos_host()
+    choice = _published_mac_choice()
+    install_dir = tmp_path / "llama.cpp"
+    marker_path = _write_published_marker(install_dir, choice.name)
+
+    # No record yet: an install that predates the copy allowlist still gets its one backfill.
+    assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is True
+    marker = json.loads(marker_path.read_text(encoding = "utf-8"))
+    assert M._diffusion_visual_server_missing_for_marker(install_dir, host, marker) is True
+
+    M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice))
+    marker = json.loads(marker_path.read_text(encoding = "utf-8"))
+    assert marker[M.MARKER_VISUAL_SERVER_ABSENT] == choice.name
+    assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is False
+    assert M._diffusion_visual_server_missing_for_marker(install_dir, host, marker) is False
+
+    # A later bundle is a different asset, so the record does not hide its backfill.
+    newer = _published_mac_choice("llama-b12600-mix-0000000-bin-macos-arm64.tar.gz")
+    assert M.diffusion_visual_server_backfill_needed(install_dir, host, newer) is True
+    marker["asset"] = newer.name
+    assert M._diffusion_visual_server_missing_for_marker(install_dir, host, marker) is True
+
+
+def test_a_complete_install_is_never_marked_as_missing_the_visual_server(tmp_path: Path) -> None:
+    M = INSTALL_LLAMA_PREBUILT
+    host = macos_host()
+    choice = _published_mac_choice()
+    install_dir = tmp_path / "llama.cpp"
+    marker_path = _write_published_marker(install_dir, choice.name)
+    binary = install_dir / "build" / "bin" / "llama-diffusion-gemma-visual-server"
+    binary.parent.mkdir(parents = True)
+    binary.write_bytes(b"bin\n")
+    before = marker_path.read_bytes()
+
+    M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice))
+    # A marker naming another asset is not this bundle's record either.
+    other = _published_mac_choice("other.tar.gz")
+    M.record_visual_server_absence(install_dir, host, other, _bundle_only(other))
+
+    assert marker_path.read_bytes() == before
+
+
+def test_a_release_with_a_standalone_visual_server_keeps_its_retry_path(tmp_path: Path) -> None:
+    """A failed fetch of an approved standalone visual-server is transient: recording the
+    absence would stop the next update's backfill, which is what retries that fetch."""
+    M = INSTALL_LLAMA_PREBUILT
+    host = macos_host()
+    choice = _published_mac_choice()
+    install_dir = tmp_path / "llama.cpp"
+    marker_path = _write_published_marker(install_dir, choice.name)
+    before = marker_path.read_bytes()
+    standalone = ("llama-diffusion-gemma-visual-server-macos-arm64", "c" * 64, PREBUILT)
+
+    M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice, standalone))
+
+    assert marker_path.read_bytes() == before
+    assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is True
+    # The Windows twin of a standalone artifact does not count for this macOS host.
+    windows_only = (standalone[0] + ".exe", "c" * 64, PREBUILT)
+    M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice, windows_only))
+    assert (
+        json.loads(marker_path.read_text(encoding = "utf-8"))[M.MARKER_VISUAL_SERVER_ABSENT]
+        == choice.name
+    )
+
+
+def test_a_second_update_on_a_bundle_without_the_visual_server_downloads_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """First install records the absence, so the second update takes the already-matches skip."""
+    M = INSTALL_LLAMA_PREBUILT
+    host = macos_host()
+    choice = _published_mac_choice()
+    install_dir = tmp_path / "llama.cpp"
+    release_plan = M.InstallReleasePlan(
+        requested_tag = "latest",
+        llama_tag = "b12540",
+        release_tag = "b12540-mix-c4017f9",
+        attempts = [choice],
+        approved_checksums = release_checksums((choice.name, choice.expected_sha256, PREBUILT)),
+    )
+    route = types.SimpleNamespace(
+        host = host, backend = "auto", published_repo = "unslothai/llama.cpp", published_release_tag = ""
+    )
+    monkeypatch.setattr(M, "route_backend_request", lambda **_k: route)
+    monkeypatch.setattr(M, "existing_install_current_without_plan", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        M,
+        "select_backend_install",
+        lambda **_k: M.BackendSelection(
+            backend = "auto",
+            host = host,
+            published_repo = "unslothai/llama.cpp",
+            published_release_tag = "",
+            requested_tag = "latest",
+            release_plans = [release_plan],
+            persist_llama_backend = None,
+            persist_rocm_gfx = None,
+        ),
+    )
+    monkeypatch.setattr(M, "existing_install_matches_plan", lambda d, *_a, **_k: d.is_dir())
+    monkeypatch.setattr(M, "existing_install_matches_choice", lambda *_a, **_k: False)
+    monkeypatch.setattr(M, "sync_marker_selection", lambda *_a, **_k: None)
+    monkeypatch.setattr(M, "ensure_fit_params_executable", lambda *_a, **_k: None)
+    monkeypatch.setattr(M, "resolve_validation_model", lambda probe: probe)
+    monkeypatch.setattr(M, "ensure_converter_scripts", lambda *_a, **_k: None)
+    monkeypatch.setattr(M, "ensure_diffusion_visual_server", lambda *_a, **_k: None)
+    installs: list[str] = []
+
+    def fake_validate(attempts, _host, _install_dir, work_dir, *_a, **_k):
+        installs.append(attempts[0].name)
+        staging = work_dir / "staged"
+        _write_published_marker(staging, attempts[0].name)
+        return attempts[0], staging, False
+
+    monkeypatch.setattr(M, "validate_prebuilt_attempts", fake_validate)
+    monkeypatch.setattr(
+        M,
+        "activate_install_tree",
+        lambda staging, target, _h: shutil.move(str(staging), str(target)),
+    )
+
+    M.install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert installs == [choice.name]
+    M.install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert installs == [
+        choice.name
+    ], "the second update re-extracted a bundle that has no visual-server"

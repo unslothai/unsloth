@@ -4,6 +4,7 @@
 """Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -18,6 +19,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread, current_account, run_as
+from utils.process_memory_peaks import merge_memory_peaks
 import json as _json
 import math
 import multiprocessing as mp
@@ -83,6 +85,14 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
+# transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
+LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
 # XPU routes even 32-bit optimizer updates to Triton, which needs a SYCL toolchain.
 XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     (
@@ -90,6 +100,7 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
         PAGED_BITSANDBYTES_TRAINING_OPTIMIZER,
         ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER,
         PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER,
+        *LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS,
     )
 )
 
@@ -195,13 +206,20 @@ def _coerce_optional_bool(value, default: bool) -> bool:
     return bool(value)
 
 
-def apply_save_strategy(config, save_steps_val):
-    # Save Steps 0 means "no checkpoints"; without an explicit strategy HF defaults to every 500 steps.
+def apply_save_strategy(
+    config,
+    save_steps_val,
+    save_total_limit = 2,
+):
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
     else:
         config["save_strategy"] = "no"
+    # Stop and Save still writes checkpoints when periodic saving is disabled.
+    if save_total_limit and save_total_limit > 0:
+        config["save_total_limit"] = int(save_total_limit)
     return config
 
 
@@ -236,6 +254,17 @@ def should_use_mlx_training_backend(*, device: Optional[Any] = None) -> bool:
     return is_apple_silicon_training_platform()
 
 
+def _torchao_usable() -> bool:
+    from core._torchao_stub import _is_windows_rocm, is_stubbed
+
+    # Windows ROCm swaps torchao for a stub whose AdamW8bit() returns None.
+    if is_stubbed("torchao") or _is_windows_rocm():
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is not None
+
+
 def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: str) -> Any:
     if not isinstance(optimizer, str):
         return optimizer
@@ -245,6 +274,16 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
+    if optimizer_key == TORCHAO_TRAINING_OPTIMIZER and not _torchao_usable():
+        fallback = (
+            XPU_SAFE_TRAINING_OPTIMIZER
+            if device_backend == XPU_DEVICE_BACKEND
+            else DEFAULT_TRAINING_OPTIMIZER
+        )
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s", fallback, optimizer
+        )
+        return fallback
     return optimizer
 
 
@@ -280,6 +319,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "local_datasets": values.get("local_datasets"),
         "local_eval_datasets": values.get("local_eval_datasets"),
         "format_type": values.get("format_type", ""),
+        "prefer_native_alpaca": values.get("prefer_native_alpaca", False),
         "subset": values.get("subset"),
         "train_split": values.get("train_split", "train"),
         "eval_split": values.get("eval_split"),
@@ -306,6 +346,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "warmup_ratio": values.get("warmup_ratio"),
         "max_steps": values.get("max_steps", 0),
         "save_steps": values.get("save_steps", 0),
+        "save_total_limit": values.get("save_total_limit", 2),
         "weight_decay": values.get("weight_decay", 0.001),
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
@@ -335,6 +376,12 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
         "prefetch_depth": values.get("prefetch_depth") or 2,
+        "gguf_int8_base": values.get("gguf_int8_base") or "auto",
+        "lora_base_precision": values.get("lora_base_precision") or "default",
+        "qat_scheme": values.get("qat_scheme") or None,
+        "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
+        "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
+        "async_checkpoint": bool(values.get("async_checkpoint")),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
@@ -363,6 +410,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "require_exact_dataset_resource": values.get("require_exact_dataset_resource", False),
         "require_validated_model_snapshot": values.get("require_validated_model_snapshot", False),
         "adapter_base_pin": values.get("adapter_base_pin"),
+        "gguf_file": values.get("gguf_file"),
         "trust_remote_code": values.get("trust_remote_code", False),
         "approved_remote_code_fingerprint": values.get("approved_remote_code_fingerprint"),
         "subject": values.get("subject"),
@@ -374,6 +422,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)
+    if values.get("parallel"):
+        config["parallel"] = values["parallel"]
     if config["training_type"] == "Full Finetuning":
         config["load_in_4bit"] = False
     # The parent's detected backend: the worker's apply_gpu_ids() uses it without probing torch.
@@ -542,7 +592,8 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     elif model_claimed:
         pinned_repo_id = canonical_model_repo_id(model_name)
         pin = _resolve_model_snapshot(model_name, config.get("model_local_path"))
-        if pin is None:
+        # GGUF snapshots have no config.json, so a None pin is expected here.
+        if pin is None and not config.get("gguf_file"):
             warnings.append(
                 f"Cached copy of {model_name} not found on disk; downloading from Hugging Face."
             )
@@ -697,8 +748,10 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -722,18 +775,22 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
@@ -765,6 +822,8 @@ class TrainingProgress:
     peak_memory_gb: Optional[float] = None
     # BlockSwap.stats() from the last logged step, for the live offload panel.
     offload: Optional[dict] = None
+    # The training process's own peaks (utils.process_memory_peaks), bytes; None until reported.
+    memory_peaks: Optional[dict] = None
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
@@ -1328,6 +1387,7 @@ class TrainingBackend:
         self.current_job_id = self.current_start_request_id = None
         self._status_start_request_id = self._output_dir = None
         self.eval_enabled = False
+        self.parallel_plan = None
 
     def _require_start_request_account(self, start_request_id):
         record = self._start_requests.get(start_request_id)
@@ -2031,6 +2091,7 @@ class TrainingBackend:
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
             self.eval_enabled = False
+            self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
             self._progress.output_dir = self._output_dir
             self._resume_source_run_id = resume_source_run_id
@@ -2230,6 +2291,7 @@ class TrainingBackend:
                 self.grad_norm_step_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
+                self.parallel_plan = None
             return "reset"
 
     def _start_stop_watchdog(
@@ -2375,6 +2437,7 @@ class TrainingBackend:
                         final_loss = None
                     duration = self._progress.elapsed_seconds
                     loss_history = list(self.loss_history)
+                    memory_peaks = self._progress.memory_peaks
                     config_json = (
                         _json.dumps(_sanitize_db_config(self._db_config))
                         if self._db_config is not None
@@ -2382,6 +2445,7 @@ class TrainingBackend:
                     )
                 else:
                     config_json = None
+                    memory_peaks = None
             if claim:
                 self._finish_stopped_run(
                     run_id,
@@ -2396,6 +2460,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
         with self._lock:
             if target_proc is None or self._proc is target_proc:
@@ -2415,6 +2480,7 @@ class TrainingBackend:
         clear_output_dir: bool = False,
         resume_blocked: bool = False,
         config_json: Optional[str] = None,
+        memory_peaks: Optional[dict] = None,
     ) -> None:
         """Retries transient DB errors, since the watchdog is the only finalizer once _proc is dropped."""
         for attempt in range(_DB_FINALIZE_RETRIES):
@@ -2438,6 +2504,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
                 return
             except Exception:
@@ -2519,12 +2586,12 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
 
@@ -3021,11 +3088,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)
@@ -3170,6 +3246,10 @@ class TrainingBackend:
             return
 
         with self._lock:
+            if event.get("memory_peaks") and etype in ("progress", "complete", "error"):
+                self._progress.memory_peaks = merge_memory_peaks(
+                    self._progress.memory_peaks, event["memory_peaks"]
+                )
             if etype == "progress":
                 self._progress.step = event.get("step", self._progress.step)
                 self._progress.epoch = event.get("epoch", self._progress.epoch)
@@ -3372,12 +3452,18 @@ class TrainingBackend:
                 db_action_kwargs = {
                     "status": "stopped" if stopped else "completed",
                     "output_dir": self._output_dir,
-                    "clear_output_dir": self._cancel_requested,
+                    "clear_output_dir": self._cancel_requested or event.get("saved") is False,
                     "expected_job_id": self.current_job_id,
                 }
                 self._terminal_finalize_payload = dict(db_action_kwargs)
 
             elif etype == "error":
+                from core.training.parallel_plan import plain_training_error
+
+                event = {
+                    **event,
+                    "error": plain_training_error(event.get("error", "Unknown error")),
+                }
                 self._progress.is_training = False
                 self._progress.error = event.get("error", "Unknown error")
                 # Nothing left to save: drop an in-flight watchdog to its grace, not the save backstop.
@@ -3603,6 +3689,7 @@ class TrainingBackend:
                     final_loss = None
                 duration = self._progress.elapsed_seconds
                 loss_history = list(self.loss_history)
+                memory_peaks = self._progress.memory_peaks
                 config_json = (
                     _json.dumps(_sanitize_db_config(self._db_config))
                     if self._db_config is not None
@@ -3627,6 +3714,7 @@ class TrainingBackend:
                         clear_output_dir = clear_output_dir,
                         resume_blocked = resume_blocked,
                         config_json = config_json,
+                        memory_peaks = memory_peaks,
                     )
                     return
                 except Exception:

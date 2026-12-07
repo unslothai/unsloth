@@ -24,8 +24,10 @@ import {
   usePermissionModeChoice,
   useSandboxCapability,
 } from "@/features/chat";
+import { FolderBrowser } from "@/features/model-picker";
 import { type TranslationKey, useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { FolderAddIcon } from "@/lib/folder-icons";
 import { ShieldIcon } from "@/lib/shield-cog-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
@@ -34,6 +36,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 import { toast } from "sonner";
 import {
   type HostPrepJob,
+  type SandboxFileSizeStatus,
   type SandboxMemoryStatus,
   type SandboxSettingsUpdate,
   type SandboxStatus,
@@ -45,6 +48,7 @@ import {
 } from "../api/sandbox-isolation";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
 import {
+  appendTrustedFolder,
   loadTrustedToolFolders,
   parseTrustedFolders,
   updateTrustedToolFolders,
@@ -132,14 +136,19 @@ function MemoryLimitRow({
   saving,
   error,
   onSave,
+  onAuto,
 }: {
   memory: SandboxMemoryStatus;
   saving: boolean;
   error: string | null;
   onSave: (memoryLimitGb: number) => void;
+  onAuto: () => void;
 }) {
   const t = useT();
-  const shown = memory.lockedByEnvironment ? memory.limitGb : memory.savedGb;
+  const locked = memory.lockedByEnvironment;
+  const canAuto = memory.auto !== null && !locked;
+  const [auto, setAuto] = useState(memory.auto === true && !locked);
+  const shown = locked ? memory.limitGb : memory.savedGb;
   const [draft, setDraft] = useState(shown === null ? "" : String(shown));
   const [invalid, setInvalid] = useState(false);
   const submit = () => {
@@ -153,9 +162,18 @@ function MemoryLimitRow({
       return;
     }
     setInvalid(false);
-    if (value !== memory.savedGb) onSave(value);
+    if (memory.auto || value !== memory.savedGb) onSave(value);
   };
-  const note = memory.lockedByEnvironment
+  const toggleAuto = (on: boolean) => {
+    setInvalid(false);
+    if (on && !memory.auto) {
+      // The switch turns on once the save lands, so a failed save leaves it off.
+      onAuto();
+      return;
+    }
+    setAuto(on);
+  };
+  const note = locked
     ? t("settings.sandbox.memoryLocked")
     : invalid
       ? t("settings.sandbox.memoryInvalid", {
@@ -174,9 +192,7 @@ function MemoryLimitRow({
           <span
             className={cn(
               NOTE_CLASS,
-              memory.lockedByEnvironment
-                ? "text-muted-foreground"
-                : "text-destructive",
+              locked ? "text-muted-foreground" : "text-destructive",
             )}
           >
             {note}
@@ -184,15 +200,26 @@ function MemoryLimitRow({
         ) : null
       }
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
+        {canAuto ? (
+          <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Switch
+              aria-label={t("settings.sandbox.memoryAuto")}
+              checked={auto}
+              disabled={saving}
+              onCheckedChange={toggleAuto}
+            />
+            {t("settings.sandbox.memoryAuto")}
+          </label>
+        ) : null}
         <div className="flex items-center gap-1.5">
           <Input
             type="number"
             min={memory.minGb}
             max={memory.maxGb}
             step={1}
-            value={draft}
-            disabled={memory.lockedByEnvironment}
+            value={auto ? String(memory.defaultGb) : draft}
+            disabled={locked || auto}
             aria-label={t("settings.sandbox.memoryLabel")}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
@@ -204,7 +231,99 @@ function MemoryLimitRow({
             GB
           </span>
         </div>
-        {memory.lockedByEnvironment ? null : (
+        {locked || auto ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={saving}
+            onClick={submit}
+          >
+            {saving ? t("common.saving") : t("common.save")}
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
+  );
+}
+
+function FileSizeLimitRow({
+  fileSize,
+  saving,
+  error,
+  onSave,
+}: {
+  fileSize: SandboxFileSizeStatus;
+  saving: boolean;
+  error: string | null;
+  onSave: (fileSizeLimitMb: number) => void;
+}) {
+  const t = useT();
+  const locked = fileSize.lockedByEnvironment;
+  const [draft, setDraft] = useState(
+    String(locked ? fileSize.limitMb : fileSize.savedMb),
+  );
+  const [invalid, setInvalid] = useState(false);
+  const submit = () => {
+    const value = Number(draft.trim());
+    if (
+      !Number.isInteger(value) ||
+      value < fileSize.minMb ||
+      value > fileSize.maxMb
+    ) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    if (value !== fileSize.savedMb) onSave(value);
+  };
+  const note = locked
+    ? t("settings.sandbox.fileSizeLocked")
+    : invalid
+      ? t("settings.sandbox.memoryInvalid", {
+          min: String(fileSize.minMb),
+          max: String(fileSize.maxMb),
+        })
+      : error;
+  return (
+    <SettingsRow
+      label={t("settings.sandbox.fileSizeLabel")}
+      description={t("settings.sandbox.fileSizeDescription", {
+        defaultSize: String(fileSize.defaultMb),
+      })}
+      below={
+        note ? (
+          <span
+            className={cn(
+              NOTE_CLASS,
+              locked ? "text-muted-foreground" : "text-destructive",
+            )}
+          >
+            {note}
+          </span>
+        ) : null
+      }
+    >
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <Input
+            type="number"
+            min={fileSize.minMb}
+            max={fileSize.maxMb}
+            step={1}
+            value={draft}
+            disabled={locked}
+            aria-label={t("settings.sandbox.fileSizeLabel")}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") submit();
+            }}
+            className="h-control w-24"
+          />
+          <span className="text-xs font-medium text-muted-foreground">
+            MB
+          </span>
+        </div>
+        {locked ? null : (
           <Button
             variant="outline"
             size="sm"
@@ -410,6 +529,8 @@ function OsSandboxSections() {
   const [job, setJob] = useState<HostPrepJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // The limit rows share one save: a failed file size save shows under its own row only.
+  const [lastSaveWasFileSize, setLastSaveWasFileSize] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [restored, setRestored] = useState<number | null>(null);
@@ -785,11 +906,30 @@ function OsSandboxSections() {
                 {status.memory ? (
                   <MemoryLimitRow
                     // A saved or reloaded value resets the draft.
-                    key={`${status.memory.savedGb}:${status.memory.limitGb}`}
+                    key={`${status.memory.savedGb}:${status.memory.limitGb}:${status.memory.auto}`}
                     memory={status.memory}
                     saving={saving}
-                    error={actionError}
-                    onSave={(memoryLimitGb) => void save({ memoryLimitGb })}
+                    error={lastSaveWasFileSize ? null : actionError}
+                    onSave={(memoryLimitGb) => {
+                      setLastSaveWasFileSize(false);
+                      void save({ memoryLimitGb });
+                    }}
+                    onAuto={() => {
+                      setLastSaveWasFileSize(false);
+                      void save({ memoryLimitAuto: true });
+                    }}
+                  />
+                ) : null}
+                {status.fileSize ? (
+                  <FileSizeLimitRow
+                    key={`${status.fileSize.savedMb}:${status.fileSize.limitMb}`}
+                    fileSize={status.fileSize}
+                    saving={saving}
+                    error={lastSaveWasFileSize ? actionError : null}
+                    onSave={(fileSizeLimitMb) => {
+                      setLastSaveWasFileSize(true);
+                      void save({ fileSizeLimitMb });
+                    }}
                   />
                 ) : null}
               </>
@@ -989,6 +1129,15 @@ function TrustedFoldersSection() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -997,6 +1146,7 @@ function TrustedFoldersSection() {
         if (!live) return;
         setSaved(folders);
         setDraft(folders.join("\n"));
+        setError(null);
       })
       .catch((loadError) => {
         if (!live || isSettingsRouteAbsent(loadError)) return;
@@ -1012,20 +1162,37 @@ function TrustedFoldersSection() {
   const unsaveable =
     saved === null || parseTrustedFolders(draft).join("\n") === saved.join("\n");
   const save = () => {
+    if (saving || unsaveable) return;
     setSaving(true);
     updateTrustedToolFolders(
       parseTrustedFolders(draft),
       t("settings.sandbox.trustedFoldersSaveError"),
     )
       .then((folders) => {
+        if (!mounted.current) return;
         setSaved(folders);
         setDraft(folders.join("\n"));
         setError(null);
       })
       .catch((saveError) => {
+        if (!mounted.current) return;
         setError(saveError instanceof Error ? saveError.message : String(saveError));
       })
-      .finally(() => setSaving(false));
+      .finally(() => {
+        if (mounted.current) setSaving(false);
+      });
+  };
+
+  const addFolder = (folder: string) => {
+    if (saving || saved === null) return;
+    const result = appendTrustedFolder(draft, folder);
+    if (result.rejected) {
+      setError(t("settings.sandbox.trustedFoldersInvalidPathError"));
+      return;
+    }
+    if (!result.added) return;
+    setDraft(result.draft);
+    if (error) setError(null);
   };
 
   return (
@@ -1033,26 +1200,73 @@ function TrustedFoldersSection() {
       <SettingsRow
         label={t("settings.sandbox.trustedFoldersLabel")}
         description={t("settings.sandbox.trustedFoldersDescription")}
-        wideControl={true}
-        below={
-          error ? <span className={cn(NOTE_CLASS, "text-destructive")}>{error}</span> : null
-        }
-      >
-        <div className="flex w-full max-w-[calc(26rem*var(--ui-space-scale,1))] flex-col items-end gap-2">
-          <Textarea
-            value={draft}
-            disabled={saving}
-            spellCheck={false}
-            aria-label={t("settings.sandbox.trustedFoldersLabel")}
-            placeholder={t("settings.sandbox.trustedFoldersPlaceholder")}
-            onChange={(event) => setDraft(event.target.value)}
-            className="font-mono text-xs"
-          />
-          <Button variant="outline" size="sm" disabled={saving || unsaveable} onClick={save}>
+        className="pb-2"
+      />
+      <div className="flex flex-col gap-2 pb-3">
+        <Textarea
+          value={draft}
+          disabled={saving || saved === null}
+          fieldSizing="fixed"
+          rows={3}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-label={t("settings.sandbox.trustedFoldersLabel")}
+          placeholder={t("settings.sandbox.trustedFoldersPlaceholder")}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (error) setError(null);
+          }}
+          className="scroll-rounded max-h-[calc(240px*var(--ui-space-scale,1))] resize-y font-mono text-xs md:text-xs"
+          data-testid="trusted-folders-input"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || saved === null}
+            onClick={() => setBrowserOpen(true)}
+            data-testid="trusted-folders-browse"
+          >
+            <HugeiconsIcon
+              icon={FolderAddIcon}
+              strokeWidth={1.75}
+              data-icon="inline-start"
+              className="size-3.5"
+            />
+            {t("settings.sandbox.trustedFoldersAdd")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || unsaveable}
+            onClick={save}
+            data-testid="trusted-folders-save"
+          >
             {saving ? t("common.saving") : t("common.save")}
           </Button>
         </div>
-      </SettingsRow>
+        {error ? (
+          <p
+            role="alert"
+            className="break-words text-xs text-destructive"
+            data-testid="trusted-folders-error"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <FolderBrowser
+        open={browserOpen}
+        onOpenChange={setBrowserOpen}
+        onSelect={addFolder}
+        title={t("settings.sandbox.trustedFoldersChooseTitle")}
+        confirmLabel={t("settings.sandbox.trustedFoldersAdd")}
+        showModelHints={false}
+        acceptUnbrowsable={true}
+      />
     </SettingsSection>
   );
 }

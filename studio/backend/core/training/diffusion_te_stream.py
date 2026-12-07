@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streams text-encoder layers to the card during DiT captioning; UNSLOTH_DIFFUSION_TRAIN_TE_STREAM:
-auto (default) streams only the layers needed when encoders do not fit free VRAM; on streams all;
-off is whole-module; embeddings bit-identical to it."""
+"""Streams text-encoder layers during DiT captioning; UNSLOTH_DIFFUSION_TRAIN_TE_STREAM auto streams
+only layers overflowing free VRAM, on: all, off: whole-module; embeddings bit-identical."""
 
 from __future__ import annotations
 
@@ -19,7 +18,8 @@ _MARGIN_BYTES = 3 << 29
 _PIN_RESERVE_MIN_BYTES = 4 << 30
 _PIN_RESERVE_FRACTION = 0.15
 STREAMER_ATTR = "_unsloth_te_streamer"
-LAST_ERROR: Optional[BaseException] = None
+# Only the "Type: message" string: the exception would keep its traceback frames alive.
+LAST_ERROR: Optional[str] = None
 
 
 def te_stream_mode() -> str:
@@ -95,6 +95,8 @@ class _Registered:
         self.buf, self.ptr, self.stream = buf, None, stream
         rc = torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), nbytes, 0)
         if int(rc) != 0:
+            from core.inference.host_pinning import consume_cuda_error
+            consume_cuda_error()
             raise RuntimeError(f"cudaHostRegister failed: {rc}")
         self.ptr = buf.data_ptr()
 
@@ -105,7 +107,9 @@ class _Registered:
 
                 # A prefetch still in flight reads the registered range.
                 self.stream.synchronize()
-                torch.cuda.cudart().cudaHostUnregister(self.ptr)
+                if int(torch.cuda.cudart().cudaHostUnregister(self.ptr)) != 0:
+                    from core.inference.host_pinning import consume_cuda_error
+                    consume_cuda_error()
             except Exception:  # noqa: BLE001
                 pass
             self.ptr = None
@@ -164,8 +168,7 @@ class TextEncoderStreamer:
         streamed_ids = {id(m) for li in self.order for m in layers[li].modules()}
         self.registered = None
         self.arena = None
-        # (parameter, arena start, nbytes, shape) for every weight moved into the arena, so a failure part way
-        # through can put each one back before the caller falls back to the whole-module move.
+        # Packed weights as (param, arena start, nbytes, shape), for rollback if a build fails.
         self._packed: list = []
         try:
             self._build(torch, encoder, layers, streamed_ids, pin_budget)
@@ -401,7 +404,7 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
         return streamed_attrs
     except Exception as exc:  # noqa: BLE001 -- an encoder half-streamed is undone; the caller moves the rest whole
         global LAST_ERROR
-        LAST_ERROR = exc
+        LAST_ERROR = f"{type(exc).__name__}: {exc}"
         for attr in TEXT_ENCODER_ATTRS:
             enc = getattr(pipe, attr, None)
             streamer = getattr(enc, STREAMER_ATTR, None) if enc is not None else None

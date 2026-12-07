@@ -408,7 +408,19 @@ def test_gemini3_pro_passes_medium_through(monkeypatch):
         assert tc == {"thinkingLevel": "medium", "includeThoughts": True}, (model, tc)
 
 
-@pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-pro",
+        "gemini-4.1-flash",
+    ],
+)
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -422,10 +434,102 @@ def test_new_gemini_thinking_floor(monkeypatch, model, kwargs):
     assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "low"
 
 
-@pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-pro",
+        "gemini-4.1-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+    ],
+)
 def test_new_gemini_rejects_presence_penalty(monkeypatch, model):
     body = _capture_body(monkeypatch, model = model, presence_penalty = 0.5)["body"]
     assert "presencePenalty" not in body["generationConfig"]
+
+
+def test_gemini_35_flash_still_forwards_presence_penalty(monkeypatch):
+    body = _capture_body(monkeypatch, model = "gemini-3.5-flash", presence_penalty = 0.5)["body"]
+    assert body["generationConfig"]["presencePenalty"] == 0.5
+
+
+def _drive_with_first_status(monkeypatch, model, first_error, **kwargs):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        if len(bodies) == 1:
+            return httpx.Response(400, json = {"error": {"code": 400, "message": first_error}})
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "ok"}])]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+    lines: list[str] = []
+
+    async def run():
+        client = _make_gemini_client()
+        async for line in client.stream_chat_completion(
+            messages = [{"role": "user", "content": "hi"}], model = model, **kwargs
+        ):
+            lines.append(line)
+        await client.close()
+
+    _drive(run())
+    return bodies, "\n".join(lines)
+
+
+def test_gemini_retries_without_refused_presence_penalty(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+    bodies, out = _drive_with_first_status(
+        monkeypatch,
+        "gemini-3.1-pro-preview",
+        "Penalty is not enabled for this model",
+        presence_penalty = 0.5,
+        temperature = 0.7,
+    )
+    assert bodies[0]["generationConfig"]["presencePenalty"] == 0.5
+    assert len(bodies) == 2
+    assert "presencePenalty" not in bodies[1]["generationConfig"]
+    assert bodies[1]["generationConfig"]["temperature"] == 0.7
+    assert '"ok"' in out and "Penalty" not in out
+    assert "gemini-3.1-pro-preview" in ep_mod._gemini_penalty_refused
+    later = _capture_body(monkeypatch, model = "gemini-3.1-pro-preview", presence_penalty = 0.5)
+    assert "presencePenalty" not in later["body"]["generationConfig"]
+
+
+def test_gemini_other_400_is_not_retried(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+    bodies, out = _drive_with_first_status(
+        monkeypatch, "gemini-3.5-flash", "API key not valid", presence_penalty = 0.5
+    )
+    assert len(bodies) == 1
+    assert "API key not valid" in out
+    assert not ep_mod._gemini_penalty_refused
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+    ],
+)
+def test_gemini_no_penalty_models_keep_minimal_thinking(monkeypatch, model):
+    body = _capture_body(monkeypatch, model = model, reasoning_effort = "minimal")["body"]
+    assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"
 
 
 @pytest.mark.parametrize("requested,expected", [(8192, 4096), (1024, 1024)])
@@ -921,6 +1025,22 @@ def test_image_generation_tool_sets_response_modalities_on_image_model(monkeypat
     assert captured["body"]["generationConfig"]["responseModalities"] == ["TEXT", "IMAGE"]
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_vertex_requests_image_output_only_when_enabled(monkeypatch, enabled):
+    captured = _capture_body(
+        monkeypatch,
+        model = "gemini-3.1-flash-image",
+        base_url = "https://aiplatform.googleapis.com/v1/publishers/google",
+        enabled_tools = ["image_generation"] if enabled else [],
+    )
+    assert captured["body"]["generationConfig"]["responseModalities"] == (
+        ["TEXT", "IMAGE"] if enabled else ["TEXT"]
+    )
+    assert (
+        "/publishers/google/models/gemini-3.1-flash-image:streamGenerateContent" in captured["url"]
+    )
+
+
 def test_image_response_emits_image_b64_tool_event(monkeypatch):
     """`inlineData` parts become a tool_end with image_b64 + image_mime."""
     fake_b64 = base64.b64encode(b"PNG-BYTES").decode()
@@ -1257,6 +1377,21 @@ def _turns_with_image(captured) -> list[bool]:
         for c in captured["body"]["contents"]
         if c["role"] == "user"
     ]
+
+
+@pytest.mark.parametrize(
+    "image_sizes, limit",
+    [([8] * 9, "8 images"), ([7_400_000, 7_400_000], "14 MiB")],
+)
+def test_an_over_budget_current_turn_does_not_reach_gemini(monkeypatch, image_sizes, limit):
+    parts = [{"type": "text", "text": "Compare these"}]
+    parts.extend(
+        _image_turns([bytes(size) for size in image_sizes])[i]["content"][1]
+        for i in range(0, len(image_sizes) * 2 - 1, 2)
+    )
+    messages = [{"role": "user", "content": parts}]
+    assert "body" not in _capture_body(monkeypatch, messages = messages)
+    assert any(limit in line for line in _collect(monkeypatch, [], messages = messages))
 
 
 def test_newest_image_survives_the_per_request_image_count_cap(monkeypatch):

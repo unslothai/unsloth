@@ -19,6 +19,8 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
@@ -41,6 +43,7 @@ def reference_gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> An
 
 
 @lru_cache(maxsize = None)
+@publishes_closure_globals
 def _kernels() -> Any:
     import triton
     import triton.language as tl
@@ -297,8 +300,7 @@ def _tracing() -> bool:
     """Under torch.compile the stock math is traced as is: no ``STATS`` counters (a changing Python int is a
     recompile guard) and no cold ``verdict`` probe (its lock and timing cannot be traced)."""
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

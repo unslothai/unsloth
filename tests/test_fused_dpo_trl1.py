@@ -245,6 +245,42 @@ def test_compute_loss_matches_trl(dpo_module, monkeypatch, case, reference):
 
 
 @needs_hook
+def test_padding_free_arg_reset_by_trl_keeps_fused_path(dpo_module, monkeypatch):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 9)
+    results = []
+    for fused in (False, True):
+        model = _model(0)
+        trainer = _trainer(model, _model(1), padding_free = False)
+        trainer.args.padding_free = True
+        results.append(_run(trainer, model, batch, fused, dpo_module))
+    _same(*results)
+
+
+@needs_hook
+@pytest.mark.parametrize("arg", [True, False])
+def test_trainer_padding_free_declines(dpo_module, monkeypatch, arg):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    model = _model(0)
+    trainer = _trainer(model, _model(1), padding_free = True)
+    trainer.args.padding_free = arg
+    assert (
+        dpo_module.unsloth_fused_dpo_compute_loss_v1(
+            trainer, model, _batch(1), False, trl_semantics = TRL_SEMANTICS
+        )
+        is None
+    )
+
+
+def test_padding_free_falls_back_to_the_arg(dpo_module):
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = True))
+    assert dpo_module._padding_free_active(trainer)
+    trainer.args.padding_free = False
+    assert not dpo_module._padding_free_active(trainer)
+    assert not dpo_module._padding_free_active(types.SimpleNamespace())
+
+
+@needs_hook
 def test_compute_loss_peft_reference(dpo_module, monkeypatch):
     peft = pytest.importorskip("peft")
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
@@ -386,3 +422,34 @@ def test_semantics_for_recorded_release_spellings():
         is True
     )
     assert sem(modern.replace("// self._tp_size", ""))["tp_size"] is False
+
+
+@needs_hook
+def test_discopop_stays_finite_past_exp_overflow(dpo_module, monkeypatch):
+    """Past exp overflow discopop must equal the sigmoid loss (sigmoid(logits / tau) is 0), not NaN."""
+    if not _loss_type_known(dict(loss_types = ["discopop"])):
+        pytest.skip(reason = "discopop is not a DPO loss_type in the installed TRL release")
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 5)
+    beta = 1e5  # every |beta * delta| past float64 exp overflow (709)
+    model = _model(0)
+    fused = _run(
+        _trainer(model, _model(1), loss_types = ["discopop"], beta = beta),
+        model,
+        batch,
+        True,
+        dpo_module,
+    )
+    loss, _, grads = fused
+    assert torch.isfinite(loss) and all(torch.isfinite(g).all() for g in grads.values())
+    model = _model(0)
+    sigmoid = _run(
+        _trainer(model, _model(1), loss_types = ["sigmoid"], beta = beta),
+        model,
+        batch,
+        False,
+        dpo_module,
+    )
+    torch.testing.assert_close(loss, sigmoid[0], rtol = 1e-9, atol = 1e-9)
+    for name in sigmoid[2]:
+        torch.testing.assert_close(grads[name], sigmoid[2][name], rtol = 1e-9, atol = 1e-9, msg = name)

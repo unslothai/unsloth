@@ -248,6 +248,61 @@ def test_read_resource_is_contained_utf8_and_paginated(isolated_skills):
 
 
 @pytest.mark.parametrize(
+    "resource",
+    [" fixture.json", "\u00a0fixture.json", "fixture.json\u00a0", " references/fixture.json"],
+)
+def test_read_skill_preserves_resource_filename(isolated_skills, monkeypatch, resource):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "reader")
+    expected = {
+        resource: {"marker": "SPACED_RESOURCE", "answer": 42},
+        resource.strip(): {"marker": "UNSPACED_RESOURCE", "answer": 7},
+    }
+    for name, content in expected.items():
+        path = root / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(content), encoding = "utf-8")
+
+    results = {
+        name: tools.execute_tool("read_skill", {"name": "reader", "resource": name})
+        for name in expected
+    }
+
+    for name, content in expected.items():
+        assert f"Resource: {name}\n" in results[name]
+        assert json.dumps(content) in results[name]
+
+
+def test_missing_spaced_resource_does_not_read_the_unspaced_file(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "not found"):
+        skills.read_skill_resource("reader", " fixture.json", home = home)
+
+
+@pytest.mark.parametrize("resource", ["fixture.json ", "\tfixture.json", "fixture.json\n", " \t"])
+def test_read_resource_rejects_invalid_whitespace_instead_of_trimming(isolated_skills, resource):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "inside the skill directory"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_empty_resource_still_reads_the_manifest(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    assert skills.read_skill_resource("reader", "", home = home) == skills.read_skill_resource(
+        "reader", home = home
+    )
+
+
+@pytest.mark.parametrize(
     "resource", ["data.jsonl", f"{tools._ATTACHMENTS_DIR}/85563b7dcbb0/data.jsonl"]
 )
 def test_missing_resource_says_attachments_are_not_skill_resources(isolated_skills, resource):
@@ -271,6 +326,18 @@ def test_missing_resource_lists_the_skill_files(isolated_skills):
         skills.read_skill_resource("lint", "dataset-lint.py", home = home)
 
     assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_preserves_spaced_filenames(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / " fixture.json").touch()
+    (root / "fixture.json").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill:  fixture.json, SKILL.md, fixture.json.")
 
 
 @pytest.mark.skipif(os.name != "nt", reason = "Windows hidden file attribute")
@@ -1336,6 +1403,43 @@ def test_oversized_scalar_fields_are_rejected(isolated_skills, field):
     assert record["valid"] is False and "1024" in record["error"]
 
 
+def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = "user-invocable: false")
+    _write_skill(home, "agents", "plain")
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    response = client.get("/api/skills")
+    assert response.status_code == 200
+    records = {r["name"]: r for r in response.json()}
+    assert records["helper"]["valid"] is True and records["helper"]["user_invocable"] is False
+    assert records["plain"]["user_invocable"] is None
+    assert client.get("/api/skills/helper").json()["user_invocable"] is False
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills())
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [('"false"', False), ("' True '", True), ("0", None), ("[]", None), ('"maybe"', None)],
+)
+def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"user-invocable: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+
+    assert record["valid"] is True and record.get("user_invocable") is expected
+
+
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
     home, _ = isolated_skills
     folder = _write_skill(
@@ -1644,3 +1748,60 @@ def test_bulk_enabled_route(isolated_skills, monkeypatch):
     assert client.put("/api/skills", json = {}).status_code == 422
     assert client.put("/api/skills", json = {"enabled": "false"}).status_code == 422
     assert client.put("/api/skills/api-skill/enabled", json = {"enabled": False}).status_code == 200
+
+
+def test_parse_memo_matches_uncached_copies_and_bounds(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_PARSE_CACHE_MAX", 2)
+    raw = b"---\nname: memo\ndescription: Memo test.\nmetadata:\n  a: b\n---\nBody\n"
+    first = skills._parse_skill_markdown_cached(raw, "memo")
+    assert first == skills._parse_skill_markdown(raw, "memo")
+    first["metadata"]["a"] = "leaked"
+    first["description"] = "leaked"
+    assert skills._parse_skill_markdown_cached(raw, "memo") == skills._parse_skill_markdown(
+        raw, "memo"
+    )
+    with pytest.raises(skills.SkillError, match = "must match its parent directory"):
+        skills._parse_skill_markdown_cached(raw, "other")
+    for index in range(3):
+        skills._parse_skill_markdown_cached(raw.replace(b"Body", b"Body %d" % index), "memo")
+    assert len(skills._PARSE_CACHE) == 2
+
+
+def test_parse_memo_never_caches_failures(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    broken = b"---\nname: memo\ndescription: [unclosed\n---\nBody\n"
+    errors = []
+    for _ in range(2):
+        with pytest.raises(skills.SkillError) as caught:
+            skills._parse_skill_markdown_cached(broken, "memo")
+        errors.append(str(caught.value))
+    assert errors[0] == errors[1]
+    assert len(skills._PARSE_CACHE) == 0
+
+
+def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: (("agents", home_root),))
+    home_root = home / ".agents" / "skills"
+    root = _write_skill(home, "agents", "memo", description = "First.")
+    assert skills.read_skill_instructions("memo").endswith("Instructions")
+    assert skills.list_skills()[0]["description"] == "First."
+    assert len(skills._PARSE_CACHE) == 1
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.list_skills()[0]["description"] == "Second."
+    assert skills.read_skill_instructions("memo").endswith("New")
+    (root / "SKILL.md").write_text("---\nname: memo\n---\nNew", encoding = "utf-8")
+    assert skills.list_skills()[0]["valid"] is False
+    with pytest.raises(skills.SkillNotFoundError):
+        skills.read_skill_instructions("memo")
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.read_skill_instructions("memo").endswith("New")
+    skills.set_skill_enabled("memo", False)
+    with pytest.raises(skills.SkillError, match = "disabled"):
+        skills.read_skill_instructions("memo")

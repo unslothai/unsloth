@@ -11,11 +11,14 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "personalization",
   "sandbox",
   "voice",
   "connections",
   "library",
+  "knowledge",
   "data",
+  "import-export",
   "api-keys",
   "remote-lan",
   "agents",
@@ -48,6 +51,7 @@ export type SettingsScrollTarget =
   | "general-permissions"
   | "library-storage"
   | "remote-lan-keyless"
+  | "remote-lan-cors"
   | "resources-caches"
   | "resources-engines"
   | "resources-model-memory"
@@ -189,7 +193,7 @@ function loadInitialTab(): SettingsTab {
 /** A navigation elsewhere abandons the scroll target. */
 const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
-  "chat-memory": "chat",
+  "chat-memory": "personalization",
   "about-updates": "about",
   "agents-mcp": "agents",
   "api-keys-audio-api": "api-keys",
@@ -206,6 +210,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "general-permissions": "sandbox",
   "library-storage": "library",
   "remote-lan-keyless": "remote-lan",
+  "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
   "resources-engines": "resources",
   "resources-model-memory": "resources",
@@ -220,6 +225,10 @@ export function resolveScrollRequest(
 ): { tab: SettingsTab | undefined; target: SettingsScrollTarget | undefined } {
   if (target === "general-permissions" || target === "sandbox-permissions") {
     return { tab: "sandbox", target: "sandbox-permissions" };
+  }
+  // Memory moved from Chat to Personalization.
+  if (target === "chat-memory") {
+    return { tab: "personalization", target };
   }
   return { tab, target };
 }
@@ -241,7 +250,8 @@ function requestsFor(state: SettingsDialogState, tab: SettingsTab) {
     connectionRequested:
       tab === "connections" ? state.connectionRequested : null,
     audioApiRequested: tab === "api-keys" ? state.audioApiRequested : null,
-    memoryScopeRequested: tab === "chat" ? state.memoryScopeRequested : null,
+    memoryScopeRequested:
+      tab === "personalization" ? state.memoryScopeRequested : null,
   };
 }
 
@@ -285,7 +295,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
         // A caller that names a target replaces whatever was still pending.
         scrollTarget: target ?? pending.scrollTarget,
         memoryScopeRequested:
-          next === "chat"
+          next === "personalization"
             ? options?.memoryScope ?? pending.memoryScopeRequested
             : null,
         archivedRequested: pending.archivedRequested,

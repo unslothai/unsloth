@@ -121,6 +121,11 @@ test("a save or forget that finishes after a model switch leaves the new model's
     footer,
     /await writeSavedSampling\(modelId, null\);\s*if \(stillOn\(\)\) \{\s*setSaved\(null\);/,
   );
+  // Forget picks the keys to drop from model memory only once that memory has loaded.
+  assert.match(
+    footer,
+    /await store\.getState\(\)\.hydratePersistedSettings\(\)[^;]*;\s*store\.getState\(\)\.forgetRememberedSamplingForModel\(/,
+  );
 });
 
 test("Reset layers Qwen3's thinking-mode table over the base recommendation", async () => {
@@ -152,11 +157,19 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| state\.reasoningEnabled,?\s*\)\s*:\s*null;/,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
   );
   assert.match(
     footer,
-    /\.\.\.recommendedSampling\([\s\S]*?\),\s*\.\.\.qwen,\s*\};\s*state\.setParams\(\{ \.\.\.state\.params, \.\.\.recommended \}\);/,
+    /const recommended = read\.recommendFor\(state\.reasoningEnabled\);/,
+  );
+  assert.match(
+    footer,
+    /return \{ \.\.\.base, \.\.\.qwen \};/,
+  );
+  assert.match(
+    footer,
+    /state\.setParams\(\{ \.\.\.state\.params, \.\.\.recommended \}\);/,
   );
 });
 
