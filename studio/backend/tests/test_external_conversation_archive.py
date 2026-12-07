@@ -402,6 +402,20 @@ def test_a_hosted_only_search_keeps_the_providers_search_beside_recall(monkeypat
     assert "search_conversation" in names
 
 
+def test_kimis_hosted_search_keeps_recall_inline(monkeypatch):
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
+    _, sent = _proxy(
+        "kimi",
+        [{"role": "user", "content": "Search the news."}],
+        thread_id = THREAD,
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    # The hosted-search adapter's own request; it carries no function schemas.
+    assert sent["thinking"] == {"type": "disabled"}
+    assert "search_conversation" not in json.dumps(sent.get("tools") or [])
+
+
 class _RecallingProvider(_Handler):
     """Calls search_conversation when offered, then repeats what it returned."""
 

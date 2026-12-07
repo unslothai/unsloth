@@ -32564,6 +32564,8 @@ async def _proxy_to_external_provider(
         and provider_model_runs_local_tools(provider_type, payload.external_model or payload.model)
         and (managed is None or managed.supports_tools)
         and payload.stream is True
+        # Kimi's hosted search sends only $web_search, so recall stays inline there.
+        and not (provider_type == "kimi" and "web_search" in (payload.enabled_tools or ()))
         and await asyncio.to_thread(_connection_recall_opens_loop, payload, _ui_events)
     )
     _calls_disabled = (
