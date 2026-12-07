@@ -254,7 +254,7 @@
       "file": "studio/backend/core/inference/vllm_server.py",
       "rule": "dynamic-import",
       "sink": "runpy.run_module",
-      "digest": "e87de9560cced259",
+      "digest": "5cd71e75e7e18334",
       "count": 1,
       "reason": "Entry shim: the module comes from the argv Studio itself builds to launch vLLM's server."
     },
