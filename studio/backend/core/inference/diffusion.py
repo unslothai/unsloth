@@ -6901,10 +6901,8 @@ class DiffusionBackend:
         def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
             from core.inference.diffusion_download_pool import download_workers, run_downloads
 
-            # Read when the downloads start, not when planning: a plan (download = False) never touches the
-            # backend's cancel state, and a load sees the event that is current when its files are fetched.
+            # Read here, not at plan time: a plan (download = False) must not touch the backend's cancel state.
             cancel = cancel_event if cancel_event is not None else self._cancel_event
-            # The picked encoders and VAE download together, like the base repo's files.
             return run_downloads(
                 [functools.partial(_resolve_hub, ref) for ref in refs],
                 cancel = cancel,
