@@ -151,6 +151,9 @@ def _gkd_case(rank, rr, model, teacher, accelerator):
     trainer = Trainer()
     trainer.__dict__.update(
         accelerator = accelerator,
+        # GKDTrainer's trained model: a sharded teacher is declined by not being it.
+        model = model,
+        model_wrapped = model,
         teacher_model = teacher,
         beta = 0.5,
         use_liger_gkd_loss = False,
@@ -263,6 +266,47 @@ def _root_unsharded(model):
     return sorted(n for n, p in model.named_parameters() if not isinstance(p, DTensor))
 
 
+def _head_step(
+    rr,
+    trainer,
+    model,
+    ids,
+    kwargs,
+    labels,
+    chunk = True,
+):
+    """One DPO-style step; the head's weight must be resharded with its gradient on the shard."""
+    chunked = (
+        rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward") if chunk else None
+    )
+    out = rr._unsloth_dpo_model_forward(model, ids, kwargs, chunked is not None)
+    if chunked is not None:
+        mask = torch.ones_like(labels, dtype = torch.bool)
+        logps, _, _ = rr._unsloth_dpo_hidden_logps(
+            trainer, chunked, out.logits[:, :-1], labels, mask
+        )
+    else:
+        logps = torch.log_softmax(out.logits[:, :-1], -1).gather(-1, labels[..., None])
+    logps.mean().backward()
+    weight = model.get_output_embeddings().weight
+    result = dict(
+        selected = chunked is not None,
+        head_resharded = hasattr(weight, "to_local"),
+        sharded_grad = hasattr(weight, "to_local") and weight.grad is not None,
+    )
+    head = weight.grad.full_tensor() if result["sharded_grad"] else None
+    _grads(model)
+    return result, head
+
+
+def _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels):
+    result, head = _head_step(rr, trainer, model, ids, kwargs, labels)
+    _, stock = _head_step(rr, trainer, model, ids, kwargs, labels, chunk = False)
+    if head is not None:
+        result["head_grad_matches"] = bool(torch.allclose(head, stock, rtol = 1e-4, atol = 1e-6))
+    return result
+
+
 def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
     from torch.distributed.fsdp import fully_shard
 
@@ -309,6 +353,39 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
                         trainer, chunked, out.logits[:, :-1], labels, mask, ref = True
                     )
         result["unsharded"] = _root_unsharded(ref)
+    elif case == "unused_trainable":
+        # A trainable module the batch never reaches (a vision tower on a text batch): hidden states
+        # carry no grad, yet the head trains.
+        model = _tiny(0, lora = False)
+        model.lm_head.weight.requires_grad_(True)
+        model.vision_proj = torch.nn.Linear(8, 8)
+        model = prepare(model)
+        result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
+    elif case == "head_only_after_lora":
+        # Stage 1 trains LoRA and the head, stage 2 freezes the adapters and trains the head alone.
+        model = prepare(_tiny(0, lora = True))
+        _head_step(rr, trainer, model, ids, kwargs, labels)
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.requires_grad_(False)
+        result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
+    elif case == "adapter_disabled_first":
+        # The first head call is a reference pass under disable_adapter (PEFT freezes the adapters there).
+        model = prepare(_tiny(0, lora = True))
+        trainer.model = trainer.model_wrapped = model
+        with torch.no_grad(), model.disable_adapter():
+            chunked = rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward")
+            out = rr._unsloth_dpo_model_forward(model, ids, kwargs, chunked is not None)
+            if chunked is not None:
+                mask = torch.ones_like(labels, dtype = torch.bool)
+                rr._unsloth_dpo_hidden_logps(trainer, chunked, out.logits[:, :-1], labels, mask)
+        result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
+    elif case == "called_before_prepare":
+        # precompute_ref_log_probs scores the train set before accelerator.prepare wraps the model.
+        model = _tiny(0, lora = True)
+        fsdp2.fsdp2_gather_output_head(trainer, model)
+        model = prepare(model)
+        result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
     elif case == "declined_head":
         model = _wrap_like_accelerate_1_13(_tiny(0, lora = True), mesh, fsdp2, accelerator)
         model.base_model.model.lm_head.register_forward_hook(lambda module, args, output: None)
@@ -445,9 +522,9 @@ def test_an_out_of_memory_unshard_is_raised_not_swallowed(tmp_path):
     assert r["ranks"] == [{"raised": "OutOfMemoryError"}, {"raised": "OutOfMemoryError"}], r
 
 
-def test_a_head_only_model_keeps_the_full_logits(tmp_path):
+def test_a_head_only_model_reduces_the_head_gradient(tmp_path):
     r = _run("guard_head_only", tmp_path)
-    assert r == {"selected": False, "head_resharded": True, "sharded_grad": True}, r
+    assert r == {"selected": True, "head_resharded": True, "sharded_grad": True}, r
 
 
 def test_a_frozen_reference_is_not_left_gathered(tmp_path):
@@ -458,3 +535,18 @@ def test_a_frozen_reference_is_not_left_gathered(tmp_path):
 def test_a_declined_head_keeps_the_root_resharded_after_forward(tmp_path):
     r = _run("guard_declined_head", tmp_path)
     assert r == {"selected": False, "unsharded": []}, r
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["unused_trainable", "head_only_after_lora", "adapter_disabled_first", "called_before_prepare"],
+)
+def test_the_head_gradient_reaches_the_shard(case, tmp_path):
+    r = _run("guard_" + case, tmp_path)
+    expected = {
+        "selected": True,
+        "head_resharded": True,
+        "sharded_grad": True,
+        "head_grad_matches": True,
+    }
+    assert r == expected, r
