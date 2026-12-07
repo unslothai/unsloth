@@ -1943,6 +1943,7 @@ export function ChatProvidersSettings({
         Object.keys(provider.extraHeaders ?? {}).length > 0 ||
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
+        provider.requestUsage === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
