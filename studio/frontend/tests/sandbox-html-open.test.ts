@@ -115,7 +115,8 @@ test("a page fetched for a chat the reader has left opens no tab there", async (
 });
 
 test("a page opening by itself is refused over the limit on the bytes read; a click is not", async () => {
-  const { opener, opened } = harness(async () => page("0123456789"));
+  // 5 characters, 10 UTF-8 bytes: the limit is on bytes.
+  const { opener, opened } = harness(async () => page("ééééé"));
   assert.deepEqual(await opener.open({ sessionId: "t1", file: "page.html", view: "preview", maxBytes: 9 }), {
     ok: false,
     reason: "too-large",
@@ -125,7 +126,7 @@ test("a page opening by itself is refused over the limit on the bytes read; a cl
   assert.deepEqual(await opener.open({ sessionId: "t1", file: "page.html", view: "preview" }), { ok: true });
   assert.equal(opened.length, 2);
   assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: 9 }), { ok: false, reason: "too-large" });
-  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: 10 }), { ok: true, text: "0123456789" });
+  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: 10 }), { ok: true, text: "ééééé" });
 });
 
 test("a page is offered once per message, however often the message remounts", () => {

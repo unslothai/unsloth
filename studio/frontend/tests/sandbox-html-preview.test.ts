@@ -14,6 +14,7 @@ import {
   isPreviewableHtml,
   previewableHtmlFiles,
   sandboxHtmlAutoOpen,
+  sandboxHtmlLabels,
   sandboxHtmlOpenKey,
   sandboxOpenFailure,
 } from "../src/components/assistant-ui/sandbox-html-preview.ts";
@@ -45,8 +46,10 @@ test("a result's HTML files keep their order and appear once", () => {
   assert.ok(MAX_HTML_PREVIEW_CARDS >= 1);
 });
 
-test("the card, a markdown link and the file menu open the same browser tab", () => {
+test("a file opens under the sandbox key a markdown link uses, titled by its name and folder", () => {
   assert.equal(sandboxHtmlOpenKey("thread1", "site/index.html"), "sandbox:thread1:site/index.html");
+  assert.deepEqual(sandboxHtmlLabels("page.html"), { title: "page.html", folder: null });
+  assert.deepEqual(sandboxHtmlLabels("site/docs/index.html"), { title: "index.html", folder: "site/docs" });
 });
 
 const live: SandboxHtmlAutoOpenFacts = {
