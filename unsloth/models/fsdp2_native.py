@@ -2735,6 +2735,12 @@ def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist):
         p.device.type == "meta" or (p.device != device and _is_quantized_param(p)) for p in params
     ):
         params = set()
+    # Replicated they would skip the root's param_dtype cast (float32 conv gets bfloat16 features).
+    if config.param_dtype is not None and any(
+        _floating(p) and not _is_quantized_param(p) and p.dtype != config.param_dtype
+        for p in params
+    ):
+        params = set()
     if not _agree_over_ranks(dist, device, [bool(params)], config.mesh)[0] or not params:
         return set()
     size = sum(p.numel() * p.element_size() for p in params)
