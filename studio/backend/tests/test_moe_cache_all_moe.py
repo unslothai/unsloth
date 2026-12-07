@@ -218,3 +218,100 @@ def test_the_completed_raise_is_priced_on_the_host(
     assert max(priced) > GIB
     expected = "2048" if ram_holds_full_raise else str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])
     assert placement._ubatch_values(cmd) == [expected], cmd
+
+
+def _rocm_pin(monkeypatch, *, past_share):
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        if past_share:
+            self._rocm_pin_past_share = True
+        return True
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+
+
+@pytest.mark.parametrize(
+    "arch, ident", [("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF"), ("qwen4exp", "unsloth/Qwen4-GGUF")]
+)
+def test_a_rocm_pin_past_the_share_without_the_cache_keeps_mmap(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident
+):
+    _rocm_pin(monkeypatch, past_share = True)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
+    _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "arch, ident", [("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF"), ("qwen4exp", "unsloth/Qwen4-GGUF")]
+)
+def test_a_rocm_pin_past_the_share_with_the_cache_pins(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident
+):
+    _rocm_pin(monkeypatch, past_share = True)
+    _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+
+
+def test_a_rocm_pin_within_the_share_needs_no_cache(tmp_path, _moe_cache_host, monkeypatch):
+    _rocm_pin(monkeypatch, past_share = False)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
+    _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    calls = []
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        calls.append(fit_kwargs.get("host_only_bytes", 0))
+        self._rocm_pin_past_share = True
+        return len(calls) == 1
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+    assert len(calls) >= 2 and calls[1] > calls[0], calls
+
+
+def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    calls = []
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        calls.append((fit_kwargs.get("host_only_bytes", 0), fit_kwargs.get("lazy_read_bytes", 0)))
+        self._rocm_pin_past_share = True
+        assert calls[-1][1] == calls[0][1], calls
+        return len(calls) == 1 or (len(calls) >= 3 and calls[-1][0] < calls[1][0])
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+    assert _flag(cmd, "--lazy-mode") != "off", cmd
