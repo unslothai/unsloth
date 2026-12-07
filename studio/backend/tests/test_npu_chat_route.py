@@ -239,6 +239,7 @@ def flm(monkeypatch):
             supports_tools = caps.get("tools", False),
             supports_reasoning = caps.get("reasoning", False),
             context_length = 8192,
+            text_content_only = caps.get("text_content_only", False),
         )
         fake = _FakeNpu(upstream)
         monkeypatch.setattr(nb, "get_npu_backend", lambda: fake)
@@ -368,6 +369,19 @@ def test_a_top_level_image_reaches_a_vision_model(flm, stream):
     last = recorded[-1]["body"]["messages"][-1]
     assert isinstance(last["content"], list)
     assert any(part.get("type") == "image_url" for part in last["content"])
+
+
+@pytest.mark.parametrize("text_only, expected", [(True, "first\nsecond"), (False, None)])
+def test_text_parts_reach_onnx_as_one_string(flm, text_only, expected):
+    recorded = flm(text_content_only = text_only)
+    parts = [{"type": "text", "text": "first"}, {"type": "text", "text": "second"}]
+    status, _ = _call(stream = False, messages = [{"role": "user", "content": parts}])
+    assert status == 200
+    content = recorded[-1]["body"]["messages"][-1]["content"]
+    if expected is None:
+        assert isinstance(content, list) and len(content) == 2
+    else:
+        assert content == expected
 
 
 def test_the_body_fastflowlm_receives(flm):

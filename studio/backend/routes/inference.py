@@ -33915,6 +33915,16 @@ def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: 
             )
 
 
+def _join_text_parts(message):
+    """A text-only content array as one string, joined as vLLM joins text parts."""
+    content = message.content
+    if not isinstance(content, list) or not all(
+        getattr(part, "type", None) == "text" for part in content
+    ):
+        return message
+    return message.model_copy(update = {"content": "\n".join(part.text for part in content)})
+
+
 async def _npu_chat_completions(payload, request: Request, current_subject: str):
     """Proxy NPU chat, rejecting unsupported parameters.
 
@@ -33968,6 +33978,10 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         update["messages"] = [
             ChatMessage.model_validate(message)
             for message in _openai_messages_for_passthrough(payload, vision = True)
+        ]
+    if getattr(upstream, "text_content_only", False):
+        update["messages"] = [
+            _join_text_parts(message) for message in update.get("messages", payload.messages)
         ]
     upstream_payload = payload.model_copy(update = update)
     response = await _proxy_to_external_provider(

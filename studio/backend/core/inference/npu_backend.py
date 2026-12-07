@@ -290,6 +290,8 @@ class ManagedUpstream:
     supports_reasoning: bool
     context_length: Optional[int]
     sampling_model: Optional[str] = None
+    # ryzenai-server reads message content as a string only.
+    text_content_only: bool = False
 
 
 @dataclass
@@ -1739,6 +1741,7 @@ class LemonadeNpuBackend:
             supports_reasoning = model.reasoning,
             context_length = resident.context_length,
             sampling_model = model.sampling_id,
+            text_content_only = not model.uses_flm,
         )
 
 
