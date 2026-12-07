@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Offload layers are off by default and always off for a full finetune; the VRAM budget is sent
-// only with "auto", the one mode that sizes to it, per card on multi-GPU runs.
+// Offload layers default to Auto and are always off for a full finetune; the VRAM budget is sent
+// only with "auto", per card on multi-GPU runs.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,13 +23,23 @@ const { initialTrainingConfigState } = await import(
 
 const base = { ...initialTrainingConfigState, trainingMethod: "lora" as const };
 
-test("defaults send offload off at depth 2", () => {
+test("defaults send offload Auto at depth 2, with no budget", () => {
   assert.deepEqual(offloadPayload(base), {
-    offload_layers: 0,
+    offload_layers: "auto",
     offload_vram_gb: null,
     offload_vram_gb_per_device: null,
     prefetch_depth: 2,
   });
+});
+
+test("the Auto default is sent off wherever offload cannot run", () => {
+  for (const unsupported of [
+    { trainingMethod: "full" as const },
+    { isEmbeddingModel: true },
+    { gradientCheckpointing: "none" as const },
+  ]) {
+    assert.equal(offloadPayload({ ...base, ...unsupported }).offload_layers, 0, JSON.stringify(unsupported));
+  }
 });
 
 test("auto carries the budget and an auto depth", () => {

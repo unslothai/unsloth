@@ -268,3 +268,39 @@ export function parallelRequestFields(
   }
   return fields;
 }
+
+const NO_OFFLOAD_MODES: readonly string[] = ["fsdp2", "tp", "pp", "cp", "ep"];
+
+// Core's spec aliases (parallel_env._ALIASES) for the keys that decide block swap.
+const SPEC_ALIASES: Readonly<Record<string, string>> = {
+  fsdp2: "fsdp",
+  tp_size: "tp",
+  pp_size: "pp",
+  cp_size: "cp",
+  ep_size: "ep",
+  fsdp_size: "dp_shard",
+};
+const FSDP_OFF = ["0", "false", "no", "off"];
+
+/** Block swap runs in one process or with DDP (parallel_plan._offload_refusal). A custom layout
+ * refuses it when it turns fsdp on, shards over more than one rank, or names an axis above 1. */
+export function layoutAllowsOffload(fields: ParallelRequestFields): boolean {
+  if (fields.parallel_mode === "custom") {
+    return !(fields.parallel_spec ?? "").split(/[,;]/).some((part) => {
+      const [rawKey, value = ""] = part.split("=").map((x) => x.trim().toLowerCase());
+      const key = SPEC_ALIASES[rawKey] ?? rawKey;
+      if (key === "fsdp") return !FSDP_OFF.includes(value);
+      return ["tp", "pp", "cp", "ep", "dp_shard"].includes(key) && Number(value) > 1;
+    });
+  }
+  return !NO_OFFLOAD_MODES.includes(fields.parallel_mode ?? "");
+}
+
+/** The Auto default must not refuse a layout it cannot run beside: Auto becomes Off there. A layer
+ * count the user typed is left for the backend to refuse. */
+export function offloadForLayout<T extends number | "auto">(
+  offloadLayers: T,
+  fields: ParallelRequestFields,
+): T | 0 {
+  return offloadLayers === "auto" && !layoutAllowsOffload(fields) ? 0 : offloadLayers;
+}

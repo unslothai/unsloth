@@ -40,6 +40,7 @@ export function LiveTrainingView(): ReactElement {
     useShallow((state) => ({
       jobId: state.jobId,
       phase: state.phase,
+      drafterProgress: state.drafterProgress,
       message: state.message,
       error: state.error,
       warnings: state.warnings,
@@ -131,6 +132,7 @@ export function LiveTrainingView(): ReactElement {
 
   const viewData: TrainingViewData = {
     phase: runtime.phase,
+    drafterProgress: runtime.drafterProgress,
     currentStep: runtime.currentStep,
     totalSteps: runtime.totalSteps,
     currentLoss: runtime.currentLoss,

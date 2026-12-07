@@ -8201,6 +8201,90 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
     assert backend._last_load_warning == expected
 
 
+# Issue 21809: six 16 GB cards and a 30 GiB load.
+_SIX_V100 = [(i, 15_900, 16_384) for i in range(6)]
+
+
+def test_select_gpus_takes_the_fewest_cards_unless_every_card_is_asked_for():
+    gpus = [(i, free) for i, free, _t in _SIX_V100]
+    kw = {
+        "total_by_idx": {i: t for i, _f, t in _SIX_V100},
+        "per_device_overhead_bytes": LlamaCppBackend._PIPELINE_PER_DEVICE_OVERHEAD_MIB * 1024**2,
+    }
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, **kw) == ([0, 1, 2], False)
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, min_gpus = 6, **kw) == (
+        [0, 1, 2, 3, 4, 5],
+        False,
+    )
+
+
+def _six_card_launch(
+    tmp_path,
+    monkeypatch,
+    *,
+    use_all,
+    auto_ctx = False,
+    **kw,
+):
+    if use_all is None:
+        monkeypatch.delenv("UNSLOTH_GGUF_USE_ALL_GPUS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_GGUF_USE_ALL_GPUS", use_all)
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = _SIX_V100)
+    backend._get_gguf_size_bytes = lambda _path: 30 * 1024**3
+    if auto_ctx:
+        backend._can_estimate_kv = lambda: True
+        backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: int(ctx) * 256 * 1024
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        backend._estimate_compute_buffer_bytes = lambda **k: 1
+
+        def read_metadata(_path):
+            backend._context_length = 262_144
+
+        backend._read_gguf_metadata = read_metadata
+    import core.inference.llama_cpp as llama_cpp
+
+    lines = []
+    real_info = llama_cpp.logger.info
+
+    def info(msg, *a, **k):
+        lines.append(msg % a if a and isinstance(msg, str) else str(msg))
+        return real_info(msg, *a, **k)
+
+    monkeypatch.setattr(llama_cpp.logger, "info", info)
+    result = _launch(backend, gguf, n_ctx = 0 if auto_ctx else 8192, **kw)
+    return backend, result, lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_auto_keeps_the_fewest_cards_by_default_and_says_so(tmp_path, monkeypatch, auto_ctx):
+    _b, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = None, auto_ctx = auto_ctx)
+    pin = result["env"]["CUDA_VISIBLE_DEVICES"].split(",")
+    assert pin == ["0", "1", "2"] if not auto_ctx else 1 < len(pin) < 6
+    notes = [line for line in lines if "Auto placement chose" in line]
+    assert notes == [
+        f"Auto placement chose {len(pin)} of 6 GPU(s) (the fewest that hold the model and "
+        "context); set UNSLOTH_GGUF_USE_ALL_GPUS=1 or GPU Memory = Manual to use all."
+    ], lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_use_all_gpus_env_spreads_auto_over_every_card(tmp_path, monkeypatch, auto_ctx):
+    _b0, base, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "0", auto_ctx = auto_ctx)
+    backend, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = "1", auto_ctx = auto_ctx)
+    assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3,4,5"
+    assert any("UNSLOTH_GGUF_USE_ALL_GPUS=1: Auto placement uses all 6" in l for l in lines)
+    assert not [line for line in lines if "Auto placement chose" in line]
+    assert backend.layer_preserves_tensor_intent is False
+    if auto_ctx:
+        assert _launched_ctx(result) > _launched_ctx(base)
+
+
+def test_use_all_gpus_env_stays_inside_the_picker_selection(tmp_path, monkeypatch):
+    _b, result, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "1", gpu_ids = [1, 3, 4, 5])
+    assert sorted(result["env"]["CUDA_VISIBLE_DEVICES"].split(",")) == ["1", "3", "4", "5"]
+
+
 @pytest.mark.parametrize("cache_type_kv,keeps", [(None, True), ("f16", False)])
 def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
     tmp_path, monkeypatch, cache_type_kv, keeps

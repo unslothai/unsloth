@@ -54,6 +54,14 @@ _EXIT_NO_SPACE = 4
 _EXIT_BACKEND_UNAVAILABLE = 5
 # Prebuilt path failed; setup scripts source-build, but the in-app updater cannot.
 _EXIT_FALLBACK = 2
+# The install folder is in use, so the installer left it as it was.
+_EXIT_BUSY = 3
+# Where the Docker image bakes llama.cpp (docker/Dockerfile UNSLOTH_LLAMA_CPP_PATH).
+_DOCKER_LLAMA_DIR = Path("/opt/unsloth/llama.cpp")
+_DOCKER_PERSISTENCE_NOTE = (
+    "In Docker this update lasts until the container is recreated. Pull a newer image, or "
+    "mount a volume on /opt/unsloth/llama.cpp, to keep it."
+)
 
 
 class _LlamaPhaseError(RuntimeError):
@@ -87,6 +95,21 @@ def _find_binary() -> Optional[str]:
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("llama update: binary discovery failed", error = str(exc))
         return None
+
+
+def _docker_persistence_note(install_dir: Path) -> Optional[str]:
+    """The note for an update written into the Docker image's own llama.cpp, which a recreated container resets. None elsewhere, and when a volume already keeps that dir."""
+    try:
+        from utils.paths.file_manager import _in_container
+
+        if not _in_container():
+            return None
+        resolved = Path(os.path.realpath(install_dir))
+        if resolved != _DOCKER_LLAMA_DIR or os.path.ismount(resolved):
+            return None
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return _DOCKER_PERSISTENCE_NOTE
 
 
 def _install_dir_for(binary_path: Optional[str]) -> Optional[Path]:
@@ -877,11 +900,13 @@ def _run_llama_phase(
         # A Vulkan asset name carries no arch, so the marker is the only record of the gfx an automatic AMD route used. Automatic only: elsewhere the asset has the arch and replaying it would assert ROCm on a host whose AMD GPU is gone. Advisory even then, applied only if this host's own probe finds none.
         if rocm_gfx and llama_backend == "auto":
             env["UNSLOTH_ROCM_GFX_REMEMBERED"] = rocm_gfx
+        installer_reasons: list[str] = []
         runs_on_cpu = _flow.stream_installer(
             cmd,
             env,
             set_progress = set_progress,
             timeout_seconds = _INSTALL_TIMEOUT_SECONDS,
+            reasons = installer_reasons,
         )
 
         # Drop stale caches so the banner re-checks the swapped marker. If GitHub is offline, latest stays unknown and the banner fails open.
@@ -952,12 +977,20 @@ def _run_llama_phase(
             message = f"llama.cpp is now running on {new_backend or backend_request}.{reload_hint}"
         elif kept_existing:
             # The phase only runs when a newer release was offered, so naming the kept release as current would send the user looking for a fix it does not have.
+            reason = installer_reasons[-1] if installer_reasons else ""
+            reason = " ".join(reason.split()).rstrip(". ")
+            if len(reason) > 300:
+                reason = reason[:297] + "..."
+            reason_text = f" Reason: {reason}." if reason else ""
             message = (
                 f"llama.cpp could not be updated right now, so the existing {new_tag} "
-                "install was kept. Try again later."
+                f"install was kept.{reason_text} Try again later."
             )
         else:
             message = f"Updated llama.cpp to {new_tag}.{reload_hint}"
+            docker_note = _docker_persistence_note(install_dir)
+            if docker_note:
+                message += f" {docker_note}"
         if runs_on_cpu:
             logger.warning(
                 "llama update: CUDA runtime missing, llama.cpp runs on the CPU", to_tag = new_tag
@@ -982,6 +1015,16 @@ def _run_llama_phase(
             raise _LlamaPhaseError(
                 "Not enough disk space to install llama.cpp. Free up space or point "
                 "UNSLOTH_STUDIO_HOME/TMPDIR at a larger volume, then retry.",
+                reload_required = model_was_active,
+            ) from exc
+        if exc.returncode == _EXIT_BUSY:
+            logger.warning("llama update: install folder in use", error = str(exc))
+            message = str(exc)
+            detail = message.split(": ", 1)[-1] if ": " in message else message
+            raise _LlamaPhaseError(
+                "Could not update llama.cpp because its install folder is in use, so the "
+                "existing install was kept. Stop anything else running llama.cpp, then try "
+                f"again. {detail}",
                 reload_required = model_was_active,
             ) from exc
         if exc.returncode == _EXIT_BACKEND_UNAVAILABLE:

@@ -238,6 +238,14 @@
       "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
       "rule": "dynamic-import",
       "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 1,
+      "reason": "A fixed tuple of mlx-vlm module names (native qwen4_moe, qwen4_moe_text and qwen4_exp.ple_storage), not external input."
+    },
+    {
+      "file": "studio/backend/core/inference/mlx_qwen4_moe.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
       "digest": "b35c17f8f6516ac2",
       "count": 1,
       "reason": "A module-name constant (mlx_vlm.models.qwen4_exp or mlx-vlm's qwen4_exp MTP drafter) plus a fixed submodule suffix, not external input."
@@ -326,7 +334,7 @@
       "file": "studio/backend/core/inference/vllm_server.py",
       "rule": "dynamic-import",
       "sink": "runpy.run_module",
-      "digest": "e87de9560cced259",
+      "digest": "5cd71e75e7e18334",
       "count": 1,
       "reason": "Entry shim: the module comes from the argv Studio itself builds to launch vLLM's server."
     },

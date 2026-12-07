@@ -7770,8 +7770,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.3}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.2"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.4}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.3"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -7971,7 +7971,13 @@ if [ "$_MIGRATED" = true ]; then
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
-        substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+        if [ "$_NO_TORCH_FLAG" != true ]; then
+            substep "skipping PyTorch (Intel Mac x86_64)." "$C_WARN"
+        elif [ "$TAURI_MODE" = true ]; then
+            substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "$C_WARN"
+        else
+            substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "$C_WARN"
+        fi
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then

@@ -462,7 +462,7 @@ def test_the_spilled_qwen4_residency_floor():
 def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
     tmp_path, monkeypatch, below, kept
 ):
-    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: below)
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share, **_kw: below)
     backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF")
     flash, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
     assert _flag(flash_cmd, "--spec-type") == "none", flash_cmd
@@ -478,7 +478,7 @@ def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
 
 
 def test_an_explicit_mtp_keeps_its_reserve_below_the_residency_floor(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: True)
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share, **_kw: True)
     backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", speculative_type = "mtp")
     flash, flash_cmd = _spilled_hybrid_launch(
         tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = "mtp"
@@ -495,7 +495,7 @@ def test_an_explicit_mtp_keeps_its_reserve_below_the_residency_floor(tmp_path, m
     ids = ["request", "extras"],
 )
 def test_an_explicit_depth_keeps_mtp_below_the_residency_floor(tmp_path, monkeypatch, load_kwargs):
-    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: True)
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share, **_kw: True)
     backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", **load_kwargs)
     _, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
@@ -696,7 +696,9 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
     shares = []
     real_floor = lc._spill_mtp_below_floor
     monkeypatch.setattr(
-        lc, "_spill_mtp_below_floor", lambda share: shares.append(share) or real_floor(share)
+        lc,
+        "_spill_mtp_below_floor",
+        lambda share, **kw: shares.append(share) or real_floor(share, **kw),
     )
     for sub in ("ref", "run"):
         (tmp_path / sub).mkdir()
@@ -719,6 +721,26 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
         assert not placement._has_moe_cache(cmd), cmd
         assert placement._ubatch_values(cmd) in ([], ["512"]), cmd
         assert shares[-1] == pytest.approx(ref_share)
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids = ["cached", "mmap"])
+def test_the_spilled_qwen4_mtp_floor_follows_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, pinned
+):
+    calls = []
+    real_floor = lc._spill_mtp_below_floor
+
+    def floor(share, **kw):
+        calls.append(kw.get("cached", False))
+        return real_floor(share, **kw)
+
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", floor)
+    if not pinned:
+        monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+        monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd) == pinned, cmd
+    assert calls and calls[-1] == pinned
 
 
 @pytest.mark.parametrize("small_growth_fits", [True, False], ids = ["pins", "stays_mmap"])
