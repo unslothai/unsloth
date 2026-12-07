@@ -150,6 +150,18 @@ def _guard_worker(rank, port, out_dir):
             outcome += (
                 ", different batch raised" if "different batches" in str(error) else str(error)
             )
+        # Same tokens, different (bf16) pixels: a per-sample image augmentation drawn per rank.
+        pixels = torch.full((1, 3, 4, 4), 0.5, dtype = torch.bfloat16)
+        same = {"input_ids": ids, "labels": ids.clone(), "pixel_values": pixels}
+        cp._check_same_batch(same, manager)
+        outcome += ", same pixels passed"
+        try:
+            cp._check_same_batch(dict(same, pixel_values = pixels + rank), manager)
+            outcome += ", different pixels passed"
+        except RuntimeError as error:
+            outcome += (
+                ", different pixels raised" if "different batches" in str(error) else str(error)
+            )
         with open(os.path.join(out_dir, f"guard_{rank}.txt"), "w") as f:
             f.write(outcome)
     finally:
@@ -164,4 +176,6 @@ def test_cp_first_step_batch_guard(tmp_path):
     mp.spawn(_guard_worker, args = (free_port(), str(tmp_path)), nprocs = CP, join = True)
     for rank in range(CP):
         text = (tmp_path / f"guard_{rank}.txt").read_text()
-        assert text == "same batch passed, different batch raised", text
+        assert text == (
+            "same batch passed, different batch raised, same pixels passed, different pixels raised"
+        ), text

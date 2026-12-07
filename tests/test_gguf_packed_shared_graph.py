@@ -150,6 +150,55 @@ def _check_one_graph(cache = "auto"):
     ), f"{counter.frame_count} graphs for {len(mixes)} ggml type mixes"
 
 
+def _permuted(name, rows, cols, seed):
+    perm = torch.randperm(cols, generator = torch.Generator().manual_seed(seed)).cuda()
+    return gp.UnslothGGUFLinear.from_packed(
+        _packed(name, rows, cols, seed),
+        ref.GGML_TYPE_IDS[name],
+        cols,
+        rows,
+        input_permutation = perm,
+        compute_dtype = torch.bfloat16,
+    )
+
+
+@pytest.mark.parametrize("recompute", (False, True))
+def test_input_permuted_linears_share_the_graph(recompute, monkeypatch):
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
+    if getattr(gp, "_shared_graph_ops", lambda: True)() is None or not dc.GGUF_OPS_SYMBOLIC:
+        pytest.skip(reason = "needs the zoo GGUF custom ops and the dequant cache ops with autograd")
+    from torch._dynamo.testing import CompileCounterWithBackend
+
+    torch._dynamo.reset()
+    previous = gp._IN_CHECKPOINT_RECOMPUTE[0]
+    gp._IN_CHECKPOINT_RECOMPUTE[0] = recompute
+    try:
+        names = ("Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "Q8_0")
+        linears = [_permuted(name, 256, 512, seed) for seed, name in enumerate(names)]
+        assert all(m.__dict__["_unsloth_gguf_shared"] for m in linears)
+        counter = CompileCounterWithBackend("aot_eager")
+        run = torch.compile(lambda m, x: m(x), backend = counter, dynamic = None)
+        torch.manual_seed(0)
+        for m in linears:
+            x = torch.randn(2, 7, 512, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
+            with bc._gguf_dynamic_params():
+                y = run(m, x)
+            x_eager = x.detach().clone().requires_grad_(True)
+            y_eager = m(x_eager)
+            grad = torch.randn_like(y)
+            y.backward(grad)
+            y_eager.backward(grad)
+            assert torch.equal(y, y_eager) and torch.equal(x.grad, x_eager.grad)
+            dense = ref.dequantize_gguf(m.weight_packed.cpu(), m.ggml_type, m.shape, torch.float32)
+            dense = dense[:, torch.argsort(m.input_permutation.cpu())].cuda()
+            expected = x.detach().float() @ dense.t()
+            assert ((y.float() - expected).norm() / expected.norm()).item() < 1e-2
+        assert counter.frame_count == 1, f"{counter.frame_count} graphs for {len(names)} ggml types"
+    finally:
+        gp._IN_CHECKPOINT_RECOMPUTE[0] = previous
+        torch._dynamo.reset()
+
+
 def test_kill_switch_keeps_per_type_graphs(monkeypatch):
     if gp._shared_graph_ops() is None:
         pytest.skip(
@@ -214,7 +263,8 @@ class _Layer(nn.Module):
     "mode, n_mixes, budget, shared",
     (
         ("auto", 4, 32, False),  # Qwen3 UD: per-type graphs are faster in steady state
-        ("auto", 9, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES
+        ("auto", 5, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES (4)
+        ("auto", 7, 999, True),  # Qwen3.5 UD: one graph instead of a compile per mix
         ("auto", 4, 8, True),  # per-type graphs would pass the recompile limit (torch < 2.13)
         ("on", 1, 32, True),
         ("off", 20, 32, False),

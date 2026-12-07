@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel portable optimizer.pt with bf16 Adam moments when one rank never stepped its shard (gloo, 2 ranks)."""
+"""Expert parallel portable optimizer.pt with bf16 state when one rank never stepped its shard (gloo, 2 ranks)."""
 
 import multiprocessing
 import os
@@ -54,7 +54,7 @@ class _Block(torch.nn.Module):
         return self.experts(x, index, torch.ones(x.shape[0], 1, dtype = x.dtype))
 
 
-def _case_bf16_moments(rank, world, tmp):
+def _case_bf16_moments(rank, world, tmp, optim):
     from torch.distributed.device_mesh import DeviceMesh
 
     epn, pr = _modules()
@@ -64,8 +64,11 @@ def _case_bf16_moments(rank, world, tmp):
     model.frozen = torch.nn.Parameter(torch.zeros(64, dtype = torch.bfloat16), requires_grad = False)
     epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
     p = model.block.experts.weight
-    optimizer = torch.optim.AdamW([p], lr = 1e-2)
-    if rank == 0:  # rank 1 never steps its shard: no Adam state there
+    if optim == "sgd":
+        optimizer = torch.optim.SGD([p], lr = 1e-2, momentum = 0.9)
+    else:
+        optimizer = torch.optim.AdamW([p], lr = 1e-2)
+    if rank == 0:  # rank 1 never steps its shard: no optimizer state there
         p.grad = torch.full_like(p, 0.5)
         optimizer.step()
     out = {"file": epn.__file__, "local": tuple(p.shape)}
@@ -73,7 +76,7 @@ def _case_bf16_moments(rank, world, tmp):
         out["want"] = {k: v.float().clone() for k, v in optimizer.state[p].items() if v.ndim}
     state, why = pr.portable_optimizer_state(model, optimizer)
     out["why"] = why
-    if rank == 0:
+    if rank == 0 and state is not None:
         out["state"] = state["state"]["block.experts.weight"]
     return out
 
@@ -139,13 +142,21 @@ def _ok(results):
 
 
 def test_bf16_moments_gather_with_a_rank_that_never_stepped():
-    results = _spawn("_case_bf16_moments")
+    results = _spawn("_case_bf16_moments", optim = "sgd")
     _ok(results)
     assert [r["local"] for r in results] == [(2, 2, 2)] * 2, results
     assert [r["why"] for r in results] == [None, None], results
     state, want = results[0]["state"], results[0]["want"]
-    for key in ("exp_avg", "exp_avg_sq"):
+    assert set(want) == {"momentum_buffer"}, want
+    for key in want:
         assert state[key].dtype == torch.float32, (key, state[key].dtype)
         assert state[key].shape == (4, 2, 2), (key, state[key].shape)
         assert torch.equal(state[key][:2], want[key]), (key, state[key][:2], want[key])
         assert not state[key][2:].any(), (key, state[key][2:])
+
+
+def test_bf16_adam_with_a_rank_that_never_stepped_is_not_written():
+    results = _spawn("_case_bf16_moments", optim = "adamw")
+    _ok(results)
+    for r in results:
+        assert "state" not in r and "[0.0, 1.0]" in (r["why"] or ""), r

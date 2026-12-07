@@ -281,8 +281,8 @@ def test_h3_video_keeps_sd_cpps_default_threads_unless_studio_knows_better(monke
     assert bk._explicit_threads() is None
     monkeypatch.setattr(
         bk, "_cgroup_cpu_limit", lambda *a, **k: 16
-    )  # equal to the default: still sd.cpp's own
-    assert bk._explicit_threads() is None
+    )  # the quota sets the count: passed, since sd.cpp never reads cpu.max (the same 16 here)
+    assert bk._explicit_threads() == 16
     monkeypatch.setattr(bk, "_cgroup_cpu_limit", lambda *a, **k: 6)  # a tighter container quota
     assert bk._explicit_threads() == 6
     monkeypatch.setattr(bk.sys, "platform", "win32")
@@ -388,6 +388,11 @@ def test_the_physical_count_is_never_read_off_linux(monkeypatch):
         (2, 1, None, None, None),  # 2 vCPU / 1 core: sd.cpp's 2, not 1
         (4, 2, 2, None, 2),  # the same host under a 2-CPU quota: the quota still wins
         (4, 2, None, 3, 2),  # or under a 3-CPU taskset
+        # 8 cores without SMT (ARM64, SMT off) under a quota: sd.cpp counts all 8 and never reads cpu.max
+        (8, 8, 3, None, 3),
+        (8, 8, 4, None, 4),  # the quota equals sd.cpp's half-CPU estimate: still passed
+        (8, 8, 5, None, 5),
+        (8, 8, 8, None, 8),
     ],
 )
 def test_explicit_threads_passes_the_count_when_sd_cpp_would_pick_another(

@@ -237,7 +237,8 @@ export function ProgressSection({
   // On Mac the MLX backend runs CUDA optimizers as AdamW.
   const effectiveOptimizer =
     platformDeviceType === "mac" &&
-    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
+    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
       ? "adamw"
       : cfgOptimizerType;
   const optimizerLabel =

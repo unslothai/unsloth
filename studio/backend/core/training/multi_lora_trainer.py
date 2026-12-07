@@ -300,6 +300,14 @@ def _has_ssm_mixer(model) -> bool:
     )
 
 
+def _has_conv1d(model) -> bool:
+    """transformers' Conv1D (GPT-2, GPT-1, ImageGPT): weight is (in, out) and there is no in_features."""
+    return any(
+        type(module).__name__ == "Conv1D" and hasattr(module, "nf") and hasattr(module, "nx")
+        for module in model.modules()
+    )
+
+
 def _lone_target_modules(target_modules):
     """What the lone job's prepare_model_for_training hands get_peft_model as target_modules."""
     if isinstance(target_modules, str):
@@ -718,6 +726,27 @@ class _MemberLossScale:
         return finite
 
 
+def _hidden_state_head(model):
+    try:
+        from unsloth.models._fused_rl_logprobs import fused_head
+        head, transforms, reason = fused_head(model)
+    except Exception as exc:
+        head, reason = None, exc
+    if head is None:
+        logger.info("Batched training: loss from full logits (%s)", reason)
+        return None
+    return head, transforms
+
+
+def _returns_hidden_states(model, out, head) -> bool:
+    """Whether ``out`` is hidden states; a forward that ignores UNSLOTH_RETURN_HIDDEN_STATES returns logits."""
+    try:
+        from unsloth.models.rl_replacements import _unsloth_pref_returns_hidden_states
+        return bool(_unsloth_pref_returns_hidden_states(model, out, head.weight))
+    except Exception:
+        return False
+
+
 def _fp16_loss_scale(fp16: bool, members: int) -> Optional[_MemberLossScale]:
     return _MemberLossScale(members) if fp16 else None
 
@@ -1121,6 +1150,10 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         raise RuntimeError(
             "Batched training does not support state-space (Mamba-style) models; train these jobs one at a time."
         )
+    if _has_conv1d(trainer.model):
+        raise RuntimeError(
+            "Batched training does not support GPT-2 style Conv1D layers; train these jobs one at a time."
+        )
     if getattr(trainer.model, "peft_config", None):
         # A saved LoRA loads as a PeftModel; the multi-LoRA layers would train fresh adapters and drop its weights.
         raise RuntimeError(
@@ -1333,6 +1366,7 @@ def _build_sft_trainer(
     from trl import SFTConfig, SFTTrainer
 
     from core.training.resume import session_eta_seconds
+    from unsloth.models._fused_rl_logprobs import hidden_states_forward
     from core.training.training import apply_save_strategy
     from unsloth.kernels.multi_lora import (
         adapter_token_counts,
@@ -1406,6 +1440,7 @@ def _build_sft_trainer(
                 self.accelerator.scaler = None
             self.step_lrs = [float(m.config.get("learning_rate", 2e-4)) for m in live]
             self.start = time.time()
+            self.loss_head = _hidden_state_head(model)
 
         def get_train_dataloader(self):
             return DataLoader(range(micro_total), batch_size = 1)
@@ -1421,12 +1456,24 @@ def _build_sft_trainer(
                     for m in live
                 ]
                 optim = config.get("optim", "adamw_8bit") or "adamw_8bit"
-                if optim == "adamw_8bit":
+                # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
+                if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
                     self.optimizer = bnb.optim.AdamW8bit(groups)
+                elif optim == "adamw_4bit_unsloth":
+                    from unsloth.optimizers.adamw_4bit import AdamW4bit
+                    self.optimizer = AdamW4bit(groups)
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
                     self.optimizer = torch.optim.AdamW(groups, fused = fused)
+                elif optim == "muon":
+                    from unsloth.optimizers.muon import UnslothMuon
+
+                    # Adapters are 2-D (3-D for experts); one group per member keeps
+                    # _PerMemberLR's group-to-member map.
+                    for group in groups:
+                        group["use_muon"] = True
+                    self.optimizer = UnslothMuon(groups)
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer
@@ -1496,21 +1543,33 @@ def _build_sft_trainer(
             if "multi_lora_empty" in inputs:
                 return torch.zeros((), device = self.args.device, requires_grad = True)
             ids = inputs["adapter_ids"]
-            if "position_ids" in inputs:
-                set_multi_lora_batch(self.model, ids)
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    position_ids = inputs["position_ids"],
-                    packed_seq_lengths = inputs["packed_seq_lengths"],
-                    use_cache = False,
-                ).logits
-            else:
-                set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    attention_mask = inputs["attention_mask"],
-                    use_cache = False,
-                ).logits
+            loss_head = self.loss_head
+            with hidden_states_forward(loss_head is not None):
+                if "position_ids" in inputs:
+                    set_multi_lora_batch(self.model, ids)
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        position_ids = inputs["position_ids"],
+                        packed_seq_lengths = inputs["packed_seq_lengths"],
+                        use_cache = False,
+                    ).logits
+                else:
+                    set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        attention_mask = inputs["attention_mask"],
+                        use_cache = False,
+                    ).logits
+            head = None
+            if loss_head is not None:
+                lm_head, transforms = loss_head
+                if _returns_hidden_states(self.model, logits, lm_head):
+                    head = (lm_head.weight, lm_head.bias, transforms)
+                else:
+                    logger.info(
+                        "Batched training: the forward returned logits; loss from full logits"
+                    )
+                    self.loss_head = None
             loss, per = per_adapter_loss(
                 logits,
                 inputs["labels"],
@@ -1521,6 +1580,7 @@ def _build_sft_trainer(
                 grad_scale = None
                 if self.loss_scale is None
                 else self.loss_scale.grad_scale(ids, logits.device),
+                head = head,
             )
             self.round_losses += per.detach().float().cpu()
             return loss

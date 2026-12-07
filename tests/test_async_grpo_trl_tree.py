@@ -51,6 +51,8 @@ NAMES = (
     "_forward_tree_attention",
     "_forward_tree_unrolled",
     "_unsloth_async_grpo_lm_head",
+    "_async_grpo_unsloth_loaded",
+    "_async_grpo_mark_tree_routed",
     "_fast_inference_engine",
     "_async_grpo_uses_fast_inference",
     "_dataset_has_images",

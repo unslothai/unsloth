@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from .diffusion_autoopt.patches import source_digest
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
 # On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
@@ -382,7 +383,7 @@ def _active(x: Any) -> bool:
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
