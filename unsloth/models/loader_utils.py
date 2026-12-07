@@ -2641,7 +2641,8 @@ def _fp8_dequantize_quantization_config(model_config):
 
 def _int8_target_cuda_index(device_map):
     """The CUDA device a single-GPU load lands on, else None (CPU, disk or a split device_map)."""
-    if device_map is None or device_map in ("sequential", "auto", "cuda"):
+    # The default "unsloth" plan fills one card first, like "sequential".
+    if device_map is None or device_map in ("sequential", "auto", "cuda", UNSLOTH_DEVICE_MAP):
         return torch.cuda.current_device()
     if isinstance(device_map, dict):
         devices = {str(v) for v in device_map.values()}

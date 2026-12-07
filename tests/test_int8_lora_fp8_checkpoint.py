@@ -263,10 +263,14 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["config_dtype"] = "bfloat16"
     # The int8 base needs the model on one CUDA device.
-    for device_map in ("cpu", "balanced", {"a": 0, "b": 1}, {"": "cpu"}):
+    for device_map in ("cpu", "balanced", "unsloth_balanced", {"a": 0, "b": 1}, {"": "cpu"}):
         assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = device_map)
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = "sequential")
+    # FastLanguageModel's untouched default becomes "unsloth" before this check.
+    assert keep(
+        "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = loader_utils.UNSLOTH_DEVICE_MAP
+    )
     # The capability is read on the GPU the model loads to, not the current device.
     monkeypatch.setattr(
         torch.cuda, "get_device_capability", lambda index = None: (12, 0) if index == 0 else (8, 6)
