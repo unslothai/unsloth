@@ -18,6 +18,8 @@ import time
 import types
 from typing import Any, Optional
 
+from core.training.offload_default import checkpointing_is_off
+
 __all__ = [
     "MODES",
     "MULTI_PROCESS_MODES",
@@ -699,9 +701,21 @@ def _offload_layers(request: dict):
     return offload
 
 
-def _offload_explicitly_off(request: dict) -> bool:
-    """True only when the request says offload_layers 0; an absent value is left to the run's default."""
-    return request.get("offload_layers") in (0, "0", False)
+def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
+    """True when the run trains without Offload layers, unset included where offload_default resolves to 0."""
+    offload = request.get("offload_layers")
+    if offload is not None:
+        return _offload_layers(request) is None
+    return bool(
+        model.get("mode") == "full"
+        or checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+        or request.get("is_dataset_audio")
+        or request.get("is_decision")
+        or request.get("is_embedding")
+        or request.get("batch_members")
+        # Auto block swap needs a discrete NVIDIA card; ROCm and XPU default to off.
+        or host.get("device") != "cuda"
+    )
 
 
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
@@ -1342,7 +1356,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         if (
             mode == SINGLE
             and need is not None
-            and _offload_explicitly_off(request)
+            and _offload_resolves_off(request, host, model)
             and host.get("device") in ("cuda", "rocm", "xpu")
         ):
             pool = chosen[:1] or gpus
@@ -1351,7 +1365,12 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 fix = (
                     "lower the batch size, LoRA rank or sequence length"
                     if model.get("mode") == "full"
-                    else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
+                    else (
+                        "turn on gradient checkpointing and set Offload layers to Auto, or lower the batch "
+                        "size, LoRA rank or sequence length"
+                        if checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+                        else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
+                    )
                 )
                 warnings.append(
                     f"This run needs about {need:.1f} GB and the GPU has {best['free_gb']:.1f} GB free. "
