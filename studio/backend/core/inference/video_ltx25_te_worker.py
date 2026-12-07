@@ -604,6 +604,11 @@ def _weights_mib(model: Any) -> int:
     total = 0
     for tensor in list(model.parameters()) + list(model.buffers()):
         total += tensor.numel() * tensor.element_size()
+    widened = _widened_table_bytes(model)
+    if widened:
+        # priced as the float32 copy the load used to hold, so placement decides as before
+        weight = model.get_input_embeddings().weight
+        total += widened - weight.numel() * weight.element_size()
     return total >> 20
 
 
@@ -710,8 +715,20 @@ def _tensors_mib(modules: list, recurse: bool = True) -> int:
                     if tensor is None or id(tensor) in seen:
                         continue
                     seen.add(id(tensor))
-                    total += tensor.numel() * tensor.element_size()
+                    total += _priced_bytes(sub, tensor)
     return total >> 20
+
+
+def _priced_bytes(module: Any, tensor: Any) -> int:
+    """A tensor's bytes for placement; an input embedding left narrow (``widen_rows``) is priced at its widened
+    dtype, the copy the load used to hold, so onload / stream decisions are the same as before."""
+    from core.inference.diffusion_te_embed_host import WIDEN_ATTR
+
+    widened = getattr(module, "__dict__", {}).get(WIDEN_ATTR)
+    if widened is not None and tensor is module._parameters.get("weight"):
+        import torch
+        return tensor.numel() * torch.empty((), dtype = widened).element_size()
+    return tensor.numel() * tensor.element_size()
 
 
 def _stream_need_mib(parts: tuple[list, list, list]) -> int:

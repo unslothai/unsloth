@@ -304,13 +304,60 @@ def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
 
 
 @linux_only
-def test_sizers_keep_counting_a_table_kept_on_the_host(hosted):
-    """Placement is unchanged: the planners count the table (at its stored bf16) whether or not it gathers on the host."""
-    model, _ = hosted()
-    every = sum(t.numel() * t.element_size() for t in [*model.parameters(), *model.buffers()]) >> 20
-    assert worker._weights_mib(model) == every and worker._tensors_mib([model]) == every
-    assert eh.keep_on_host(model)
-    assert worker._weights_mib(model) == every and worker._tensors_mib([model]) == every
+def test_onload_or_stream_decision_equals_the_widened_load_across_the_band(tmp_path, monkeypatch):
+    """Free room swept across the old band (the table's bf16 size, below both the whole-onload and the streamed
+    thresholds): the whole / streamed / CPU choice is the widened load's at every MiB."""
+    monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
+    monkeypatch.delenv(worker.STREAM_ENCODE_ENV, raising = False)
+    vocab = 1 << 16  # 65536 x 256: 32 MiB bf16, 64 MiB float32, so the band is 32 MiB wide
+    torch.manual_seed(0)
+    table = torch.randn(vocab, WIDTH).to(torch.bfloat16)
+    path = tmp_path / "big.bin"
+    table.view(torch.int16).numpy().tofile(path)
+    mapped = torch.from_file(str(path), shared = False, size = vocab * WIDTH, dtype = torch.bfloat16)
+
+    def build(weight):
+        model = _model_cls(_embedding_cls())(None)
+        layers = []
+        for _ in range(8):
+            layer = _Layer()
+            layer.mlp = torch.nn.Module()
+            layer.mlp.up_proj = torch.nn.Linear(
+                WIDTH, 8192, bias = False
+            )  # 8 MiB: streaming saves 48 MiB
+            layers.append(layer)
+        model.model.language_model.layers = torch.nn.ModuleList(layers)
+        emb = type(model.get_input_embeddings())(vocab, WIDTH, 0, embed_scale = WIDTH**0.5)
+        emb.weight = torch.nn.Parameter(weight, requires_grad = False)
+        model.model.language_model.embed_tokens = emb
+        return model.requires_grad_(False)
+
+    model = build(mapped.view(vocab, WIDTH))
+    ref = build(table.to(torch.float32))
+    assert eh.widen_rows(model.get_input_embeddings(), torch.float32)
+    # the planners price the bf16 table at its float32 size, kept on the host or not
+    for engaged in (False, True):
+        if engaged:
+            assert eh.keep_on_host(model) == vocab * WIDTH * 2
+        assert worker._weights_mib(model) == worker._weights_mib(ref) > 64
+        for recurse in (True, False):
+            assert worker._tensors_mib(list(model.modules()), recurse) == worker._tensors_mib(
+                list(ref.modules()), recurse
+            )
+    whole = worker._weights_mib(ref) + worker.ENCODE_MARGIN_MIB
+    stream = worker._stream_need_mib(worker._stream_parts(ref))
+    assert stream == worker._stream_need_mib(worker._stream_parts(model))
+    band = (vocab * WIDTH * 2) >> 20
+    assert band == 32 and stream < whole
+    config = {"device": "cuda:0", "resident": False}
+    seen = set()
+    for threshold in (whole, stream):
+        for room in range(threshold - band - 2, threshold + 3):
+            monkeypatch.setattr(worker, "_encode_room_mib", lambda *a, r = room: r)
+            got, want = worker._encode_plan(config, model), worker._encode_plan(config, ref)
+            assert (got[0], got[1] is None) == (want[0], want[1] is None), room
+            seen.add((want[0], want[1] is None))
+    assert seen == {("cuda:0", True), ("cuda:0", False), ("cpu", True)}
 
 
 def test_widen_rows_refuses_what_it_cannot_reproduce():
