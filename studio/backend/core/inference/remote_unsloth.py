@@ -271,15 +271,22 @@ def cancel_remote_run_soon(
     task.add_done_callback(_cancel_tasks.discard)
 
 
-# Files a remote tool wrote live in its sandbox: session_id -> (account, base URL, headers).
+# Files a remote tool wrote live in its sandbox: session_id -> (account, {base URL: headers}).
+# Every peer a chat used is kept, so switching peers mid chat leaves earlier files reachable.
 _REMOTE_SESSIONS_MAX = 512
+_PEERS_PER_SESSION = 4
 _REMOTE_FILE_MAX_BYTES = 64 * 1024 * 1024
-_remote_sessions: dict[str, tuple[str, str, dict]] = {}
+_remote_sessions: dict[str, tuple[str, dict[str, dict]]] = {}
 
 
 def remember_session(session_id: str, account_id: str, base_url: str, headers: dict) -> None:
-    _remote_sessions.pop(session_id, None)
-    _remote_sessions[session_id] = (account_id, base_url, dict(headers))
+    previous = _remote_sessions.pop(session_id, None)
+    peers = previous[1] if previous is not None and previous[0] == account_id else {}
+    peers.pop(base_url, None)
+    peers[base_url] = dict(headers)
+    while len(peers) > _PEERS_PER_SESSION:
+        peers.pop(next(iter(peers)))
+    _remote_sessions[session_id] = (account_id, peers)
     while len(_remote_sessions) > _REMOTE_SESSIONS_MAX:
         _remote_sessions.pop(next(iter(_remote_sessions)))
 
@@ -359,23 +366,23 @@ async def fetch_remote_sandbox_file(
         or ".." in filename.split("/")
     ):
         return None
-    _, base_url, headers = _remote_sessions[session_id]
     # The query form: a session id holding "/" would be split by the peer's router in the path.
     path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
-    try:
-        async with _peer_stream(
-            http,
-            "GET",
-            _native_server_path(base_url, path),
-            params = {"session": session_id},
-            headers = {**headers, PEER_LOOKUP_HEADER: "1"},
-            timeout = _REMOTE_FILE_TIMEOUT,
-        ) as response:
-            if response.status_code != 200:
-                return None
-            return await _read_capped(response)
-    except httpx.HTTPError:
-        return None
+    for base_url, headers in reversed(list(_remote_sessions[session_id][1].items())):
+        try:
+            async with _peer_stream(
+                http,
+                "GET",
+                _native_server_path(base_url, path),
+                params = {"session": session_id},
+                headers = {**headers, PEER_LOOKUP_HEADER: "1"},
+                timeout = _REMOTE_FILE_TIMEOUT,
+            ) as response:
+                if response.status_code == 200:
+                    return await _read_capped(response)
+        except httpx.HTTPError:
+            continue
+    return None
 
 
 # account -> recent peers (base URL -> headers), for ids only the peer that minted them knows.

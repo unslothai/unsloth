@@ -419,6 +419,22 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
 
 
+def test_switching_peers_mid_chat_keeps_earlier_remote_files_reachable():
+    with _Server(handler = _remote_handler(HANDSHAKE)) as first, _Server(handler = Peer) as second:
+        remote_unsloth.remember_session("sess-1", "owner", first.base_url, {})
+        remote_unsloth.remember_session("sess-1", "owner", second.base_url, {})
+        got = {}
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                got["plot"] = await remote_unsloth.fetch_remote_sandbox_file(
+                    http, "sess-1", "plot.png", "owner"
+                )
+
+        _run(go)
+    assert got["plot"] == _PNG
+
+
 def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
     assert not ri._sandbox_has_user_files("s")
