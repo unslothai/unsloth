@@ -19654,8 +19654,6 @@ class LlamaCppBackend:
         """The sized prompt cache, lowered until a pin the Windows MoE rule admitted still keeps it."""
         total = self._host_memory_capacity_mib()
         gpus = fit_kwargs.get("gpus") or ()
-        if planned_mib is None and not LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus):
-            return None
         if (
             not total
             or total <= _WIN_MOE_PIN_MIN_TOTAL_MIB
@@ -35499,11 +35497,8 @@ class LlamaCppBackend:
                                         0,
                                         _fit_load_mode_kwargs["host_only_bytes"] - _moe_table_bytes,
                                     )
+                                    # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
-                                    "lazy_read_bytes": _fit_load_mode_kwargs.get(
-                                        "lazy_read_bytes", 0
-                                    )
-                                    + _moe_table_bytes,
                                 },
                                 _cache_growth_floor,
                                 announce = False,
@@ -35670,10 +35665,7 @@ class LlamaCppBackend:
                                 == self._FIT_LOAD_MODE
                             )
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
-                            _pin_kwargs = {
-                                **_pinned,
-                                "lazy_read_bytes": _raised.get("lazy_read_bytes", 0) + _table,
-                            }
+                            _pin_kwargs = dict(_pinned)
                             _ok = self._pinned_load_mode_keeps(
                                 _pin_kwargs, _cache_growth_floor, announce = False
                             )
