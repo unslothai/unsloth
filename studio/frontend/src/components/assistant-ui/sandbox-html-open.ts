@@ -14,10 +14,7 @@ export type HtmlView = "preview" | "source";
 
 export type SandboxHtmlPorts = {
   load: (sessionId: string, file: string) => Promise<Blob>;
-  openTab: (
-    input: { blob: Blob; name: string; contentType: string; key: string },
-    view: HtmlView,
-  ) => void;
+  openPage: (page: { code: string; name: string; key: string; view: HtmlView }) => void;
 };
 
 export type SandboxHtmlTarget = { sessionId: string; file: string };
@@ -57,18 +54,15 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
         if (target.maxBytes !== undefined && blob.size > target.maxBytes) {
           return { ok: false, reason: "too-large" };
         }
+        const code = await blob.text();
         // The tab would otherwise land in whichever chat is now showing.
         if (target.stillWanted && !target.stillWanted()) return { ok: true };
-        ports.openTab(
-          {
-            blob,
-            name: sandboxHtmlLabels(target.file).title,
-            // The route serves non-images as octet-stream.
-            contentType: "text/html",
-            key: sandboxHtmlOpenKey(target.sessionId, target.file),
-          },
-          target.view,
-        );
+        ports.openPage({
+          code,
+          name: sandboxHtmlLabels(target.file).title,
+          key: sandboxHtmlOpenKey(target.sessionId, target.file),
+          view: target.view,
+        });
         return { ok: true };
       } catch (error) {
         return { ok: false, reason: sandboxOpenFailure(error) };

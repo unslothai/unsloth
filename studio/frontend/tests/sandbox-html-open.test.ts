@@ -11,7 +11,7 @@ import {
   createSandboxHtmlOpener,
 } from "../src/components/assistant-ui/sandbox-html-open.ts";
 
-type Opened = { blob: Blob; name: string; contentType: string; key: string; view: HtmlView };
+type Opened = { code: string; name: string; key: string; view: HtmlView };
 
 function harness(load: (sessionId: string, file: string) => Promise<Blob>) {
   const loads: string[] = [];
@@ -21,22 +21,21 @@ function harness(load: (sessionId: string, file: string) => Promise<Blob>) {
       loads.push(`${sessionId}/${file}`);
       return load(sessionId, file);
     },
-    openTab: (input, view) => opened.push({ ...input, view }),
+    openPage: (page) => opened.push(page),
   });
   return { opener, loads, opened };
 }
 
 const page = (html: string) => new Blob([html], { type: "application/octet-stream" });
 
-test("opening hands the file's bytes to the tab a markdown link would use", async () => {
+test("opening hands the page's text to the file chip's tab", async () => {
   const { opener, opened } = harness(async () => page("<h1>hi</h1>"));
   assert.deepEqual(await opener.open({ sessionId: "t1", file: "site/index.html", view: "preview" }), { ok: true });
   assert.equal(opened.length, 1);
   assert.equal(opened[0].key, "sandbox:t1:site/index.html");
   assert.equal(opened[0].name, "index.html");
-  assert.equal(opened[0].contentType, "text/html");
   assert.equal(opened[0].view, "preview");
-  assert.equal(await opened[0].blob.text(), "<h1>hi</h1>");
+  assert.equal(opened[0].code, "<h1>hi</h1>");
 });
 
 test("every open reads the file again, so an edited page shows its edit", async () => {
@@ -45,7 +44,7 @@ test("every open reads the file again, so an edited page shows its edit", async 
   await opener.open({ sessionId: "t1", file: "page.html", view: "preview" });
   await opener.open({ sessionId: "t1", file: "page.html", view: "source" });
   assert.equal(loads.length, 2);
-  assert.deepEqual(await Promise.all(opened.map((tab) => tab.blob.text())), ["v1", "v2"]);
+  assert.deepEqual(opened.map((tab) => tab.code), ["v1", "v2"]);
   assert.deepEqual(opened.map((tab) => tab.view), ["preview", "source"]);
 });
 

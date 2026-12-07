@@ -32,11 +32,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  openFileInBrowser,
+  openHtmlInBrowser,
   useBrowserPanelAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
-  useShownFileView,
+  useShownHtmlView,
 } from "@/features/browser";
 import { appSessionStartedAt } from "@/lib/app-session-start";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -70,7 +70,8 @@ import {
 } from "./artifact-card-chrome";
 import { PageOpenError, openInDefaultBrowser } from "./default-browser-page";
 
-const opener = createSandboxHtmlOpener({ load: loadSandboxFile, openTab: openFileInBrowser });
+// Same tab as the file chip above the card.
+const opener = createSandboxHtmlOpener({ load: loadSandboxFile, openPage: openHtmlInBrowser });
 
 type Failure = Extract<SandboxHtmlTextResult, { ok: false }>["reason"];
 
@@ -102,7 +103,7 @@ function SandboxHtmlCard({
 }) {
   const { title, folder } = useMemo(() => sandboxHtmlLabels(file), [file]);
   const panelAvailable = useBrowserPanelAvailable();
-  const shownView = useShownFileView(sandboxHtmlOpenKey(sessionId, file));
+  const shownView = useShownHtmlView(sandboxHtmlOpenKey(sessionId, file));
   const [busy, setBusy] = useState(false);
   const [missing, setMissing] = useState(false);
   // The fetch outlives a card scrolled out of the message window.

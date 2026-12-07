@@ -12,7 +12,7 @@ const read = (path: string) =>
 const card = read("../src/features/chat/artifacts/sandbox-html-card.tsx");
 
 test("the card opens the file through the authenticated fetch and the browser panel, never a URL", () => {
-  assert.match(card, /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openTab: openFileInBrowser \}\)/);
+  assert.match(card, /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openPage: openHtmlInBrowser \}\)/);
   // The sandbox route serves HTML as a download; a frame or tab pointed at it, with or without a
   // token, would be the page running in Studio's origin.
   assert.doesNotMatch(card, /sandboxFilePath|download_token|token=|<iframe|window\.open|createObjectURL/);

@@ -30,7 +30,7 @@ export function previewableHtmlFiles(files: readonly SandboxFile[]): SandboxFile
   });
 }
 
-/** Same key as a markdown link and the file menu use, so they share one tab. */
+/** The key the file chip opens the page under, so the chip and the card share one tab. */
 export function sandboxHtmlOpenKey(sessionId: string, file: string): string {
   return `sandbox:${sessionId}:${file}`;
 }
