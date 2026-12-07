@@ -459,9 +459,11 @@ if [ "$PHASE" = completed ] || [ "$PHASE" = stopped ]; then
     sleep 5
   done
   cat image-start.json
-  # Wait for the image job; its final status is completed, stopped or error.
-  while curl -s ${base}/api/train/diffusion/status ${auth} | grep -q '"active":true'; do sleep 10; done
-  curl ${base}/api/train/diffusion/status ${auth}
+  # Wait only for a job this start created; its final status is completed, stopped or error.
+  if [ "$CODE" = 200 ]; then
+    while curl -s ${base}/api/train/diffusion/status ${auth} | grep -q '"active":true'; do sleep 10; done
+    curl ${base}/api/train/diffusion/status ${auth}
+  fi
 fi`;
 }
 
@@ -508,13 +510,15 @@ if ($phase -in "completed", "stopped") {
     Start-Sleep 5
   }
   Get-Content image-start.json
-  # Wait for the image job; its final status is completed, stopped or error.
-  do {
-    Start-Sleep 10
-    $d = curl.exe -s ${base}/api/train/diffusion/status ${auth} | ConvertFrom-Json
-    "$($d.step) / $($d.total_steps) $($d.loss)"
-  } while ($d.active)
-  "$($d.status) $($d.message)"
+  # Wait only for a job this start created; its final status is completed, stopped or error.
+  if ($code -eq "200") {
+    do {
+      Start-Sleep 10
+      $d = curl.exe -s ${base}/api/train/diffusion/status ${auth} | ConvertFrom-Json
+      "$($d.step) / $($d.total_steps) $($d.loss)"
+    } while ($d.active)
+    "$($d.status) $($d.message)"
+  }
 }`;
 }
 

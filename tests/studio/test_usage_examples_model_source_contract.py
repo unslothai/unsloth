@@ -226,3 +226,13 @@ def test_keyless_examples_match_transport_tool_and_full_scope_policy():
     assert "delete" in section[section.find("  full: {") : section.find("  tools: {")]
     assert "disabled on localhost" in section
     assert "read the files and settings in Unsloth" not in section
+
+
+def test_curl_training_waits_only_for_an_image_job_its_start_created():
+    # A refused start leaves /diffusion/status on the previous job; waiting on it reports a run that is not ours.
+    src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
+    unix = src[src.find("function curlTrainingUnix") : src.find("function curlTrainingWindows")]
+    windows = src[src.find("function curlTrainingWindows") : src.find("function pythonTrainingSnippet")]
+    for snippet, gate in ((unix, 'if [ "$CODE" = 200 ]; then'), (windows, 'if ($code -eq "200") {')):
+        assert "image-start.json" in snippet
+        assert -1 < snippet.find(gate) < snippet.find("/api/train/diffusion/status")
