@@ -137,14 +137,17 @@ def _windows_qualcomm_probe() -> dict[str, Any]:
             with winreg.OpenKey(qcom, instance) as device:
                 name = _reg_value(device, "FriendlyName") or _reg_value(device, "DeviceDesc")
                 driver_key = _reg_value(device, "Driver")
-            if driver_key:
-                with winreg.OpenKey(
-                    winreg.HKEY_LOCAL_MACHINE,
-                    rf"SYSTEM\CurrentControlSet\Control\Class\{driver_key}",
-                ) as driver:
-                    driver_version = _reg_value(driver, "DriverVersion")
         except OSError:
             return {"present": False}
+    if driver_key:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                rf"SYSTEM\CurrentControlSet\Control\Class\{driver_key}",
+            ) as driver:
+                driver_version = _reg_value(driver, "DriverVersion")
+        except OSError:
+            pass
     if name and ";" in name:
         name = name.rsplit(";", 1)[1]
     return {

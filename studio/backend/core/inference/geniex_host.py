@@ -427,7 +427,8 @@ class Serving:
         return self.generation
 
     def alive(self) -> bool:
-        return self.process is not None and self.process.poll() is None
+        process = self.process  # read once: another thread may clear it
+        return process is not None and process.poll() is None
 
     def stop(self, generation: Optional[int] = None) -> bool:
         """Kill the serving and starting children; with generation, only while it is current."""
@@ -488,6 +489,12 @@ def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
         "avail_ram_gb": avail_ram_gb,
         "disk_free_gb": disk_free_gb,
     }
+
+
+def step_down_ctx_size(requested: int, previous: Optional[int]) -> int:
+    """Half the context that just failed, floored at 4096 but never above it."""
+    ceiling = min(requested, previous) if isinstance(previous, int) and previous > 0 else requested
+    return min(ceiling, max(4096, ceiling // 2))
 
 
 def _attempt(
@@ -864,10 +871,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return None, superseded
             eff_req_ctx = int(requested_ctx)
             if step_down_ctx:
-                base_ctx = (
-                    int(prev_ctx) if isinstance(prev_ctx, int) and prev_ctx > 0 else eff_req_ctx
-                )
-                eff_req_ctx = max(4096, min(eff_req_ctx, base_ctx) // 2)
+                eff_req_ctx = step_down_ctx_size(eff_req_ctx, prev_ctx)
 
             profile = detect_system_profile(geniex._geniex_data_dir())
             plan = plan_model_execution(row, profile, requested_ctx = eff_req_ctx)

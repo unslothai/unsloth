@@ -141,6 +141,19 @@ def test_an_amd_npu_wins_and_the_qualcomm_probe_never_runs(monkeypatch):
     assert npu.detect_amd_npu()["vendor"] == "amd"
 
 
+def test_an_unreadable_driver_key_still_reports_the_npu(monkeypatch):
+    keys = {k: v for k, v in _SNAPDRAGON.items() if "Control\\Class" not in k}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(keys))
+    info = npu._windows_qualcomm_probe()
+    assert info["present"] and info["driver_version"] is None
+
+
+def test_a_respawn_never_raises_a_small_pinned_context():
+    assert gh.step_down_ctx_size(2048, 2048) == 2048
+    assert gh.step_down_ctx_size(16384, 16384) == 8192
+    assert gh.step_down_ctx_size(16384, 8192) == 4096
+
+
 def test_no_npu_key_means_no_qualcomm_npu(monkeypatch):
     monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
     assert npu._windows_qualcomm_probe() == {"present": False}
