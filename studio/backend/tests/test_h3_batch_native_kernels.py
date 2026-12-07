@@ -110,12 +110,17 @@ _INTERP = textwrap.dedent(
     from core.inference import video_minimax_h3_qknorm as Q
 
     grids = []
-    real = Q._kernel()
+    single, batched = Q._kernels()
+
     class Spy:
+        def __init__(self, kernel):
+            self.kernel = kernel
+
         def __getitem__(self, grid):
-            grids.append(len(grid))
-            return real[grid]
-    Q._kernel = lambda: Spy()
+            grids.append((len(grid), "batched" if self.kernel is batched else "single"))
+            return self.kernel[grid]
+
+    Q._kernels = lambda: (Spy(single), Spy(batched))
 
     g = torch.Generator().manual_seed(0)
     for strided in (True, False):
@@ -133,11 +138,11 @@ _INTERP = textwrap.dedent(
             for rounding in ("eager", "once"):
                 grids.clear()
                 got = Q._launch(x, w, cos, sin, 1e-5, norm = norm, rounding = rounding)
-                assert grids == [2], grids
+                assert grids == [(2, "batched")], grids
                 rows = []
                 for i in range(3):
                     rows.append(Q._launch(x[i : i + 1], w, cos, sin, 1e-5, norm = norm, rounding = rounding))
-                assert grids == [2, 1, 1, 1], grids
+                assert grids == [(2, "batched")] + [(1, "single")] * 3, grids
                 rows = torch.cat(rows)
                 assert got.shape == x.shape and got.is_contiguous()
                 assert torch.equal(got.view(torch.uint8), rows.view(torch.uint8)), (strided, norm, rounding)

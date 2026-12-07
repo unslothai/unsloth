@@ -129,7 +129,7 @@ def _reference_rope_once(
 
 @lru_cache(maxsize = None)
 @publishes_closure_globals
-def _kernel() -> Any:
+def _kernels() -> Any:
     import triton
     import triton.language as tl
 
@@ -170,14 +170,12 @@ def _kernel() -> Any:
         stride_h,
         cos_stride,
         eps,
-        stride_b,
         D: tl.constexpr,  # head dim
         HALF: tl.constexpr,  # rotary dim // 2
         ROWS: tl.constexpr,  # (token, head) rows per program
         NORM: tl.constexpr,  # False: x is already normed (the stock norm ran), rotate only
         G: tl.constexpr,  # warps of torch's row kernel that hold data: max(1, D // 128)
         ONCE: tl.constexpr,  # True: the reference kernel's float32 fma rotation, one rounding
-        BATCHED: tl.constexpr,  # True: grid axis 1 is the batch row (x at stride_b, out packed); False: batch 1
     ):
         odt = out_ptr.dtype.element_ty
         pid = tl.program_id(0).to(tl.int64)
@@ -188,11 +186,6 @@ def _kernel() -> Any:
         cols = tl.arange(0, D)
         partner = tl.where(cols < HALF, cols + HALF, tl.where(cols < 2 * HALF, cols - HALF, cols))
         base = s * stride_s + h * stride_h
-        if BATCHED:
-            # one batch row per grid row: the same (token, head) row math, only the base pointers move
-            bid = tl.program_id(1).to(tl.int64)
-            x_ptr += bid * stride_b
-            out_ptr += bid * n_rows * D
         mask = row_ok[:, None]
         x = tl.load(x_ptr + base[:, None] + cols[None, :], mask = mask, other = 0.0).to(tl.float32)
         xpart = tl.load(x_ptr + base[:, None] + partner[None, :], mask = mask, other = 0.0).to(
@@ -246,7 +239,50 @@ def _kernel() -> Any:
         y = tl.where(rot_cols[None, :], roped, xn)
         tl.store(out_ptr + rows[:, None] * D + cols[None, :], y, mask = mask)
 
-    return _qk_norm_rope_kernel
+    @triton.jit(do_not_specialize = ["n_rows", "n_heads"])
+    def _qk_norm_rope_batched_kernel(
+        x_ptr,
+        w_ptr,
+        cos_ptr,
+        sin_ptr,
+        out_ptr,
+        n_rows,
+        n_heads,
+        stride_s,
+        stride_h,
+        cos_stride,
+        eps,
+        stride_b,
+        D: tl.constexpr,
+        HALF: tl.constexpr,
+        ROWS: tl.constexpr,
+        NORM: tl.constexpr,
+        G: tl.constexpr,
+        ONCE: tl.constexpr,
+    ):
+        # grid axis 1 is the batch row: the batch-1 kernel's (token, head) row math on that row's input and output
+        bid = tl.program_id(1).to(tl.int64)
+        _qk_norm_rope_kernel(
+            x_ptr + bid * stride_b,
+            w_ptr,
+            cos_ptr,
+            sin_ptr,
+            out_ptr + bid * n_rows * D,
+            n_rows,
+            n_heads,
+            stride_s,
+            stride_h,
+            cos_stride,
+            eps,
+            D,
+            HALF,
+            ROWS,
+            NORM,
+            G,
+            ONCE,
+        )
+
+    return _qk_norm_rope_kernel, _qk_norm_rope_batched_kernel
 
 
 def _triton_ok(x: Any) -> bool:
@@ -270,6 +306,11 @@ _ROWS = 16
 _WARPS = 4
 
 
+def _kernel() -> Any:
+    """The batch-1 kernel (one batch row)."""
+    return _kernels()[0]
+
+
 def _launch(
     x: Any,
     weight: Any,
@@ -282,7 +323,8 @@ def _launch(
     rounding: str = ROUNDING_EAGER,
 ) -> Any:
     """One launch: ``norm=True`` the fused form on raw ``x``, ``norm=False`` the rotation of an already-normed ``x``.
-    A batch of ``B > 1`` rows is one launch too (grid axis 1, one packed output); batch 1 compiles as before."""
+    A ``B > 1`` batch is one launch of the batched kernel (grid axis 1, one packed output); batch 1 launches the
+    batch-1 kernel with its own arguments."""
     import torch
 
     batch, seq, heads, dim = x.shape
@@ -292,10 +334,11 @@ def _launch(
     sin = sin.contiguous()
     rows = seq * heads
     block = int(rows_per_program or _ROWS)
-    batched = batch > 1
-    grid = (triton_cdiv(rows, block), batch) if batched else (triton_cdiv(rows, block),)
+    kernel, grid, extra = _kernel(), (triton_cdiv(rows, block),), ()
+    if batch > 1:
+        kernel, grid, extra = _kernels()[1], (triton_cdiv(rows, block), batch), (x.stride(0),)
     with torch.cuda.device(x.device):
-        _kernel()[grid](
+        kernel[grid](
             x,
             weight.contiguous() if norm else x,
             cos,
@@ -307,14 +350,13 @@ def _launch(
             x.stride(2),
             cos.stride(0),
             float(eps),
-            x.stride(0) if batched else 0,
+            *extra,
             D = dim,
             HALF = half,
             ROWS = block,
             NORM = bool(norm),
             G = max(1, dim // 128),
             ONCE = rounding == ROUNDING_ONCE,
-            BATCHED = batched,
             num_warps = int(warps or _WARPS),
         )
     return out
@@ -679,13 +721,13 @@ def qk_norm_rope_impl(
             if out is not None:
                 STATS[("once_" if rounding == ROUNDING_ONCE else "") + mode] += int(x.shape[0])
                 return out
-    if x.dim() == 4 and x.shape[0] > 1 and _mode(x[:1], weight, cos, rounding) is not None:
-        return torch.cat(
-            [
-                qk_norm_rope_impl(x[i : i + 1], weight, cos, sin, eps, rounding)
-                for i in range(x.shape[0])
-            ]
-        )
+        if _mode(x[:1], weight, cos, rounding) is not None:
+            return torch.cat(
+                [
+                    qk_norm_rope_impl(x[i : i + 1], weight, cos, sin, eps, rounding)
+                    for i in range(x.shape[0])
+                ]
+            )
     mode = _mode(x, weight, cos, rounding)
     try:
         if mode == "fused":
