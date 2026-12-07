@@ -27,7 +27,7 @@ import {
 } from "./training-config-policy";
 
 export const TRAINING_CONFIG_PERSISTENCE_NAME = "unsloth_training_config_v1";
-export const TRAINING_CONFIG_PERSISTENCE_VERSION = 24;
+export const TRAINING_CONFIG_PERSISTENCE_VERSION = 25;
 
 const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
   new Set([
@@ -315,6 +315,18 @@ function migrateThroughVersion23(
   );
 }
 
+// Offload layers defaulted to off (0) before 25 and the store kept no record of who set it, so a saved 0
+// is almost always the old default. Off lets an oversized run spill into system RAM (on Windows the driver
+// does it silently, far slower), while Auto swaps nothing when the model fits, so 0 moves to Auto once.
+// An explicit Off chosen before 25 moves too; it can be set again and is kept from then on.
+function migrateThroughVersion25(
+  state: PersistedTrainingConfig,
+  version: number,
+): void {
+  if (version >= 25) return;
+  if (state.offloadLayers === 0) state.offloadLayers = "auto";
+}
+
 function isDatasetFormat(value: unknown): value is DatasetFormat {
   return (
     value === "auto" ||
@@ -416,6 +428,7 @@ export function migrateTrainingConfig(
   migrateThroughVersion21(state, version);
   migrateThroughVersion22(state, version);
   migrateThroughVersion23(state, version);
+  migrateThroughVersion25(state, version);
   return state as unknown as TrainingConfigStore;
 }
 
