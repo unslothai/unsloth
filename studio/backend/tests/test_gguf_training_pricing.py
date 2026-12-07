@@ -330,3 +330,32 @@ def test_gguf_price_follows_the_requested_lora_rank(sized_gguf):
     seen = _start_and_capture(gguf_file = "/m/x.gguf", batch_size = 4, max_seq_length = 2048, lora_r = 128)
     assert seen["required_override_gb"] == pp.gguf_required_gb("/m/x.gguf", 4, 2048, 128)
     assert seen["required_override_gb"] > pp.gguf_required_gb("/m/x.gguf", 4, 2048)
+
+
+def test_gguf_lora_count_includes_deepseek41_attention_projections(tmp_path):
+    """DeepSeek-V4.1's default LoRA targets map onto its split q / o, kv and compressor projections."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+
+    hidden, rank_q, rank_o = 64, 16, 24
+    path = tmp_path / "ds.gguf"
+    writer = gguf.GGUFWriter(str(path), "deepseek41")
+    shapes = {
+        "token_embd.weight": (100, hidden),
+        "blk.0.attn_q_a.weight": (rank_q, hidden),
+        "blk.0.attn_q_b.weight": (hidden, rank_q),
+        "blk.0.attn_kv.weight": (32, hidden),
+        "blk.0.attn_output_a.weight": (rank_o, hidden),
+        "blk.0.attn_output_b.weight": (hidden, rank_o),
+        "blk.0.attn_compressor_kv.weight": (32, hidden),
+        "blk.0.attn_compressor_gate.weight": (32, hidden),
+        "blk.0.indexer.attn_q_b.weight": (hidden, rank_q),
+    }
+    for name, shape in shapes.items():
+        writer.add_tensor(name, np.zeros(shape, dtype = np.float16))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    expected = sum(sum(shape) for name, shape in shapes.items() if name.startswith("blk.0.attn_"))
+    assert pp.gguf_packed_sizes(str(path))["lora_in_out"] == expected

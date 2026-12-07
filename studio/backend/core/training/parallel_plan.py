@@ -473,7 +473,7 @@ _GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
 _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
 _GGUF_LORA_LINEAR = re.compile(
-    r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
+    r"blk\.\d+\.(?:attn_(?:q|k|v|output|q_a|q_b|kv|output_a|output_b|compressor_kv|compressor_gate)|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
 )
 _GGUF_GATE_EXPS = re.compile(r"(blk\.\d+\.)ffn_gate_exps\.weight$")
 _GGUF_SIZES: dict = {}
