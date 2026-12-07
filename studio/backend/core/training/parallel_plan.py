@@ -18,6 +18,8 @@ import time
 import types
 from typing import Any, Optional
 
+from core.training.offload_default import checkpointing_is_off
+
 __all__ = [
     "MODES",
     "MULTI_PROCESS_MODES",
@@ -611,6 +613,11 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     return sizes
 
 
+def gguf_required_gb(gguf_file: str, batch_size: int, max_seq_length: int) -> Optional[float]:
+    """GiB a GGUF LoRA run needs on the card, from the file's own header; None when it cannot be read."""
+    return _gguf_facts(gguf_file, batch_size, max_seq_length)["required_gb"]
+
+
 def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     """Packed weights plus LoRA, activations and CUDA overhead as estimate_required_model_memory_gb's
     config-less LoRA estimate charges them (a GGUF has no config.json)."""
@@ -692,6 +699,23 @@ def _offload_layers(request: dict):
     if isinstance(offload, str) and offload.strip().isdigit():
         return int(offload.strip())
     return offload
+
+
+def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
+    """True when the run trains without Offload layers, unset included where offload_default resolves to 0."""
+    offload = request.get("offload_layers")
+    if offload is not None:
+        return _offload_layers(request) is None
+    return bool(
+        model.get("mode") == "full"
+        or checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+        or request.get("is_dataset_audio")
+        or request.get("is_decision")
+        or request.get("is_embedding")
+        or request.get("batch_members")
+        # Auto block swap needs a discrete NVIDIA card; ROCm and XPU default to off.
+        or host.get("device") != "cuda"
+    )
 
 
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
@@ -1329,6 +1353,30 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 "FSDP2 trains mixture-of-experts models many times slower than DDP; use DDP when the model fits "
                 "each GPU."
             )
+        if (
+            mode == SINGLE
+            and need is not None
+            and _offload_resolves_off(request, host, model)
+            and host.get("device") in ("cuda", "rocm", "xpu")
+        ):
+            pool = chosen[:1] or gpus
+            best = max(pool, key = lambda g: g["free_gb"]) if pool else None
+            if best is not None and need > best["free_gb"] * _FIT_MARGIN:
+                fix = (
+                    "lower the batch size, LoRA rank or sequence length"
+                    if model.get("mode") == "full"
+                    else (
+                        "turn on gradient checkpointing and set Offload layers to Auto, or lower the batch "
+                        "size, LoRA rank or sequence length"
+                        if checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+                        else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
+                    )
+                )
+                warnings.append(
+                    f"This run needs about {need:.1f} GB and the GPU has {best['free_gb']:.1f} GB free. "
+                    "The overflow goes to system RAM (Windows pages it over PCIe, many times slower) or "
+                    f"runs out of memory; {fix}."
+                )
         per_gpu = _estimate_row(model, n or 1)
         if cpu_offload is not None:
             per_gpu["fsdp2"] = cpu_offload["gpu_gb"]

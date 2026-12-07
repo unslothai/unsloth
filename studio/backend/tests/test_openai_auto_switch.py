@@ -6018,12 +6018,15 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    rendered = json.dumps(counted[-1])
+    # Served: the replayed prompt. A checkpoint also prices restating a turn the window has no room for.
+    assert len(counted) == (3 if policy == "checkpoint" else 2)
+    final = counted[1]
+    assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
+    rendered = json.dumps(final)
     assert "Old passage 0" not in rendered
     assert "Old passage 3" in rendered
     assert "Here is the current answer." in rendered
     assert "search_conversation" in rendered
-    assert body["input_tokens"] == count(counted[-1])
 
 
 @pytest.mark.parametrize("context_overflow", [None, "error", "truncate_oldest"])
@@ -6143,7 +6146,7 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     monkeypatch.setattr(
         llama_cpp_mod,
         "_sticky_compaction_details",
-        lambda *_args, **_kwargs: (2, checkpoint_boundary, False, False),
+        lambda *_args, **_kwargs: (2, checkpoint_boundary, False),
     )
     payload = _count_request(
         messages,
@@ -6158,11 +6161,15 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
 
     if context_length == 2048:
         assert 1536 < body["input_tokens"] < 2048
-        assert "Passage 0" not in json.dumps(counted[-1])
-        assert len(counted) == 2
+        final = counted[1]
+        assert "Passage 0" not in json.dumps(final)
+        # A checkpoint replay also prices restating the compacted turn, which does not fit here.
+        assert len(counted) == (3 if checkpoint_boundary else 2)
+        assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
     else:
+        final = counted[0]
         assert counted == [messages]
-    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in counted[-1])
+    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in final)
 
 
 def test_chat_count_tokens_checks_checkpoint_recall_off_the_event_loop(monkeypatch):
@@ -6481,6 +6488,46 @@ def test_breakdown_does_not_price_tools_omitted_after_an_assistant_reply():
     assert parts == {"system": 4, "tools": 0, "messages": 20, "tool_names": ["t"]}
 
 
+def test_breakdown_attributes_only_selected_context_and_preserves_the_total():
+    memory = "selected memory"
+    skills = "selected skills"
+    messages = [
+        {"role": "system", "content": "policy\n\n" + memory},
+        {"role": "user", "content": memory},
+    ]
+    tools = [{"function": {"name": name}} for name in ("python", "docs")]
+
+    def count(
+        candidate,
+        active,
+        *,
+        include_system = True,
+        omit_text = None,
+    ):
+        instruction = skills if active else ""
+        if omit_text:
+            instruction, candidate = inference_route._omit_context_section(
+                instruction, candidate, omit_text
+            )
+        return len(instruction) + sum(len(m["content"]) for m in candidate) + 8 * len(active or [])
+
+    total, parts = inference_route._count_breakdown(
+        count,
+        messages,
+        tools,
+        memory,
+        [skills],
+        {"active_names": ["docs"], "servers": ["Docs"], "deferred_names": ["search"]},
+    )
+    assert total == parts["tools"] + parts["system"] + parts["messages"]
+    assert parts["memory_tokens"] == len(memory) + 2
+    assert parts["skill_tokens"] == len(skills)
+    assert parts["mcp_tokens"] == 8
+    assert parts["messages"] == len(memory)
+    assert parts["mcp_names"] == ["docs"]
+    assert parts["deferred_mcp_names"] == ["search"]
+
+
 def test_chat_count_tokens_breakdown_returns_the_full_prompt_it_priced(monkeypatch):
     # /context's prompt view: the full render, never one of the breakdown's prefixes.
     _count_tokens_backend(monkeypatch, count = 5)
@@ -6792,6 +6839,46 @@ def test_chat_count_tokens_prices_cached_mcp_schemas(tmp_path, monkeypatch):
     assert (
         "mcp__s1__lookup" in names
     ), "a cached MCP schema is in the completion's prompt, so it must be in the count"
+
+
+def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, monkeypatch):
+    from core import chat_memory
+    from core.inference import tools as tools_mod
+
+    _count_tokens_backend(monkeypatch, supports_tools = True)
+    model = inference_route.get_llama_cpp_backend()
+    model.count_chat_tokens = lambda msgs, _sys, tools, **kw: (
+        sum(len(m["content"].split()) for m in msgs) + 40 * len(tools or []) + 3
+    )
+    monkeypatch.setattr(chat_memory, "context", lambda *_: {"text": "one stored fact"})
+    monkeypatch.setattr(inference_route, "_skill_tool_tip", lambda **_: "sample skill catalog")
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("read_skill"))
+    _enabled_mcp_server(
+        tmp_path,
+        monkeypatch,
+        cached = [
+            *MCP_TOOL_PAYLOAD,
+            {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
+        ],
+    )
+    monkeypatch.setattr(tools_mod, "_mcp_listing", lambda listed: listed[0][2][:1])
+    body = _counted_body(
+        _count_request(
+            [{"role": "user", "content": "one stored fact"}],
+            enable_tools = True,
+            mcp_enabled = True,
+            breakdown = True,
+        )
+    )
+    parts = body["breakdown"]
+    assert parts["memory_tokens"] == 3
+    assert parts["skill_tokens"] == 3
+    assert parts["mcp_tokens"] == 40
+    assert parts["mcp_names"] == ["mcp__s1__lookup"]
+    assert parts["deferred_mcp_names"] == ["mcp__s1__scan"]
+    assert parts["mcp_servers"] == ["S"]
+    assert parts["messages"] == 6
+    assert body["input_tokens"] == sum(parts[k] for k in ("messages", "tools", "system"))
 
 
 def test_chat_count_tokens_ignores_an_mcp_server_the_request_did_not_enable(tmp_path, monkeypatch):

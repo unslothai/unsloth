@@ -240,8 +240,20 @@ def test_text_only_rank_runs_dummy_vision(lora, root_only, tmp_path):
 
 
 @pytest.mark.parametrize("lora,root_only", LAYOUTS, ids = LAYOUT_IDS)
-def test_without_dummy_vision_desyncs(lora, root_only, tmp_path):
-    """Negative control: the same run without the dummy pass fails, times out or gets wrong grads."""
+def test_without_dummy_vision_desyncs(lora, root_only, tmp_path, monkeypatch):
+    """Negative control: without the dummy pass (and the unused-param fill / frozen encoder replication
+    that also cover it) the run fails, times out or gets wrong grads."""
     _skip_without_tiny()
+    monkeypatch.setenv("UNSLOTH_FSDP2_ZERO_UNUSED", "0")
+    monkeypatch.setenv("UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS", "0")
     results = _run(lora, root_only, False, tmp_path)
     assert not all(r["ok"] and r["worst_rel_grad"] < 1e-4 for r in results), results
+
+
+def test_root_only_without_dummy_vision_zero_fill(tmp_path):
+    """Adapters all in the root group: the unused-param fill alone keeps a text-only rank in step."""
+    _skip_without_tiny()
+    results = _run(True, True, False, tmp_path)
+    for r in results:
+        assert r["ok"] and not r["installed"], results
+        assert r["worst_rel_grad"] < 1e-4 and r["compared"] > 0, results

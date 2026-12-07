@@ -1054,7 +1054,10 @@ export function GgufDownloadFootprintExplanation({
 
 function QuantChip({ label }: { label: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
+    <span
+      title={label}
+      className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
+    >
       {/* The system monospace fallback's metrics leave line-box centring ~1px high. */}
       <span className="cap-centered min-w-0 truncate">{label}</span>
     </span>
@@ -1485,8 +1488,11 @@ export function ModelRow({
             />
           )}
           {alignMeta !== "device" && quantChip ? (
-            <span className="ml-2 inline-flex h-[calc(18px*var(--ui-space-scale,1))] shrink-0 items-center self-center rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-10 text-muted-foreground dark:bg-muted">
-              <span className="cap-centered">{quantChip}</span>
+            <span
+              title={quantChip}
+              className="ml-2 inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-[14ch] shrink items-center self-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-10 text-muted-foreground dark:bg-muted"
+            >
+              <span className="cap-centered min-w-0 truncate">{quantChip}</span>
             </span>
           ) : null}
           {tags && tags.length > 0 ? (
@@ -1860,7 +1866,7 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
       <span className={isPartial ? ROW_ACTIONS_PINNED_CLASS : ROW_ACTIONS_CLASS}>
         <ModelRowMenu
           ariaLabel={`More options for ${c.repo_id}`}
-          cachePath={{ repoId: c.repo_id }}
+          cachePath={{ repoId: c.repo_id, path: c.cache_path }}
           items={ejectMenuItemsFor(actions, c.repo_id, ejectable)}
           runSettings={configTarget}
           pin={{
@@ -2087,7 +2093,14 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`}
-            cachePath={{ repoId: c.repo_id, variant: variant.quant }}
+            cachePath={{
+              repoId: c.repo_id,
+              variant: variant.quant,
+              path:
+                variant.cache_ref ??
+                variant.cache_path ??
+                (mediaPageForTask(c.task) ? c.cache_path : null),
+            }}
             runSettings={configTarget}
             // The expander reads Hub-only state (updates, companions); a collapsed row never asks.
             items={[
@@ -2248,7 +2261,7 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
           <span className={ROW_ACTIONS_PINNED_CLASS}>
             <ModelRowMenu
               ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)}`}
-              cachePath={{ repoId: c.repo_id }}
+              cachePath={{ repoId: c.repo_id, path: c.cache_path }}
               del={{
                 title: "Delete cached model?",
                 impact: { repoId: c.repo_id },
@@ -3347,7 +3360,9 @@ function GgufVariantExpander({
                 iconClassName="size-3"
                 runSettings={configTarget}
                 cachePath={
-                  isLocalPath ? undefined : { repoId, variant: v.quant }
+                  isLocalPath
+                    ? undefined
+                    : { repoId, variant: v.quant, path: v.cache_ref ?? v.cache_path }
                 }
                 pin={
                   allowPin && v.downloaded

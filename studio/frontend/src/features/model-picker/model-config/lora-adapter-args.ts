@@ -3,6 +3,13 @@
 
 const SCALE = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
 
+/** Example path in the server's own form: the file is read on that host. */
+export function loraAdapterPathPlaceholder(deviceType: string): string {
+  return deviceType === "windows"
+    ? "C:\\path\\to\\adapter-lora.gguf"
+    : "/path/to/adapter-lora.gguf";
+}
+
 export interface AttachedLoraAdapter {
   path: string;
   scale: number | null;

@@ -855,6 +855,111 @@ def test_activate_install_tree_preserves_symlink_to_resolved_target(
     assert not (linked_root / "old.txt").exists()
 
 
+def _mounted_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An install dir that behaves like a volume mounted at it: renaming the dir itself fails with EBUSY."""
+    install_dir = tmp_path / "llama.cpp"
+    install_dir.mkdir()
+    (install_dir / "old.txt").write_text("old install\n")
+    (install_dir / "build").mkdir()
+    (install_dir / "build" / "old-bin").write_text("old bin\n")
+    (install_dir / ".unsloth-studio-owned").touch()
+    staging_dir = create_install_staging_dir(install_dir)
+    (staging_dir / "new.txt").write_text("new install\n")
+    (staging_dir / "build").mkdir()
+    (staging_dir / "build" / "new-bin").write_text("new bin\n")
+
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    real_ismount = INSTALL_LLAMA_PREBUILT.os.path.ismount
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT.os.path,
+        "ismount",
+        lambda path: Path(path) == install_dir or real_ismount(path),
+    )
+    real_replace = INSTALL_LLAMA_PREBUILT.os.replace
+
+    def mount_replace(src, dst):
+        if Path(src) == install_dir or Path(dst) == install_dir:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os, "replace", mount_replace)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.time, "sleep", lambda *_args: None)
+    return install_dir, staging_dir
+
+
+def test_activate_install_tree_swaps_the_contents_of_a_mounted_install_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#21397: a volume mounted at the install dir cannot be renamed, so its contents are swapped."""
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    inode = install_dir.stat().st_ino
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "confirm_install_tree", lambda *_args: None)
+
+    activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert install_dir.stat().st_ino == inode
+    assert sorted(p.name for p in install_dir.iterdir()) == [
+        ".unsloth-studio-owned",
+        "build",
+        "new.txt",
+    ]
+    assert (install_dir / "build" / "new-bin").read_text() == "new bin\n"
+    assert not staging_dir.exists()
+    assert not (tmp_path / ".staging").exists()
+
+
+def test_activate_install_tree_restores_a_mounted_install_dir_after_activation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    before = sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*"))
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "confirm_install_tree",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("activation confirm failed")),
+    )
+
+    with pytest.raises(PrebuiltFallback, match = "activation failed; restored previous install"):
+        activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*")) == before
+    assert (install_dir / "old.txt").read_text() == "old install\n"
+    assert not staging_dir.exists()
+
+
+def test_in_place_swap_override_turns_the_mount_detection_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, _staging_dir = _mounted_install(tmp_path, monkeypatch)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "0")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "1")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+
+
+def test_in_place_swap_detects_a_same_filesystem_bind_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A same-filesystem bind mount keeps st_dev and fools os.path.ismount; mountinfo lists it."""
+    install_dir = tmp_path / "my dir" / "llama.cpp"
+    install_dir.mkdir(parents = True)
+    escaped = os.path.realpath(install_dir).replace(" ", "\\040")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /vol {escaped} rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "MOUNTINFO_PATH", mountinfo)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os.path, "ismount", lambda _path: False)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir.parent)
+
+
 def test_activate_install_tree_keeps_rollback_when_restore_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
@@ -4448,6 +4553,82 @@ def test_gpu_bundle_that_lists_no_gpu_falls_back(
             install_kind = install_kind,
             listing = False,
         )
+
+
+def test_cuda_bundle_fallback_names_why_its_backend_did_not_load(tmp_path, monkeypatch):
+    reason = "libggml-cuda.so: undefined symbol: cudaMemcpyBatchAsync, version libcudart.so.12"
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "cuda_backend_load_error", lambda *a, **k: reason)
+    with pytest.raises(PrebuiltFallback, match = "undefined symbol: cudaMemcpyBatchAsync"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+            listing = False,
+        )
+
+
+def _fake_venv_cuda_runtime(tmp_path: Path, monkeypatch) -> Path:
+    prefix = tmp_path / "venv"
+    runtime = prefix / "lib" / "python3.13" / "site-packages" / "nvidia" / "cuda_runtime" / "lib"
+    runtime.mkdir(parents = True)
+    (runtime / "libcudart.so.12").write_bytes(b"")
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.sys, "prefix", str(prefix))
+    return runtime
+
+
+def _cuda_list_devices_order(tmp_path, monkeypatch, tegra: bool) -> list[str]:
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    system_runtime = tmp_path / "usr_local_cuda_12_8" / "lib64"
+    system_runtime.mkdir(parents = True)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    monkeypatch.setattr(src, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.setattr(
+        src, "linux_runtime_dirs_for_required_libraries", lambda libs: [str(system_runtime)]
+    )
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    env = src._list_devices_env(
+        bin_dir / "llama-server", tmp_path / "install", linux_host(), "cuda12"
+    )
+    dirs = env["LD_LIBRARY_PATH"].split(os.pathsep)
+    assert dirs[0] == str(bin_dir.resolve())
+    return [d for d in dirs if d in (str(venv_runtime.resolve()), str(system_runtime.resolve()))]
+
+
+def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = False)
+    assert "venv" in order[0] and "usr_local" in order[1]
+
+
+def test_cuda_list_devices_env_keeps_system_cuda_first_on_jetson(tmp_path, monkeypatch):
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = True)
+    assert "usr_local" in order[0] and "venv" in order[1]
+
+
+def test_cuda_list_devices_env_leaves_non_cuda_lines_alone(tmp_path, monkeypatch):
+    src = INSTALL_LLAMA_PREBUILT
+    venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
+    bin_dir = tmp_path / "install" / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+
+    env = src._list_devices_env(bin_dir / "llama-server", tmp_path / "install", linux_host(), None)
+
+    assert str(venv_runtime.resolve()) not in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "dlopen probe is Linux only")
+def test_cuda_backend_load_error_reports_the_loader_message(tmp_path):
+    src = INSTALL_LLAMA_PREBUILT
+    server_path = tmp_path / "llama-server"
+    assert src.cuda_backend_load_error(server_path, dict(os.environ)) is None
+    (tmp_path / "libggml-cuda.so").write_bytes(b"not an ELF file")
+    reason = src.cuda_backend_load_error(server_path, dict(os.environ))
+    assert reason is not None and "libggml-cuda.so" in reason
 
 
 def _windows_cuda12_runtime_dir(tmp_path: Path, monkeypatch) -> None:

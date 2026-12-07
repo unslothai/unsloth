@@ -626,6 +626,19 @@ def _bnb_fused_step(
     return True
 
 
+def _rounding_noise(bits, generator):
+    """make_fx on torch 2.6 / 2.10 cannot record a Generator (NotImplementedError before any node is added): a traced
+    draw falls back to the default generator, which a replayed graph uses anyway."""
+    try:
+        return torch.randint(
+            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
+        )
+    except NotImplementedError:
+        if generator is None or not _tracing():
+            raise
+    return torch.randint(0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device)
+
+
 def stochastic_round_to_bf16_(
     dst,
     src,
@@ -638,9 +651,7 @@ def stochastic_round_to_bf16_(
     flat_dst = dst_local.view(-1)
     for start in range(0, flat_src.numel(), _CHUNK):
         bits = flat_src[start : start + _CHUNK].contiguous().view(torch.int32)
-        noise = torch.randint(
-            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
-        )
+        noise = _rounding_noise(bits, generator)
         rounded = (bits + noise) & -65536
         special = (bits & 0x7F800000) == 0x7F800000
         rounded = torch.where(special, bits, rounded)
@@ -741,7 +752,15 @@ def _seed_for(optimizer, p, seed, step):
 
 def _step_of(optimizer, p):
     step = (optimizer.state.get(p) or {}).get("step", 0)
-    return int(step.item()) if torch.is_tensor(step) else int(step)
+    if not torch.is_tensor(step):
+        return int(step)
+    try:
+        return int(step.item())
+    except Exception:
+        if not _traced():
+            raise
+        # traced: no step value, so a fixed seed (as torch's non-capturable optimizers bake theirs in)
+        return 0
 
 
 def _reseed(
@@ -786,7 +805,9 @@ class _Float32Step:
 
     def __enter__(self):
         p = self.p
-        copy = torch.nn.Parameter(p.detach().float())
+        stepped = p.detach().float()
+        # traced: make_fx bakes a Parameter in as a constant (replays step stale values); JIT refuses it
+        copy = stepped if _traced() else torch.nn.Parameter(stepped)
         copy.grad = p.grad.float()
         state = self.optimizer.state
         if p in state:
@@ -847,14 +868,27 @@ def _moments(state, p, dtype):
 
 
 def _upcast_state(state, p):
+    originals = {}
     for key in _moments(state, p, torch.bfloat16):
+        originals[key] = state[key]
         state[key] = state[key].float()
+    return originals
 
 
-def _store_state(optimizer, state, p, seed):
+def _store_state(
+    optimizer,
+    state,
+    p,
+    seed,
+    originals = None,
+):
+    # Update moments in place: a make_fx graph holds them as constants, so new tensors go stale
+    originals = originals or {}
     for key in _moments(state, p, torch.float32):
         value = state[key]
-        stored = torch.empty_like(value, dtype = torch.bfloat16)
+        stored = originals.get(key)
+        if stored is None or stored.shape != value.shape or stored.device != value.device:
+            stored = torch.empty_like(value, dtype = torch.bfloat16)
         stochastic_round_to_bf16_(stored, value, _generator(optimizer, value.device, seed))
         state[key] = stored
 
@@ -984,15 +1018,14 @@ def _wrap_torch(optimizer, tracked, seed):
         try:
             for p in params:
                 state = self.state.get(p)
-                if state:
-                    _upcast_state(state, p)
+                originals = _upcast_state(state, p) if state else None
                 with _Float32Step(self, p, seed) as copy:
                     self.param_groups = [dict(group, params = [copy])]
                     if unhooked is not None:
                         unhooked(self)
                     else:
                         original()
-                _store_state(self, self.state[p], p, seed)
+                _store_state(self, self.state[p], p, seed, originals)
         finally:
             self.param_groups = [group]
 
@@ -1170,6 +1203,8 @@ def _zoo_cpu_sr():
 def _cpu_group(optimizer, group):
     if not _cpu_sr_enabled() or not hasattr(torch, "_fused_adamw_"):
         return False
+    if _traced():
+        return False  # host counter read and native calls: torch's route traces
     if group.get("differentiable") or group.get("capturable"):
         return False
     # GradScaler's found_inf: torch's float32 route keeps the overflow skip.
@@ -1872,11 +1907,12 @@ class _MuonRounding:
         self.seed = seed
 
     def covers(self, p):
-        return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
+        # DTensors (FSDP2 shards): Muon rounds the row-sharded ones per local shard, AdamW elementwise.
+        return id(p) in self.tracked and p.dtype == torch.bfloat16
 
     def track(self, params):
         for p in params:
-            if id(p) not in self.tracked and _tracked(p):
+            if id(p) not in self.tracked and _tracked(p, dtensor = True):
                 self.tracked[id(p)] = len(self.tracked)
 
     @staticmethod
@@ -1974,11 +2010,10 @@ class _MuonRounding:
             params = _cpu_adamw_step(optimizer, group, params, seed, float32_moments = True)
         for p in params:
             state = optimizer.state.get(p)
-            if state:
-                _upcast_state(state, p)
+            originals = _upcast_state(state, p) if state else None
             with _Float32Step(optimizer, p, seed, triton_round = True) as copy:
                 plain(group, [copy])
-            _store_state(optimizer, optimizer.state[p], p, seed)
+            _store_state(optimizer, optimizer.state[p], p, seed, originals)
             _count(optimizer, "_unsloth_sr_muon_adamw_float32")
 
 
@@ -2030,10 +2065,7 @@ def enable_bf16_stochastic_rounding(
     if kind is None:
         return 0
     params = [
-        p
-        for group in optimizer.param_groups
-        for p in group["params"]
-        if _tracked(p, dtensor = kind != "muon")
+        p for group in optimizer.param_groups for p in group["params"] if _tracked(p, dtensor = True)
     ]
     if not params:
         return 0

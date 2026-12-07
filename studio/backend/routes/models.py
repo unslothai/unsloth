@@ -1509,6 +1509,9 @@ _MODEL_WEIGHT_EXTENSIONS = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
 
 
 def _get_model_size_bytes(model_name: str, hf_token: HfTokenArg = None) -> Optional[int]:
+    # A local folder is no Hub repo id: asking the Hub only logged a misleading "Repo id must use ..." warning.
+    if is_local_path(model_name):
+        return None
     try:
         from huggingface_hub import HfApi
 
@@ -2458,6 +2461,24 @@ def _gguf_lora_target(model_path: str):
         return None
 
 
+def _adapter_gguf_beside(folder: str) -> Optional[str]:
+    """Newest LoRA adapter GGUF directly in an exported adapter folder, else None."""
+    from utils.models.gguf_lora import is_adapter_gguf
+    from utils.models.model_config import _iter_gguf_files, within_account
+
+    try:
+        candidates = [
+            f for f in _iter_gguf_files(Path(folder)) if within_account(f) and is_adapter_gguf(f)
+        ]
+        if not candidates:
+            return None
+        newest = max(candidates, key = lambda f: (f.stat().st_mtime, f.name))
+        return str(newest.absolute())
+    except OSError as exc:
+        logger.debug("Adapter GGUF lookup failed for %r: %s", folder, exc)
+        return None
+
+
 def _scan_loras_sync(
     resolved_outputs_dir: str, resolved_exports_dir: str, hf_token: Optional[str]
 ) -> List[LoRAInfo]:
@@ -2488,6 +2509,10 @@ def _scan_loras_sync(
     exported = scan_exported_models(exports_dir = resolved_exports_dir)
     for display_name, model_path, export_type, base_model in exported:
         gguf_target = _gguf_lora_target(model_path) if export_type == "gguf" else None
+        gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None
+        if export_type == "lora":
+            # LoRA Only + GGUF adapter writes the adapter GGUF beside the safetensors.
+            gguf_adapter = _adapter_gguf_beside(model_path)
         lora_list.append(
             LoRAInfo(
                 display_name = display_name,
@@ -2496,7 +2521,7 @@ def _scan_loras_sync(
                 source = "exported",
                 export_type = export_type,
                 gguf_base = gguf_target.base_gguf if gguf_target is not None else None,
-                gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None,
+                gguf_adapter = gguf_adapter,
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
@@ -4916,7 +4941,11 @@ async def delete_cached_model(
     )
 
 
-def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
+def _resolve_cached_model_path(
+    repo_id: str,
+    variant: Optional[str],
+    cache_root: Optional[Path] = None,
+) -> Path:
     """Absolute path of a cached repo (newest snapshot dir) or, with *variant*, that quant's main GGUF file
     (first split of a sharded quant). Paths come from the HF cache scan only, so callers cannot probe
     arbitrary paths."""
@@ -4928,8 +4957,11 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
         for repo_info in hf_cache.repos:
             if repo_info.repo_type != "model":
                 continue
-            if repo_info.repo_id.lower() == repo_id.lower():
-                matching_repos.append(repo_info)
+            if repo_info.repo_id.lower() != repo_id.lower():
+                continue
+            if cache_root is not None and _cache_root_of(repo_info.repo_path) != cache_root:
+                continue
+            matching_repos.append(repo_info)
     if not matching_repos:
         raise HTTPException(status_code = 404, detail = "Model not found in cache")
 
@@ -4937,7 +4969,9 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
         from hub.utils.gguf_sources import cached_gguf_sources
 
         source = cached_gguf_sources(repo_id).get(variant.strip().lower())
-        if source is not None:
+        if source is not None and (
+            cache_root is None or _cache_root_of(source.cache_path) == cache_root
+        ):
             path = source.snapshot / source.variant.filename
             if path.is_file():
                 return path
@@ -5013,22 +5047,39 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
     raise HTTPException(status_code = 404, detail = "Cached model path not found")
 
 
-def _resolve_cached_path_for_row(repo_id: str, variant: Optional[str]) -> Path:
+def _cache_root_of(repo_path) -> Path:
+    return Path(repo_path).parent.resolve(strict = False)
+
+
+def _resolve_cached_path_for_row(
+    repo_id: str,
+    variant: Optional[str],
+    cache_path: Optional[str] = None,
+) -> Path:
     """``_resolve_cached_model_path`` for a picker row id. An audio.cpp umbrella folder row resolves
     to its own variant's file, or without a variant to its folder, never the repo's snapshot root."""
     from core.inference.audio_cpp_models import cached_folder_target, folder_snapshot_dir
+    from hub.utils.hf_cache_state import scoped_delete_root
 
     folder = cached_folder_target(repo_id, variant)
+    if folder is None and not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
+    if folder is None and variant is None:
+        from hub.services.models.cache_inventory import artifact_mirror_delete_id
+        repo_id = artifact_mirror_delete_id(repo_id, cache_path) or repo_id
+    cache_root = None
+    if cache_path:
+        cache_root = scoped_delete_root("model", folder[0] if folder else repo_id, cache_path)
+        if cache_root is None:
+            raise HTTPException(status_code = 400, detail = "Invalid cache_path")
     if folder is None:
-        if not _is_valid_repo_id(repo_id):
-            raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
-        return _resolve_cached_model_path(repo_id, variant)
+        return _resolve_cached_model_path(repo_id, variant, cache_root)
     umbrella, keys = folder
     if not keys:
         raise HTTPException(status_code = 404, detail = "Model not found in cache")
     if variant:
-        return _resolve_cached_model_path(umbrella, keys[0])
-    path = folder_snapshot_dir(repo_id)
+        return _resolve_cached_model_path(umbrella, keys[0], cache_root)
+    path = folder_snapshot_dir(repo_id, cache_root)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Cached model path not found")
     return path
@@ -5056,6 +5107,7 @@ async def get_cached_model_path(
 async def reveal_cached_model(
     repo_id: str = Body(...),
     variant: Optional[str] = Body(None),
+    cache_path: Optional[str] = Body(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """Reveal a cached repo (or one GGUF variant's file) in the OS file manager."""
@@ -5065,7 +5117,12 @@ async def reveal_cached_model(
     from utils.paths.path_utils import reveal_in_file_manager
 
     variant = (variant or "").strip() or None
-    path = await asyncio.to_thread(_resolve_cached_path_for_row, repo_id, variant)
+    path = await asyncio.to_thread(
+        _resolve_cached_path_for_row,
+        repo_id,
+        variant,
+        resolve_host_path_reference(cache_path) or cache_path,
+    )
     try:
         await asyncio.to_thread(reveal_in_file_manager, path)
     except Exception as e:

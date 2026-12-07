@@ -71,6 +71,59 @@
 }
 
 @layer components {
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
+	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
+	.shortcut-kbd {
+		display: inline-flex;
+		align-items: center;
+		height: 1.6em;
+		padding-inline: 0.5em;
+		border-radius: 9999px;
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
+		font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		font-size: 1em !important;
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0.04em;
+		white-space: nowrap;
+		color: inherit;
+		font-variant-ligatures: none;
+	}
+	.dark .shortcut-kbd {
+		background: rgb(255 255 255 / calc(0.16 * var(--contrast-wash-gain, 1)));
+	}
+
 	.media-header-layout {
 		/* Header column, settings rail and resize handle share this boundary. */
 		--media-header-min-width: calc(14rem * var(--ui-space-scale, 1) + var(--studio-chat-header-right-inset, var(--studio-window-control-inset, 0px)));
@@ -5069,6 +5122,28 @@ html[data-chat-font] .aui-root {
 	grid-column: 2;
 }
 
+/* Two actions share one row instead of stacking. The class is set where the toast is shown, so no :has(). */
+[data-sonner-toast][data-styled='true'].toast-action-pair {
+	grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-content] {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-button] {
+	grid-column: 1;
+	grid-row: 2;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-cancel] {
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: start;
+	margin: 0 !important;
+}
+
 [data-sonner-toast][data-styled='true']:has([data-close-button]) {
 	padding-right: calc(52px * var(--ui-space-scale, 1)) !important;
 }
@@ -7976,6 +8051,9 @@ html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
+}
+html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
+  --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
 }
 /* The base dropdown shadows are !important inside @layer utilities, which beats any unlayered !important; only a more specific rule in that layer wins. */
 @layer utilities {

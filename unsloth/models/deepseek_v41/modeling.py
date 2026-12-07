@@ -574,27 +574,20 @@ _INDEXER_SCORE_BUDGET = 1 << 26
 # CUDA: indexer_score.py's Triton kernel (UNSLOTH_DSV41_INDEXER_FUSED=0 restores the einsum score).
 try:
     from .indexer_score import fused_indexer_enabled as _fused_indexer_enabled
-    from .indexer_score import indexer_score as _indexer_score
     _FUSED_INDEXER = _fused_indexer_enabled()
 except Exception:  # pragma: no cover
-    _indexer_score = None
     _FUSED_INDEXER = False
+# Kept in indexer_score.py: the compiler swaps this module's helpers for compiled copies, and the loop must stay eager.
+from .indexer_score import indexer_row_ranges as _indexer_row_ranges
+from .indexer_score import indexer_select as _indexer_select
+from .indexer_score import select_candidate_blocks
 
 
 def _indexer_q_ranges(q_len, per_row):
     """Query-row chunks for the indexer score; one chunk under torch.compile (a loop would specialise per length)."""
     if q_len <= 0 or torch.compiler.is_compiling():
         return [(0, q_len)]
-    chunk = 0
-    env = os.environ.get("UNSLOTH_DSV41_INDEXER_Q_CHUNK")
-    if env:
-        try:
-            chunk = max(1, int(env))
-        except ValueError:
-            chunk = 0
-    if chunk <= 0:
-        chunk = max(1, _INDEXER_SCORE_BUDGET // max(1, per_row))
-    return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
+    return _indexer_row_ranges(q_len, per_row, _INDEXER_SCORE_BUDGET)
 
 
 def _register_sorted_topk():
@@ -633,23 +626,6 @@ def sorted_topk_indices(score, k):
     if _SORTED_TOPK is not None and torch.compiler.is_compiling():
         return _SORTED_TOPK(score, k)
     return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
-
-
-def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
-    """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
-    width = logits.size(-1)
-    scores = F.pad(logits, (0, -width % block_size), value = float("-inf"))
-    scores = scores.unflatten(-1, (-1, block_size)).amax(dim = -1)
-    num_blocks = scores.size(-1)
-    last = (compress_lens - 1) // block_size
-    scores = scores.masked_fill(
-        torch.arange(num_blocks, device = logits.device) == last, float("inf")
-    )
-    top = scores.topk(min(topk_blocks, num_blocks), dim = -1)
-    keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
-        -1, top.indices, top.values > float("-inf")
-    )
-    return keep.repeat_interleave(block_size, dim = -1)[..., :width]
 
 
 class DeepseekV41Indexer(nn.Module):
@@ -695,40 +671,33 @@ class DeepseekV41Indexer(nn.Module):
         weights = self.weights_proj(x).float() * (self.softmax_scale * self.n_heads**-0.5)
         if not (_FUSED_INDEXER and q.is_cuda):
             index_k = index_k.float()
-        # compressed group j is visible once query i has passed its last token: j < (i + 1) // ratio
-        compress_lens = (torch.arange(1, seqlen + 1, device = x.device) // ratio).unsqueeze(-1)
-        visible = torch.arange(n_comp, device = x.device)
         candidates = shared.get("candidates") if self.uses_candidates else None
         topk = min(self.index_topk, n_comp)
-        # Rows are independent: chunk queries so the [b, s, heads, t] fp32 score never materialises whole.
-        out, picked = [], []
+        # Compiled past one chunk's budget: ranges None, so an opaque op runs the chunked loop eagerly.
         fused = _FUSED_INDEXER and q.is_cuda
-        # Fused: no per-head intermediate, so a chunk is only the [b, c, t] score.
         per_row = bsz * max(1, n_comp) * (1 if fused else self.n_heads)
-        for start, end in _indexer_q_ranges(seqlen, per_row):
-            lens = compress_lens[start:end]
-            if fused:
-                score = _indexer_score(
-                    q[:, start:end], index_k, weights[:, start:end], ratio, start
-                )
-            else:
-                score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
-                score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
-                score = score.masked_fill(visible >= lens, float("-inf"))
-            if self.is_candidate_source:
-                picked.append(
-                    select_candidate_blocks(
-                        score, lens, self.candidate_topk_blocks, self.candidate_block_size
-                    )
-                )
-            elif candidates is not None:
-                score = score.masked_fill(~candidates[:, start:end].to(x.device), float("-inf"))
-            idxs = sorted_topk_indices(score, topk)
-            del score
-            out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
+        ranges = _indexer_q_ranges(seqlen, per_row)
+        if torch.compiler.is_compiling() and seqlen * per_row > _INDEXER_SCORE_BUDGET:
+            ranges = None
+        idxs, picked = _indexer_select(
+            q,
+            index_k,
+            weights,
+            ratio,
+            topk,
+            offset,
+            candidates,
+            self.is_candidate_source,
+            self.candidate_topk_blocks,
+            self.candidate_block_size,
+            fused,
+            ranges,
+            _INDEXER_SCORE_BUDGET,
+            topk_fn = sorted_topk_indices,
+        )
         if self.is_candidate_source:
-            shared["candidates"] = picked[0] if len(picked) == 1 else torch.cat(picked, dim = 1)
-        return out[0] if len(out) == 1 else torch.cat(out, dim = 1)
+            shared["candidates"] = picked
+        return idxs
 
 
 class DeepseekV41Attention(nn.Module):

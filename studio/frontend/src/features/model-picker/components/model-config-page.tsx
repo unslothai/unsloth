@@ -179,6 +179,7 @@ import {
   attachedLoraAdapters,
   loraAdapterChoices,
   loraAdapterLabel,
+  loraAdapterPathPlaceholder,
   withLoraAdapter,
   withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
@@ -266,6 +267,7 @@ import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/feature
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
+  isNpuOnnxModel,
   refreshNpuModels,
   useNpuCatalogStore,
   useNpuDisplayName,
@@ -281,7 +283,6 @@ import {
 } from "../sharing";
 import { ChatTemplateEditorDialog } from "./chat-template-editor-dialog";
 import { MemoryEstimateRow } from "./memory-estimate-row";
-import { LoadedPlacementRow } from "./loaded-placement-row";
 import type { ModelPickTarget } from "./model-selector/types";
 import type { ModelConfigFocus } from "../model-config/model-config-handoff";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
@@ -2676,10 +2677,7 @@ function GgufAdvancedSettings({
   );
 }
 
-const LORA_ADAPTER_HINT =
-  "A LoRA adapter GGUF (exported with LoRA Only > GGUF, or written by a GGUF training run) " +
-  "that llama.cpp applies on top of this base model (--lora). Pick one from your trained and " +
-  "exported models, or enter the path of an adapter file. It must come from the same base model.";
+const LORA_ADAPTER_HINT = "A LoRA adapter GGUF from this base model, applied with --lora.";
 
 /** Edits the same extra args the load sends, so reload and saved settings follow. */
 function LoraAdapterRow({
@@ -2690,6 +2688,7 @@ function LoraAdapterRow({
   update: (patch: Partial<PerModelConfig>) => void;
 }) {
   const loras = useChatRuntimeStore((s) => s.loras);
+  const deviceType = usePlatformStore((s) => s.deviceType);
   const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const attachedPaths = new Set(attached.map((a) => a.path));
@@ -2705,11 +2704,13 @@ function LoraAdapterRow({
   };
   return (
     <div className="space-y-2" data-lora-adapter-row="">
-      <div className={ROW_CLASS}>
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className={`${ROW_CLASS} gap-2`}>
+        <div className="flex shrink-0 items-center gap-1.5">
           <span className={LABEL_CLASS_WRAP}>LoRA Adapter</span>
           <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
         </div>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        {available.length > 0 ? (
         <Select
           key={pickEpoch}
           onValueChange={(value) => {
@@ -2743,13 +2744,13 @@ function LoraAdapterRow({
             ))}
           </SelectContent>
         </Select>
-      </div>
-      <div className="flex min-w-0 items-center gap-2">
+        ) : null}
         <input
           type="text"
           value={pathDraft}
           spellCheck={false}
-          placeholder="/path/to/adapter-lora.gguf"
+          placeholder={loraAdapterPathPlaceholder(deviceType)}
+          title={loraAdapterPathPlaceholder(deviceType)}
           aria-label="LoRA adapter GGUF path"
           onChange={(event) => setPathDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -2759,20 +2760,22 @@ function LoraAdapterRow({
               setPathDraft("");
             }
           }}
-          className="panel-field h-8 min-w-0 flex-1 font-mono text-ui-12"
+          className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
         />
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={!pathDraft.trim()}
-          onClick={() => {
-            attach(pathDraft);
-            setPathDraft("");
-          }}
-        >
-          Attach
-        </Button>
+        {pathDraft.trim() ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              attach(pathDraft);
+              setPathDraft("");
+            }}
+          >
+            Attach
+          </Button>
+        ) : null}
+        </div>
       </div>
       {attached.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label="Attached LoRA adapters">
@@ -3006,6 +3009,7 @@ export function ModelConfigPage({
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
   const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
   const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
+  const loadedIsDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
   const loadedEffectiveNUbatch = useChatRuntimeStore(
     (s) => s.loadedEffectiveNUbatch,
@@ -3047,6 +3051,10 @@ export function ModelConfigPage({
   const npuName = useNpuDisplayName(targetIsNpu ? target.id : null);
   const npuCatalogVision = useNpuCatalogStore(
     (s) => s.models?.some((m) => m.model_path === target.id && m.supports_vision) ?? false,
+  );
+  // ONNX Runtime GenAI serves it, so FastFlowLM's settings would do nothing.
+  const npuCatalogOnnx = useNpuCatalogStore(
+    (s) => s.models?.some((m) => m.model_path === target.id && isNpuOnnxModel(m)) ?? false,
   );
   // List the catalog here too: a chat opened straight onto an NPU model needs its vision flag.
   const npuCatalogListed = useNpuCatalogStore((s) => s.models != null);
@@ -3791,7 +3799,8 @@ export function ModelConfigPage({
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
       isAppleUnifiedMemory,
-      classifiedIsDiffusion,
+      classifiedIsDiffusion:
+        classifiedIsDiffusion ?? (isActiveModel && loadedIsDiffusion === false ? false : undefined),
     })
       ? {
           modelPath: target.id,
@@ -3802,7 +3811,7 @@ export function ModelConfigPage({
           hfToken: hfToken || null,
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
-          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? null),
+          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           cacheTypeKv: runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
             ? null
@@ -3810,7 +3819,8 @@ export function ModelConfigPage({
           mlxKvQuant: runtimeConfig.mlxKvQuant ?? null,
           mlxPleOffload: targetIsMlx ? (runtimeConfig.mlxPleOffload ?? null) : null,
           mlxExpertOffload: targetIsMlx ? (runtimeConfig.mlxExpertOffload ?? null) : null,
-          nParallel: runtimeConfig.nParallel,
+          nParallel:
+            runtimeConfig.nParallel ?? (activeLoadedContext != null ? loadedParallelSlots : null),
           nBatch: runtimeConfig.nBatch,
           nUbatch: runtimeConfig.nUbatch,
           ctxCheckpoints: runtimeConfig.ctxCheckpoints ?? null,
@@ -4781,14 +4791,9 @@ export function ModelConfigPage({
             reclaimableGpuBytes={reclaimableCredit.gpuBytes}
             expanded={memoryBreakdownOpen}
             onExpandedChange={setMemoryBreakdownOpen}
+            loaded={isActiveModel && target.isGguf === true}
           />
         )}
-        {isActiveModel && target.isGguf && !onManagedEngine && !audioRuntimeGguf ? (
-          // The same pool the estimate above names: "Unified" on Apple Silicon, "Shared" on other one-pool machines.
-          <LoadedPlacementRow
-            pool={singleMemoryPool ? (isAppleUnifiedMemory ? "unified" : "shared") : null}
-          />
-        ) : null}
         {target.isGguf && !audioRuntimeGguf && (
           <>
             <GgufContextLengthSetting
@@ -4926,7 +4931,12 @@ export function ModelConfigPage({
               onCheckedChange={toggleAdvanced}
             />
             {showAdvanced &&
-              (targetIsNpu ? (
+              (targetIsNpu && npuCatalogOnnx ? (
+                <p className="text-ui-12 text-muted-foreground">
+                  AMD&apos;s ONNX Runtime GenAI runs this model. It has no
+                  advanced settings here.
+                </p>
+              ) : targetIsNpu ? (
                 <NpuAdvancedSettings
                   config={config}
                   update={update}

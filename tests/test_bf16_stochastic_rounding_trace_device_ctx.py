@@ -18,6 +18,14 @@ import importlib.util
 import pytest
 
 torch = pytest.importorskip("torch")
+
+
+def _default_device_to_restore():
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
+
+
 pytest.importorskip("triton")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -126,6 +134,10 @@ print("OK")
 """
 
 
+@pytest.mark.skipif(
+    torch.version.cuda is None and torch.version.hip is None,
+    reason = "fake CUDA weights need a torch build with CUDA or ROCm support (a +cpu wheel rejects them)",
+)
 def test_bnb_step_under_fake_tensors_leaves_kernel_cache_alone():
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
@@ -172,7 +184,7 @@ def test_tracing_sees_functorch_transforms(sr):
 def _device_context(kind, device):
     if kind == "device":
         return torch.device(device)
-    previous = torch.get_default_device()
+    previous = _default_device_to_restore()
 
     class _Default:
         def __enter__(self):

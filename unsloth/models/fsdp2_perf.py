@@ -371,13 +371,6 @@ def _static_bytes(
     return total / max(1, world)
 
 
-# bnb 8-bit AdamW: two uint8 moments, each with an fp32 absmax per 256-element block.
-# nn.Embedding (Trainer's 32-bit override) and params under 4096 keep fp32 moments.
-_BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
-_BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
-_BNB_MIN_8BIT_SIZE = 4096
-
-
 def _state_size_module():
     """unsloth/optimizers/state_size.py by path: this module is also loaded without the unsloth package."""
     import importlib.util
@@ -407,26 +400,11 @@ def optimizer_state_bytes(
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
-    if name not in _BNB_8BIT_OPTIMS:
-        # torchao low-bit / Unsloth optimizers; None keeps the float32 AdamW charge. _static_bytes multiplies by
-        # numel, so turn state_size's per-weight total into bytes per element.
-        total = _state_size_module().state_bytes_fn(name, model, world = world)
-        if total is None:
-            return None
-        return lambda p: total(p) / max(1, p.numel())
-    fp32 = {
-        id(p)
-        for m in model.modules()
-        if isinstance(m, torch.nn.Embedding)
-        for p in m.parameters(recurse = False)
-    }
-
-    def state_bytes(p):
-        if id(p) in fp32 or p.numel() < _BNB_MIN_8BIT_SIZE:
-            return 8
-        return _BNB_8BIT_STATE_BYTES
-
-    return state_bytes
+    # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
+    total = _state_size_module().state_bytes_fn(name, model, world = world)
+    if total is None:
+        return None
+    return lambda p: total(p) / max(1, p.numel())
 
 
 def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):

@@ -265,7 +265,9 @@ export function ExportPage() {
 
   const hardware = useHardwareInfo();
   // On Mac, GGUF LoRA adapters ship through the LoRA method's toggle, not the GGUF method.
-  const isMacHost = usePlatformStore((s) => s.deviceType) === "mac";
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const isMacHost = deviceType === "mac";
+  const isWindowsHost = deviceType === "windows";
   const torchaoUnavailable = !hardware.torchaoExportSupported;
   const hasNvidia = hardware.cuda != null && hardware.rocm == null;
   // Only gray out on an authoritative unsupported response.
@@ -832,6 +834,7 @@ export function ExportPage() {
       sourceBaseModelName,
       selectedModelIdx,
       checkpoint,
+      isWindowsHost ? "\\" : "/",
     );
     if (
       exportMethod === "gguf" &&
@@ -861,6 +864,7 @@ export function ExportPage() {
     checkpoint,
     exportMethod,
     isMacHost,
+    isWindowsHost,
     localMetaById,
     loraAsGguf,
     modelSource,

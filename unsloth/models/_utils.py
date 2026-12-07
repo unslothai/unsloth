@@ -12698,7 +12698,24 @@ class _AutoCheckpointSkip:
         if hidden is not None and hidden.is_cuda:
             self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
             self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
-            self.before = (index, torch.cuda.memory_allocated(hidden.device), hidden.device)
+            self.before = (
+                index,
+                torch.cuda.memory_allocated(hidden.device),
+                hidden.device,
+                self._recompute_kept_bytes(hidden.device),
+            )
+
+    @staticmethod
+    def _recompute_kept_bytes(device):
+        # A packed GGUF Linear's recompute keeps its decoded weight for its backward; a kept layer never does.
+        # None with a warm dequant cache: a cached weight was allocated before the measurement, so subtract nothing.
+        import sys
+
+        kept = getattr(sys.modules.get("unsloth.models.gguf_packed"), "recompute_kept_bytes", None)
+        if kept is None:
+            return 0
+        cached = getattr(sys.modules.get("unsloth.kernels.dequant_cache"), "cached_count", None)
+        return None if cached is not None and cached() else kept(device)
 
     def _uncheck_probes(self, after):
         """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
@@ -12732,7 +12749,11 @@ class _AutoCheckpointSkip:
         if self.before is None or self.before[0] != index or index in self.measured:
             return
         device = self.before[2]
-        cost = max(0, torch.cuda.memory_allocated(device) - self.before[1])
+        cost = torch.cuda.memory_allocated(device) - self.before[1]
+        kept = self._recompute_kept_bytes(device)
+        if kept is not None and self.before[3] is not None:
+            cost -= kept - self.before[3]
+        cost = max(0, cost)
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
@@ -15148,10 +15169,13 @@ def _select_moe_detection_targets(
     scoped_target_modules,
     finetune_mlp_modules = True,
     finetune_language_layers = True,
+    auto_regex = False,
 ):
-    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request is not pushed into the experts by get_peft_regex's ``mlp|feed_forward|ffn|dense`` component block. But only when the MLP and language families are BOTH still in scope: if the caller scoped either OFF the scoped regex already drops the MoE experts, and reusing the original list would wrongly re-introduce them."""
+    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL leaf list over the scoped regex (get_peft_regex's ``mlp|feed_forward|ffn|dense`` block would push an attention-only request into the experts), but only while MLP and language are both in scope. *auto_regex*: a get_peft_regex regex with either scoped OFF is not read either: its ``experts`` lookahead and shared-expert gate/up/down leaves read as an MLP request."""
     if original_target_modules is not None and finetune_mlp_modules and finetune_language_layers:
         return original_target_modules
+    if auto_regex and not (finetune_mlp_modules and finetune_language_layers):
+        return None
     return scoped_target_modules
 
 

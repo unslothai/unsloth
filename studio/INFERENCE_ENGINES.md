@@ -255,6 +255,24 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+## AMD ONNX (OGA) models on the NPU
+
+On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
+
+- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
+  the NPU and generate on the integrated Radeon GPU.
+- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+
+They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
+(the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
+that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
+from Hugging Face into its own cache under the Studio home. The first load of one
+installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
+don't apply to them, and Auto context leaves the context to Lemonade's default.
+Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.
+The engine is Windows only, so these models don't show up on Linux.
+
 ## Maintaining profiles
 
 Run from the repository root using uv. Seed each output file with `uv pip freeze`
@@ -321,7 +339,7 @@ require the default engine. To use Strata, install it under **Settings > System 
 Inference engines**, then select it when loading the GGUF.
 
 Strata limits:
-- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.27 rejects
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
   a local copy of these files ("not a model size Strata knows"), even an identical one.
 - The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
   plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
