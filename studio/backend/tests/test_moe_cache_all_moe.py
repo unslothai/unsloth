@@ -300,3 +300,29 @@ def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_h
     assert not placement._has_moe_cache(cmd), cmd
     # The second pricing carries the cached plan's host experts.
     assert len(calls) >= 2 and calls[1] > calls[0], calls
+
+
+def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # The cached plan with the table resident is refused, the same plan with the table read lazily fits.
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    calls = []
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        calls.append(fit_kwargs.get("lazy_read_bytes", 0))
+        self._rocm_pin_past_share = True
+        # First check passes; at the cached plan only a load that reads the table lazily is admitted.
+        return len(calls) == 1 or fit_kwargs.get("lazy_read_bytes", 0) > calls[0]
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+    assert _flag(cmd, "--lazy-mode") != "off", cmd

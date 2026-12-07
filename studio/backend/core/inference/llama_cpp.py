@@ -8877,9 +8877,9 @@ _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 # pages mapped, so the host experts are evicted and re-read from disk every token (RX 9060 XT: 14 tok/s mmap
 # vs 50.9 pinned). "off" keeps the share cap.
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
-# On top of that floor the ROCm rule keeps 4 GiB free for the load itself. Measured on an R9700 (Qwen4-35B-A3B,
-# about 34 GB held with the expert cache): every launch that left about 10 GB free after the load pushed 8-22 GB
-# of other memory to swap while the pinned copies were made; 15 GB or more left free swapped nothing.
+# On top of that floor the ROCm rule keeps 4 GiB free for the load itself, a cushion rather than a measured
+# term: on an R9700 (Qwen4-35B-A3B with the expert cache) the load held about 34 GB against Studio's 35.5-43.5 GB
+# estimate, but loads right after an mmap load of the same file pushed other memory to swap.
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
@@ -35218,25 +35218,40 @@ class LlamaCppBackend:
                             )
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
                         # The pin was priced before the cache moved more experts to the host; price
-                        # what the cached load really pins (measured: about the "Host RAM" peak).
-                        _rocm_table = _moe_table_bytes if _moe_cache_lazy_table else 0
-                        if not self._pinned_load_mode_keeps(
-                            {
-                                **_fit_load_mode_kwargs,
-                                "model_size": max(
-                                    1, _fit_load_mode_kwargs["model_size"] - _moe_host_expert_bytes
-                                ),
-                                "host_only_bytes": max(
-                                    0, _fit_load_mode_kwargs["host_only_bytes"] - _rocm_table
-                                )
-                                + _moe_host_expert_bytes,
-                                "lazy_read_bytes": _fit_load_mode_kwargs.get("lazy_read_bytes", 0)
-                                + _rocm_table,
-                            },
-                            _cache_growth_floor,
-                            announce = False,
-                        ):
-                            _moe_cache_ram_ok = False
+                        # what the cached load really pins, with the lookup table read lazily if a
+                        # resident one does not fit beside it.
+                        def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
+                            _table = _moe_table_bytes if lazy_table else 0
+                            return self._pinned_load_mode_keeps(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "model_size": max(
+                                        1,
+                                        _fit_load_mode_kwargs["model_size"]
+                                        - _moe_host_expert_bytes,
+                                    ),
+                                    "host_only_bytes": max(
+                                        0, _fit_load_mode_kwargs["host_only_bytes"] - _table
+                                    )
+                                    + _moe_host_expert_bytes,
+                                    "lazy_read_bytes": _fit_load_mode_kwargs.get(
+                                        "lazy_read_bytes", 0
+                                    )
+                                    + _table,
+                                },
+                                _cache_growth_floor,
+                                announce = False,
+                            )
+
+                        if not _rocm_cached_pin_keeps(_moe_cache_lazy_table):
+                            if (
+                                not _moe_cache_lazy_table
+                                and _moe_table_bytes > 0
+                                and (_rocm_cached_pin_keeps(True))
+                            ):
+                                _moe_cache_lazy_table = True
+                            else:
+                                _moe_cache_ram_ok = False
                     if _rocm_pin_for_cache_only and not (
                         _moe_cache_candidate and _moe_cache_ram_ok
                     ):
