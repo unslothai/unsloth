@@ -673,10 +673,7 @@ class DeepseekV41Indexer(nn.Module):
             index_k = index_k.float()
         candidates = shared.get("candidates") if self.uses_candidates else None
         topk = min(self.index_topk, n_comp)
-        # Rows are independent: chunk queries so the [b, s, heads, t] fp32 score never materialises whole.
-        # Fused: no per-head intermediate, so a chunk is only the [b, c, t] score. Compiled, a traced loop would be
-        # one chunk (the whole score): past one chunk's budget, ranges is None and one opaque op runs the same
-        # chunked loop eagerly; within it the single traced chunk stays as before.
+        # Compiled past one chunk's budget: ranges None, so an opaque op runs the chunked loop eagerly.
         fused = _FUSED_INDEXER and q.is_cuda
         per_row = bsz * max(1, n_comp) * (1 if fused else self.n_heads)
         ranges = _indexer_q_ranges(seqlen, per_row)

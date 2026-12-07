@@ -371,7 +371,7 @@ def _select_rows(
         if candidate_source:
             picked.append(select_candidate_blocks(score, lens, topk_blocks, block_size))
         elif candidates is not None:
-            # In place: the chunk's score is ours, and a copy would double the chunk's peak.
+            # In place: a copy would double the chunk's peak.
             score = score.masked_fill_(~candidates[:, start:end].to(q.device), float("-inf"))
         idxs = topk_fn(score, topk)
         del score
@@ -474,12 +474,8 @@ def indexer_select(
     budget,
     topk_fn = _sorted_topk,
 ):
-    """Sorted indexer top-k (and the candidate-source keep mask) for queries q [b, s, heads, d].
-
-    ``ranges`` are the caller's query-row chunks (traced as is under torch.compile). ``ranges`` None under
-    torch.compile: one opaque op runs the same row-chunked loop, so the traced graph never holds the whole [b, s, t]
-    fp32 score (4 GiB per indexer layer at 32K tokens with ratio 1, 64 GiB at 128K) that a single traced chunk
-    would."""
+    """Sorted indexer top-k (and the candidate-source keep mask). ``ranges`` None under torch.compile: one opaque
+    op runs the row-chunked loop, so the traced graph never holds the whole [b, s, t] fp32 score."""
     if ranges is None:
         if _SELECT_OP is not None and torch.compiler.is_compiling():
             idxs, picked = _SELECT_OP(
