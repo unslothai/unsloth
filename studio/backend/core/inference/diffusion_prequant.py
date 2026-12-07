@@ -2473,10 +2473,8 @@ def load_prequantized_transformer(
                 config_subfolder = config_subfolder,
                 logger = logger,
             )
-            # ComfyUI files never pass through _load_prequant_checkpoint, which installs this for Studio's own.
-            from .diffusion_transformer_quant import _resolve_fast_accum
-
-            _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
+            # The fp8 unit-scale route is installed by load_comfy_quant_transformer, only when it builds fp8 layers on
+            # torchao: an int8 file must not run the fp8 probes or change the compile cache tag.
             from .diffusion_convrot import declares_rotation, is_rotated_linear, warm_rotation_cache
 
             comfy_rotated = any(is_rotated_linear(m) for m in transformer.modules())
