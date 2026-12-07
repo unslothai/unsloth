@@ -2069,6 +2069,19 @@ def _patch_zero_unused_expert_grads():
 
         root_post_backward_final_callback._unsloth_zero_unused_patched = True
         FSDPState._root_post_backward_final_callback = root_post_backward_final_callback
+    # torch 2.15 manual finalization runs the deferred post_backwards here, after the callback above
+    finalize = getattr(FSDPState, "finalize_backward", None)
+    if finalize is not None and not getattr(finalize, "_unsloth_zero_unused_patched", False):
+
+        @functools.wraps(finalize)
+        def finalize_backward(self, *args, **kwargs):
+            try:
+                return finalize(self, *args, **kwargs)
+            finally:
+                _finish_unused_vote()
+
+        finalize_backward._unsloth_zero_unused_patched = True
+        FSDPState.finalize_backward = finalize_backward
     return True
 
 
