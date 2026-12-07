@@ -2710,7 +2710,7 @@ def _sync_trainable_from_first_rank(
     return len(index)
 
 
-def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist):
+def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist, param_dtype):
     """Frozen encoders with no dummy input: replicated, they issue no collectives, so mixed micro-batches are safe."""
     from .fsdp2_perf import _env_tristate
 
@@ -2736,9 +2736,8 @@ def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist):
     ):
         params = set()
     # Replicated they would skip the root's param_dtype cast (float32 conv gets bfloat16 features).
-    if config.param_dtype is not None and any(
-        _floating(p) and not _is_quantized_param(p) and p.dtype != config.param_dtype
-        for p in params
+    if param_dtype is not None and any(
+        _floating(p) and not _is_quantized_param(p) and p.dtype != param_dtype for p in params
     ):
         params = set()
     if not _agree_over_ranks(dist, device, [bool(params)], config.mesh)[0] or not params:
@@ -2976,7 +2975,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "UNSLOTH_FROZEN_TABLE=disk (or ram) instead."
             )
         ignored_params.update(tables)
-    encoders = _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist)
+    encoders = _replicated_frozen_encoders(
+        model, layout, config, pp_stage, device, dist, param_dtype
+    )
     if encoders:
         ignored_params.update(encoders)
         tables = set(tables) | encoders  # whole on every rank like frozen tables, placed with them

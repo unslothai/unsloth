@@ -38,8 +38,11 @@ def _worker(rank, world, port, mode, out):
         for m in (ref, model):
             for n, p in m.named_parameters():
                 p.requires_grad_(not ("vision_tower" in n or "multi_modal_projector" in n))
-        # half: a float32 encoder replicated would skip the bfloat16 param_dtype cast, so it stays sharded
-        dtype = torch.bfloat16 if mode == "half" else torch.float32
+        # half / auto: a float32 encoder replicated would skip the bfloat16 param_dtype cast (explicit, or
+        # resolved from the model config), so it stays sharded
+        dtype = {"half": torch.bfloat16, "auto": None}.get(mode, torch.float32)
+        if mode == "auto":
+            model.config.torch_dtype = model.config.dtype = torch.bfloat16
         native.shard_model(model, native.FSDP2Config(param_dtype = dtype, fit_layout = False))
         from torch.distributed.tensor import DTensor
 
@@ -114,14 +117,14 @@ def _run(mode, tmp_path):
     return results
 
 
-@pytest.mark.parametrize("mode", ["replicate", "off", "dummy", "half"])
+@pytest.mark.parametrize("mode", ["replicate", "off", "dummy", "half", "auto"])
 def test_frozen_encoder_mixed_batch_sharded_layout(mode, tmp_path):
     pytest.importorskip("transformers.models.llava")
     if sys.platform == "win32" or not torch.distributed.is_gloo_available():
         pytest.skip("needs torch.distributed with gloo")
     results = _run(mode, tmp_path)
     print("FROZEN_ENCODER", mode, results)
-    if mode in ("off", "half"):
+    if mode in ("off", "half", "auto"):
         assert all(not r["ok"] and "no dummy image input" in r.get("error", "") for r in results)
         assert all(r.get("tower_sharded") for r in results), results
         return
