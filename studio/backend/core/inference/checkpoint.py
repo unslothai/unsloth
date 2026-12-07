@@ -380,7 +380,8 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     for index in reversed(users):
         if messages[index] is target:
             return index
-    # Newest first: an earlier turn may say the same thing ("continue").
+    # Newest first: an earlier turn may say the same thing ("continue"). Whole lines: recall puts
+    # text in front, and a loop nudge merged into the turn goes after.
     text = _text_of(target)
     parts = target.get("content")
     for index in reversed(users):
@@ -388,7 +389,7 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
         content = message.get("content")
         if (
             message == target
-            or (text.strip() and _text_of(message).endswith("\n" + text))
+            or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")
             # A picture-only message gets the recalled text as a part of its own.
             or (
                 isinstance(parts, list)
@@ -459,6 +460,19 @@ def _recap_turns(
         turn = messages[span[0] : span[-1] + 1]
         return not has_unpriced_media(turn) and all(id(message) not in alive for message in turn)
 
+    def picture(index: int) -> tuple[int, ...]:
+        """A picture without a completed turn of its own, with the reply right after it if any."""
+        reply = messages[index + 1] if index + 1 < len(messages) else {}
+        with_reply = (index, index + 1)
+        if (
+            reply.get("role") == "assistant"
+            and not reply.get("tool_calls")
+            and _text_of(reply).strip()
+            and usable(with_reply)
+        ):
+            return with_reply
+        return (index,)
+
     previous = _completed_turn(messages, edge)
     turns = [previous] if usable(previous) else []
     # A screenshot the tool loop took this turn is evictable once a loop notice follows it.
@@ -473,7 +487,7 @@ def _recap_turns(
         None,
     )
     if live is not None:
-        return [*turns, (live,)] if usable((live,)) else turns
+        return [*turns, picture(live)] if usable((live,)) else turns
     starts = [index for index in range(edge) if messages[index].get("role") == "user"]
     for position, start in reversed(list(enumerate(starts))):
         if not _has_image(messages[start]):
@@ -481,8 +495,7 @@ def _recap_turns(
         end = starts[position + 1] if position + 1 < len(starts) else edge
         span = _completed_turn(messages, end)
         if span is None or span[0] != start:
-            # No text answer of its own: the picture alone.
-            span = (start,)
+            span = picture(start)
         if turns and start in turns[0]:
             break
         if usable(span):
@@ -633,7 +646,8 @@ def fit_checkpoint_context(
                 try:
                     candidate_tokens = count_tokens(candidate)
                 except (RuntimeError, ValueError):
-                    return settled
+                    # A template may reject one form of the turn and not another.
+                    continue
                 if 0 < candidate_tokens <= line:
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))

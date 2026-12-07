@@ -564,9 +564,12 @@ def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
         # Recall takes the room the reset leaves, not room held back from the restated turn.
         turn = _restated(request, _exchange(1, "log " * 2000), answer)
         assert [m for m in fitted if m["role"] != "system"] == [*turn, followup]
+    elif case == "template":
+        # The template rejects the restated exchange, not the bare request and answer.
+        assert [m for m in fitted if m["role"] != "system"] == [request, answer, followup]
     else:
         assert [m for m in fitted if m["role"] != "system"] == [followup]
-    assert reset["kept_turns"] == (case in ("newer_plain_turn", "media", "reserve"))
+    assert reset["kept_turns"] == (case in ("newer_plain_turn", "media", "reserve", "template"))
 
 
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
@@ -683,7 +686,7 @@ def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
     assert report["fits"] and not report["checkpoint_started"] and branch[-1] in replayed
 
 
-@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice"])
+@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice", "nudged"])
 def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     from core.inference import llama_cpp
 
@@ -705,6 +708,9 @@ def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     recalled = llama_cpp._prefix_user_text(
         followup, "<recalled_conversation>\n</recalled_conversation>\n\n"
     )
+    if case == "nudged":
+        # The external loop merges its nudge into a trailing user turn.
+        recalled = {**followup, "content": "continue\n\nFinish with a final answer."}
     conversation = [*branch[:-1], recalled]
     if case == "notice":
         conversation += [
@@ -3979,6 +3985,7 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
 
     assert truncation["checkpoint_started"]
     assert request in fitted and screenshot in fitted and fitted[-1] is notice
+    assert messages[-2] in fitted
     roles = [m["role"] for m in fitted]
     assert ("user", "user") not in zip(roles, roles[1:])
 
