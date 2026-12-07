@@ -23,8 +23,9 @@ test("the header ring shows the /context split while it still matches the ring's
     assert.ok(bar.includes(key), `ring hover lacks ${key}`);
   }
   const card = readSrc("components/assistant-ui/context-report.tsx");
-  assert.match(card, /setBreakdown\(view\)/);
+  assert.match(card, /setBreakdown\(view, cached\.key\)/);
   const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /breakdownInScope\(contextBreakdownKey, breakdownScope\)/);
   assert.match(page, /contextBreakdown\.used ===/);
   assert.match(page, /contextBreakdown\.window ===/);
 });
@@ -39,7 +40,7 @@ test("opening the ring counts the split on demand, so /context need not be typed
   assert.match(page, /onOpen=\{\(\) => void refreshContextBreakdown\(\)\}/);
   const api = readSrc("features/chat/api/context-breakdown-refresh.ts");
   assert.match(api, /export function refreshContextBreakdown/);
-  assert.match(api, /setBreakdown\(view\)/);
+  assert.match(api, /setBreakdown\(view, key\)/);
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
   assert.match(bar, /if \(open\) onOpen\?\.\(\)/);
 });
@@ -68,7 +69,8 @@ test("/context works on a new chat and its counting stays cheap", () => {
   }
   assert.doesNotMatch(api, /branch\.length === 0\) return;/);
   const card = readSrc("components/assistant-ui/context-report.tsx");
-  assert.match(card, /reuse && reuse\.used === shownTotal/);
+  assert.match(card, /reuse && breakdownKey === key && reuse\.used === shownTotal/);
+  assert.match(card, /if \(cached\.view\) return;/);
 });
 
 test("the training start overlay can be hidden without cancelling the run", () => {

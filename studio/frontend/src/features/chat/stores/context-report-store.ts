@@ -25,13 +25,15 @@ interface ContextReportRequest {
 export const useContextReportStore = create<{
   report: ContextReportRequest | null;
   breakdown: ContextView | null;
+  breakdownKey: string | null;
   showContext: (threadKey: string, branch: string, checkpoint: string) => void;
   dismissContext: () => void;
-  setBreakdown: (view: ContextView | null) => void;
+  setBreakdown: (view: ContextView | null, key: string | null) => void;
 }>((set) => ({
   report: null,
   breakdown: null,
-  setBreakdown: (breakdown) => set({ breakdown }),
+  breakdownKey: null,
+  setBreakdown: (breakdown, breakdownKey) => set({ breakdown, breakdownKey }),
   showContext: (threadKey, branch, checkpoint) =>
     set((state) => ({
       report: {

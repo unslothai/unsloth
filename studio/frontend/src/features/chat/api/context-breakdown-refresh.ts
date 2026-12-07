@@ -3,6 +3,7 @@
 
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useContextReportStore } from "../stores/context-report-store";
+import { contextBreakdownKey, contextBreakdownScope } from "../utils/context-breakdown-key";
 import { deriveContextView } from "../utils/context-command";
 import { branchSignature, readActiveBranchNow } from "../utils/refresh-context-usage";
 import { countContext } from "./context-breakdown";
@@ -26,11 +27,12 @@ async function countBreakdownNow(): Promise<void> {
   if (!state.params.checkpoint || Object.values(state.runningByThreadId ?? {}).some(Boolean)) return;
   const usage = state.contextUsage;
   const used = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? null;
-  const shown = useContextReportStore.getState().breakdown;
-  if (shown && shown.used === used && shown.window === state.loadedContextLength) return;
   // An empty chat counts too: the system prompt and tool schemas are most of what it holds.
   const branch = readActiveBranchNow();
   if (!branch) return;
+  const key = contextBreakdownKey(contextBreakdownScope(state), branchSignature(branch));
+  const { breakdown: shown, breakdownKey } = useContextReportStore.getState();
+  if (shown && breakdownKey === key && shown.used === used && shown.window === state.loadedContextLength) return;
   const stateKey = JSON.stringify([
     state.params.checkpoint,
     state.activeThreadId,
@@ -48,7 +50,7 @@ async function countBreakdownNow(): Promise<void> {
     );
     const view = counted && deriveContextView(counted, useChatRuntimeStore.getState().loadedContextLength);
     failedFor = null;
-    if (view) useContextReportStore.getState().setBreakdown(view);
+    if (view) useContextReportStore.getState().setBreakdown(view, key);
   } catch {
     failedFor = stateKey;
   } finally {

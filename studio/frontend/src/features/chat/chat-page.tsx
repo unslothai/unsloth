@@ -319,6 +319,7 @@ import {
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import { refreshContextBreakdown } from "./api/context-breakdown-refresh";
+import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -3120,6 +3121,8 @@ export function ChatPage({
   );
   const contextUsage = useChatRuntimeStore((state) => state.contextUsage);
   const contextBreakdown = useContextReportStore((state) => state.breakdown);
+  const contextBreakdownKey = useContextReportStore((state) => state.breakdownKey);
+  const breakdownScope = useChatRuntimeStore(contextBreakdownScope);
   const loadedEngine = useChatRuntimeStore((state) => state.loadedEngine);
   const usageRows = useMemo(
     () =>
@@ -5392,6 +5395,7 @@ export function ChatPage({
                 onOpen={() => void refreshContextBreakdown()}
                 breakdown={
                   contextBreakdown &&
+                  breakdownInScope(contextBreakdownKey, breakdownScope) &&
                   contextBreakdown.used ===
                     (contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null) &&
                   contextBreakdown.window === (isExternalModel ? cloudContextWindow : loadedContextLength)
