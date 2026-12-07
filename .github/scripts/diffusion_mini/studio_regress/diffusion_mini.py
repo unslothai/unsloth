@@ -696,9 +696,12 @@ def compare_cell(family, cid, b, h, bdir, hdir, tier, tol) -> list:
         for i, solo in ((0, "r1"), (1, "r3")):
             if len(fb) <= i or len(fh_) <= i:
                 continue
-            db = _maxdiff(_arr(bdir, family, cid, fb[i]), _arr(bdir, family, cid, br[solo]["files"][0]))
-            dh = _maxdiff(_arr(hdir, family, cid, fh_[i]), _arr(hdir, family, cid, hr[solo]["files"][0]))
-            if dh is not None and db is not None and dh > db + BATCH_TOL:
+            ba, bs = _arr(bdir, family, cid, fb[i]), _arr(bdir, family, cid, br[solo]["files"][0])
+            ha, hs = _arr(hdir, family, cid, fh_[i]), _arr(hdir, family, cid, hr[solo]["files"][0])
+            db, dh = _maxdiff(ba, bs), _maxdiff(ha, hs)
+            if db is not None and ha is not None and hs is not None and ha.shape != hs.shape:
+                flag("BATCH", f"batched row {i} shape {ha.shape} vs solo {solo} {hs.shape} on head (base matched)")
+            elif dh is not None and db is not None and dh > db + BATCH_TOL:
                 flag("BATCH", f"batched row {i} vs solo {solo}: max diff {dh} on head, {db} on base")
     # output bytes
     for tag in hr:
