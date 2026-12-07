@@ -1369,7 +1369,7 @@ Write-Output ("ENV=" + $env:TORCHINDUCTOR_CACHE_DIR)
         capture_output = True,
         text = True,
         check = False,
-    ).stdout.split()
+    ).stdout.splitlines()
     if no_torch or denied:
         assert out == ["CREATED=False", "ENV="], out
     else:
