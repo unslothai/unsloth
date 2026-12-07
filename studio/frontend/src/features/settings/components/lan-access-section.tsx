@@ -455,7 +455,8 @@ export function LanAccessSection() {
             <HugeiconsIcon
               icon={ChevronRightStandardIcon}
               strokeWidth={2}
-              className="size-3.5"
+              // The glyph leaves ~5px of air each side; pull it in to balance the pill.
+              className="-mx-1 size-3.5"
             />
           )}
         </Button>
