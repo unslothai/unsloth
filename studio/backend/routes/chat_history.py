@@ -1099,7 +1099,8 @@ def _cancel_active_generations(thread_ids: list[str]) -> None:
     if not thread_ids:
         return
     try:
-        # Background tasks too, before the sandbox goes; each holds the session in flight until it exits.
+        # Background tasks too, before the sandbox goes; each holds the session in flight until it
+        # exits. Scoped to the signed-in account, like cancel_thread below.
         from core.inference.tool_tasks import stop_threads
         stop_threads(thread_ids)
     except Exception:  # noqa: BLE001 - never block a delete on this

@@ -40,6 +40,7 @@ def _run(
     timeout = 2,
     cancel_event = None,
     background = True,
+    session_id = None,
 ):
     """Like stream_tool_execution: a short-lived worker thread that ends when the tool returns."""
     out: dict = {}
@@ -51,6 +52,7 @@ def _run(
             cancel_event = cancel_event,
             timeout = timeout,
             thread_id = thread_id,
+            session_id = session_id,
             disable_sandbox = True,
             background_tasks = background,
         )
@@ -394,3 +396,86 @@ def test_format_duration():
     assert tool_tasks.format_duration(45) == "45 seconds"
     assert tool_tasks.format_duration(600) == "10 minutes"
     assert tool_tasks.format_duration(3900) == "1 h 5 min"
+
+
+@posix_only
+def test_deleting_a_chat_leaves_another_accounts_task_alone(thread_id):
+    # Thread ids are client-chosen, so another account can name the same one.
+    result, _ = _run("terminal", {"command": "echo mine; sleep 20"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    assert tool_tasks.stop_threads([thread_id], account_id = "someone-else") == 0
+    assert task.running() and tool_tasks.find_task(thread_id, task.label) is task
+    assert tool_tasks.stop_threads([thread_id]) == 1
+    assert task.done.wait(10) and task.stopped_by == "chat_deleted"
+
+
+@posix_only
+def test_a_running_task_keeps_its_folder_busy_and_claims_no_files(thread_id):
+    from core.inference import tools
+
+    result, _ = _run(
+        "terminal",
+        {"command": "sleep 1.5; echo built > build-report.txt; sleep 20"},
+        thread_id,
+        timeout = 1,
+        session_id = thread_id,
+    )
+    task = _task(thread_id, _label(result))
+    workdir = tools._get_workdir(thread_id)
+    with tools._calls_lock:
+        assert workdir in tools._workdir_calls  # rewind sees an active writer
+    # The task writes build-report.txt while this call runs: it must not be credited to it.
+    other, _ = _run("terminal", {"command": "sleep 2"}, thread_id, timeout = 30, session_id = thread_id)
+    assert "__FILES__" not in other
+    task.stop("model")
+    assert task.done.wait(10)
+    with tools._calls_lock:
+        assert workdir not in tools._workdir_calls
+    after, _ = _run(
+        "terminal", {"command": "echo x > later.txt"}, thread_id, timeout = 30, session_id = thread_id
+    )
+    assert "__FILES__" in after and "later.txt" in after
+
+
+@posix_only
+def test_calls_reaching_the_limit_together_respect_the_cap(thread_id, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+    results: list = []
+
+    def one(i):
+        results.append(
+            _run("terminal", {"command": f"echo r{i}; sleep 20"}, thread_id, timeout = 1)[0]
+        )
+
+    workers = [threading.Thread(target = one, args = (i,)) for i in range(3)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    moved = [r for r in results if "moved to the background as task" in r]
+    refused = [r for r in results if "Not moved to the background" in r]
+    assert len(moved) == 1 and len(refused) == 2, results
+    assert all("Execution timed out after 1 seconds." in r for r in refused)
+    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
+
+
+@posix_only
+def test_ended_records_expire_in_every_chat_and_go_with_their_chat(thread_id, monkeypatch):
+    result, _ = _run("terminal", {"command": "echo a; sleep 1.5"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    assert task.done.wait(10)
+    # Expiry is enforced on any lookup, not only when another task of this chat ends.
+    monkeypatch.setattr(tool_tasks, "_KEEP_FINISHED_S", 0)
+    tool_tasks.thread_tasks(f"{thread_id}-elsewhere")
+    assert tool_tasks.get_task(task.uid) is None
+    monkeypatch.undo()
+
+    result, _ = _run("terminal", {"command": "echo b; sleep 20"}, thread_id, timeout = 1)
+    running = _task(thread_id, _label(result))
+    result, _ = _run("terminal", {"command": "echo c; sleep 1.5"}, thread_id, timeout = 1)
+    ended = _task(thread_id, _label(result))
+    assert ended.done.wait(10)
+    tool_tasks.stop_threads([thread_id])
+    assert tool_tasks.get_task(ended.uid) is None  # an ended record goes at once
+    assert running.done.wait(10)
+    assert tool_tasks.get_task(running.uid) is None  # a running one when it has ended

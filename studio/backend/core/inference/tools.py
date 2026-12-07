@@ -25067,22 +25067,6 @@ def _timed_out_result(
     return result
 
 
-def _release_call_at_handoff(task, call_token) -> None:
-    """A call moved to the background stops counting as running in its workdir.
-
-    While a token is registered, every other call there is "shared" and reports no file chips, so
-    one long background job would hide them for hours. Its own end then claims no files.
-    """
-    if task is None or not call_token or not call_token.get("workdir"):
-        return
-
-    def _release() -> None:
-        call_token["shared"] = True
-        _call_finished(call_token)
-
-    task.on_handoff.append(_release)
-
-
 def _python_source_encoding(code: str) -> "str | None":
     """Encoding to write the python tool's script in, so the child decodes exactly the analysed str.
 
@@ -25182,7 +25166,6 @@ def _python_exec(
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
     call_token = _call_started(workdir)
-    _release_call_at_handoff(task, call_token)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
@@ -25488,7 +25471,6 @@ def _bash_exec(
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
         call_token = _call_started(workdir)
-        _release_call_at_handoff(task, call_token)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
         chosen = _chosen_project(session_id, workdir)

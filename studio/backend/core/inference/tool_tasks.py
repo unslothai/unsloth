@@ -126,7 +126,8 @@ class ToolTask:
     _paced_chars: int = 0
     _pace_mark: float = 0.0
     forward: Optional[Callable[[str], None]] = None
-    on_handoff: list = field(default_factory = list)
+    # Its chat was deleted: the record goes as soon as the process has ended.
+    discard: bool = False
     # The model has been told the task ended (by a status, or the completion note).
     end_seen: bool = False
     # Line count at the previous status, for "no new output" pacing.
@@ -247,6 +248,7 @@ _LABEL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
 
 def _new_label() -> str:
+    # Called with task.lock held; task.lock is always taken before _registry_lock.
     with _registry_lock:
         used = {t.label for t in _tasks.values()}
         while True:
@@ -260,8 +262,16 @@ def _account_id() -> str:
     return current_account_id()
 
 
-def _prune_locked(account_id: str, thread_id: str) -> None:
+def _expire_locked() -> None:
+    """Records of ended tasks go after a day in every chat, not only in one that runs another task."""
     now = time.time()
+    for uid, task in list(_tasks.items()):
+        if task.done.is_set() and (task.discard or now - (task.ended_at or now) > _KEEP_FINISHED_S):
+            _tasks.pop(uid, None)
+
+
+def _prune_locked(account_id: str, thread_id: str) -> None:
+    _expire_locked()
     ended = sorted(
         (
             t
@@ -271,14 +281,14 @@ def _prune_locked(account_id: str, thread_id: str) -> None:
         key = lambda t: t.ended_at or 0,
         reverse = True,
     )
-    for index, task in enumerate(ended):
-        if index >= _KEEP_FINISHED_PER_CHAT or now - (task.ended_at or now) > _KEEP_FINISHED_S:
-            _tasks.pop(task.uid, None)
+    for task in ended[_KEEP_FINISHED_PER_CHAT:]:
+        _tasks.pop(task.uid, None)
 
 
 def thread_tasks(thread_id: str, account_id: Optional[str] = None) -> list[ToolTask]:
     account_id = account_id or _account_id()
     with _registry_lock:
+        _expire_locked()
         tasks = [
             t
             for t in _tasks.values()
@@ -287,26 +297,27 @@ def thread_tasks(thread_id: str, account_id: Optional[str] = None) -> list[ToolT
     return sorted(tasks, key = lambda t: t.started_at)
 
 
-def _running_counts(account_id: str, thread_id: str) -> tuple[int, int]:
-    with _registry_lock:
-        mine = total = 0
-        for task in _tasks.values():
-            if task.state != "running":
-                continue
-            total += 1
-            if task.account_id == account_id and task.thread_id == thread_id:
-                mine += 1
-    return mine, total
+def _room_locked(account_id: str, thread_id: str) -> bool:
+    mine = total = 0
+    for task in _tasks.values():
+        if task.state != "running" or task.done.is_set():
+            continue
+        total += 1
+        if task.account_id == account_id and task.thread_id == thread_id:
+            mine += 1
+    return mine < max_running_per_chat() and total < max_running_total()
 
 
 def has_room(thread_id: str) -> bool:
-    mine, total = _running_counts(_account_id(), thread_id)
-    return mine < max_running_per_chat() and total < max_running_total()
+    """Early check only: admission is decided again, atomically, when a call is handed off."""
+    with _registry_lock:
+        return _room_locked(_account_id(), thread_id)
 
 
 def get_task(uid: str, account_id: Optional[str] = None) -> Optional[ToolTask]:
     account_id = account_id or _account_id()
     with _registry_lock:
+        _expire_locked()
         task = _tasks.get(uid)
     if task is None or task.account_id != account_id or task.state == "foreground":
         return None
@@ -339,13 +350,22 @@ def running_duplicate(thread_id: str, kind: str, command: str) -> Optional[ToolT
     return None
 
 
-def stop_threads(thread_ids, by: str = "chat_deleted") -> int:
-    """Stop every task of these chats, whatever account they ran under (thread ids are unique)."""
+def stop_threads(
+    thread_ids,
+    by: str = "chat_deleted",
+    account_id: Optional[str] = None,
+) -> int:
+    """Stop and forget this account's tasks of these chats. Thread ids are client-chosen and can
+    repeat across accounts, so the account scopes it, as in active_generations.cancel_thread."""
     wanted = {str(t) for t in thread_ids or () if t}
     if not wanted:
         return 0
+    scope = account_id or _account_id()
     with _registry_lock:
-        tasks = [t for t in _tasks.values() if t.thread_id in wanted]
+        tasks = [t for t in _tasks.values() if t.thread_id in wanted and t.account_id == scope]
+        for task in tasks:
+            task.discard = True
+        _expire_locked()
     return sum(1 for task in tasks if task.stop(by))
 
 
@@ -440,8 +460,8 @@ def run_backgroundable(
                 task.state = "stopped" if task.stopped_by is not None else "finished"
             task.forward = None
         task.done.set()
-        if task.state == "foreground":
-            # Never handed off: forget it, it was an ordinary call.
+        if task.state == "foreground" or task.discard:
+            # Never handed off (an ordinary call), or its chat is gone.
             with _registry_lock:
                 _tasks.pop(task.uid, None)
         else:
@@ -473,21 +493,21 @@ def run_backgroundable(
             break
 
     with task.lock:
-        handed = not task.done.is_set()
-        if handed:
+        if task.done.is_set():
+            return task.result or ""
+        # Admission and the state change under one registry lock, so calls reaching the limit
+        # together cannot all take the last slot.
+        with _registry_lock:
+            admitted = _room_locked(account_id, thread_id)
+            if admitted:
+                task.state = "running"
+        if admitted:
             # Under the lock the owner also takes to record the end, so the task is never lost.
             task.label = _new_label()
-            task.state = "running"
             task.backgrounded_at = time.time()
             task.forward = None
-        callbacks = list(task.on_handoff)
-    if not handed:
-        return task.result or ""
-    for callback in callbacks:
-        try:
-            callback()
-        except Exception:  # noqa: BLE001
-            logger.debug("background handoff callback raised", exc_info = True)
+    if not admitted:
+        return _refused_at_handoff(task)
     return handoff_text(task)
 
 
@@ -523,6 +543,18 @@ def _tail_block(task: ToolTask, lines: int, max_chars: int, *, heading: str) -> 
 
 def _ref(task: ToolTask) -> str:
     return f'{{"task_id": "{task.label}"}}'
+
+
+def _refused_at_handoff(task: ToolTask) -> str:
+    """No room left when the window ended: the call is stopped as it was before this feature."""
+    task.proc_cancel.set()
+    task.done.wait(30)
+    body = _tail_block(task, _HANDOFF_LINES, _HANDOFF_CHARS, heading = "Output so far")
+    status = "" if task.explicit else f"\nExecution timed out after {int(task.window_s)} seconds."
+    return (
+        f"{body}{status}\n[Not moved to the background, so it was stopped: this chat already has "
+        f"the most background tasks running at once. Stop one with {BACKGROUND_TASK_TOOL_NAME} first.]"
+    )
 
 
 def handoff_text(task: ToolTask) -> str:
