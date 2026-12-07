@@ -5,7 +5,6 @@ import { isTauri } from "@/lib/api-base";
 import { useEffect, useState } from "react";
 import { type DesktopAppVersion, loadDesktopAppVersion } from "./desktop-app-version";
 
-// The browser has no desktop app version.
 export function useDesktopAppVersion(): DesktopAppVersion | undefined {
   const [version, setVersion] = useState<DesktopAppVersion>({ status: "loading" });
 
