@@ -346,6 +346,7 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u0c69df2",
         "master-982-0518b34-ue027360",
         "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -378,6 +379,7 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-u0c69df2",
         "master-982-0518b34-ue027360",
         "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
     }
 )
 
@@ -1137,7 +1139,9 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
 }
 # Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
 # Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
-VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360", "master-982-0518b34-udcf9aa9"})
+VAE_ATTN_CHUNKED_TAGS = frozenset(
+    {"master-982-0518b34-ue027360", "master-982-0518b34-udcf9aa9", "master-982-0518b34-ucfeb012"}
+)
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
