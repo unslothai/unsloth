@@ -10168,6 +10168,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
