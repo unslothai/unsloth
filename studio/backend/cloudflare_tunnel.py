@@ -361,7 +361,6 @@ def _is_studio_health(body: bytes) -> bool:
     hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but
     "service" leads it. A complete body is still judged by its parsed value."""
     import json
-
     try:
         return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
     except Exception:

@@ -712,7 +712,11 @@ def test_edge_probe_selects_the_tunnel_by_sni(monkeypatch):
 
 def _long_health_body() -> bytes:
     # ModelScope hub source: /api/health carries a ~20 KB page map after the leading fields.
-    return b'{"status":"healthy","service":"Unsloth UI Backend","modelscope_pages":{"aliases":"' + b"x" * 20000 + b'"}}'
+    return (
+        b'{"status":"healthy","service":"Unsloth UI Backend","modelscope_pages":{"aliases":"'
+        + b"x" * 20000
+        + b'"}}'
+    )
 
 
 def test_edge_probe_accepts_a_health_body_longer_than_the_read_limit(monkeypatch):
@@ -728,7 +732,9 @@ def test_the_marker_in_a_cut_off_body_is_not_taken_from_another_service():
 
 
 def test_verify_public_url_accepts_a_long_health_body(monkeypatch):
-    _patch_urlopen(monkeypatch, lambda req: _FakeResponse(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT]))
+    _patch_urlopen(
+        monkeypatch, lambda req: _FakeResponse(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT])
+    )
     monkeypatch.setattr(ct, "_verify_through_edge", lambda *_a: False)
     monkeypatch.setattr(ct, "_wait_for_dns", lambda *_a: None)
     assert ct.verify_public_url("https://words.trycloudflare.com") is True
