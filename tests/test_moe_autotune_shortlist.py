@@ -261,7 +261,11 @@ def test_shortlist_keeps_only_tiles_dividing_dims(at, monkeypatch, kind):
         "dW": at.prune_kernel_configs_backward_dW,
     }[kind]
     got = _tuples(fn(_grid(at, kind), None, **kw))
-    assert any(2880 % k == 0 and (kind == "fwd" or 2880 % n == 0) for _, n, k, _, _ in got)
+    if kind == "dW":
+        # dW masks N and K, so its 128-wide K tile still compiles at 2880.
+        assert set(got) == set(at.autotune_shortlist("dW"))
+    else:
+        assert any(2880 % k == 0 and (kind == "fwd" or 2880 % n == 0) for _, n, k, _, _ in got)
 
 
 def test_dx_shortlist_skipped_for_float32_grad(at, monkeypatch):

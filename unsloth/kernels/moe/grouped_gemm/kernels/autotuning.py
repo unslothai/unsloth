@@ -458,12 +458,14 @@ def pretuned_configs(
     return table.get((num_experts, hidden_dim, intermediate_dim))
 
 
-_DIVIDED_DIMS = {"fwd": ("K",), "dX": ("N", "K"), "dW": ("N", "K")}
+# Dims each kernel static_asserts its tile divides; dW masks both unless it TMA-stores.
+_DIVIDED_DIMS = {"fwd": ("K",), "dX": ("N", "K"), "dW": ()}
 _DIM_TILE = {"N": "BLOCK_SIZE_N", "K": "BLOCK_SIZE_K"}
 
 
 def _shortlist_fits(config: triton.Config, kind: str, kwargs: dict) -> bool:
-    for dim in _DIVIDED_DIMS[kind]:
+    dims = ("N", "K") if config.kwargs.get("USE_TMA_STORE") else _DIVIDED_DIMS[kind]
+    for dim in dims:
         size = kwargs.get(dim)
         if isinstance(size, int) and size % config.kwargs[_DIM_TILE[dim]]:
             return False
