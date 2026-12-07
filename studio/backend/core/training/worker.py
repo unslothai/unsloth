@@ -5244,7 +5244,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # diffusion check below, the VRAM budget and the loader all see the one value.
     if config.get("offload_layers") is None:
         from core.training.offload_default import default_offload_layers
-
         _plain_text_run = not (
             config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
         )

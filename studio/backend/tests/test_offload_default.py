@@ -48,7 +48,16 @@ def test_every_setup_that_cannot_swap_keeps_offload_off(overrides):
 
 @pytest.mark.parametrize(
     "value, off",
-    [("unsloth", False), ("", False), (True, False), ("true", False), (False, True), ("none", True), ("Off", True), ("0", True)],
+    [
+        ("unsloth", False),
+        ("", False),
+        (True, False),
+        ("true", False),
+        (False, True),
+        ("none", True),
+        ("Off", True),
+        ("0", True),
+    ],
 )
 def test_checkpointing_off_matches_the_requests_own_list(value, off):
     assert checkpointing_is_off(value) is off
@@ -57,7 +66,12 @@ def test_checkpointing_off_matches_the_requests_own_list(value, off):
 def test_the_request_leaves_offload_unset_and_still_takes_an_explicit_choice():
     from models.training import TrainingStartRequest
 
-    base = dict(model_name = "unsloth/Qwen3-0.6B", format_type = "auto", training_type = "LoRA/QLoRA", gradient_checkpointing = "unsloth")
+    base = dict(
+        model_name = "unsloth/Qwen3-0.6B",
+        format_type = "auto",
+        training_type = "LoRA/QLoRA",
+        gradient_checkpointing = "unsloth",
+    )
     assert TrainingStartRequest(**base).offload_layers is None
     assert TrainingStartRequest(**base, offload_layers = 0).offload_layers == 0
     assert TrainingStartRequest(**base, offload_layers = "auto").offload_layers == "auto"
@@ -74,7 +88,10 @@ def test_the_worker_config_keeps_unset_and_explicit_zero_apart():
     values = {"model_name": "unsloth/Qwen3-0.6B"}
     assert _build_training_worker_config(values)["offload_layers"] is None
     assert _build_training_worker_config({**values, "offload_layers": 0})["offload_layers"] == 0
-    assert _build_training_worker_config({**values, "offload_layers": "auto"})["offload_layers"] == "auto"
+    assert (
+        _build_training_worker_config({**values, "offload_layers": "auto"})["offload_layers"]
+        == "auto"
+    )
 
 
 def test_the_loader_and_worker_resolve_the_default_and_batch_runs_stay_off():

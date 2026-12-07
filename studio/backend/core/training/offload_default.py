@@ -47,7 +47,7 @@ def default_offload_layers(
     gpu_ids: Optional[list] = None,
     hardware_supported: Optional[bool] = None,
 ) -> OffloadLayers:
-    """"auto" when this load can swap layers, else 0."""
+    """ "auto" when this load can swap layers, else 0."""
     if full_finetuning or is_dataset_audio or checkpointing_is_off(use_gradient_checkpointing):
         return 0
     if gpu_ids is not None and len(gpu_ids) > 1:
