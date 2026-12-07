@@ -1771,7 +1771,9 @@ class ExternalProviderClient:
 
     @property
     def folds_unseen_reasoning(self) -> bool:
-        """Anthropic Messages usage counts hidden or summarized thinking with no reasoning split."""
+        """Usage counts hidden or summarized thinking with no reasoning split (Anthropic, Copilot)."""
+        if self.provider_type == "github_copilot":
+            return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
     async def stream_chat_completion(

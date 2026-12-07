@@ -394,7 +394,7 @@ def test_anthropic_proxy_stream_has_no_studio_timings(monkeypatch):
     assert _usage_timings(body) == []
 
 
-def test_only_the_anthropic_adapter_folds_unseen_reasoning():
+def test_anthropic_and_copilot_fold_unseen_reasoning():
     from core.inference.external_provider import ExternalProviderClient
 
     def folds(provider_type, base_url):
@@ -402,6 +402,7 @@ def test_only_the_anthropic_adapter_folds_unseen_reasoning():
         return client.folds_unseen_reasoning
 
     assert folds("anthropic", "https://api.anthropic.com/v1")
+    assert folds("github_copilot", "https://github.com")
     assert not folds("openai", "https://api.openai.com/v1")
     assert not folds("gemini", "https://generativelanguage.googleapis.com/v1beta")
 

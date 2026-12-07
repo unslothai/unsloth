@@ -195,7 +195,7 @@ class OAICompatTransport:
                 continue_final_message = continue_final_message,
                 **request_kwargs,
             )
-            # Managed FastFlowLM reports its own speeds; Anthropic usage cannot split thinking from the reply.
+            # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
             if getattr(self._client, "_managed_loopback", False) or getattr(
                 self._client, "folds_unseen_reasoning", False
             ):
