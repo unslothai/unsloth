@@ -7568,7 +7568,6 @@ def _python_heredoc_is_high_risk(body: list[str]) -> bool:
 
 
 def _is_screened_python_heredoc(command: str) -> bool:
-    """`python3 - <<'EOF'` alone, with its quoted body ending at the last line and passing Python screening."""
     if len(command) > _MAX_TERMINAL_SCAN_CHARS or "\r" in command or "\0" in command:
         return False
     header, _, rest = command.partition("\n")
