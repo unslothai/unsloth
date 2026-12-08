@@ -838,6 +838,7 @@ pub async fn start_backend_update(
     update_state: tauri::State<'_, update::UpdateState>,
     install_state: tauri::State<'_, install::InstallState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
+    stop_attached_port: Option<u16>,
 ) -> Result<(), String> {
     info!("start_backend_update command called");
 
@@ -872,6 +873,13 @@ pub async fn start_backend_update(
         process::stop_backend_for_mutation(&backend_state, &shutdown, Some(diagnostics.inner()))?;
         block_external_conflict(&[]).await?;
     } else {
+        // The user chose to stop the attached server; it only accepts this install's desktop login.
+        if let Some(port) = stop_attached_port {
+            info!("Stopping the attached server on port {port} before update...");
+            tauri::async_runtime::spawn_blocking(move || process::stop_attached_backend(port))
+                .await
+                .map_err(|e| format!("stop attached server task failed: {e}"))??;
+        }
         block_external_conflict(&[]).await?;
     }
 

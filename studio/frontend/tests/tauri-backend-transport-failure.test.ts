@@ -316,7 +316,7 @@ test("updating an existing install does not go through the changed path", async 
     new URL("../src/hooks/use-tauri-update.ts", import.meta.url),
     "utf8",
   );
-  assert.ok(update.includes('invoke("start_backend_update")'));
+  assert.ok(update.includes('invoke("start_backend_update", { stopAttachedPort })'));
   assert.ok(
     !update.includes("authFetch"),
     "the update flow now goes through authFetch",

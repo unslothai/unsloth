@@ -563,16 +563,18 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
+  onReleaseExternalServer,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
+  onReleaseExternalServer: () => void;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort);
+  const update = useTauriUpdate(externalServerPort, onReleaseExternalServer);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -793,6 +795,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
+    releaseExternalServer,
   } = useTauriBackend();
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
@@ -1074,6 +1077,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
+              onReleaseExternalServer={releaseExternalServer}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>

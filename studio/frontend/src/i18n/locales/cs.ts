@@ -4564,7 +4564,7 @@ export const cs = {
         desktopAvailableDescription:
           "Aktualizujte nyní; po dokončení se desktopová aplikace restartuje.",
         desktopExternalServer:
-          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Zastavte ho tam, kde byl spuštěn, potom aplikaci ukončete a znovu otevřete, aby se aktualizovala.",
+          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Aktualizace tento server nejprve zastaví.",
         desktopManualInstall:
           "Otevřete stránku vydání a nainstalujte nejnovější balíček pro Linux.",
         desktopCheckFailed: "Aktualizace se nepodařilo zkontrolovat",
@@ -4578,6 +4578,7 @@ export const cs = {
         retryCheck: "Zkusit znovu",
         checking: "Kontrola...",
         updateNow: "Aktualizovat nyní",
+        stopServerAndUpdate: "Zastavit server a aktualizovat",
         openReleasePage: "Otevřít stránku vydání",
         unknownInstall:
           "Nepodařilo se zjistit, jak byl Unsloth nainstalován. U instalací instalátorem nebo z PyPI použijte výše uvedené příkazy.",

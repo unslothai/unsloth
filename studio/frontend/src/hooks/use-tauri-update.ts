@@ -110,8 +110,16 @@ function manualReleasePageUrl(
   return `${policy.releasePageBaseUrl}${policy.releaseTagPrefix}${normalized}`;
 }
 
-export function useTauriUpdate(externalServerPort: number | null = null) {
+export function useTauriUpdate(
+  externalServerPort: number | null = null,
+  // Stops watching the attached server, which the update is about to shut down.
+  onReleaseExternalServer: () => void = () => {},
+) {
   const isExternalServer = externalServerPort !== null;
+  const releaseExternalServerRef = useRef(onReleaseExternalServer);
+  releaseExternalServerRef.current = onReleaseExternalServer;
+  // Kept for a retry: the first attempt already released the attached state.
+  const attachedStopPortRef = useRef<number | null>(null);
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const statusRef = useRef<UpdateStatus>("idle");
   const [info, setInfo] = useState<UpdateInfo | null>(null);
@@ -416,6 +424,10 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       if (!(await invoke<boolean>("confirm_backend_update"))) return;
       // A retry keeps the first attempt's answer: its engine install died with the backend.
       if (!retry) setWithEngines(engineUpdateInFlight());
+      const stopAttachedPort = retry ? attachedStopPortRef.current : externalServerPort;
+      attachedStopPortRef.current = stopAttachedPort;
+      // Before the stop, or the health poll reports the server gone and unmounts this screen.
+      if (stopAttachedPort !== null) releaseExternalServerRef.current();
       setUpdatePhase("backend");
       updateStatus("updating-backend");
       replaceLogs([]);
@@ -443,7 +455,9 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
             resolve(e.payload),
           ).then((u) => cleanups.push(u));
 
-          invoke("start_backend_update").catch((e) => resolve(String(e)));
+          invoke("start_backend_update", { stopAttachedPort }).catch((e) =>
+            resolve(String(e)),
+          );
         },
       );
 

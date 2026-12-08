@@ -4438,7 +4438,7 @@ export const sv = {
         desktopAvailableDescription:
           "Uppdatera nu så startar skrivbordsappen om när den är klar.",
         desktopExternalServer:
-          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Stoppa den där den startades, avsluta sedan appen och öppna den igen för att uppdatera.",
+          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Uppdateringen stoppar först den servern.",
         desktopManualInstall:
           "Öppna utgåvesidan för att installera det senaste Linux-paketet.",
         desktopCheckFailed: "Det gick inte att kontrollera uppdateringar",
@@ -4452,6 +4452,7 @@ export const sv = {
         retryCheck: "Försök igen",
         checking: "Kontrollerar ...",
         updateNow: "Uppdatera nu",
+        stopServerAndUpdate: "Stoppa servern och uppdatera",
         openReleasePage: "Öppna utgåvesida",
         unknownInstall:
           "Det gick inte att identifiera hur Unsloth installerades. För installationer via installationsprogram eller PyPI använder du kommandona ovan.",

@@ -823,11 +823,17 @@ export function useTauriBackend() {
     };
   }, []);
 
+  // The update stops the attached server itself; leave attached mode without touching status.
+  function releaseExternalServer() {
+    stopExternalServerPoll();
+    setExternalServerPort(null);
+  }
+
   return {
     status, logs, error, installDiskFull, isExternalServer, closing,
     externalServerPort,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
-    startServer, stopServer, startInstall,
+    startServer, stopServer, startInstall, releaseExternalServer,
     retry, retryInstall, approveElevation, copyDiagnostics,
     // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,

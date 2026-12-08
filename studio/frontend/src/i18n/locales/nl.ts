@@ -4593,7 +4593,7 @@ export const nl = {
         desktopAvailableDescription:
           "Werk nu bij; de desktop-app start opnieuw wanneer dit klaar is.",
         desktopExternalServer:
-          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Stop hem waar hij is gestart, sluit dan de app af en open hem opnieuw om bij te werken.",
+          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Bijwerken stopt eerst die server.",
         desktopManualInstall:
           "Open de releasepagina om het nieuwste Linux-pakket te installeren.",
         desktopCheckFailed: "Kan niet controleren op updates",
@@ -4606,6 +4606,7 @@ export const nl = {
         retryCheck: "Opnieuw proberen",
         checking: "Controleren...",
         updateNow: "Nu bijwerken",
+        stopServerAndUpdate: "Server stoppen en bijwerken",
         openReleasePage: "Releasepagina openen",
         unknownInstall:
           "Kan niet detecteren hoe Unsloth is geïnstalleerd. Gebruik voor installaties via het installatieprogramma of PyPI de opdrachten hierboven.",

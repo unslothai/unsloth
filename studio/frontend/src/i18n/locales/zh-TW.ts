@@ -4336,7 +4336,7 @@ export const zhTW = {
         desktopAvailable: "桌面應用程式 {version} 已推出",
         desktopAvailableDescription: "立即更新，完成後桌面應用程式將重新啟動。",
         desktopExternalServer:
-          "已連線到連接埠 {port} 上並非由此應用程式啟動的 Unsloth 伺服器，例如在終端機中執行的 `unsloth studio`。請在啟動它的地方停止它，然後結束並重新開啟應用程式以進行更新。",
+          "已連線到連接埠 {port} 上並非由此應用程式啟動的 Unsloth 伺服器，例如在終端機中執行的 `unsloth studio`。更新會先停止該伺服器。",
         desktopManualInstall: "開啟發行頁面以安裝最新的 Linux 套件。",
         desktopCheckFailed: "無法檢查更新",
         desktopCheckFailedDescription: "請檢查您的網路連線，然後再試一次。",
@@ -4347,6 +4347,7 @@ export const zhTW = {
         retryCheck: "再試一次",
         checking: "正在檢查...",
         updateNow: "立即更新",
+        stopServerAndUpdate: "停止伺服器並更新",
         openReleasePage: "開啟發行頁面",
         unknownInstall:
           "無法偵測 Unsloth 的安裝方式。若是透過安裝程式或 PyPI 安裝，請使用上方的指令。",

@@ -56,7 +56,9 @@ export function DesktopUpdateControl(): ReactElement | null {
   const action = available
     ? update.updatePolicyMode === "manual_linux_package"
       ? t("settings.about.update.openReleasePage")
-      : t("settings.about.update.updateNow")
+      : update.isExternalServer
+        ? t("settings.about.update.stopServerAndUpdate")
+        : t("settings.about.update.updateNow")
     : checkFailed
       ? t("settings.about.update.retryCheck")
       : update.hasChecked
@@ -68,23 +70,21 @@ export function DesktopUpdateControl(): ReactElement | null {
       label={label}
       description={<span aria-live="polite">{description}</span>}
     >
-      {available && update.isExternalServer ? null : (
-        <Button
-          size="sm"
-          variant={available ? "dark" : "outline"}
-          disabled={busy}
-          aria-busy={busy}
-          onClick={() => {
-            if (available) {
-              void update.installUpdate();
-            } else {
-              void update.checkForUpdate();
-            }
-          }}
-        >
-          {checking ? t("settings.about.update.checking") : action}
-        </Button>
-      )}
+      <Button
+        size="sm"
+        variant={available ? "dark" : "outline"}
+        disabled={busy}
+        aria-busy={busy}
+        onClick={() => {
+          if (available) {
+            void update.installUpdate();
+          } else {
+            void update.checkForUpdate();
+          }
+        }}
+      >
+        {checking ? t("settings.about.update.checking") : action}
+      </Button>
     </SettingsRow>
   );
 }

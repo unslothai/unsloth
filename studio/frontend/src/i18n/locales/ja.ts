@@ -4203,7 +4203,7 @@ export const ja = {
         desktopAvailableDescription:
           "今すぐアップデートします。完了するとデスクトップアプリが再起動します。",
         desktopExternalServer:
-          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。起動した場所で停止してから、アプリを終了して再度開き、更新してください。",
+          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。アップデートすると、先にこのサーバーを停止します。",
         desktopManualInstall:
           "リリースページを開き、最新の Linux パッケージをインストールしてください。",
         desktopCheckFailed: "アップデートを確認できませんでした",
@@ -4217,6 +4217,7 @@ export const ja = {
         retryCheck: "再試行",
         checking: "確認中...",
         updateNow: "今すぐアップデート",
+        stopServerAndUpdate: "サーバーを停止してアップデート",
         openReleasePage: "リリースページを開く",
         unknownInstall: "Unsloth がどのようにインストールされたか検出できませんでした。インストーラーまたは PyPI インストールの場合は、上記のコマンドを使用してください。",
         localCheckout:

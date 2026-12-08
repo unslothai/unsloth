@@ -23,7 +23,7 @@ interface UpdateBannerProps {
   info: UpdateInfo | null;
   dismissed: boolean;
   lastFailure: RetainedUpdateFailure | null;
-  // Set while attached to a server this app did not start, which blocks the update.
+  // Set while attached to a server this app did not start; updating stops it first.
   externalServerPort?: number | null;
   updatePolicyMode: DesktopUpdatePolicyMode;
   manualReleaseUrl: string | null;
@@ -74,9 +74,7 @@ export function UpdateBanner({
   const show = showFailure || offerOpen;
   const isManualLinuxPackage = updatePolicyMode === "manual_linux_package";
   const isExternalServer = externalServerPort !== null;
-  const installDisabled = isManualLinuxPackage
-    ? manualReleaseUrl === null
-    : isExternalServer;
+  const installDisabled = isManualLinuxPackage && manualReleaseUrl === null;
   const currentVersion = formatVersion(info?.currentVersion);
   const latestVersion = formatVersion(info?.version);
   const icon = showFailure ? Alert02Icon : Download01Icon;
@@ -268,7 +266,11 @@ export function UpdateBanner({
                     disabled={installDisabled}
                     data-testid="tauri-update-install"
                   >
-                    {isManualLinuxPackage ? t("desktopUpdate.banner.openReleasePage") : t("desktopUpdate.banner.update")}
+                    {isManualLinuxPackage
+                      ? t("desktopUpdate.banner.openReleasePage")
+                      : isExternalServer
+                        ? t("settings.about.update.stopServerAndUpdate")
+                        : t("desktopUpdate.banner.update")}
                   </Button>
                 </div>
               )}
