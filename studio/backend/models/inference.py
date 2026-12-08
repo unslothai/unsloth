@@ -3175,10 +3175,17 @@ class SandboxAttachment(BaseModel):
     name: str = Field(..., max_length = 1024)
 
 
+# OpenAI's schema lets these be null and its SDK sends null for an explicit None; null counts as omitted.
+_CHAT_NULL_IS_OMITTED_FIELDS = frozenset(
+    {"stream", "temperature", "top_p", "presence_penalty", "frequency_penalty"}
+)
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request.
 
-    Non-OpenAI extension fields are marked with 'x-unsloth'."""
+    Non-OpenAI extension fields are marked with 'x-unsloth'. A null `stream`, `temperature`,
+    `top_p`, `presence_penalty` or `frequency_penalty` counts as omitted, as in OpenAI's schema."""
 
     model_config = {"extra": "allow"}
     # "off" with the client's own confirm_tool_calls=false: no prompt at all, even without OS isolation.
@@ -3770,6 +3777,20 @@ class ChatCompletionRequest(BaseModel):
             "https://platform.claude.com/docs/en/build-with-claude/fast-mode"
         ),
     )
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _null_openai_fields_are_omitted(cls, data: Any) -> Any:
+        # Dropped, not coalesced: model_fields_set must not list them, or recommended sampling is skipped.
+        if isinstance(data, dict) and any(
+            data.get(name, ...) is None for name in _CHAT_NULL_IS_OMITTED_FIELDS
+        ):
+            data = {
+                key: value
+                for key, value in data.items()
+                if value is not None or key not in _CHAT_NULL_IS_OMITTED_FIELDS
+            }
+        return data
 
     @model_validator(mode = "after")
     def _resolve_missing_tool_call_ids(self) -> "ChatCompletionRequest":
