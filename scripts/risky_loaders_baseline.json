@@ -419,6 +419,22 @@
       "reason": "Loads Unsloth's own installed parallel_env.py and parallel_capabilities.py (fixed file names, located via find_spec('unsloth')) to read the parallel layout parser and capability table without importing unsloth in the server."
     },
     {
+      "file": "studio/backend/core/training/rewards.py",
+      "rule": "unsafe-deserialize",
+      "sink": "yaml.load",
+      "digest": "1490e3dccc6a3250",
+      "count": 1,
+      "reason": "Loader is _NoAliasLoader, a yaml.SafeLoader subclass (safe constructors only) that also refuses aliases and merge keys; reads a user REWARD.md."
+    },
+    {
+      "file": "studio/backend/core/training/rewards.py",
+      "rule": "unsafe-deserialize",
+      "sink": "yaml.load",
+      "digest": "aa58eb0c4650da5f",
+      "count": 1,
+      "reason": "Loader is _NoAliasLoader, a yaml.SafeLoader subclass (safe constructors only) that also refuses aliases and merge keys; reads a user REWARD.md."
+    },
+    {
       "file": "studio/backend/core/training/worker.py",
       "rule": "dynamic-import",
       "sink": "__import__",
