@@ -1036,6 +1036,8 @@ def _entry(
         clip_key = ("wan2.2-ti2v-5b", 1280, 704, frames),
         steps = steps,
         pinned_model = ("wan",),
+        # An API or chat clip's build at admission; a page clip's is its pin.
+        batch_target = ("wan",),
         starting = False,
         arrival = 0,
     ), video_routes
@@ -1101,6 +1103,136 @@ def test_batch_mates_key_on_the_guidance_the_clip_runs(
 @pytest.fixture(params = ["page", "api"])
 def kind(request):
     return request.param
+
+
+# ---- a Video page clip and an API or chat clip on one resident share a denoise ----------------------
+
+_RESIDENT = ("Lightricks/LTX-2.5", "pipeline", None, None, "ltx-2.5", ())
+_LTX25 = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+_A14B = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+# No batch family ships a flow-shift control today (the request validator refuses one): this stands in for one
+# that does, so the key is shown to compare the resolved shift, not the raw field.
+_SHIFTED = dataclasses.replace(_LTX25, default_flow_shift = 12.0, default_audio_flow_shift = 3.0)
+
+
+def _admitted(
+    name,
+    kind,
+    fam = _LTX25,
+    target = _RESIDENT,
+    **fields,
+):
+    """A clip as admission leaves it: the Video page pins its resident, an API or chat clip records the build
+    it renders on; both carry the guidance and shifts the engine resolves."""
+    entry, routes = _entry(name, name, kind = kind)
+    entry.clip_key = (fam.name, 768, 512, 121)
+    page = entry.page
+    for key, value in fields.items():
+        setattr(page, key, value)
+    if kind == "page":
+        page.model = fields.get("model")
+        entry.pinned_model = target
+        shifts = (page.guidance_2, page.flow_shift, getattr(page, "audio_flow_shift", None))
+    else:
+        entry.page = None
+        entry.pinned_model = None
+        entry.batch_target = target
+        entry.body = types.SimpleNamespace(
+            last_frame = None,
+            reference_images = None,
+            guidance = None,
+            fps = None,
+            model = fields.get("model"),
+        )
+        entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        shifts = (None, None, None)
+    entry.batch_guidance = routes._queued_guidance(fam, {"guidance": fam.default_guidance}, None)
+    entry.batch_fps = 24
+    entry.batch_shifts = routes._queued_batch_shifts(fam, *shifts)
+    return entry, routes
+
+
+@pytest.mark.parametrize("other", ["api", "chat"])
+@pytest.mark.parametrize("page_first", [True, False])
+def test_a_page_clip_and_an_api_clip_on_one_resident_share_a_denoise(
+    monkeypatch, other, page_first
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    # The page names nothing (its pin is the resident); the API or chat clip names the model.
+    page, routes = _admitted("p", "page")
+    api, _ = _admitted("a", other, model = "ltx-2.5")
+    head, mate = (page, api) if page_first else (api, page)
+    assert routes._batch_shape(head) == routes._batch_shape(mate)
+    assert routes._batch_mates(head, [head, mate]) == [mate]
+
+
+@pytest.mark.parametrize(
+    "fam, page_fields, api_target, together",
+    [
+        (_LTX25, {}, _RESIDENT, True),
+        (_LTX25, {"model": "Lightricks/LTX-2.5"}, _RESIDENT, True),
+        # guidance_2 is read only by a second expert: elsewhere it never splits.
+        (_LTX25, {"guidance_2": 2.0}, _RESIDENT, True),
+        (_LTX25, {}, ("Lightricks/LTX-2.5", "gguf", "Q4_K_M", None, "ltx-2.5", ()), False),
+        (_LTX25, {}, ("switch", "Lightricks/LTX-2.5", None, "pipeline", None), False),
+        (_LTX25, {}, None, False),
+        (_SHIFTED, {"flow_shift": 12.0, "audio_flow_shift": 3.0}, _RESIDENT, True),
+        (_SHIFTED, {"flow_shift": 9.0}, _RESIDENT, False),
+        (_SHIFTED, {"audio_flow_shift": 2.0}, _RESIDENT, False),
+        (_A14B, {"guidance_2": 2.0}, _RESIDENT, False),
+        (_A14B, {}, _RESIDENT, True),
+    ],
+    ids = [
+        "same_resident",
+        "page_names_the_resident",
+        "guidance_2_unread",
+        "another_build",
+        "a_switch",
+        "no_known_build",
+        "released_shifts_spelled_out",
+        "flow_shift",
+        "audio_flow_shift",
+        "guidance_2_second_expert",
+        "wan_same_resident",
+    ],
+)
+def test_page_and_api_clips_split_on_the_build_and_shifts_they_run(
+    monkeypatch, fam, page_fields, api_target, together
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted("p", "page", fam, **page_fields)
+    api, _ = _admitted("a", "api", fam, target = api_target)
+    assert routes._batch_mates(page, [page, api]) == ([api] if together else [])
+    assert routes._batch_mates(api, [api, page]) == ([page] if together else [])
+
+
+def test_a_page_clip_pinned_to_another_resident_never_rides_with_an_api_clip(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted(
+        "p", "page", target = ("Lightricks/LTX-2.5", "gguf", "Q8_0", None, "ltx-2.5", ())
+    )
+    api, _ = _admitted("a", "api")
+    chat, _ = _admitted("c", "chat")
+    assert routes._batch_mates(api, [api, chat, page]) == [chat]
+    assert routes._batch_mates(page, [page, api, chat]) == []
+
+
+def test_a_lone_clip_has_no_mates_from_any_entry_point(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    for kind in ("page", "api", "chat"):
+        entry, routes = _admitted("x", kind)
+        assert routes._batch_shape(entry) is not None
+        assert routes._batch_mates(entry, [entry]) == []
+    page, _ = _admitted("p", "page")
+    api, _ = _admitted("a", "api")
+    monkeypatch.setenv(video_batch.ENV, "off")
+    assert routes._batch_mates(page, [page, api]) == []
+
+
+def test_the_engine_key_ignores_guidance_2_a_family_never_reads():
+    assert video_batch.batch_guidance_2(_LTX25, 2.0) is None
+    assert video_batch.batch_guidance_2(_A14B, 2.0) == 2.0
+    assert video_batch.batch_guidance_2(_A14B, None) is None
 
 
 def test_the_drainer_opens_a_batch_hands_over_its_mates_and_seals(monkeypatch):

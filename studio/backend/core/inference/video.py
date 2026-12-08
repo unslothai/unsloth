@@ -16468,7 +16468,7 @@ class VideoBackend:
                         fps = key_fps,
                         steps = key_steps,
                         guidance = key_guidance,
-                        guidance_2 = guidance_2,
+                        guidance_2 = video_batch.batch_guidance_2(state.family, guidance_2),
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
                         first_frame = first_pil is not None,

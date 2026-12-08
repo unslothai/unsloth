@@ -450,6 +450,12 @@ def request_decline_reason(
     return None
 
 
+def batch_guidance_2(fam: Any, guidance_2: Any) -> Any:
+    """The second-expert guidance a clip runs with: only a family with a second expert (``cfg2_kwarg``) reads it,
+    so elsewhere it is None and never splits a batch key."""
+    return guidance_2 if getattr(fam, "cfg2_kwarg", None) else None
+
+
 def request_key(
     *,
     width: Any,
