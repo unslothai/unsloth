@@ -773,12 +773,7 @@ def _stack_class():
             eager. Reached via ``compile_repeated_blocks`` or at install when the blocks were compiled already."""
             import torch
 
-            if (os.environ.get(TP_COMPILE_ENV) or "").strip().lower() not in (
-                "1",
-                "on",
-                "true",
-                "yes",
-            ):
+            if not stages_compile():
                 return
             kw = dict(kwargs)
             object.__setattr__(
@@ -1372,6 +1367,10 @@ def is_installed(transformer: Any) -> bool:
     return getattr(transformer, TP_ATTR, None) is not None
 
 
+def stages_compile() -> bool:
+    return (os.environ.get(TP_COMPILE_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+
+
 def stages_uncompiled(transformer: Any) -> bool:
     """A TP denoiser whose per-card stages run eager: its ``compile_repeated_blocks`` was a no-op."""
     if not is_installed(transformer):
@@ -1467,6 +1466,12 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         stream_transformer = False,
         stream_text_encoders = bool(getattr(plan, "stream_text_encoders", False) or offloads),
         resident_transformer_mib = None,
+        # a one-card plan's encoder pin was sized beside the whole denoiser, not beside a shard
+        **(
+            {"resident_text_encoder_mib": None}
+            if hasattr(plan, "resident_text_encoder_mib")
+            else {}
+        ),
         secondary_ordinal = None,
         secondary_components = None,
         layer_split = None,

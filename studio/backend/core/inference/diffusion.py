@@ -14293,6 +14293,13 @@ class DiffusionBackend:
                         ),
                         logger,
                     )
+                    from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
+
+                    # the regional compile above ran on the unsplit blocks: eager TP-2 stages replaced them
+                    if speed_applied.get("compiled") and _tp2_uncompiled(
+                        getattr(pipe, "transformer", None)
+                    ):
+                        speed_applied["compiled"] = False
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
                     plan = applied_plan(pipe, plan)

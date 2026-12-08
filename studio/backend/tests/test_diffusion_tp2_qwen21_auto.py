@@ -73,6 +73,7 @@ def _plan(**kw):
 def _env(monkeypatch):
     monkeypatch.delenv(tp2.TP_ENV, raising = False)
     monkeypatch.delenv(tp2.TP_LORA_ENV, raising = False)
+    monkeypatch.delenv(tp2.TP_COMPILE_ENV, raising = False)
 
 
 def _host(
@@ -256,7 +257,7 @@ def _eager_states(m):
     return [mod.__dict__.get(q21e._ATTR) for mod in [m, *tp2.shard_attentions(m)]]
 
 
-def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile():
+def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile(monkeypatch):
     from core.inference import diffusion_qwenimage21_eager as q21e
 
     m = _tiny()
@@ -264,10 +265,11 @@ def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile():
     tp2.install(m, CPU2)
     assert len(tp2.shard_attentions(m)) == 4
     q21e.demote(SimpleNamespace(transformer = m))
-    assert set(_eager_states(m)) == {
-        q21e.EAGER
-    }  # eager stages: nothing compiled replaces the fused path
-    tp2._stack(m).compiled = True
+    # eager stages: nothing compiled replaces the fused path
+    assert set(_eager_states(m)) == {q21e.EAGER}
+    # demote runs before the deferred compile: the opt-in decides, not the stack's state yet
+    monkeypatch.setenv(tp2.TP_COMPILE_ENV, "1")
+    assert tp2.stages_uncompiled(m)
     q21e.demote(SimpleNamespace(transformer = m))
     assert set(_eager_states(m)) == {q21e.BG}
     q21e.set_state(m, None)
@@ -304,3 +306,9 @@ def test_background_compile_never_takes_a_tp_denoiser(monkeypatch):
     for module, want in ((m, None), (plain, plain)):
         monkeypatch.setattr(cg, "_denoiser_modules", lambda pipe, mod = module: [mod])
         assert bg.select_module(SimpleNamespace(transformer = module), **kw) is want
+
+
+def test_tp_plan_drops_the_one_card_encoder_pin():
+    plan = dataclasses.replace(_plan(), resident_text_encoder_mib = 4096)
+    out = tp2._tp_plan(plan, {"devices": ["cuda:0", "cuda:1"]})
+    assert out.resident_text_encoder_mib is None and out.resident_transformer_mib is None

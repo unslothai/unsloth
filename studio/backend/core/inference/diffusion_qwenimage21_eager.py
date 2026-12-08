@@ -392,8 +392,9 @@ def demote(pipe: Any) -> None:
     transformer = getattr(pipe, "transformer", None)
     if transformer is None or getattr(transformer, "__dict__", {}).get(_ATTR) is None:
         return
-    from .diffusion_tp2 import stages_uncompiled
+    from .diffusion_tp2 import is_installed, stages_compile
 
-    if stages_uncompiled(transformer):
-        return  # no compile replaces the fused eager path on eager TP-2 stages
+    # runs before the deferred profile compiles: TP-2 stages compile only under UNSLOTH_DIFFUSION_TP_COMPILE=1
+    if is_installed(transformer) and not stages_compile():
+        return
     set_state(transformer, BG)
