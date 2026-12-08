@@ -306,6 +306,144 @@ def test_no_descriptor_api_never_probes(cr, monkeypatch):
     assert fake.tma_calls == []
 
 
+@pytest.mark.parametrize(
+    "cap, gate_arms",
+    [
+        ((10, 0), False),  # B200: _UNLISTED_SKIP
+        ((10, 3), False),  # B300: _UNLISTED_SKIP
+        ((9, 0), False),  # H100, cuBLAS won the unlisted race
+        ((9, 0), True),  # H100, the fused tile won it
+        ((12, 0), True),  # RTX 5090 / RTX PRO 6000
+    ],
+)
+def test_gpu_probe_test_holds_on_every_card(cr, monkeypatch, cap, gate_arms):
+    """The GPU test ``test_native_tma_probes_pass_on_this_card`` (enabled on any sm90+ card) run on CPU per card."""
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, cap)
+    if not gate_arms:
+        monkeypatch.setattr(g8, "arch_config", lambda cap, mode = None: None)
+    test_native_tma_probes_pass_on_this_card(cr)
+
+
+def _oom(*a, **kw):
+    import torch
+    raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+
+def test_tma_probe_oom_is_no_verdict_and_retried(cr, monkeypatch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, (12, 0))
+    tma = g8._launch_tma
+    monkeypatch.setattr(g8, "_launch_tma", _oom)
+    assert cr._gemm_probe(0) is None  # the pointer kernel still arms
+    assert 0 not in cr._STATE["tma"]  # unset, not a cached None
+    assert cr._tma_tile(0, 4096, False, 0, 4096) is None  # pointer loads meanwhile
+    monkeypatch.setattr(g8, "_launch_tma", tma)
+    cr._tma_retry(0)
+    assert cr._STATE["tma"][0] == g8._TMA_CONFIG[(12, 0)]
+    assert 0 not in cr._STATE["tma_retry"]
+
+
+def test_tma_fold_probe_oom_is_no_verdict_and_retried(cr, monkeypatch):
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, (12, 0))
+    cr._STATE["gemm"][0] = True
+    cr._STATE["gemm_cfg"][0] = _PTR
+    cr._STATE["tma"][0] = g8._TMA_CONFIG[(12, 0)]
+    cr._STATE["res"][0] = cr._STATE["act"][0] = True
+    tma = g8._launch_tma
+    monkeypatch.setattr(g8, "_launch_tma", _oom)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        cr._tma_fold_probe(0, "res")
+    cr._tma_folds(0)
+    assert 0 not in cr._STATE["tma_res"] and 0 not in cr._STATE["tma_act"]
+    monkeypatch.setattr(g8, "_launch_tma", tma)
+    cr._tma_retry(0)
+    assert cr._STATE["tma_res"][0] is True and cr._STATE["tma_act"][0] is True
+
+
+def test_oom_retry_runs_once_per_load_not_per_linear(cr, monkeypatch):
+    """Every Linear's constructor calls ``prepare``: a pending retry must wait for the load hook, not re-probe per layer
+    on a card still short of memory; the GEMM kill switch keeps it pending."""
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, (12, 0))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    calls = []
+    monkeypatch.setattr(g8, "_launch_tma", lambda *a, **kw: calls.append(1) or _oom())
+    assert cr._gemm_probe(0) is None
+    assert 0 in cr._STATE["tma_retry"] and len(calls) == 1
+    cr._STATE["devices"][0] = None
+    for _ in range(5):
+        cr.prepare()
+    assert len(calls) == 1
+    monkeypatch.setenv(cr.NATIVE_GEMM_ENV, "0")
+    cr._tma_load_retry(0)
+    assert len(calls) == 1 and 0 in cr._STATE["tma_retry"]
+    monkeypatch.delenv(cr.NATIVE_GEMM_ENV)
+    cr._tma_load_retry(0)  # still out of memory: pending for the next load, probed once here
+    assert len(calls) == 2 and 0 in cr._STATE["tma_retry"]
+
+
+def test_tma_probe_non_oom_failure_stays_a_verdict(cr, monkeypatch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, (12, 0))
+
+    def boom(*a, **kw):
+        raise RuntimeError("descriptor rejected")
+
+    monkeypatch.setattr(g8, "_launch_tma", boom)
+    assert cr._gemm_probe(0) is None
+    assert 0 in cr._STATE["tma"] and cr._STATE["tma"][0] is None
+    assert 0 not in cr._STATE.get("tma_retry", set())
+
+
+@pytest.mark.parametrize("cap", [(8, 9), (9, 0), (12, 0)])
+def test_gemm_probe_holds_one_case_at_a_time(cr, monkeypatch, cap):
+    """No probe case stays resident past its check (it did on every card, TMA or not); on sm_120 the TMA probe still
+    sees exactly the pointer probe's operands."""
+    import weakref
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    fake = _Probe(cr, monkeypatch, cap)
+    ptr, tma = g8._launch, g8._launch_tma
+    live, seen = [], {"ptr": [], "tma": []}
+
+    def track(kind, fn):
+        def run(a, w, xs, ws, b, cfg, **kw):
+            live.append(weakref.ref(a))
+            live.append(weakref.ref(w))
+            seen[kind].append(
+                (tuple(a.shape), tuple(w.shape), int(a.sum()), int(w.sum()), float(xs.sum()))
+            )
+            alive = sum(r() is not None for r in live)
+            assert alive <= 2, f"{alive // 2} probe cases resident"
+            return fn(a, w, xs, ws, b, cfg, **kw)
+
+        return run
+
+    monkeypatch.setattr(g8, "_launch", track("ptr", ptr))
+    monkeypatch.setattr(g8, "_launch_tma", track("tma", tma))
+    assert cr._gemm_probe(0) is None
+    assert len(seen["ptr"]) == len(cr._GEMM_PROBE_SHAPES) + 1
+    if cap == (12, 0):
+        assert seen["tma"] == seen["ptr"]
+        assert cr._STATE["tma"][0] == g8._TMA_CONFIG[(12, 0)]
+    else:
+        assert seen["tma"] == [] and fake.tma_calls == []
+
+
 @pytest.mark.parametrize("tma_equal", [True, False])
 def test_fold_probes_on_tma_need_bit_equality_with_the_pointer_kernel(cr, monkeypatch, tma_equal):
     from core.inference import diffusion_int8_gemm as g8
@@ -455,9 +593,13 @@ def test_native_tma_probes_pass_on_this_card(cr):
 
     cap = tuple(torch.cuda.get_device_capability(0))
     cr._STATE["gemm"].pop(0, None)
-    assert cr._gemm_probe(0) is None
+    why = cr._gemm_probe(0)
     if cap != (12, 0):
+        # Off sm_120 the int8 GEMM gate may decline the card (sm_100 / sm_103 skipped, an unlisted arch where cuBLAS
+        # wins the race): fine, as long as it is that gate and not a bit-exact miss. TMA is never armed there.
+        assert why is None or why.startswith("no fused-dequant GEMM tile"), why
         assert cr._STATE["tma"].get(0) is None
         return
+    assert why is None
     assert cr._STATE["tma"][0] is not None
     assert cr._tma_fold_probe(0, "res") and cr._tma_fold_probe(0, "act")
