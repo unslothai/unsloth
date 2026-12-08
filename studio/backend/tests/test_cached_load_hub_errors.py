@@ -193,9 +193,27 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
             continue
         if isinstance(cls, type) and "_patch_mistral_regex" in cls.__dict__:
             monkeypatch.setattr(cls, "_patch_mistral_regex", cls.__dict__["_patch_mistral_regex"])
+
+    def _load():
+        return transformers.AutoTokenizer.from_pretrained(
+            "org/tok", cache_dir = str(tmp_path / "hub"), local_files_only = True
+        )
+
+    # Control without the guard: transformers that probe under local_files_only (4.57.x .. 5.5.x) fail here; later
+    # ones either skip the probe (5.18: no Hub call) or catch its error themselves (5.22).
+    try:
+        _load()
+        unguarded_failed = False
+    except Exception:  # noqa: BLE001
+        unguarded_failed = True
+    probed = bool(calls)
+    assert (
+        not unguarded_failed or probed
+    ), "the unguarded load failed without the probe asking the Hub"
+
     probe.install()
-    loaded = transformers.AutoTokenizer.from_pretrained(
-        "org/tok", cache_dir = str(tmp_path / "hub"), local_files_only = True
-    )
+    calls.clear()
+    loaded = _load()
     assert loaded("t1 t2")["input_ids"] == [1, 2]
-    assert calls, "the Mistral probe never asked the Hub, so the guard was not exercised"
+    if probed:
+        assert calls, "the probe asked the Hub without the guard but not with it"
