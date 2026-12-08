@@ -222,8 +222,12 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
-def _complete_in_cache(repo_id, cache_dir = None):
-    """config.json and every safetensors shard of `repo_id` (default revision) are in the local Hub cache."""
+def _complete_in_cache(
+    repo_id,
+    cache_dir = None,
+    revision = None,
+):
+    """config.json and every safetensors shard of `repo_id` at `revision` are in the local Hub cache."""
     import json
     try:
         from huggingface_hub import try_to_load_from_cache
@@ -233,7 +237,7 @@ def _complete_in_cache(repo_id, cache_dir = None):
             cache_dir = getattr(_tf_hub, "TRANSFORMERS_CACHE", None)
 
         def cached(filename):
-            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir)
+            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir, revision = revision)
             return path if isinstance(path, str) else None
 
         if cached("config.json") is None:
@@ -2692,7 +2696,7 @@ def _keep_fp8_checkpoint_for_int8(
     try:
         from .float8_training import (
             INT8_LORA_RECIPE,
-            int8_lora_auto_datacenter_refusal,
+            _is_geforce,
             int8_lora_auto_expected,
             int8_lora_requested,
         )
@@ -2707,6 +2711,10 @@ def _keep_fp8_checkpoint_for_int8(
             return False
         index = _int8_target_cuda_index(device_map)
         if index is None:
+            return False
+        # Automatic data-center int8 converts the 16-bit copy: an FP8 checkpoint measured slower on L4 (1.09x vs
+        # 1.29x) and, were int8 declined after the load, would leave FP8-rounded weights.
+        if fp8_lora is None and not int8_lora_requested() and not _is_geforce(index):
             return False
         if not int8_lora_auto_expected(
             full_finetuning = full_finetuning,
@@ -2727,7 +2735,7 @@ def _keep_fp8_checkpoint_for_int8(
             "yes",
             "on",
         )
-        if offline and (revision is not None or not _complete_in_cache(old_model_name, cache_dir)):
+        if offline and not _complete_in_cache(old_model_name, cache_dir, revision = revision):
             return False
         from transformers import AutoConfig
 
@@ -2746,13 +2754,6 @@ def _keep_fp8_checkpoint_for_int8(
     hidden = getattr(text, "hidden_size", None)
     # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
     if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
-        return False
-    # Data-center cards also skip small and mixture-of-experts models after the load: keep the 16-bit checkpoint.
-    if (
-        fp8_lora is None
-        and not int8_lora_requested()
-        and int8_lora_auto_datacenter_refusal(config, index) is not None
-    ):
         return False
     stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
     if isinstance(stored, str):

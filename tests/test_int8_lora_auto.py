@@ -21,7 +21,7 @@ def _model(
     model = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = dtype))
     if quantized:
         model[0].weight.quant_state = object()
-    model.config = types.SimpleNamespace(hidden_size = hidden)
+    model.config = types.SimpleNamespace(hidden_size = hidden, model_type = "qwen3")
     return model
 
 
@@ -314,7 +314,9 @@ def test_attach_peak_counts_codes_and_the_fp32_chunk():
 
 def _moe_model(hidden = 4096):
     model = _model(hidden = hidden)
-    model.config = types.SimpleNamespace(hidden_size = hidden, num_experts = 128)
+    model.config = types.SimpleNamespace(
+        hidden_size = hidden, num_experts = 128, model_type = "qwen3_moe"
+    )
     return model
 
 
@@ -400,3 +402,17 @@ def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
         torch.cuda, "get_per_process_memory_fraction", lambda *a: 2 / 80, raising = False
     )
     assert f8t._cuda_free_bytes(0) == 1 * GIB
+
+
+@pytest.mark.parametrize("family", ["gemma4", "gemma3", "llama", "mistral", "qwen3_vl"])
+@pytest.mark.parametrize("name, cap", [("NVIDIA A100-SXM4-80GB", (8, 0)), ("NVIDIA L4", (8, 9))])
+def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, name, cap):
+    # Gemma-4 measured KLD 0.023-0.027 on L4 (Qwen3-4B 0.0036): only measured families turn on automatically.
+    geforce.update(name = name, cap = cap)
+    model = _model()
+    model.config.model_type = family
+    assert "family" in f8t.int8_lora_auto_reason(model)
+    assert f8t.int8_lora_from_env(model) is None
+    assert capsys.readouterr().out == ""
+    geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
+    assert f8t.int8_lora_auto_reason(model) is None

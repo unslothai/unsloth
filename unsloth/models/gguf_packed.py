@@ -1046,7 +1046,7 @@ _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_
 _GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (8, 0): "datacenter"}
 
 
-def _gguf_int8_auto_class_ok(device):
+def _gguf_int8_auto_class_ok(device, model = None):
     try:
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -1061,7 +1061,12 @@ def _gguf_int8_auto_class_ok(device):
 
         index = torch.device(device).index or 0
         if any_card == "datacenter":
-            return _datacenter_entry(index, capability) is not None
+            from .float8_training import INT8_LORA_AUTO_DATACENTER_FAMILIES, _int8_auto_family
+            family = _int8_auto_family(getattr(model, "config", None))
+            return (
+                _datacenter_entry(index, capability) is not None
+                and family in INT8_LORA_AUTO_DATACENTER_FAMILIES
+            )
         return bool(_is_geforce(index))
     except Exception:
         return False
@@ -1540,7 +1545,7 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False

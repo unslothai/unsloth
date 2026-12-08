@@ -676,6 +676,8 @@ _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1
 # faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
 # bf16 grouped GEMMs (Qwen3-30B-A3B shape on A100: 0.99x).
 INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
+# Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
+INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
 _INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
@@ -892,7 +894,17 @@ def int8_lora_auto_datacenter_refusal(config, index):
         return (
             f"a mixture-of-experts model (its experts stay 16 bit; not measured faster on {card})"
         )
+    family = _int8_auto_family(config)
+    if family not in INT8_LORA_AUTO_DATACENTER_FAMILIES:
+        return f"model family {family} is not measured for the automatic int8 base on {card}"
     return None
+
+
+def _int8_auto_family(config):
+    family = getattr(config, "model_type", None) or getattr(
+        getattr(config, "text_config", None), "model_type", None
+    )
+    return family if isinstance(family, str) else None
 
 
 def int8_lora_auto_expected(

@@ -180,6 +180,7 @@ def fp8_repo(monkeypatch):
     monkeypatch.delenv("UNSLOTH_USE_MODELSCOPE", raising = False)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: state["cap"])
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA GeForce RTX 5090")
     monkeypatch.setattr(f8t, "int8_lora_auto_expected", lambda **kwargs: state["expected"])
     import transformers
 
@@ -260,13 +261,13 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     monkeypatch.setattr(
         loader_utils,
         "_complete_in_cache",
-        lambda repo, cache_dir = None: seen.append(cache_dir) or True,
+        lambda repo, cache_dir = None, revision = None: seen.append((cache_dir, revision)) or True,
     )
     assert keep(
         "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", cache_dir = "/models", local_files_only = True
     )
     assert fp8_repo["probes"][-1]["cache_dir"] == "/models"
-    assert fp8_repo["probes"][-1]["local_files_only"] is True and seen == ["/models"]
+    assert fp8_repo["probes"][-1]["local_files_only"] is True and seen == [("/models", None)]
     # The dequantized base is bf16 only.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.float16)
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = "float32")
@@ -391,26 +392,12 @@ def test_lora_init_is_not_rounded_through_the_fp8_base():
 
 def test_mapper_swap_follows_the_datacenter_cutoffs(fp8_repo, monkeypatch):
     keep = loader_utils._keep_fp8_checkpoint_for_int8
-    state = {"name": "NVIDIA L4", "experts": None}
+    state = {"name": "NVIDIA L4"}
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
-    import transformers
-
-    monkeypatch.setattr(
-        transformers.AutoConfig,
-        "from_pretrained",
-        lambda *a, **k: types.SimpleNamespace(
-            quantization_config = fp8_repo["quant"],
-            hidden_size = fp8_repo["hidden"],
-            torch_dtype = "bfloat16",
-            num_experts = state["experts"],
-        ),
-    )
     fp8_repo["cap"] = (8, 9)
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # A mixture of experts stays 16 bit after the load on a data-center card: keep its 16-bit checkpoint.
-    state["experts"] = 128
+    # Automatic data-center int8 converts the 16-bit copy (the FP8 checkpoint measured slower on L4).
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # An explicit int8 request is not an automatic pick.
+    # An explicit int8 request keeps the FP8 checkpoint.
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
@@ -430,13 +417,19 @@ def test_mapper_keeps_16bit_where_the_fp8_load_would_fail(fp8_repo, monkeypatch)
     # Offline: only when the FP8 weights are cached.
     cached = {"ok": False}
     monkeypatch.setattr(
-        loader_utils, "_complete_in_cache", lambda repo, cache_dir = None: cached["ok"]
+        loader_utils,
+        "_complete_in_cache",
+        lambda repo, cache_dir = None, revision = None: cached.setdefault("rev", []).append(revision)
+        or cached["ok"],
     )
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", local_files_only = True)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     cached["ok"] = True
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+    # A pinned revision is checked at that revision.
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", revision = "main")
+    assert cached["rev"][-1] == "main"
     monkeypatch.delenv("HF_HUB_OFFLINE")
     # transformers validates FP8 on the current device: an sm_80 current device keeps 16 bit for an L4 target.
     caps = {0: (8, 0), 1: (8, 9)}
