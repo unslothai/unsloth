@@ -285,6 +285,54 @@ export async function fetchLoadExtraArgs(
   return resolvedFrom(resolved ?? {});
 }
 
+// A slow server must not hold a pick for long; past this the pick loads with the local copy.
+export const PICK_OVERRIDE_TIMEOUT_MS = 3_000;
+
+/**
+ * The config a plain pick loads with. When the server holds settings for this load, they are the
+ * whole config, read as the API auto-switch reads them: every save writes every field
+ * (`toApiOverride`: absent means default), so a field the row lacks is a default, never this
+ * browser's copy (the Run settings panel saves rows locally, and filling gaps from there would bring
+ * back a field another client cleared). Only extra args, whose absence means "keep", stay local.
+ * With no server settings, or when the server is slow or fails, this browser's settings load as
+ * before; `readLocal` is read once the lookup settles. Nothing here is saved.
+ */
+export async function resolvePickConfig(
+  loadId: string,
+  aliasId: string,
+  ggufVariant: string | null | undefined,
+  readLocal: () => PerModelConfig | null,
+): Promise<PerModelConfig | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let row: ApiModelOverride | null;
+  try {
+    row = await Promise.race([
+      fetchLoadModelOverride(loadId, aliasId, ggufVariant),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Saved model settings timed out")),
+          PICK_OVERRIDE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } catch {
+    return readLocal();
+  } finally {
+    clearTimeout(timer);
+  }
+  const local = readLocal();
+  // Extra args stay with the load paths that already read them and sanitize them for this host.
+  const tuning = { ...row };
+  delete tuning.llama_extra_args;
+  if (!presentOverride(tuning)) {
+    return local;
+  }
+  return fromApiOverride(tuning, {
+    ...DEFAULT_PER_MODEL_CONFIG,
+    llamaExtraArgs: (local ?? DEFAULT_PER_MODEL_CONFIG).llamaExtraArgs,
+  });
+}
+
 /** llama-server arguments only apply to GGUF loads. */
 export function panelOverrideRow(
   override: ApiModelOverride | null,
