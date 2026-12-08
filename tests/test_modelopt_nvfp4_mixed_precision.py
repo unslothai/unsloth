@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team.
+"""ModelOpt MIXED_PRECISION exports (Qwen4-35B-A3B-NVFP4 layout): NVFP4 W4A4 routed experts plus a per-tensor FP8
+embedding table, everything else 16 bit. The experts load packed, the FP8 table loads as FP8Embedding with its
+scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and an FP8 Linear is refused."""
+
+import json
+import os
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401
+
+transformers = pytest.importorskip("transformers")
+pytest.importorskip("compressed_tensors")
+pe = pytest.importorskip("unsloth_zoo.packed_experts")
+if not hasattr(pe, "Nvfp4ExpertParam"):
+    pytest.skip("needs unsloth_zoo with packed expert stacks", allow_module_level = True)
+if int(transformers.__version__.split(".")[0]) < 5:
+    pytest.skip("fused expert stacks are transformers 5", allow_module_level = True)
+try:
+    from transformers.integrations.finegrained_fp8 import FP8Embedding  # noqa: F401
+except Exception:
+    pytest.skip("transformers without FP8Embedding", allow_module_level = True)
+
+from safetensors.torch import save_file
+
+from unsloth.models import modelopt_nvfp4 as mo
+from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
+
+E, H, I, L, V = 4, 64, 32, 2, 96
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+LUT = torch.cat([E2M1, -E2M1])
+
+
+def _codes(x):
+    a = x.abs().clamp(max = 6.0)
+    mids = (E2M1[1:] + E2M1[:-1]) / 2
+    idx = torch.bucketize(a, mids)
+    tie = (idx < 7) & (a == mids[idx.clamp(max = 6)]) & (idx % 2 == 1)
+    idx = idx + tie.to(idx.dtype)
+    return (idx | ((x < 0).to(idx.dtype) << 3)).to(torch.uint8)
+
+
+def _nvfp4(w):
+    """ModelOpt NVFP4: value = e2m1 * weight_scale * weight_scale_2; returns tensors + exact dequant."""
+    o, i = w.shape
+    ws2 = (w.float().abs().amax() / (6 * 448)).float()
+    wb = w.float().view(o, i // 16, 16)
+    bs = (wb.abs().amax(-1) / 6.0 / ws2).clamp(max = 448.0).to(torch.float8_e4m3fn)
+    eff = bs.float() * ws2
+    eff = torch.where(eff == 0, torch.ones_like(eff), eff)
+    c = _codes((wb / eff.unsqueeze(-1)).view(o, i))
+    packed = (c[:, 0::2] | (c[:, 1::2] << 4)).contiguous()
+    lo, hi = packed & 0xF, packed >> 4
+    v = LUT[torch.stack([lo, hi], -1).flatten(-2).long()]
+    deq = (v.view(o, i // 16, 16) * (bs.float() * ws2).unsqueeze(-1)).view(o, i)
+    return {
+        "weight": packed,
+        "weight_scale": bs,
+        "weight_scale_2": ws2.reshape(()),
+        "input_scale": torch.tensor(0.01),
+    }, deq
+
+
+def _fp8_table(w):
+    scale = (w.float().abs().amax() / 448.0).reshape(1)
+    q = (w.float() / scale).clamp(-448, 448).to(torch.float8_e4m3fn)
+    return q, scale, q.float() * scale
+
+
+def _config():
+    return transformers.Qwen3MoeConfig(
+        vocab_size = V,
+        hidden_size = H,
+        intermediate_size = 128,
+        moe_intermediate_size = I,
+        num_experts = E,
+        num_experts_per_tok = 2,
+        num_hidden_layers = L,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        decoder_sparse_step = 1,
+        mlp_only_layers = [],
+        tie_word_embeddings = False,
+    )
+
+
+def _quant_config(fp8_targets):
+    experts = [f"model.layers.{l}.mlp.experts" for l in range(L)]
+    layers = {n: {"quant_algo": "NVFP4", "group_size": 16} for n in experts}
+    layers.update({n: {"quant_algo": "FP8"} for n in fp8_targets})
+    return {
+        "config_groups": {
+            "group_0": {
+                "input_activations": {
+                    "dynamic": False,
+                    "num_bits": 4,
+                    "type": "float",
+                    "group_size": 16,
+                },
+                "weights": {"dynamic": False, "num_bits": 4, "type": "float", "group_size": 16},
+                "targets": experts,
+            },
+            "group_1": {
+                "input_activations": {"dynamic": False, "num_bits": 8, "type": "float"},
+                "weights": {"dynamic": False, "num_bits": 8, "type": "float"},
+                "targets": list(fp8_targets),
+            },
+        },
+        "quantized_layers": layers,
+        # The real export lists globs; the attention Linears are deliberately NOT listed, so only the
+        # quantized_layers allow-list keeps them 16 bit.
+        "ignore": ["lm_head", "model.embed_tokens", "model.layers.*.mlp.gate"],
+        "quant_algo": "MIXED_PRECISION",
+        "producer": {"name": "modelopt", "version": "0.48.0"},
+        "quant_method": "modelopt",
+    }
+
+
+def _write(path, fp8_targets = ("model.embed_tokens",)):
+    torch.manual_seed(0)
+    model = transformers.Qwen3MoeForCausalLM(_config()).to(torch.bfloat16)
+    state, ref = {}, {}
+    for key, value in model.state_dict().items():
+        if ".mlp.experts." in key:
+            continue
+        state[key] = value.contiguous()
+    for l in range(L):
+        ex = model.model.layers[l].mlp.experts
+        for e in range(E):
+            for name, w in (
+                ("gate_proj", ex.gate_up_proj.data[e, :I]),
+                ("up_proj", ex.gate_up_proj.data[e, I:]),
+                ("down_proj", ex.down_proj.data[e]),
+            ):
+                key = f"model.layers.{l}.mlp.experts.{e}.{name}"
+                tensors, ref[key] = _nvfp4(w * 20)
+                for suffix, t in tensors.items():
+                    state[f"{key}.{suffix}"] = t
+    for name in fp8_targets:
+        w = state.pop(f"{name}.weight")
+        q, scale, ref[name] = _fp8_table(w * 50)
+        state[f"{name}.weight"], state[f"{name}.weight_scale"] = q, scale
+    os.makedirs(path, exist_ok = True)
+    save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
+    cfg = model.config.to_dict()
+    cfg["quantization_config"] = _quant_config(fp8_targets)
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    return ref, {k: v.clone() for k, v in model.state_dict().items() if "self_attn" in k}
+
+
+@pytest.fixture(scope = "module")
+def ckpt(tmp_path_factory):
+    path = str(tmp_path_factory.mktemp("modelopt_mixed"))
+    return (path,) + _write(path)
+
+
+def _load(path):
+    config = transformers.AutoConfig.from_pretrained(path)
+    four, eight, method = check_and_disable_bitsandbytes_loading(
+        config, load_in_4bit = True, model_name = path
+    )
+    assert (four, eight, method) == (False, False, "compressed-tensors")
+    return transformers.AutoModelForCausalLM.from_pretrained(
+        path, config = config, dtype = torch.bfloat16, output_loading_info = True
+    )
+
+
+def test_mixed_precision_config_is_recognised(ckpt):
+    config = transformers.AutoConfig.from_pretrained(ckpt[0])
+    assert mo.is_modelopt_nvfp4_config(config.quantization_config)
+    plan = mo.modelopt_nvfp4_plan(config)
+    assert plan is not None and plan["format"] == "nvfp4-pack-quantized"
+    assert mo.modelopt_fp8_embedding_names(config) == ["model.embed_tokens"]
+    # The allow-list ignore entry skips every module except the NVFP4 ones (and their children).
+    import re
+
+    allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
+    assert re.match(allow, "model.layers.0.self_attn.q_proj")
+    assert re.match(allow, "model.layers.10.mlp.experts.0.up_proj")
+    assert not re.match(allow, "model.layers.1.mlp.experts")
+    assert not re.match(allow, "model.layers.1.mlp.experts.3.down_proj")
+
+
+def test_glob_entries_in_quantized_layers():
+    quant = _quant_config(["model.embed_tokens"])
+    quant["quantized_layers"] = {
+        "model.layers.*.mlp.experts": {"quant_algo": "NVFP4", "group_size": 16},
+        "model.embed_tokens": {"quant_algo": "FP8"},
+    }
+    import re
+
+    plan = mo.modelopt_nvfp4_plan(type("C", (), {"quantization_config": quant})())
+    allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
+    assert not re.match(allow, "model.layers.7.mlp.experts.0.gate_proj")
+    assert re.match(allow, "model.layers.7.self_attn.q_proj")
+
+
+def test_unknown_mixed_algorithm_is_not_rewritten():
+    quant = _quant_config(["model.embed_tokens"])
+    quant["quantized_layers"]["model.layers.0.mlp.experts"] = {"quant_algo": "W4A8_AWQ"}
+    assert not mo.is_modelopt_nvfp4_config(quant)
+    fp8_only = dict(quant, quantized_layers = {"model.embed_tokens": {"quant_algo": "FP8"}})
+    assert not mo.is_modelopt_nvfp4_config(fp8_only)
+
+
+def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
+    path, ref, dense = ckpt
+    model, info = _load(path)
+    assert not info["missing_keys"], info["missing_keys"]
+    assert not info["unexpected_keys"], info["unexpected_keys"]
+    assert not info.get("mismatched_keys"), info["mismatched_keys"]
+    for l in range(L):
+        ex = model.model.layers[l].mlp.experts
+        for stack, names in (
+            ("gate_up_proj", ("gate_proj", "up_proj")),
+            ("down_proj", ("down_proj",)),
+        ):
+            p = ex._parameters[stack]
+            assert isinstance(p, pe.Nvfp4ExpertParam), (l, stack, type(p))
+            got = p.dequantize(torch.float32)
+            for e in range(E):
+                want = torch.cat([ref[f"model.layers.{l}.mlp.experts.{e}.{n}"] for n in names])
+                assert torch.equal(got[e], want), (l, stack, e)
+        attn = model.model.layers[l].self_attn
+        for n in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            lin = getattr(attn, n)
+            assert type(lin) is torch.nn.Linear and lin.weight.dtype == torch.bfloat16, (
+                l,
+                n,
+                type(lin),
+            )
+            assert torch.equal(lin.weight, dense[f"model.layers.{l}.self_attn.{n}.weight"])
+    emb = model.model.embed_tokens
+    assert type(emb).__name__ == "FP8Embedding" and emb.weight.dtype == torch.float8_e4m3fn
+    ids = torch.arange(V)
+    got = emb(ids).float()
+    want = ref["model.embed_tokens"]
+    # The bf16 model dtype rounds the fp32 per-tensor scale and the product (2 bf16 ulps), far below the e4m3 step.
+    assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+    unscaled = emb.weight[ids].float()
+    assert (unscaled - want).abs().max() > 1.0  # the e4m3 codes without their scale are far off
+    out = model(torch.tensor([[1, 2, 3, 4]])).logits
+    assert torch.isfinite(out).all()
+
+
+def test_fp8_linear_in_mixed_checkpoint_is_refused(tmp_path):
+    _write(str(tmp_path), fp8_targets = ("model.layers.0.self_attn.o_proj",))
+    with pytest.raises(RuntimeError, match = "only FP8 embedding tables"):
+        _load(str(tmp_path))
+
+
+def test_merged_save_is_refused(ckpt):
+    import unsloth_zoo.saving_utils as zoo_saving
+    mo.refuse_modelopt_nvfp4_merged_save()
+    with pytest.raises(RuntimeError, match = "ModelOpt NVFP4"):
+        zoo_saving.determine_base_model_source(ckpt[0], None, "merged_16bit")
+
+
+def _qwen4_checkpoint(path):
+    """Tiny qwen4_moe in the Qwen4-35B-A3B-NVFP4 export layout: per-expert NVFP4 (+ input_scale), the 8-shard
+    n-gram table in FP8 with one fp32 weight_scale, MIXED_PRECISION quantization_config."""
+    if not hasattr(transformers, "Qwen4MoeForConditionalGeneration"):
+        pytest.skip("transformers without qwen4_moe")
+    from safetensors.torch import load_file
+
+    text = dict(
+        vocab_size = 512,
+        hidden_size = 64,
+        moe_intermediate_size = 32,
+        shared_expert_intermediate_size = 32,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+        num_hidden_layers = 4,
+        layer_types = ["linear_attention"] * 3 + ["full_attention"],
+        full_attention_interval = 4,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        linear_num_key_heads = 2,
+        linear_num_value_heads = 2,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+        hc_count = 4,
+        hc_lowrank = 8,
+        indexer_head_dim = 16,
+        indexer_n_heads = 2,
+        ple_embed_dim = 64,
+        ple_layer_ids = [2],
+        ngram_size = 3,
+        heads_per_ngram = 8,
+        ngram_vocab_size_base = 200,
+        split_ngram_parts = 4,
+        make_ngram_vocab_size_divisible_by = 64,
+        rope_parameters = {
+            "mrope_interleaved": True,
+            "mrope_section": [1, 1, 2],
+            "partial_rotary_factor": 0.25,
+            "rope_theta": 10000000,
+            "rope_type": "default",
+        },
+        eos_token_id = 1,
+        bos_token_id = 1,
+        tie_word_embeddings = False,
+    )
+    vision = dict(
+        depth = 1,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_heads = 2,
+        out_hidden_size = 64,
+        deepstack_visual_indexes = [],
+        num_position_embeddings = 16,
+    )
+    config = transformers.Qwen4MoeConfig(
+        text_config = text, vision_config = vision, tie_word_embeddings = False
+    )
+    torch.manual_seed(0)
+    model = transformers.Qwen4MoeForConditionalGeneration(config).to(torch.bfloat16)
+    model.save_pretrained(path)
+    state = load_file(os.path.join(path, "model.safetensors"))
+    os.remove(os.path.join(path, "model.safetensors"))
+    ref, out = {}, {}
+    nv_layers = {}
+    import re
+
+    for key, value in state.items():
+        # save_pretrained writes the checkpoint layout: one tensor per expert and projection.
+        m = re.match(r"(.+\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$", key)
+        if m is None:
+            out[key] = value.contiguous()
+            continue
+        nv_layers[m.group(1)] = {"quant_algo": "NVFP4", "group_size": 16}
+        tensors, ref[key[: -len(".weight")]] = _nvfp4(value.float() * 20)
+        for suffix, t in tensors.items():
+            out[f"{key[: -len('.weight')]}.{suffix}"] = t
+    assert nv_layers, "save_pretrained no longer writes per-expert projections"
+    shards = sorted(
+        (k for k in out if ".ngram_embedding.shard_" in k),
+        key = lambda k: int(k.split("shard_")[1].split(".")[0]),
+    )
+    assert shards, "save_pretrained no longer writes the n-gram table as shards"
+    table_name = shards[0].split(".shard_")[0]
+    q, scale, ref[table_name] = _fp8_table(torch.cat([out[k].float() for k in shards]) * 50)
+    row = 0
+    for k in shards:
+        n = out[k].shape[0]
+        out[k] = q[row : row + n].contiguous()
+        row += n
+    out[f"{table_name}.weight_scale"] = scale
+    save_file(out, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
+    cfg = json.load(open(os.path.join(path, "config.json")))
+    layers = dict(nv_layers, **{table_name: {"quant_algo": "FP8"}})
+    cfg["quantization_config"] = {
+        "config_groups": {
+            "group_0": {
+                "weights": {"dynamic": False, "num_bits": 4, "type": "float", "group_size": 16},
+                "input_activations": {
+                    "dynamic": False,
+                    "num_bits": 4,
+                    "type": "float",
+                    "group_size": 16,
+                },
+                "targets": sorted(nv_layers),
+            },
+            "group_1": {
+                "weights": {"dynamic": False, "num_bits": 8, "type": "float"},
+                "input_activations": {"dynamic": False, "num_bits": 8, "type": "float"},
+                "targets": [table_name],
+            },
+        },
+        "quantized_layers": layers,
+        "ignore": [
+            "lm_head",
+            "model.language_model.embed_tokens",
+            "model.visual*",
+            "mtp*",
+            "model.language_model.layers.*.mlp.gate",
+            "model.language_model.layers.*.mlp.shared_expert*",
+        ],
+        "quant_algo": "MIXED_PRECISION",
+        "producer": {"name": "modelopt", "version": "0.48.0"},
+        "quant_method": "modelopt",
+    }
+    json.dump(cfg, open(os.path.join(path, "config.json"), "w"))
+    return ref, table_name
+
+
+@pytest.mark.parametrize("table_mode", ["gpu", "ram"])
+def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
+    # ram: unsloth_zoo streams the table off the GPU (auto picks it for the real 20 GB table) and decodes the fp8
+    # rows with weight_scale itself; the MIXED_PRECISION hook must leave that module alone.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
+    ref, table_name = _qwen4_checkpoint(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    assert check_and_disable_bitsandbytes_loading(
+        config, load_in_4bit = True, model_name = str(tmp_path)
+    )[2] == ("compressed-tensors")
+    model, info = transformers.Qwen4MoeForConditionalGeneration.from_pretrained(
+        str(tmp_path), config = config, dtype = torch.bfloat16, output_loading_info = True
+    )
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    lm = model.model.language_model
+    for l, layer in enumerate(lm.layers):
+        p = layer.mlp.experts._parameters["gate_up_proj"]
+        assert isinstance(p, pe.Nvfp4ExpertParam)
+        want = torch.cat(
+            [
+                ref[f"model.language_model.layers.{l}.mlp.experts.0.{n}"]
+                for n in ("gate_proj", "up_proj")
+            ]
+        )
+        assert torch.equal(p.dequantize(torch.float32)[0], want)
+    table = model.get_submodule(table_name)
+    assert type(table).__name__ == (
+        "FP8Embedding" if table_mode == "gpu" else "UnslothFrozenTableEmbedding"
+    )
+    ids = torch.arange(0, ref[table_name].shape[0], 3)
+    got, want = table(ids).float(), ref[table_name][ids]
+    assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+    assert torch.isfinite(model(input_ids = torch.tensor([[3, 4, 5, 6]])).logits).all()

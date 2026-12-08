@@ -5,6 +5,9 @@
 No transformers release has a ModelOpt quantizer, so the config is rewritten to compressed-tensors
 ``nvfp4-pack-quantized``. ModelOpt decodes e2m1 * scale * weight_scale_2, compressed-tensors e2m1 * (scale /
 global_scale): Linears expose ModelOpt names while loading, then global_scale = 1 / weight_scale_2 (fp32, raw shards).
+
+MIXED_PRECISION exports (experts-only NVFP4 recipes such as Qwen4-35B-A3B-NVFP4) list each module in
+``quantized_layers``: only the NVFP4 ones are packed, and FP8 embedding tables load as FP8Embedding with their scale.
 """
 
 import fnmatch
@@ -22,12 +25,14 @@ __all__ = [
     "arm_modelopt_nvfp4_loading",
     "install_modelopt_nvfp4_loading",
     "is_modelopt_nvfp4_config",
+    "modelopt_fp8_embedding_names",
     "refuse_modelopt_nvfp4_merged_save",
     "MODELOPT_NVFP4_ATTR",
 ]
 
 MODELOPT_NVFP4_ATTR = "_unsloth_modelopt_nvfp4"
 _PLAN_ATTR = "_unsloth_modelopt_nvfp4_plan"
+_FP8_TABLES_ATTR = "_unsloth_modelopt_fp8_tables"
 _DROPPED = (r"\.input_scale$", r"\.k_scale$", r"\.v_scale$")
 
 
@@ -41,25 +46,53 @@ def _quant_block(quant):
     return inner if isinstance(inner, dict) else {}
 
 
+def _mixed_layers(quant) -> Optional[dict]:
+    """{module: "NVFP4" | "FP8"} of a MIXED_PRECISION export (NVFP4 group 16 + per-tensor FP8), else None."""
+    layers = quant.get("quantized_layers")
+    if layers is None:
+        layers = _quant_block(quant).get("quantized_layers")
+    if not isinstance(layers, dict) or not layers:
+        return None
+    out = {}
+    for name, spec in layers.items():
+        if not isinstance(spec, dict):
+            return None
+        algo = str(spec.get("quant_algo", "")).upper()
+        if algo == "NVFP4" and int(spec.get("group_size", 16) or 0) == 16:
+            out[str(name)] = "NVFP4"
+        elif algo == "FP8":
+            out[str(name)] = "FP8"
+        else:
+            return None
+    return out if "NVFP4" in out.values() else None
+
+
 def is_modelopt_nvfp4_config(quant) -> bool:
     quant = _as_dict(quant)
     if quant is None or str(quant.get("quant_method", "")).lower() != "modelopt":
         return False
-    algo = quant.get("quant_algo") or _quant_block(quant).get("quant_algo")
-    return str(algo).upper() == "NVFP4"
+    algo = str(quant.get("quant_algo") or _quant_block(quant).get("quant_algo")).upper()
+    if algo == "MIXED_PRECISION":
+        # Experts-only NVFP4 recipes (Qwen4-35B-A3B-NVFP4): NVFP4 Linears / expert stacks plus FP8 embedding tables.
+        return _mixed_layers(quant) is not None
+    return algo == "NVFP4"
 
 
-def _group_ok(group) -> bool:
+def _group_ok(group, mixed: bool = False) -> bool:
     if not isinstance(group, dict):
         return False
     w = group.get("weights")
     if not isinstance(w, dict):
         return False
+    if str(w.get("type", "float")).lower() != "float" or w.get("dynamic", False):
+        return False
+    if mixed:
+        # MIXED_PRECISION groups target module names; quantized_layers says which algorithm each one uses.
+        bits = int(w.get("num_bits", 0) or 0)
+        return (bits == 4 and int(w.get("group_size", 16) or 0) == 16) or bits == 8
     return (
-        str(w.get("type", "float")).lower() == "float"
-        and int(w.get("num_bits", 4) or 0) == 4
+        int(w.get("num_bits", 4) or 0) == 4
         and int(w.get("group_size", 16) or 0) == 16
-        and not w.get("dynamic", False)
         and list(group.get("targets") or ["Linear"]) == ["Linear"]
     )
 
@@ -80,6 +113,39 @@ def _ct_ignore(names, config) -> list:
     return out
 
 
+def _variants(name, renames) -> list:
+    from .modelopt_fp8 import _renamed
+
+    out = [str(name), _renamed(str(name), renames)]
+    out += ["model." + v for v in out if not v.startswith(("*", "model."))]
+    return list(dict.fromkeys(out))
+
+
+def _only_these_linears(names, config) -> str:
+    """compressed-tensors `re:` ignore entry matching every module outside ``names`` (and their children)."""
+    from .modelopt_fp8 import _checkpoint_renames
+
+    renames = _checkpoint_renames(config)
+    keep = []
+    for name in names:
+        for v in _variants(name, renames):
+            if any(c in v for c in "*?["):
+                # fnmatch.translate gives "(?s:...)\\Z"; keep the body so the alternation can be prefixed.
+                pattern = re.sub(r"^\(\?s:(.*)\)\\Z$", r"\1", fnmatch.translate(v), flags = re.S)
+            else:
+                pattern = re.escape(v)
+            if pattern not in keep:
+                keep.append(pattern)
+    return "re:^(?!(?:" + "|".join(keep) + r")(?:\.|$))"
+
+
+def modelopt_fp8_embedding_names(config) -> list:
+    """FP8 entries of a MIXED_PRECISION ModelOpt config (per-tensor FP8 embedding tables)."""
+    quant = _as_dict(getattr(config, "quantization_config", None))
+    layers = _mixed_layers(quant) if quant is not None else None
+    return sorted(n for n, a in (layers or {}).items() if a == "FP8")
+
+
 def modelopt_nvfp4_plan(config) -> Optional[dict]:
     """compressed-tensors NVFP4A16 quantization_config for a ModelOpt NVFP4 config, else None."""
     quant = _as_dict(getattr(config, "quantization_config", None))
@@ -88,15 +154,24 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
     block = _quant_block(quant)
     if int(block.get("group_size", 16) or 0) != 16:
         return None
+    mixed = _mixed_layers(quant)
     groups = quant.get("config_groups")
     if groups is not None:
-        if not isinstance(groups, dict) or not groups or not all(map(_group_ok, groups.values())):
+        if (
+            not isinstance(groups, dict)
+            or not groups
+            or not all(_group_ok(g, mixed = mixed is not None) for g in groups.values())
+        ):
             return None
     ignore = quant.get("ignore")
     if ignore is None:
         ignore = quant.get("exclude_modules")
     if ignore is None:
         ignore = block.get("exclude_modules")
+    ignore = _ct_ignore(ignore or [], config)
+    if mixed is not None:
+        # Only the listed NVFP4 modules are packed: every other Linear keeps its 16-bit checkpoint weight.
+        ignore.append(_only_these_linears([n for n, a in mixed.items() if a == "NVFP4"], config))
     weights = {
         "num_bits": 4,
         "type": "float",
@@ -118,7 +193,7 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
                 "format": "nvfp4-pack-quantized",
             }
         },
-        "ignore": _ct_ignore(ignore or [], config),
+        "ignore": ignore,
         "kv_cache_scheme": None,
     }
 
@@ -127,9 +202,12 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
     plan = modelopt_nvfp4_plan(config)
     if plan is None or not install_modelopt_nvfp4_loading():
         return None
+    fp8_tables = modelopt_fp8_embedding_names(config)
     try:
         config.quantization_config = plan
         setattr(config, MODELOPT_NVFP4_ATTR, True)
+        if fp8_tables:
+            setattr(config, _FP8_TABLES_ATTR, fp8_tables)
     except Exception:
         return None
     from .packed_expert_loader import install_packed_expert_loading
@@ -218,10 +296,59 @@ def _quantized_linears(model):
             yield name, module
 
 
+def _swap_in_fp8_tables(model, names) -> int:
+    """MIXED_PRECISION FP8 tables (`weight` e4m3 + scalar `weight_scale`) load as transformers' FP8Embedding.
+
+    A plain Embedding would take the e4m3 codes without their scale; dequantizing a 20 GB n-gram table would
+    double it. Anything else marked FP8 has no decode here, so it is refused instead of loading unscaled."""
+    from .modelopt_fp8 import _checkpoint_renames
+
+    renames = _checkpoint_renames(model.config)
+    wanted = {}
+    for name in names:
+        for v in _variants(name, renames):
+            wanted[v] = name
+    found = set()
+    swapped = 0
+    for mod_name, module in list(model.named_modules()):
+        hit = wanted.get(mod_name)
+        if hit is None:
+            hit = next((n for v, n in wanted.items() if mod_name.endswith("." + v)), None)
+        if hit is None:
+            continue
+        found.add(hit)
+        # FP8Embedding: already swapped. UnslothFrozenTableEmbedding: unsloth_zoo streams the table off the GPU
+        # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself.
+        if type(module).__name__ in ("FP8Embedding", "UnslothFrozenTableEmbedding"):
+            continue
+        if type(module) is not torch.nn.Embedding:
+            raise RuntimeError(
+                f"Unsloth: the ModelOpt checkpoint stores `{hit}` ({type(module).__name__}) in FP8; only FP8 "
+                "embedding tables are supported in a MIXED_PRECISION NVFP4 checkpoint."
+            )
+        try:
+            from transformers.integrations.finegrained_fp8 import FP8Embedding
+        except Exception as e:
+            raise RuntimeError(
+                f"Unsloth: `{hit}` is an FP8 embedding table and this transformers version has no FP8Embedding; "
+                "upgrade transformers to load this ModelOpt checkpoint."
+            ) from e
+        with torch.device("meta"):
+            new = FP8Embedding(module.num_embeddings, module.embedding_dim, module.padding_idx)
+        parent_name, _, child = mod_name.rpartition(".")
+        parent = model.get_submodule(parent_name) if parent_name else model
+        setattr(parent, child, new)
+        swapped += 1
+    return swapped
+
+
 def _before_loading(model, checkpoint_files):
     config = getattr(model, "config", None)
     if config is None or not config.__dict__.pop(MODELOPT_NVFP4_ATTR, False):
         return
+    tables = config.__dict__.pop(_FP8_TABLES_ATTR, None)
+    if tables:
+        _swap_in_fp8_tables(model, tables)
     index = _global_scale_index(checkpoint_files) if checkpoint_files else None
     if checkpoint_files and not index:
         return
