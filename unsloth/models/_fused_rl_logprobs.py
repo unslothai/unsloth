@@ -517,7 +517,8 @@ def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
     seq_lengths = [lengths[i] for i in used]
     total, longest = sum(seq_lengths), max(seq_lengths)
     window = getattr(getattr(unwrapped, "config", None), "sliding_window", None)
-    if isinstance(window, int) and window > 0 and longest > window:
+    per_document = getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is True
+    if not per_document and isinstance(window, int) and window > 0 and longest > window:
         return None
     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
     if total < 2 or (unsafe is not None and total >= unsafe):
