@@ -11773,9 +11773,10 @@ def _loaded_satisfies(requested: str) -> bool:
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
     if not matches:
         return False
-    # Only llama.cpp carries a quant identity, so this backend can only match on the repo.
     if looks_like_quant(variant):
-        return False
+        # Besides llama.cpp, only a server engine serving a GGUF carries a quant identity.
+        served = _managed_engine_gguf_variant(backend)
+        return bool(served) and served.lower() == variant.lower()
     if variant:
         from core.inference.local_model_resolver import (
             local_gguf_pinned_variant,
@@ -42403,6 +42404,31 @@ def _active_mlx_backend():
     if name and isinstance(models, dict) and models.get(name, {}).get("is_mlx"):
         return backend
     return None
+
+
+def _managed_engine_gguf_entry(backend) -> Optional[dict]:
+    """The resident model entry when a live server engine (Strata, ...) serves a GGUF, else None."""
+    name = getattr(backend, "active_model_name", None)
+    models = getattr(backend, "models", None)
+    engine = getattr(backend, "_managed_engine", None)
+    if not name or not isinstance(models, dict) or engine is None:
+        return None
+    entry = models.get(name) or {}
+    if not is_managed_engine(entry.get("engine")):
+        return None
+    if not (entry.get("gguf_variant") or entry.get("gguf_hf_repo")):
+        return None
+    try:
+        if not engine.alive():
+            return None
+    except Exception:
+        return None
+    return entry
+
+
+def _managed_engine_gguf_variant(backend) -> Optional[str]:
+    entry = _managed_engine_gguf_entry(backend)
+    return (entry or {}).get("gguf_variant") or None
 
 
 def _active_managed_engine_backend():
