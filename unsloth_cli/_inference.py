@@ -422,17 +422,23 @@ class _LatestMarkdown:
 
 
 def _literal_html_markdown(text):
-    from markdown_it import MarkdownIt
     from rich.markdown import Markdown
 
     markdown = Markdown("")
-    # rich < 13.2 parses into a tree and already prints tag-like text as written.
+    # Rich < 13.2 uses CommonMark, which produces a tree instead of tokens.
     if not isinstance(markdown.parsed, list):
         return Markdown(text)
-    tokens = MarkdownIt().enable("strikethrough").enable("table").disable("html_block").parse(text)
+
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt().enable("strikethrough").disable("html_block")
+    # Rich added Markdown tables in 13.4.
+    if "table_open" in markdown.elements:
+        parser.enable("table")
+    tokens = parser.parse(text)
     for token in tokens:
         for child in token.children or ():
-            if child.type == "html_inline" and child.content not in ("<kbd>", "</kbd>"):
+            if child.type == "html_inline":
                 child.type = "text"
     markdown.markup = text
     markdown.parsed = tokens
