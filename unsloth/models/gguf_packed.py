@@ -28,6 +28,7 @@ import functools
 import math
 import os
 import re
+import sys
 import threading
 import types
 import warnings
@@ -2479,6 +2480,7 @@ def gguf_packed_config_scope(fn):
         model_name = kwargs.get("model_name", args[0] if args else None)
         if not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
+        handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         if not kwargs.get("gguf_file"):
             try:
                 return fn(*args, **kwargs)
@@ -2489,6 +2491,8 @@ def gguf_packed_config_scope(fn):
                     # Same load-probe scope: the failed base config probe is memoized.
                     _forget_load_probes()
                     return wrapper(*args, **retry)
+                # A saved adapter's base config is probed inside the loader, after its own minimum check.
+                raise_if_transformers_too_old_in_chain(error, handling)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -2536,7 +2540,7 @@ def gguf_packed_config_scope(fn):
                     flush_gguf_dense_notes()
                 except Exception as error:
                     # A saved adapter's base config is probed in here too: name the minimum before any retry.
-                    raise_if_transformers_too_old_in_chain(error)
+                    raise_if_transformers_too_old_in_chain(error, handling)
                     packed = gguf_packed_retry_kwargs(error, kwargs)
                     if packed is None:
                         flush_gguf_dense_notes()
@@ -2553,7 +2557,7 @@ def gguf_packed_config_scope(fn):
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
         except Exception as error:
-            raise_if_transformers_too_old_in_chain(error)
+            raise_if_transformers_too_old_in_chain(error, handling)
             raise
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)

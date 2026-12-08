@@ -8,6 +8,7 @@
 import contextlib
 import functools
 import os
+import sys
 import threading
 import types
 import torch
@@ -254,10 +255,10 @@ def _attach_cpu_lora_gguf(model):
     return model
 
 
-def _raise_if_transformers_too_old(error):
+def _raise_if_transformers_too_old(error, handling = None):
     # As the GPU loaders: name the transformers release a model type needs.
     minimum = _load_by_file("_cpu_transformers_minimum", "models", "_transformers_minimum.py")
-    minimum.raise_if_transformers_too_old_in_chain(error)
+    minimum.raise_if_transformers_too_old_in_chain(error, handling)
 
 
 class FastLanguageModel(FastCPUModel):
@@ -267,10 +268,11 @@ class FastLanguageModel(FastCPUModel):
         unsloth_tiled_mlp = False,
         **kwargs,
     ):
+        handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         try:
             return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
-            _raise_if_transformers_too_old(error)
+            _raise_if_transformers_too_old(error, handling)
             raise
 
     @staticmethod
@@ -289,6 +291,7 @@ def _cpu_load(
     unsloth_tiled_mlp = False,
     **kwargs,
 ):
+    handling = sys.exc_info()[1]
     if not kwargs.get("gguf_file"):
         try:
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
@@ -307,7 +310,9 @@ def _cpu_load(
     try:
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     except Exception as error:
-        _raise_if_transformers_too_old(error)  # before the packed retry: it cannot help either
+        _raise_if_transformers_too_old(
+            error, handling
+        )  # before the packed retry: it cannot help either
         packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
         if packed is None:
             raise

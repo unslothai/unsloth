@@ -422,7 +422,7 @@ def test_named_minimum_is_not_retried_packed(gguf_packed):
         assert gp.gguf_packed_retry_kwargs(error, dict(kwargs)) is None
 
 
-@pytest.mark.parametrize("packed", [None, True])
+@pytest.mark.parametrize("packed", [None, True, "no_gguf"])
 def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_path, packed):
     # A saved adapter's base config is probed inside the loader, after its own minimum check.
     if gp.gguf_packed_supported() is not None:
@@ -441,11 +441,28 @@ def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_
             raise ValueError("Unsloth: could not load the adapter's base.") from refusal
 
     kwargs = {"gguf_file": "m.gguf", "local_files_only": True}
-    if packed:
+    if packed == "no_gguf":  # a safetensors adapter whose base config declares the type
+        kwargs = {"local_files_only": True}
+    elif packed:
         kwargs["gguf_packed"] = True
     with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
         load(str(tmp_path), **kwargs)
     assert len(calls) == 1  # named before any packed retry
+
+
+def test_gguf_wrapper_ignores_the_callers_error(tmp_path):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        raise OSError("no weights")
+
+    try:
+        raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+    except ValueError:
+        with pytest.raises(OSError, match = "no weights"):
+            load(str(tmp_path), local_files_only = True)
 
 
 def test_config_builder_stays_usable_for_the_tokenizer():

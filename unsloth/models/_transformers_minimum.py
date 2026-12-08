@@ -54,10 +54,11 @@ def _raise_if_transformers_too_old(autoconfig_error):
             raise error
 
 
-def raise_if_transformers_too_old_in_chain(error):
-    """The same check over an error and its causes (a wrapper may re-raise transformers' refusal)."""
+def raise_if_transformers_too_old_in_chain(error, stop = None):
+    """The same check over an error and its causes (a wrapper may re-raise transformers' refusal). `stop` is the
+    exception already being handled when the load began (`sys.exc_info()[1]` at entry): the walk ends there."""
     seen = set()
-    while error is not None and id(error) not in seen:
+    while error is not None and error is not stop and id(error) not in seen:
         if getattr(error, "_unsloth_transformers_minimum", False):
             return
         seen.add(id(error))

@@ -131,6 +131,18 @@ def test_chain_names_the_minimum_once():
     check(ValueError("unrelated"))
 
 
+def test_chain_stops_at_the_callers_error():
+    check = _load_chain_helper()
+    try:
+        raise ValueError(_unrecognized("inkling2_loop"))
+    except ValueError as handled:
+        # A later load fails on its own (e.g. missing weights) while the caller still handles that refusal.
+        try:
+            raise OSError("no weights")
+        except OSError as error:
+            check(error, handled)
+
+
 def test_registry_probe_reads_transformers():
     ns = {}
     tree = ast.parse(MINIMUM.read_text(encoding = "utf-8"))
@@ -191,6 +203,25 @@ for registered in (False, True):
         errors[str(registered)] = [type(e).__name__, str(e), isinstance(e, ImportError)]
 # The named-minimum path alone; the GGUF case below goes through the CPU loader's GGUF helpers.
 gpu_stack = "unsloth.models.loader" in sys.modules
+class _FakeMissingWeights:
+    @staticmethod
+    def from_pretrained(model_name, **kwargs):
+        raise OSError("no weights")
+
+
+_cpu_init.FastCPUModel = _FakeMissingWeights
+try:
+    raise ValueError(
+        "The checkpoint you are trying to load has model type `inkling2_loop` but Transformers "
+        "does not recognize this architecture."
+    )
+except ValueError:
+    try:  # the caller is still handling an Inkling 2 refusal: this load's own error stays
+        _cpu_init.FastLanguageModel.from_pretrained("unsloth/Llama-3.2-1B")
+        errors["in_flight"] = None
+    except Exception as e:
+        errors["in_flight"] = [type(e).__name__, str(e)]
+
 calls = []
 
 
@@ -260,6 +291,7 @@ def test_cpu_loader_names_the_minimum(tmp_path):
     assert "does not support Inkling 2" in unregistered[1]
     assert '"transformers>=5.24.0"' in unregistered[1]
     assert registered[0] == "ValueError"  # registered: not a version issue
+    assert probe["errors"]["in_flight"] == ["OSError", "no weights"], probe["errors"]["in_flight"]
     gguf = probe["errors"]["gguf"]
     if gguf[0] != "ModuleNotFoundError":  # needs the gguf package
         assert gguf[2] and '"transformers>=5.24.0"' in gguf[1], gguf
