@@ -149,6 +149,7 @@ def test_torch_reads_the_fitted_pool_size():
         "import utils.cpu_threads as c\n"
         "c._cpu_quota_cpus = lambda: 3\n"
         "c._usable_cpus = lambda: 255\n"
+        "c._linux_physical_cores = lambda *a, **k: None\n"
         "c.configure_cpu_threads()\n"
         "import torch\n"
         "print('THREADS', torch.get_num_threads())\n"
@@ -166,4 +167,6 @@ def test_torch_reads_the_fitted_pool_size():
         text = True,
         timeout = 240,
     )
-    assert "THREADS 3" in r.stdout, r.stdout[-1000:] + r.stderr[-2000:]
+    assert r.returncode == 0 and "THREADS 3" in r.stdout.splitlines(), (
+        r.stdout[-1000:] + r.stderr[-2000:]
+    )

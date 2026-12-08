@@ -204,7 +204,11 @@ def _windows_commit_headroom() -> Optional[int]:
 _QUOTA_POOL_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
 _CGROUP_V2_ROOT = "/sys/fs/cgroup"
 _PROC_CGROUP = "/proc/self/cgroup"
-_CGROUP_V1_CPU_DIRS = ("/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct")
+_CGROUP_V1_CPU_DIRS = (
+    "/sys/fs/cgroup/cpu",
+    "/sys/fs/cgroup/cpu,cpuacct",
+    "/sys/fs/cgroup/cpuacct,cpu",
+)
 
 
 def _cgroup_v2_cpu_quota(
