@@ -54,7 +54,7 @@ def test_guard_restores_sys_path():
 @inner_only
 def test_a_leaking_test_passes():
     if not (Path(BACKEND) / "tests" / "__init__.py").exists():
-        pytest.skip("studio/backend has no tests package to shadow with")
+        pytest.skip(reason = "studio/backend has no tests package to shadow with")
     sys.path.insert(0, BACKEND)
     assert _tests_origin() != os.path.realpath(REPO / "tests" / "__init__.py")
 
