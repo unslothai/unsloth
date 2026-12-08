@@ -3,6 +3,7 @@ import io
 import importlib.util
 import pathlib
 
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -69,9 +70,8 @@ def test_matches_bitsandbytes_layout_if_available():
         import bitsandbytes.functional as bf
         w = torch.randn(16, 128, dtype = torch.float32)
         q, st = bf.quantize_4bit(w, blocksize = 64, compress_statistics = False, quant_type = "nf4")
-    except Exception:
-        import pytest
-        pytest.skip("bitsandbytes 4-bit quantize unavailable on this host")
+    except Exception as e:
+        pytest.skip(reason = f"bitsandbytes CPU NF4 quantize unavailable: {e}")
     packed, absmax = nf4.quantize_rows_nf4(w)
     assert torch.allclose(absmax.reshape(-1), st.absmax.float().reshape(-1))
     ref = bf.dequantize_4bit(q, st).float()
@@ -197,3 +197,17 @@ def test_disabled_by_default(monkeypatch):
     model = Toy()
     assert nf4.quantize_frozen_embeddings_nf4(model) == 0
     assert not nf4.is_nf4_embedding(model.embed_tokens)
+
+
+def test_peft_base_layer_skipped_and_ddp_ignores_buffers(monkeypatch):
+    model = Toy()
+    wrapper = nn.Module()
+    wrapper.base_layer = model.per_layer
+    model.per_layer = wrapper
+    _convert(model, monkeypatch)
+    assert not nf4.is_nf4_embedding(model.per_layer.base_layer)
+    assert model._ddp_params_and_buffers_to_ignore == [
+        "embed_tokens.nf4_packed",
+        "embed_tokens.nf4_absmax",
+    ]
+    assert set(model._ddp_params_and_buffers_to_ignore) <= dict(model.named_buffers()).keys()

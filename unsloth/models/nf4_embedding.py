@@ -12,17 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""NF4 storage for frozen, untied input embeddings under 4-bit LoRA.
-
-bitsandbytes quantizes Linear layers only, so a 4-bit LoRA load keeps every token table in 16 bits:
-1.2 GiB for Qwen3-8B, 4.4 GiB for the Gemma 4 E2B per-layer table. When such a table is frozen and
-not shared with lm_head, it is stored here as NF4 (blocksize 64, one fp32 absmax per block: 0.5625
-bytes per value, 72% less than bf16). The forward gathers the packed rows of the looked-up ids and
-dequantizes only those rows; the full table is never materialized during training.
-
-Opt-in with UNSLOTH_NF4_EMBEDDING=1 (applied in get_peft_model, once the trainable set is known).
-Anything that reads the weight values (state_dict consumers, resize_token_embeddings, merges) sees the
-dequantized table; assigning a new weight restores a plain 16-bit embedding first."""
+"""Opt-in (UNSLOTH_NF4_EMBEDDING=1) NF4 storage for frozen, untied token tables under 4-bit LoRA.
+Lookups dequantize only the gathered rows; value reads of `weight` see the dequantized table, and
+assigning a new weight restores a plain 16-bit embedding."""
 
 import os
 import weakref
@@ -45,9 +37,7 @@ _NF4_CODE = (
     0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
     0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
 )  # fmt: skip
-# Tables smaller than this stay 16-bit: the saving would not matter.
 _MIN_BYTES = 64 * 2**20
-# Rows quantized per chunk, so the conversion never holds a second full-size float copy.
 _QUANT_CHUNK_ELEMENTS = 64 * 2**20
 
 
@@ -88,10 +78,7 @@ def dequantize_rows_nf4(packed, absmax, dtype):
     return x.reshape(*packed.shape[:-1], packed.shape[-1] * 2).to(dtype)
 
 
-# ---------------------------------------------------------------------------------------------
-# The `weight` the module exposes: a zero-stride stand-in with the real shape / dtype / device, so
-# metadata reads (dtype, device, shape, requires_grad, data_ptr for tie checks) cost nothing. Any
-# other use (copying values, .to(), arithmetic, saving) runs on the dequantized table.
+# `weight` is a zero-stride stand-in: metadata reads are free, any value read dequantizes.
 
 _METADATA = set()
 for _name in ("shape", "dtype", "device", "requires_grad", "ndim", "is_cuda", "is_meta", "layout",
@@ -110,7 +97,6 @@ class _NF4EmbeddingWeight(torch.Tensor):
     @staticmethod
     def __new__(cls, owner):
         packed = owner.nf4_packed
-        # One cached scalar per module (the forward reads weight.requires_grad every step).
         base = owner.__dict__.get("_nf4_scalar")
         if base is None or base.device != packed.device:
             base = torch.zeros((), dtype = owner._nf4_dtype, device = packed.device)
@@ -161,17 +147,12 @@ class _NF4EmbeddingWeight(torch.Tensor):
         return f"NF4EmbeddingWeight(shape={tuple(self.shape)}, dtype={self.dtype}, device={self.device})"
 
 
-# ---------------------------------------------------------------------------------------------
-
-
 def _nf4_forward(self, input):
     packed = self.nf4_packed.index_select(0, input.reshape(-1).to(self.nf4_packed.device))
     absmax = self.nf4_absmax.index_select(0, input.reshape(-1).to(self.nf4_absmax.device))
     out = dequantize_rows_nf4(packed, absmax, self._nf4_dtype).reshape(*input.shape, -1)
     scale = getattr(self, "embed_scale", None)
-    if (
-        scale is not None
-    ):  # Gemma *ScaledWordEmbedding: lookup * embed_scale cast to the weight dtype
+    if scale is not None:
         out = out * scale.to(device = out.device, dtype = self._nf4_dtype)
     return out
 
@@ -206,7 +187,6 @@ def _nf4_extra_repr(self):
 
 
 def _state_dict_hook(module, state_dict, prefix, local_metadata):
-    # Keep the original key and dtype for every saver; values dequantize only when read.
     if is_nf4_embedding(module) and "weight" not in module._parameters:
         state_dict[prefix + "weight"] = _NF4EmbeddingWeight(module)
     return state_dict
@@ -362,14 +342,26 @@ def quantize_frozen_embeddings_nf4(
             or _shared_with_output(weight, model)
         ):
             continue
-        # PEFT wrappers (modules_to_save copies, trainable tokens) are not nn.Embedding; their frozen
-        # originals sit under them and still feed the forward through the wrapper, so leave them.
-        if ".original_module" in name or ".modules_to_save." in name or "token_adapter" in name:
+        # PEFT-wrapped tables: wrapper merges write through `weight.data`, which would be lost here.
+        if (
+            ".original_module" in name
+            or ".modules_to_save." in name
+            or "token_adapter" in name
+            or name.endswith(".base_layer")
+        ):
             continue
         before, after = _quantize_module(module)
         saved += before - after
         converted.append(name)
     if converted:
+        # Identical on every rank: keep them out of DDP's per-forward buffer broadcast.
+        ignore = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
+        for name in converted:
+            for buffer in ("nf4_packed", "nf4_absmax"):
+                fqn = f"{name}.{buffer}" if name else buffer
+                if fqn not in ignore:
+                    ignore.append(fqn)
+        model._ddp_params_and_buffers_to_ignore = ignore
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         if verbose:
