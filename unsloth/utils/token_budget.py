@@ -398,7 +398,12 @@ def _segments_of(batch, total):
     position_ids = batch.get("position_ids")
     if not isinstance(position_ids, torch.Tensor) or tuple(position_ids.shape) != (1, total):
         return None
-    starts = (position_ids[0] == 0).nonzero(as_tuple = False).flatten().tolist()
+    starts = position_ids[0] == 0
+    attention_mask = batch.get("attention_mask")
+    if isinstance(attention_mask, torch.Tensor) and tuple(attention_mask.shape) == (1, total):
+        # Padding may repeat position 0: only a real token starts a sequence, padding joins the one before.
+        starts = starts & (attention_mask[0] != 0)
+    starts = starts.nonzero(as_tuple = False).flatten().tolist()
     if not starts or starts[0] != 0:
         return None
     return [b - a for a, b in zip(starts, starts[1:] + [total])]
@@ -441,14 +446,21 @@ def _padding_free_atoms(batch, total):
     return atoms if len(atoms) >= 2 else None
 
 
+# _budget_plan(defer = True) for a packed batch that fits: its cut points need a device read, so they
+# are only found if another rank splits (_same_count_on_every_rank's resolve).
+_DEFERRED = "deferred"
+
+
 def _budget_plan(
     batch,
     budget,
     whole = False,
+    defer = False,
 ):
     """Cut plan for a batch: (packed, atoms, sizes, groups), groups being consecutive atom counts per
     chunk. packed atoms are lists of sequence lengths, row atoms are single rows. Returns None for a
-    batch that cannot be cut, or (unless whole) one that already fits the budget."""
+    batch that cannot be cut, or (unless whole) one that already fits the budget; with defer, a
+    packed batch that fits returns _DEFERRED."""
     if not isinstance(batch, Mapping) or budget is None or budget <= 0:
         return None
     input_ids = batch.get("input_ids")
@@ -459,6 +471,8 @@ def _budget_plan(
     budget = int(budget)
     if input_ids.shape[0] == 1 and ("packed_seq_lengths" in batch or "position_ids" in batch):
         total = int(input_ids.shape[1])
+        if total <= budget and defer:
+            return _DEFERRED
         if total <= budget and not whole:
             return None
         atoms = _padding_free_atoms(batch, total)
@@ -1154,10 +1168,13 @@ def _same_count_on_every_rank(
     accelerator,
     flag = None,
     capacity = None,
+    resolve = None,
 ):
     """True if all ranks match; flag rides the same collective, so guarded calls stay in step.
     With capacity (most chunks this rank can be cut into), returns the chunk count every rank can
-    reach instead: the largest count when no rank's capacity is below it, else None."""
+    reach instead: the largest count when no rank's capacity is below it, else None. A rank whose
+    capacity is only an upper bound passes resolve; it is called only when some rank splits, and a
+    second collective then checks the exact capacities."""
     if (
         accelerator is None
         or getattr(accelerator, "num_processes", 1) <= 1
@@ -1169,13 +1186,19 @@ def _same_count_on_every_rank(
 
     values = [count, -count] + ([] if flag is None else [0 if flag else 1])
     if capacity is not None:
-        values.append(-capacity)
+        values += [-capacity, 0 if resolve is None else 1]
     bounds = torch.tensor(values, dtype = torch.int64, device = accelerator.device)
     dist.all_reduce(bounds, op = dist.ReduceOp.MAX)
     bounds = bounds.tolist()
     same = bounds[0] == -bounds[1]
     if capacity is not None:
-        same = bounds[0] if bounds[0] <= -bounds[-1] else None
+        same = bounds[0] if bounds[0] <= -bounds[-2] else None
+        if same is not None and same > 1 and bounds[-1]:
+            # Every rank sees the same bounds, so all of them join this second collective.
+            exact = capacity if resolve is None else resolve()
+            exact = torch.tensor([-exact], dtype = torch.int64, device = accelerator.device)
+            dist.all_reduce(exact, op = dist.ReduceOp.MAX)
+            same = same if same <= -int(exact.item()) else None
     return same if flag is None else (same, bounds[2] == 0)
 
 
@@ -1408,8 +1431,11 @@ def install_token_budget(trainer):
             # Several ranks: also plan batches that fit, so a lighter rank can cut its batch into as
             # many chunks as the heaviest rank needs instead of every rank running its step whole.
             multi = _is_multi_process(accelerator) and _process_group_ready()
-            plan = _budget_plan(inputs, budget, whole = multi)
-            count = 1 if plan is None else len(plan[3])
+            # A packed batch that fits is deferred: its cut points (a device read) are only found if
+            # another rank splits, so steps where every rank fits stay one collective as before.
+            plan = _budget_plan(inputs, budget, whole = multi, defer = multi)
+            deferred = plan is _DEFERRED
+            count = 1 if plan is None or deferred else len(plan[3])
             # Folding metrics across ranks adds a collective, so every rank must agree to fold.
             metrics, lengths = (
                 _metric_lengths(trainer)
@@ -1417,11 +1443,25 @@ def install_token_budget(trainer):
                 and _can_merge_metrics(trainer, model, [inputs], accelerator)
                 else (None, None)
             )
+
+            def resolve():
+                nonlocal plan
+                plan = _budget_plan(inputs, budget, whole = True)
+                return 1 if plan is None else len(plan[1])
+
+            if plan is None:
+                capacity = 1
+            elif deferred:
+                # Upper bound: every atom holds at least one token.
+                capacity = int(inputs["input_ids"].shape[1])
+            else:
+                capacity = len(plan[1])
             target, merge = _same_count_on_every_rank(
                 count,
                 accelerator,
                 flag = metrics is not None,
-                capacity = 1 if plan is None else len(plan[1]),
+                capacity = capacity,
+                resolve = resolve if deferred else None,
             )
             if not merge:
                 metrics, lengths = None, None
