@@ -1258,7 +1258,12 @@ def install_portable_resume(trainer):
                 from ..optimizers.adamw_4bit import AdamW4bit
                 from ..optimizers.cpu_offload_step import float_moments_of
 
-                state = float_moments_of(inner, state_dict, keep_4bit = isinstance(inner, AdamW4bit))
+                state = float_moments_of(
+                    inner,
+                    state_dict,
+                    keep_4bit = isinstance(inner, AdamW4bit),
+                    dense_8bit = type(inner).__module__.startswith("torch.optim"),
+                )
                 state_dict = dict(state_dict, state = state)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 

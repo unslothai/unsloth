@@ -337,6 +337,7 @@ def float_moments_of(
     state_dict,
     state = None,
     keep_4bit = False,
+    dense_8bit = False,
 ):
     meta = {
         key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
@@ -345,10 +346,38 @@ def float_moments_of(
     }
     state = state_dict["state"] if state is None else state
     # keep_4bit: AdamW4bit loads its packed codes itself (dense moments would take ~8 bytes per element)
+    # dense_8bit: blockwise 8-bit state (AdamW4bit's embeddings) for a torch Adam, which reads exp_avg only
     return {
-        i: v if keep_4bit and _is_q4_entry(v) else float_moments(v, *meta.get(i, (None, 1e-8)))
+        i: _q8_blockwise_dense(v, meta.get(i, (None,))[0])
+        if dense_8bit and _is_q8_blockwise_entry(v)
+        else v
+        if keep_4bit and _is_q4_entry(v)
+        else float_moments(v, *meta.get(i, (None, 1e-8)))
         for i, v in state.items()
     }
+
+
+_Q8_BLOCKWISE_KEYS = ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+
+
+def _is_q8_blockwise_entry(entry):
+    return (
+        isinstance(entry, dict)
+        and all(torch.is_tensor(entry.get(k)) for k in _Q8_BLOCKWISE_KEYS)
+        and entry["state1"].dtype == torch.uint8
+    )
+
+
+def _q8_blockwise_dense(entry, shape = None):
+    from ..models.fsdp2_bnb_optim import _dequantize
+
+    out = {k: v for k, v in entry.items() if k not in _Q8_BLOCKWISE_KEYS}
+    for key, name in (("state1", "exp_avg"), ("state2", "exp_avg_sq")):
+        value = _dequantize(entry, key, entry[key].device)
+        out[name] = (
+            value.view(shape) if shape is not None and math.prod(shape) == value.numel() else value
+        )
+    return out
 
 
 def _load_moment(moment, key, state, shape):

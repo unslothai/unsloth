@@ -357,3 +357,61 @@ def test_8bit_tiny_second_moment_does_not_jump_the_weight():
 def test_8bit_tiny_second_moment_does_not_jump_the_weight_triton():
     opt, jump = _tiny_v_jump("cuda", True)
     assert opt.kernel_8bit_calls == 2 and jump < 1e-2
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
+def test_8bit_triton_fp16_decay_and_update_round_once():
+    out = {}
+    for triton in (True, False):
+        p = torch.nn.Parameter(torch.ones(1, 256, device = "cuda", dtype = torch.float16))
+        A.AdamW4bitFromTrainer._embedding_numels = (p.numel(),)
+        try:
+            opt = A.AdamW4bitFromTrainer([{"params": [p], "weight_decay": 0.1}], lr = 2.4e-4)
+        finally:
+            A.AdamW4bitFromTrainer._embedding_numels = ()
+        opt._use_triton = triton
+        for _ in range(20):
+            p.grad = torch.ones_like(p)
+            opt.step()
+        assert opt.kernel_8bit_calls == (20 if triton else 0)
+        out[triton] = p.detach().float()
+    assert (out[True] < 1).all() and torch.allclose(out[True], out[False], atol = 1e-3)
+
+
+def test_torch_adam_resumes_8bit_embedding_state():
+    from unsloth.optimizers.cpu_offload_step import float_moments_of
+
+    p = torch.nn.Parameter(torch.randn(64, 256))
+    opt = _make(p, (p.numel(),))
+    opt._use_triton = False
+    p.grad = torch.randn_like(p)
+    opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    adam = torch.optim.AdamW([q], lr = 1e-3)
+    sd = opt.state_dict()
+    adam.load_state_dict(dict(sd, state = float_moments_of(adam, sd, dense_8bit = True)))
+    st = opt.state[p]
+    m = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float()).view(p.shape)
+    assert torch.equal(adam.state[q]["exp_avg"], m)
+    q.grad = torch.randn_like(q)
+    adam.step()
+
+
+def test_offload_credit_check_prices_8bit_embedding_state(monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth import parallel_auto as P
+
+    model = torch.nn.Sequential(torch.nn.Embedding(512, 128), torch.nn.Linear(128, 128))
+    model.get_input_embeddings = lambda: model[0]
+    args = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
+    optim = "adamw_4bit_unsloth"
+    per = P._trainer_state_bytes(args)
+    n = sum(p.numel() for p in model.parameters())
+    charged = P._offloaded_state_bytes(n * per, optim, 512 * 128 * per)
+    credit = dict(trainable = n, largest = 512 * 128, charged = charged, headroom = 0)
+    monkeypatch.setitem(P._STATE, "choice", P.DDP)
+    monkeypatch.setitem(P._STATE, "offload_credit", credit)
+    P._check_load_offload_credit(args, None)  # flat 4-bit rate: fits exactly
+    with pytest.raises(ValueError, match = "does not fit"):
+        P._check_load_offload_credit(args, None, model)

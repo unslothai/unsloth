@@ -685,7 +685,7 @@ class AdamW4bit(torch.optim.Optimizer):
                 plan.launch(
                     [(group["lr"], b1, b2, eps, group["weight_decay"])],
                     decay_before = True,
-                    v_floor = True,
+                    own = True,
                 )
                 bump_versions([p])
                 self.kernel_8bit_calls = getattr(self, "kernel_8bit_calls", 0) + 1

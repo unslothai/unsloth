@@ -2016,7 +2016,11 @@ def _adamw_4bit_embedding_bytes(
     return {n: per for n in numels} if per else {}
 
 
-def _check_load_offload_credit(training_args, optimizer = None):
+def _check_load_offload_credit(
+    training_args,
+    optimizer = None,
+    model = None,
+):
     """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
     Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
     credit = _STATE.get("offload_credit")
@@ -2024,7 +2028,15 @@ def _check_load_offload_credit(training_args, optimizer = None):
         return
     optim = _trainer_optim(training_args, optimizer)
     per = _trainer_state_bytes(training_args, optimizer)
-    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    moments, largest = credit["trainable"] * per, credit["largest"] * per
+    if model is not None:
+        emb = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        for p in {
+            id(p): p for p in model.parameters() if p.requires_grad and p.numel() in emb
+        }.values():
+            moments += p.numel() * (emb[p.numel()] - per)
+            largest = max(largest, p.numel() * emb[p.numel()])
+    actual = _offloaded_state_bytes(moments, optim, largest)
     if actual - credit["charged"] <= credit["headroom"]:
         return
     raise ValueError(
@@ -2042,7 +2054,7 @@ def resolve_for_trainer(
 ):
     """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
     `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
-    _check_load_offload_credit(training_args, optimizer)
+    _check_load_offload_credit(training_args, optimizer, model)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
