@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""transformers >= 5.24 kernelizes every load by default; offline (HF_HUB_OFFLINE) with the Hub kernel not cached,
+the kernels package raised and the whole load failed (Inkling 2 / Qwen4 GGUF runs on transformers 5.27)."""
+
+import ast
+import contextvars
+import functools
+import os
+import re
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py"
+_NAMES = {
+    "_OFFLINE_KERNEL_MISS",
+    "_DEFAULT_HUB_KERNELS",
+    "_raised_in_kernels",
+    "_offline_kernel_miss",
+    "_set_use_kernels_or_skip",
+    "_patch_from_pretrained_offline_kernels",
+}
+_MISS = (
+    "Version 7 of 'kernels-community/mamba-ssm' is not available in the local cache and Hugging Face Hub is in "
+    "offline mode. Download the kernel while online first, or pass an explicit `revision=<commit>`."
+)
+_TRUST = (
+    "Kernel repository 'kernels-community/activation' could not verify publisher trust status. Set "
+    "trust_remote_code=True or add the repository ID to the trust_remote_code allowlist to allow loading "
+    "kernels from untrusted sources."
+)
+
+
+_KERNELS_DIR = os.path.join(os.sep, "site-packages", "kernels")
+
+
+def _raised_in_kernels_package(error):
+    """error raised from a frame inside the (fake) kernels package, as kernels' Hub and resolver errors are."""
+    code = compile(
+        "def resolve(error):\n    raise error\n",
+        os.path.join(_KERNELS_DIR, "_internals", "hf_hub.py"),
+        "exec",
+    )
+    ns = {}
+    exec(code, ns)
+    try:
+        ns["resolve"](error)
+    except Exception as raised:
+        return raised
+
+
+def _fake_pretrained_model(error):
+    class PreTrainedModel:
+        """from_pretrained's tail as in transformers 5.27: weights in, then set_use_kernels."""
+
+        def __init__(self):
+            self.resets, self._use_kernels = 0, False
+            # A submodule with an instance-level forward, which kernelize and its reset delete.
+            self.norm = types.SimpleNamespace(forward = "hook", _old_forward = "custom")
+
+        def modules(self):
+            return [self, self.norm]
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            use_kernels = kwargs.pop("use_kernels", None)
+            model = cls()
+            model.set_use_kernels(
+                True if use_kernels is None else use_kernels, kwargs.get("kernel_config")
+            )
+            return model
+
+        def set_use_kernels(
+            self,
+            use_kernels,
+            kernel_config = None,
+            mode = None,
+            device_map = None,
+        ):
+            if use_kernels:
+                self._use_kernels = True
+                vars(self.norm).pop("forward", None)
+                self.norm._old_forward = "kernel"
+                self._kernels_device = "cuda"
+                if error is not None:
+                    raise error
+
+        def reset_kernels(self):
+            vars(self.norm).pop("forward", None)
+            self.norm._old_forward = "class"
+            self.resets += 1
+            self._use_kernels = False
+
+    return PreTrainedModel
+
+
+@pytest.fixture
+def patched(monkeypatch):
+    """The real helpers compiled from loader.py source, installed on a fake transformers."""
+
+    def install(error):
+        cls = _fake_pretrained_model(error)
+        monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = cls))
+        kernels = types.SimpleNamespace(__file__ = os.path.join(_KERNELS_DIR, "__init__.py"))
+        monkeypatch.setitem(sys.modules, "kernels", kernels)
+        tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+        nodes = [
+            n
+            for n in tree.body
+            if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in _NAMES)
+            or (
+                isinstance(n, ast.Assign)
+                and any(getattr(t, "id", None) in _NAMES for t in n.targets)
+            )
+        ]
+        assert len(nodes) == len(_NAMES)
+        ns = {
+            "sys": sys,
+            "os": os,
+            "re": re,
+            "contextvars": contextvars,
+            "functools": functools,
+        }
+        exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
+        ns["_patch_from_pretrained_offline_kernels"]()
+        return cls
+
+    return install
+
+
+def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
+    cls = patched(ValueError(_MISS))
+    model = cls.from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1 and not model._use_kernels
+    assert (model.norm.forward, model.norm._old_forward) == ("hook", "custom")
+    assert "_kernels_device" not in vars(model)
+    out = capsys.readouterr().out
+    assert "'kernels-community/mamba-ssm' is not available" in out
+    assert "Load once online" in out
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError(_TRUST),
+        RuntimeError(
+            "401 Client Error: Unauthorized for url: https://huggingface.co/api/organizations/x"
+        ),
+        RuntimeError("429 Client Error: Too Many Requests"),
+    ],
+)
+def test_error_raised_inside_kernels_keeps_the_loaded_model(patched, capsys, error):
+    # Online lookups that cannot complete: trust unverifiable, token refused, rate limited.
+    model = patched(_raised_in_kernels_package(error)).from_pretrained("repo")
+    assert model.resets == 1
+    out = capsys.readouterr().out
+    assert str(error).split(". ")[0] in out
+    assert "Load once online" not in out
+
+
+def test_same_text_raised_outside_kernels_propagates(patched):
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        patched(ValueError(_TRUST)).from_pretrained("repo")
+
+
+def test_only_an_older_version_cached(patched, capsys):
+    # kernels' resolver when the cache holds other versions of the kernel than the one transformers asks for.
+    model = patched(ValueError("Version 2 not found, available versions: 1")).from_pretrained(
+        "repo"
+    )
+    assert model.resets == 1
+    assert "Load once online" in capsys.readouterr().out
+
+
+def test_miss_already_being_handled_does_not_hide_a_new_error(patched):
+    cls = patched(None)
+    model = cls()
+
+    def fails(*args, **kwargs):
+        raise ValueError("unsupported kernels mode")
+
+    try:
+        raise ValueError(_MISS)
+    except ValueError:
+        token = model.set_use_kernels.__globals__["_DEFAULT_HUB_KERNELS"].set(True)
+        try:
+            with pytest.raises(ValueError, match = "unsupported kernels mode"):
+                model.set_use_kernels.__globals__["_set_use_kernels_or_skip"](
+                    fails, model, (True,), {}
+                )
+        finally:
+            model.set_use_kernels.__globals__["_DEFAULT_HUB_KERNELS"].reset(token)
+    assert model.resets == 0
+
+
+def test_latest_version_mode_with_nothing_cached(patched):
+    error = ValueError(
+        "Cannot load the latest version of 'kernels-community/rotary': no numbered versions are available in "
+        "the local cache. UNSTABLE_KERNELS_ALL_LATEST requires a numbered version."
+    )
+    assert patched(error).from_pretrained("repo").resets == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cannot find a local snapshot for kernels-community/rotary (revision: main). When Hugging Face Hub is in "
+        "offline mode the kernel must already be present in the local cache.",
+        "Cannot resolve revision 'main' of 'kernels-community/rotary' to a commit: the ref is not in the local cache",
+    ],
+)
+def test_uncached_named_revision(patched, text):
+    assert patched(ValueError(text)).from_pretrained("repo").resets == 1
+
+
+def test_explicit_none_is_the_default(patched):
+    assert patched(ValueError(_MISS)).from_pretrained("repo", use_kernels = None).resets == 1
+
+
+def test_chained_miss_is_found_and_named(patched, capsys):
+    try:
+        try:
+            raise ValueError(_MISS)
+        except ValueError as inner:
+            raise RuntimeError("kernelize failed") from inner
+    except RuntimeError as outer:
+        error = outer
+    assert patched(error).from_pretrained("repo").resets == 1
+    assert "mamba-ssm" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"use_kernels": True}, {"kernel_config": object()}, {"kernels_mode": 1}]
+)
+def test_explicit_kernel_request_is_not_overridden(patched, kwargs):
+    with pytest.raises(ValueError, match = "offline mode"):
+        patched(ValueError(_MISS)).from_pretrained("repo", **kwargs)
+
+
+def test_other_errors_propagate(patched):
+    with pytest.raises(ValueError, match = "something else"):
+        patched(ValueError("something else")).from_pretrained("repo")
+
+
+def test_rekernelize_outside_a_load_still_raises(patched):
+    # model.train() re-kernelizes through set_use_kernels; only a default load may skip kernels.
+    model = patched(ValueError(_MISS))()
+    with pytest.raises(ValueError, match = "offline mode"):
+        model.set_use_kernels(True)
+    assert model.resets == 0
+
+
+def test_patch_is_idempotent_and_skipped_without_set_use_kernels(patched, monkeypatch):
+    cls = patched(None)
+    first = cls.from_pretrained.__func__
+    exec_ns = cls.set_use_kernels.__globals__
+    exec_ns["_patch_from_pretrained_offline_kernels"]()
+    assert cls.from_pretrained.__func__ is first
+
+    class Old:
+        @classmethod
+        def from_pretrained(cls):
+            return cls()
+
+    original = Old.from_pretrained.__func__
+    monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = Old))
+    exec_ns["_patch_from_pretrained_offline_kernels"]()
+    assert Old.from_pretrained.__func__ is original
+
+
+def test_patches_installed_on_import_rope_fix_outermost():
+    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    calls = [
+        n.value.func.id
+        for n in tree.body
+        if isinstance(n, ast.Expr)
+        and isinstance(n.value, ast.Call)
+        and isinstance(n.value.func, ast.Name)
+    ]
+    kernels = calls.index("_patch_from_pretrained_offline_kernels")
+    assert kernels < calls.index("_patch_from_pretrained_rope_fix")
+
+
+def test_message_unencodable_on_stdout_still_returns_the_model(patched, monkeypatch):
+    # A kernels cache path with non-ASCII characters, printed to a strict cp1252 stream (redirected Windows stdout).
+    import io
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding = "cp1252", errors = "strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    error = PermissionError("Permission denied: 'C:\\缓存\\kernels\\refs'")
+    model = patched(_raised_in_kernels_package(error)).from_pretrained("repo")
+    assert model.resets == 1
+    stream.flush()
+    assert b"Permission denied" in stream.buffer.getvalue()
+
+
+def test_closed_stdout_still_returns_the_model(patched, monkeypatch):
+    class Closed:
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1
+
+
+def test_closed_stdout_stream_still_returns_the_model(patched, monkeypatch):
+    import io
+
+    stream = io.StringIO()
+    stream.close()
+    monkeypatch.setattr(sys, "stdout", stream)
+    model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1
