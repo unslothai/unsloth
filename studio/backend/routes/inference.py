@@ -16582,7 +16582,10 @@ def _gguf_memory_breakdown(
             header_names = getattr(probe, "_gguf_general_names", ()),
             new_head = drafter_kind == "mtp"
             and probe._qwen4_new_mtp_head(
-                (getattr(config, "identifier", None), gguf_path), gguf_path, drafter_path
+                (getattr(config, "identifier", None), gguf_path),
+                gguf_path,
+                drafter_path,
+                extra_args = extras,
             ),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(

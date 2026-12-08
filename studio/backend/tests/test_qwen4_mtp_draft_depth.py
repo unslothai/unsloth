@@ -561,6 +561,36 @@ def test_the_backend_reads_the_file_that_drafts(tmp_path):
     assert ask((Q4,), old, new) and not ask((Q4,), new, old)
 
 
+def test_the_extras_drafter_is_the_one_fingerprinted(tmp_path, monkeypatch):
+    new, old = _head_gguf(tmp_path / "n.gguf"), _head_gguf(tmp_path / "o.gguf", _OLD_HEAD_NORM)
+    for var in (
+        "LLAMA_ARG_SPEC_DRAFT_MODEL",
+        "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+        "LLAMA_ARG_MODEL_DRAFT",
+        "LLAMA_ARG_HFD_REPO",
+    ):
+        monkeypatch.delenv(var, raising = False)
+    backend = SimpleNamespace(
+        _gguf_general_names = (),
+        _nextn_predict_layers = 0,
+        _mtp_draft_gpu_backend = lambda binary = None: "cuda",
+    )
+    ask = lambda *a, **k: lc.LlamaCppBackend._qwen4_new_mtp_head(backend, *a, **k)
+    # An old sidecar in extras beats Studio's updated one, and the reverse.
+    assert not ask((Q4,), new, new, extra_args = ["--model-draft", old])
+    assert ask((Q4,), old, old, extra_args = ["--model-draft", new])
+    # Extras also beat an embedded head.
+    backend._nextn_predict_layers = 1
+    assert not ask((Q4,), new, extra_args = ["-md", old])
+    # A repo id cannot be fingerprinted.
+    assert not ask((Q4,), new, extra_args = ["--hf-repo-draft", "org/drafter"])
+    # The env draft counts when no Studio sidecar is emitted.
+    backend._nextn_predict_layers = 0
+    monkeypatch.setenv("LLAMA_ARG_MODEL_DRAFT", old)
+    assert not ask((Q4,), new)
+    assert ask((Q4,), old, new)
+
+
 def _head_digests(monkeypatch, digest):
     """Every GGUF the launch reads reports ``digest`` for the head's norm."""
     seen = []
