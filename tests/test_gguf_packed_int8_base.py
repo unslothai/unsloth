@@ -463,6 +463,37 @@ def test_auto_keeps_bases_outside_the_fused_kernels_packed(monkeypatch, fake):
     assert fake.calls == ["quantize", "quantize"]
 
 
+def test_switch_to_auto_drops_bases_outside_the_fused_kernels(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 2  # =1
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    gp.prepare_gguf_int8(model)
+    assert bases[0].__dict__["_unsloth_gguf_int8_ok"] is True
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in bases[1].__dict__
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    # Back to =1: prepared again.
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+def test_fsdp2_gate_frees_codes_without_fused_layers(fake):
+    from unsloth.models import fsdp2
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    assert fsdp2._gate_fused_lora(None, model, {}, nn.Module) == 0
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
 def test_forward_runs_int8_with_an_int8_input_gradient(fake):
     m = _packed_linear()
     w = m.dequantize_weight(torch.float32)

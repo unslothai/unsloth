@@ -1540,6 +1540,12 @@ def prepare_gguf_int8(model):
         if not isinstance(base, UnslothGGUFLinear):
             continue
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
+        if decided is True and fused is not None and id(base) not in fused:
+            # Accepted under =1, now Auto: back to packed (a switch back to =1 prepares it again).
+            _drop_gguf_int8([base])
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+            marked = True
+            continue
         if decided is True and "_unsloth_gguf_packed_home" not in base.__dict__:
             # Back from a rollout or a reload: its codes are on the GPU again, so its blocks can leave.
             returned.append(base)
