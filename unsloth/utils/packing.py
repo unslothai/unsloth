@@ -552,9 +552,10 @@ _PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
 
 def packs_rows_per_document(model) -> bool:
     """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
-    n-gram hash then sees one document only)."""
+    n-gram hash then sees one document only). Off under GRPO routing replay: its per-token route table follows the
+    input layout, not the relaid-out rows."""
     modules = getattr(model, "modules", None)
-    if not callable(modules) or isinstance(model, str):
+    if not callable(modules) or isinstance(model, str) or _routing_replay_requested():
         return False
     try:
         return any(
@@ -564,8 +565,17 @@ def packs_rows_per_document(model) -> bool:
         return False
 
 
+def _routing_replay_requested() -> bool:
+    return any(
+        os.environ.get(name, "0") == "1"
+        for name in ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+    )
+
+
 def _native_deepseek_v41_loads() -> bool:
     # A model given by name loads through the native port unless transformers ships its own deepseek_v41.
+    if _routing_replay_requested():
+        return False
     try:
         from ..models.deepseek_v41 import transformers_has_deepseek_v41
     except Exception:
@@ -581,9 +591,22 @@ def _native_deepseek_v41_loads() -> bool:
 RELAYOUT_MIN_ROWS = 8
 
 
+def _ranks_run_collectives() -> bool:
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:
+        return True
+
+
 def relayout_groups(lengths, budget):
     """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
-    max(budget, RELAYOUT_MIN_ROWS * its longest) tokens. Left-padded and plain batches stay one group."""
+    max(budget, RELAYOUT_MIN_ROWS * its longest) tokens, kept in input order inside a group (routing replay and the
+    expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
+    every batch under torch.distributed: ranks with other document lengths would run another number of forwards
+    and desync the expert all-to-all / FSDP all-gathers."""
+    if _ranks_run_collectives():
+        return [list(range(len(lengths)))] if lengths else []
     order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
     groups, group, width = [], [], 0
     for k in order:
@@ -595,7 +618,7 @@ def relayout_groups(lengths, budget):
         group.append(k)
     if group:
         groups.append(group)
-    return groups
+    return [sorted(g) for g in groups]
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:

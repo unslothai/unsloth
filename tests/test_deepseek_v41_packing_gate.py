@@ -20,7 +20,10 @@ except ImportError:
     import unsloth
     if getattr(unsloth, "DEVICE_TYPE", None) != "mlx":
         raise
-    pytest.skip("unsloth.trainer is the MLX shim here", allow_module_level = True)
+    pytest.skip(
+        reason = "unsloth.trainer is the MLX shim on MLX installs; this gate is CUDA / CPU only",
+        allow_module_level = True,
+    )
 
 from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
@@ -37,7 +40,13 @@ needs_native = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
-    for name in ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_PADDING_CHOICE", "UNSLOTH_GRPO_SEQ_PACKING"):
+    for name in (
+        "UNSLOTH_RETURN_LOGITS",
+        "UNSLOTH_PADDING_CHOICE",
+        "UNSLOTH_GRPO_SEQ_PACKING",
+        "UNSLOTH_GRPO_ROUTING_REPLAY",
+        "UNSLOTH_GRPO_ROUTING_REPLAY_R2",
+    ):
         monkeypatch.delenv(name, raising = False)
 
 
@@ -257,10 +266,29 @@ def test_relayout_groups_bound_the_padding_of_many_packed_documents():
         <= 128 + packing.RELAYOUT_MIN_ROWS * 64
     )
     # A padding-free batch (a few documents in one row) and left-padded or plain batches stay one forward.
+    # Rows keep their input order (routing replay and the expert-parallel pad mask read that layout).
     assert packing.relayout_groups([300, 20, 45, 7, 120, 9, 64, 3], budget = 568) == [
-        [0, 4, 6, 2, 1, 5, 3, 7]
+        [0, 1, 2, 3, 4, 5, 6, 7]
     ]
-    assert packing.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[2, 3, 0, 1]]
+    assert packing.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[0, 1, 2, 3]]
+    assert all(g == sorted(g) for g in groups)
+
+
+def test_relayout_stays_one_forward_across_distributed_ranks(monkeypatch):
+    # Ranks with other document lengths must run the same number of forwards (expert all-to-all, FSDP all-gather).
+    lengths = [64] + [2] * 32
+    assert len(packing.relayout_groups(lengths, budget = 128)) > 1
+    monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: True)
+    assert packing.relayout_groups(lengths, budget = 128) == [list(range(len(lengths)))]
+
+
+@pytest.mark.parametrize("env", ["UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2"])
+def test_routing_replay_keeps_the_native_port_unpacked(monkeypatch, env):
+    model = _tiny_native()
+    assert packing.packing_boundary_blocker(model, ("deepseek_v41",)) is None
+    monkeypatch.setenv(env, "1")
+    assert packing.packing_boundary_blocker(model, ("deepseek_v41",)) is not None
+    assert packing.packing_boundary_blocker("unsloth/x", ("deepseek_v41",)) is not None
 
 
 @needs_native
