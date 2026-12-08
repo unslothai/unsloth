@@ -73,6 +73,7 @@ def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
 
 
 from backend.utils.prebuilt.llama_backend import (  # noqa: E402
+    BACKEND_CACHE_DIR_NAME,
     INSTALL_KIND_BACKENDS,
     PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
@@ -5139,11 +5140,12 @@ def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
 
 
 def _in_place_swap_entries(install_dir: Path) -> list[str]:
-    """Entries the swap moves: everything except its own work and backup dirs."""
+    """Entries the swap moves: everything except its own work and backup dirs and the parked builds."""
     return sorted(
         name
         for name in os.listdir(install_dir)
         if not name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX))
+        and name != BACKEND_CACHE_DIR_NAME
     )
 
 
@@ -5224,6 +5226,16 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
                 "staged prebuilt validation passed but activation failed; restored previous install "
                 f"({details})"
             ) from exc
+        # Parked inside the mount: its parent is another, often throwaway, filesystem.
+        try:
+            park_replaced_build(
+                backup_dir,
+                install_dir,
+                install_dir / BACKEND_CACHE_DIR_NAME,
+                label = "in-place swap leftover",
+            )
+        except Exception as cleanup_exc:
+            log(f"non-fatal: in-place swap cleanup failed: {cleanup_exc}")
         # Confirmed: the backup and anything an interrupted earlier swap left are no longer needed.
         for name in os.listdir(install_dir):
             if name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX)):
@@ -5248,9 +5260,18 @@ def _parked_release(metadata: dict[str, Any] | None) -> tuple[Any, Any] | None:
     return (metadata.get("published_repo"), release) if release else None
 
 
-def park_replaced_build(replaced: Path, install_dir: Path) -> None:
+def park_replaced_build(
+    replaced: Path,
+    install_dir: Path,
+    root: Path | None = None,
+    *,
+    label: str = "rollback path",
+) -> None:
     """Keep the build a backend switch replaced (same release, other backend) for a switch back; remove anything else as before."""
     old = None if _is_link_or_junction(replaced) else load_prebuilt_metadata(replaced)
+    if old is not None:
+        # Builds a mounted install parked inside itself must not ride along into a parked tree.
+        remove_tree(replaced / BACKEND_CACHE_DIR_NAME)
     new = load_prebuilt_metadata(install_dir)
     backend = marker_backend(old)
     release = _parked_release(old)
@@ -5260,7 +5281,7 @@ def park_replaced_build(replaced: Path, install_dir: Path) -> None:
         and backend != marker_backend(new)
         and release == _parked_release(new)
     ):
-        slot = backend_cache_slot(install_dir, backend)
+        slot = backend_cache_slot(install_dir, backend, root)
         try:
             slot.parent.mkdir(exist_ok = True)
             remove_tree_logged(slot, f"older parked {backend} build")
@@ -5269,35 +5290,37 @@ def park_replaced_build(replaced: Path, install_dir: Path) -> None:
             return
         except Exception as exc:
             log(f"could not keep the replaced {backend} build: {exc}")
-    remove_tree_logged(replaced, "rollback path")
+    remove_tree_logged(replaced, label)
 
 
 def prune_backend_cache(install_dir: Path) -> None:
     """Keep only parked builds of the active release, so an update never leaves a way back to an older llama.cpp."""
-    root = backend_cache_root(install_dir)
-    if not root.is_dir():
-        return
     active = load_prebuilt_metadata(install_dir)
-    for backend in PARKABLE_BACKENDS:
-        slot = backend_cache_slot(install_dir, backend)
-        if not slot.is_dir() or _is_link_or_junction(slot):
+    active_root = backend_cache_root(install_dir)
+    # Both places: a lookup only reads one, so whatever sits in the other is unreachable.
+    for root in (install_dir / BACKEND_CACHE_DIR_NAME, install_dir.parent / BACKEND_CACHE_DIR_NAME):
+        if not root.is_dir() or _is_link_or_junction(root):
             continue
-        parked = load_prebuilt_metadata(slot)
-        release = _parked_release(parked)
-        if (
-            release is not None
-            and release == _parked_release(active)
-            and backend != marker_backend(active)
-        ):
-            continue
+        for backend in PARKABLE_BACKENDS:
+            slot = backend_cache_slot(install_dir, backend, root)
+            if not slot.is_dir() or _is_link_or_junction(slot):
+                continue
+            release = _parked_release(load_prebuilt_metadata(slot))
+            if (
+                root == active_root
+                and release is not None
+                and release == _parked_release(active)
+                and backend != marker_backend(active)
+            ):
+                continue
+            try:
+                remove_tree_logged(slot, f"stale parked {backend} build")
+            except Exception as exc:
+                log(f"non-fatal: could not remove stale parked {backend} build: {exc}")
         try:
-            remove_tree_logged(slot, f"stale parked {backend} build")
-        except Exception as exc:
-            log(f"non-fatal: could not remove stale parked {backend} build: {exc}")
-    try:
-        root.rmdir()
-    except OSError:
-        pass
+            root.rmdir()
+        except OSError:
+            pass
 
 
 def parked_build_for_plan(

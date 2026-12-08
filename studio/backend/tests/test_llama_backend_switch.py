@@ -679,9 +679,10 @@ def test_status_reports_the_install_and_the_options(monkeypatch, tmp_path):
     assert "sycl" not in by_backend
 
 
-def test_status_reports_no_download_for_a_build_a_switch_kept(monkeypatch, tmp_path):
+@pytest.mark.parametrize("inside", [False, True], ids = ["beside", "mounted"])
+def test_status_reports_no_download_for_a_build_a_switch_kept(monkeypatch, tmp_path, inside):
     install_dir = _install(monkeypatch, tmp_path)
-    parked = tmp_path / ".backend-cache" / "llama.cpp.cpu"
+    parked = (install_dir if inside else tmp_path) / ".backend-cache" / "llama.cpp.cpu"
     parked.mkdir(parents = True)
     (parked / MARKER).write_text(
         json.dumps({"asset": "app-linux-x64-cpu.tar.gz", "release_tag": "b9596-mix-abc"})
@@ -707,7 +708,6 @@ def test_status_reports_no_download_for_a_build_a_switch_kept(monkeypatch, tmp_p
 
     by_backend = {option["backend"]: option for option in upd.get_backend_status()["options"]}
 
-    assert install_dir.parent == parked.parent.parent
     assert by_backend["cpu"]["download_size_bytes"] is None
     assert by_backend["vulkan"]["download_size_bytes"] == 20
 
