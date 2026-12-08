@@ -51,3 +51,18 @@ def test_the_scan_never_calls_a_weight_property():
     layer = _Layer(_Packed())
     hidden = torch.zeros(1, 4, 8)
     assert bc._auto_call_reason(layer, hidden, (), {}) is None
+
+
+def test_an_int8params_weight_alone_marks_the_block():
+    bnb = pytest.importorskip("bitsandbytes")
+    proj = torch.nn.Module()
+    proj.weight = bnb.nn.Int8Params(torch.zeros(8, 8), requires_grad = False)
+    layer = _Layer(proj)
+    hidden = torch.zeros(1, 4, 8)
+    assert bc._auto_call_reason(layer, hidden, (), {}) == "8-bit layer"
+
+
+def test_native_fsdp2_does_not_keep_gathered_weights_for_an_8bit_block():
+    from unsloth.models import fsdp2_native
+    assert fsdp2_native._block_never_graphed(_Layer(_Linear8bitLt(8, 8)))
+    assert not fsdp2_native._block_never_graphed(_Layer(torch.nn.Linear(8, 8)))

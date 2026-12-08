@@ -42,6 +42,8 @@ def _no_head_dim_preference(monkeypatch):
     monkeypatch.delenv("UNSLOTH_ENABLE_FLEX_ATTENTION", raising = False)
     monkeypatch.setattr(u, "_prefers_flex_for_head_dim", lambda config: False)
     monkeypatch.setattr(u, "_flex_attention_gpu_is_supported", lambda: True)
+    monkeypatch.delenv("UNSLOTH_FORCE_FLOAT32", raising = False)
+    monkeypatch.setattr(u, "_flex_preferred_fits", lambda config, dtype = None: True)
     anchor = modeling.Qwen3_5PreTrainedModel
     had = "_supports_flex_attn" in vars(anchor)
     saved = vars(anchor).get("_supports_flex_attn")
