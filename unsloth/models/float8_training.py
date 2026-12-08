@@ -1892,10 +1892,15 @@ def enable_fp8_lora(
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
-            if device.type != "cuda" or _is_rocm_torch(torch):
+            if device.type != "cuda":
                 why = f"weight on {device}"
             elif int8:
+                # The int8 kernels' own gate: AMD RDNA4 (gfx12) runs them, other AMD GPUs are refused there.
                 why = kernels._device_refusal(device)
+            elif _is_rocm_torch(torch):
+                gpu = _precision.gpu_class(torch.cuda.get_device_capability(device), hip = True)
+                if _precision.get_recipe(recipe).gate(gpu).status == "refused":
+                    why = f"weight on {device} ({gpu}: fp8 LoRA is refused there)"
             elif torch.cuda.get_device_capability(device) < (8, 9):
                 why = "compute capability below 8.9"
         if why is None and id(base) in swapped:

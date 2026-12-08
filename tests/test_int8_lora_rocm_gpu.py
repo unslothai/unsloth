@@ -154,3 +154,36 @@ def test_linear_layer_trains_like_bf16(monkeypatch):
     assert (
         IL.INT8_LORA_STATS["fwd_int_mm"] >= 1 and IL.INT8_LORA_STATS["dgrad_int_mm"] >= 1
     ), IL.INT8_LORA_STATS
+
+
+def _tiny_lora_on_gpu(hidden = 2048):
+    from peft import LoraConfig, get_peft_model
+    from transformers import PretrainedConfig
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = PretrainedConfig(hidden_size = hidden)
+            self.q_proj = torch.nn.Linear(hidden, hidden, bias = False, dtype = torch.bfloat16)
+
+        def forward(self, x):
+            return self.q_proj(x)
+
+    base = Tiny().to("cuda").requires_grad_(False)
+    return get_peft_model(base, LoraConfig(r = 4, target_modules = ["q_proj"]))
+
+
+@pytest.mark.parametrize("gate_open", [False, True])
+def test_lora_bases_attach_on_amd_through_the_int8_gate(monkeypatch, gate_open):
+    """The frozen-base attach loop asks the int8 kernels' own gate on ROCm (it used to skip every AMD GPU):
+    RDNA4 converts; other AMD GPUs convert only with the gate opened here."""
+    from unsloth.models import float8_training as f8t
+
+    if gate_open:
+        monkeypatch.setattr(IL, "_device_refusal", lambda device: None)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_loss", lambda m: None)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda m: None)
+    model = _tiny_lora_on_gpu()
+    converted = f8t.enable_fp8_lora(model, "int8_lora_rotated")
+    gfx12 = IL._rocm_arch_name(torch.cuda.current_device()).startswith("gfx12")
+    assert bool(converted) is (gate_open or gfx12), converted
