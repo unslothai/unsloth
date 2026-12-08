@@ -45,6 +45,10 @@ def _unrecognized(model_type):
         ("qwen4_moe_text", "Qwen4", "5.26.0"),
         ("qwen3_5", "Qwen3.5", "5.2.0"),
         ("qwen3_5_moe", "Qwen3.5", "5.2.0"),
+        ("inkling2", "Inkling 2", "5.24.0"),
+        ("inkling2_text", "Inkling 2", "5.24.0"),
+        ("inkling2_loop", "Inkling 2", "5.24.0"),
+        ("inkling2_loop_text", "Inkling 2", "5.24.0"),
     ],
 )
 def test_names_minimum_version(model_type, name, minimum):
@@ -56,7 +60,9 @@ def test_names_minimum_version(model_type, name, minimum):
     assert f'"transformers>={minimum}"' in message
 
 
-@pytest.mark.parametrize("model_type", ["qwen4_exp", "qwen4_exp_text", "qwen3_moe", "llama"])
+@pytest.mark.parametrize(
+    "model_type", ["qwen4_exp", "qwen4_exp_text", "qwen3_moe", "llama", "inkling_text"]
+)
 def test_other_model_types_fall_through(model_type):
     _load_helper()(_unrecognized(model_type))
 
