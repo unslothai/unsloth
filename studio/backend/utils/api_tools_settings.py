@@ -33,7 +33,6 @@ def _read(kind: str) -> bool:
         return cached
     try:
         from storage.studio_db import get_app_setting
-
         stored = _coerce_bool(get_app_setting(_KEYS[kind], None))
     except Exception:
         # Unreadable: use the default now, and read again next time.

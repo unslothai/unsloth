@@ -4676,18 +4676,14 @@ class ApiToolsResponse(BaseModel):
 
 
 @_owner_settings_router.get("/api-tools", response_model = ApiToolsResponse)
-def get_api_tools_settings(
-    current_subject: str = Depends(get_current_subject),
-) -> ApiToolsResponse:
+def get_api_tools_settings(current_subject: str = Depends(get_current_subject)) -> ApiToolsResponse:
     from utils.api_tools_settings import api_tools_status
-
     return ApiToolsResponse(**api_tools_status())
 
 
 @_owner_settings_router.put("/api-tools", response_model = ApiToolsResponse)
 def update_api_tools_settings(
-    payload: ApiToolsPayload,
-    current_subject: str = Depends(get_current_subject),
+    payload: ApiToolsPayload, current_subject: str = Depends(get_current_subject)
 ) -> ApiToolsResponse:
     from utils.api_tools_settings import api_tools_status, set_api_tools
 
