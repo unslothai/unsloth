@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py"
+MINIMUM = LOADER.with_name("_transformers_minimum.py")
 _NAMES = {
     "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
     "_transformers_model_types",
@@ -16,8 +17,8 @@ _NAMES = {
 
 
 def _load_helper(registered = ()):
-    """The real helper compiled from loader.py source, without importing unsloth (pulls in torch)."""
-    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    """The real helper compiled from its source, without importing unsloth (pulls in torch)."""
+    tree = ast.parse(MINIMUM.read_text(encoding = "utf-8"))
     nodes = [
         n
         for n in tree.body
@@ -29,7 +30,7 @@ def _load_helper(registered = ()):
     ]
     assert len(nodes) == 3
     ns = {"re": re, "transformers_version": "5.18.0"}
-    exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(MINIMUM), "exec"), ns)
     ns["_transformers_model_types"] = lambda: frozenset(registered)
     return ns["_raise_if_transformers_too_old"]
 
@@ -82,13 +83,13 @@ def test_registered_type_falls_through(model_type):
 
 def test_registry_probe_reads_transformers():
     ns = {}
-    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    tree = ast.parse(MINIMUM.read_text(encoding = "utf-8"))
     node = next(
         n
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "_transformers_model_types"
     )
-    exec(compile(ast.Module(body = [node], type_ignores = []), str(LOADER), "exec"), ns)
+    exec(compile(ast.Module(body = [node], type_ignores = []), str(MINIMUM), "exec"), ns)
     assert "llama" in ns["_transformers_model_types"]()
 
 
@@ -107,3 +108,75 @@ def test_both_loaders_call_helper_before_generic_error():
             and n.func.id == "_raise_if_transformers_too_old"
         ]
         assert len(calls) == 1, cls
+
+
+_CPU_PROBE = r"""
+import json, sys
+import unsloth
+from unsloth import _cpu_init
+
+
+class _FakeCPUModel:
+    @staticmethod
+    def from_pretrained(model_name, **kwargs):
+        raise ValueError(
+            "The checkpoint you are trying to load has model type `inkling2_loop` but Transformers "
+            "does not recognize this architecture."
+        )
+
+
+_cpu_init.FastCPUModel = _FakeCPUModel
+try:
+    _cpu_init.FastLanguageModel.from_pretrained("unsloth/Inkling-2-Mini")
+    error = None
+except Exception as e:
+    error = [type(e).__name__, str(e)]
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "error": error}))
+"""
+
+
+def test_cpu_loader_names_the_minimum():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    root = LOADER.parents[2]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _CPU_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 600,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    if probe is None:
+        pytest.skip("the CPU backend does not import here: " + out.stderr[-500:])
+    if probe["device_type"] != "cpu":
+        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+
+    if "inkling2_loop" in CONFIG_MAPPING_NAMES:
+        assert probe["error"][0] == "ValueError"  # registered: not a version issue
+    else:
+        assert probe["error"][0] == "ImportError", probe["error"]
+        assert "does not support Inkling 2" in probe["error"][1]
+        assert '"transformers>=5.24.0"' in probe["error"][1]

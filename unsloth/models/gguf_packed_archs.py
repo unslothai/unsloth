@@ -329,6 +329,11 @@ class _StackSources(ConversionOps):
 
 
 def _inkling2(config):
+    # Packed weight loads only (GPU and CPU; the tokenizer reads the config builder alone): older transformers
+    # lack the 5.24 layout and would fail later on shape mismatches.
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()
     text = _text(config)
     renamings = [
         WeightRenaming(r"^token_embd_norm\.", "model.embed_tokens.embed_norm."),
@@ -404,6 +409,9 @@ def _inkling2(config):
 
 
 def _inkling2_loop(config):
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()  # before reading the 5.24 loop config fields
     text = _text(config)
     renamings = []
     for gguf_leaf, hf_leaf in (("q", "q"), ("k", "k"), ("v", "v"), ("ffn", "mlp")):
@@ -453,10 +461,6 @@ def _inkling2_config(
     prefix = "inkling2",
 ):
     """transformers' Inkling 2 text config from the GGUF metadata llama.cpp writes (conversion/inkling2.py)."""
-    # Every loader (GPU and CPU) builds the config here: older transformers fail later on unknown types or shapes.
-    from .inkling2 import raise_if_inkling2_unsupported
-
-    raise_if_inkling2_unsupported()
     get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E731
     layers = get("block_count")
     sliding = [bool(v) for v in _per_layer(get("attention.sliding_window_pattern"), layers)]
