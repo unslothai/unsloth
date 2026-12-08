@@ -227,3 +227,14 @@ def test_a_nested_decoder_mapping_is_still_checked(_no_head_dim_preference):
         modeling.Qwen3_5ForConditionalGeneration, config, requested_attn_implementation = request
     )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
+
+
+def test_a_nested_decoder_only_mapping_is_an_explicit_request(_no_head_dim_preference):
+    request = {"": "sdpa", "text_config": {"": "flex_attention"}}
+    assert u.requests_flex_attention(request)
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        _tiny_config(),
+        requested_attn_implementation = request,
+    )
+    assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True

@@ -838,7 +838,8 @@ def _decoder_requests_flex(requested_attn_implementation, config):
 def requests_flex_attention(requested_attn_implementation):
     requested = requested_attn_implementation
     return requested == "flex_attention" or (
-        isinstance(requested, dict) and "flex_attention" in requested.values()
+        isinstance(requested, dict)
+        and any(requests_flex_attention(value) for value in requested.values())
     )
 
 
@@ -3423,7 +3424,7 @@ def resolve_attention_implementation(
             if not _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = False, assume_flag = True
             ):
-                reason = "attention dropout is not supported by flex_attention"
+                reason = "attention dropout, or a PyTorch build without flex_attention"
             elif not _flex_preferred_fits(config, dtype):
                 # Below that shared memory the head_dim 256 flex backward is wrong (#14439).
                 reason = (
