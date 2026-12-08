@@ -7891,6 +7891,37 @@ def test_update_before_its_manifest_does_not_count_the_old_revision(
     assert result["target_present"] is True, result
 
 
+def test_a_transfer_whose_manifest_write_failed_still_counts_finished_shards(
+    monkeypatch, tmp_path
+):
+    """write_manifest is best-effort and the worker carries on without one: once a partial shows the transfer has started, a copy-layout shard already moved into the snapshot still counts."""
+    shard1, shard2 = "1" * 64, "2" * 64
+    entry = tmp_path / "models--Org--Model-GGUF"
+    snap = entry / "snapshots" / ("c" * 40)
+    (snap / "Q4_K_M").mkdir(parents = True)
+    (entry / "blobs").mkdir()
+    (snap / _SHARD1).write_bytes(b"x" * 400)
+    (entry / "blobs" / f"{shard2}.deadbeef.incomplete").write_bytes(b"y" * 100)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        registry = _running_registry(0),
+        metadata_resolver = lambda *_a: (1000, frozenset({shard1, shard2})),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path,
+        manifest_before_transfer = True,
+    )
+
+    assert result["downloaded_bytes"] == 500, result
+    assert result["completed_bytes"] == 400, result
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory

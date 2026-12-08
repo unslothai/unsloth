@@ -506,11 +506,15 @@ def compute_snapshot_progress(
             else None
         )
         manifest = entry_manifest.get() if variant is not None else None
-        # Before the worker writes its manifest nothing dates the snapshots: refs/main names the old revision until an update is verified, so its same-named files would read as the whole download. The hash-filtered blob tally alone stands until the manifest lands.
-        awaiting_manifest = (
-            manifest_before_transfer and force_active and manifest is None and bool(expected_hashes)
+        # Before the transfer starts nothing dates the snapshots: there is no manifest yet, and refs/main names the old revision until an update is verified, so its same-named files would read as the whole download. The hash-filtered blob tally alone stands until a manifest or a partial of this revision shows the worker is past that point; the manifest write is best-effort, so a partial must also end the wait.
+        before_transfer = (
+            manifest_before_transfer
+            and force_active
+            and manifest is None
+            and bool(expected_hashes)
+            and not partial_bytes
         )
-        if variant is not None and not awaiting_manifest:
+        if variant is not None and not before_transfer:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
             on_disk = max(
                 (
