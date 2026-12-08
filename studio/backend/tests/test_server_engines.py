@@ -793,6 +793,7 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     if system == "Windows":
         assert any(str(x).endswith("python.exe") for x in argv)
         assert command.env["LOCALAPPDATA"] == str(launch.workdir)
+        assert argv[argv.index("--data-dir") + 1] == str(launch.env_path / "models")
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
@@ -1002,3 +1003,64 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     monkeypatch.setitem(engine_strata._INSTALLER_SHA256, name, digest)
     engine.install(tmp_path, run, lambda *_: None)
     assert len(calls) == 3 and Path(calls[-1][-1]) == tmp_path / name
+
+
+@pytest.mark.parametrize("source", ["complete", "truncated", "split-revisions", "file", "folder"])
+def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source):
+    from core.inference import engine_strata
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+
+    repo = "unsloth/Qwen4-35B-A3B-GGUF"
+    build = "UD-Q4_K_XL"
+    filename = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    cache = tmp_path / "custom models" / "hub"
+    snapshots = cache / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots"
+    first = snapshots / ("a" * 40) / filename
+    first.parent.mkdir(parents = True)
+    first.write_bytes(b"part1")
+    second = first.with_name(first.name.replace("-00001-", "-00002-"))
+    if source == "split-revisions":
+        second = snapshots / ("b" * 40) / build / second.name
+        second.parent.mkdir(parents = True)
+    second.write_bytes(b"x" if source == "truncated" else b"part2")
+    monkeypatch.setitem(engine_strata._QWEN4_FIRST_SHARD_BYTES, build, 5)
+    monkeypatch.setattr(engine_strata, "_QWEN4_SECOND_SHARD_BYTES", 5)
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = cache, source = "studio"),
+    )
+    install = tmp_path / "portable install" / "engines"
+    monkeypatch.setattr(engine_install, "engine_root", lambda: install)
+    model_path = None
+    if source in ("file", "folder"):
+        folder = tmp_path / "custom model folder"
+        folder.mkdir()
+        file = folder / "renamed.gguf"
+        file.write_bytes(b"custom")
+        model_path = str(file if source == "file" else folder)
+    manager = ManagedEngine("strata")
+    monkeypatch.setattr(
+        manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
+    )
+    argv, _, _ = manager._server_command(
+        {"path": str(install / "strata"), "platform": "cuda"},
+        {"HF_HUB_CACHE": str(cache)},
+        [0],
+        {"gguf_file": filename},
+        repo,
+        model_path,
+        8000,
+        None,
+    )
+    assert argv[argv.index("--data-dir") + 1] == str(cache / ".unsloth-strata")
+    if source in ("truncated", "split-revisions"):
+        assert argv[argv.index("--model") + 1] == build
+        assert "--model-path" not in argv
+    elif source == "complete":
+        assert argv[argv.index("--model") + 1] == build
+        assert argv[argv.index("--model-path") + 1] == str(first.parent)
+    else:
+        assert argv[argv.index("--model-path") + 1] == model_path
+        assert "--model" not in argv

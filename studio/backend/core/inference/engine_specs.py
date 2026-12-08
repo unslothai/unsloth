@@ -24,6 +24,8 @@ class Launch:
     gpu_ids: list
     workdir: Path
     options: dict = field(default_factory = dict)
+    hub_cache: Optional[Path] = None
+    model_data_dir: Optional[Path] = None
 
 
 @dataclass

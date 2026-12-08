@@ -38,13 +38,44 @@ def _homes(env_path: Path) -> dict:
     }
 
 
+# Byte counts from the pinned Strata qwen4_family catalog. A plausible filename
+# alone is insufficient: an interrupted download can still have its final name.
+_QWEN4_FIRST_SHARD_BYTES = {
+    "UD-Q4_K_XL": 24_719_106_144,
+    "UD-IQ4_XS": 20_516_282_464,
+    "UD-IQ3_XXS": 17_214_963_808,
+}
+_QWEN4_SECOND_SHARD_BYTES = 11_520_258_240
+
+
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
     if model != "unsloth/Qwen4-35B-A3B-GGUF":
         return None
-    for build in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"):
+    for build in _QWEN4_FIRST_SHARD_BYTES:
         if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
             return build
+    return None
+
+
+def cached_qwen4_shard(model, gguf_file, build, hub_cache):
+    from hub.utils.gguf import iter_hf_cache_snapshots
+    from hub.utils.gguf_sources import cached_gguf_source_partial
+
+    # The request's cache can be on a different drive or scoped to an account.
+    # Never combine snapshots, or consult another account's model folders.
+    for snapshot in iter_hf_cache_snapshots(model, root = hub_cache):
+        first = snapshot / gguf_file
+        second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+        try:
+            if (
+                first.stat().st_size == _QWEN4_FIRST_SHARD_BYTES[build]
+                and second.stat().st_size == _QWEN4_SECOND_SHARD_BYTES
+                and not cached_gguf_source_partial(model, build, snapshot)
+            ):
+                return first
+        except OSError:
+            continue
     return None
 
 
@@ -107,12 +138,18 @@ class Strata(ServerEngine):
             from .strata_native_server import LISTENER_ENV
 
             env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
-        build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
-        model_args = (
-            ["--family", "qwen4-35b-a3b", "--model", build]
-            if build and not launch.model_path
-            else ["--model-path", launch.model_path]
-        )
+        gguf_file = launch.options.get("gguf_file")
+        build = qwen4_catalog_build(launch.served_name, gguf_file)
+        if build and not launch.model_path:
+            model_args = ["--family", "qwen4-35b-a3b", "--model", build]
+            if launch.hub_cache is not None:
+                shard = cached_qwen4_shard(launch.served_name, gguf_file, build, launch.hub_cache)
+                if shard is not None:
+                    # The generic GGUF importer cannot infer every Qwen4 build.
+                    # Keep the signed catalog identity and point setup at its own shards.
+                    model_args.extend(["--model-path", str(shard.parent)])
+        else:
+            model_args = ["--model-path", launch.model_path]
         return Command(
             [
                 sys.executable,
@@ -121,7 +158,11 @@ class Strata(ServerEngine):
                     "strata_native_server.py" if windows else "strata_server.py"
                 ),
                 *cli,
-                *(["--", "--data-dir", launch.env_path / "models"] if windows else []),
+                *(["--"] if windows else []),
+                *(
+                    ["--data-dir", launch.model_data_dir or launch.env_path / "models"]
+                    if windows or launch.model_data_dir else []
+                ),
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,
