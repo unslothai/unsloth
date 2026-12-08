@@ -1889,6 +1889,8 @@ _CUT_STEP_QUEUED: dict = {}
 _CUT_STEP_HOOK: dict = {}
 # index -> step checks skipped for low driver-free memory this load
 _CUT_STEP_LOWMEM: dict = {}
+# index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
+_CUT_PLACE: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
@@ -1948,11 +1950,19 @@ def _render_digest() -> str:
     return h.hexdigest()[:12]
 
 
-def _verdict_holds(verdict: dict) -> bool:
+def _verdict_holds(verdict: dict, index: Any = None) -> bool:
+    """A sustained whole-step veto times the GEMMs alone and holds anywhere. A render check's veto times whole
+    renders, so it holds only for loads placed as the one it ran on (``note_placement``): renders of a streamed
+    denoiser (block-streamed CUDA graphs, encoder groups paged in per prompt) are no verdict on a resident one."""
     if "render_s" not in verdict:
         return True
     from . import diffusion_int8_cutlass_defer as defer
-    return defer.render_check_enabled() and verdict.get("rc") == _render_digest()
+
+    return (
+        defer.render_check_enabled()
+        and verdict.get("rc") == _render_digest()
+        and verdict.get("place") == _CUT_PLACE.get(index)
+    )
 
 
 def _step_reset(index: int) -> None:
@@ -1965,6 +1975,7 @@ def _step_reset(index: int) -> None:
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
         _CUT_INHERITED,
+        _CUT_PLACE,
     ):
         d.pop(index, None)
 
@@ -2030,7 +2041,7 @@ def _step_table(index: int) -> dict:
 def _step_stored(index: int, sig: str) -> Optional[dict]:
     sigs = _step_table(index).get("sigs")
     hit = sigs.get(sig) if isinstance(sigs, dict) else None
-    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit)
+    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit, index)
     return hit if ok else None
 
 
@@ -2133,7 +2144,7 @@ def _step_apply(index: int, logger: Any) -> int:
         if (
             not isinstance(verdict, dict)
             or verdict.get("keep") is not False
-            or not _verdict_holds(verdict)
+            or not _verdict_holds(verdict, index)
         ):
             continue
         shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
@@ -2170,6 +2181,24 @@ def _step_apply(index: int, logger: Any) -> int:
                 cut.STEP_CHECK_ENV,
             )
     return len(losers)
+
+
+def note_placement(
+    placement: Any,
+    logger: Any = None,
+    indices: Any = None,
+) -> int:
+    """The load placed its denoiser (diffusion.py's offload policy: ``none``, ``group``, ``streaming`` ...): render
+    check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
+    another placement do not (``_verdict_holds``). Returns the plan entries moved."""
+    moved = 0
+    for index in list(indices if indices is not None else _CUT_CKEY):
+        _CUT_PLACE[index] = None if placement is None else str(placement)
+        try:
+            moved += _step_apply(index, logger)
+        except Exception:  # noqa: BLE001 - the race verdicts stand
+            pass
+    return moved
 
 
 def _step_operands(index: int, mix: list) -> Optional[list]:
@@ -2946,6 +2975,8 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 "w": [],
                 "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
                 "rc": _render_digest(),
+                # whole renders: the verdict of this placement only (``_verdict_holds``)
+                "place": _CUT_PLACE.get(index),
             }
             _step_store(index, mix, sig, verdict)
             _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")

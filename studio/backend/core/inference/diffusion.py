@@ -14723,6 +14723,13 @@ class DiffusionBackend:
                         pipe_kwargs.clear()
                         clear_gpu_cache()
 
+        int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+        if int8_gemm_mod is not None:
+            # INT8 render-check vetoes are per placement: this load's apply before the first image, no other's
+            try:
+                int8_gemm_mod.note_placement(effective_policy, logger)
+            except Exception:  # noqa: BLE001 - the race verdicts stand
+                pass
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
             "diffusion.loaded: repo=%s base=%s device=%s offload=%s tiling=%s resolved=[%s] reasons=%s "
