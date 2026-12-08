@@ -1515,7 +1515,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 ep_size = None
                 optim = str(request.get("optim") or "").lower()
                 if "muon" in optim:
-                    # Muon recipes are the default, so say why a MoE skipped its faster layout.
+                    # Muon picked by hand: say why a MoE skipped its faster layout.
                     notes.append(
                         f"Expert parallel is off because {optim} cannot train routed experts split across "
                         "GPUs. AdamW 8-bit would train this model expert parallel, which is faster for a MoE."
