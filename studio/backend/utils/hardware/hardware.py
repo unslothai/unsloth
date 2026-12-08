@@ -6782,13 +6782,18 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     """``fp8_block`` (4-bit converts it to NF4), ``fp8`` / ``nvfp4`` (kept as stored, 4-bit dropped) or ``dense``
     (4-bit dropped, decompressed to 16 bit); None leaves the usual sizing."""
     quant = _quant_dict(config)
-    if quant is None or quant.get("dequantize"):
+    if quant is None:
         return None
     method = str(quant.get("quant_method") or "").lower()
     if method == "fp8":
         nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
         packed = str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES
-        return "fp8_block" if quant.get("weight_block_size") and not (nf4_off or packed) else "fp8"
+        if quant.get("weight_block_size") and not (nf4_off or packed):
+            return None if quant.get("dequantize") else "fp8_block"
+        # dequantize: transformers expands it to 16 bit, and 4-bit is dropped.
+        return "dense" if quant.get("dequantize") else "fp8"
+    if quant.get("dequantize"):
+        return None
     if method != "modelopt":
         return None
     model_types = {
@@ -6831,7 +6836,16 @@ def _frozen_table_stored_bytes_per_param(config) -> int:
             if isinstance(value, (list, tuple))
             else []
         )
-    return 2 if any("ngram_embedding" in str(n) or "engram" in str(n) for n in names) else 1
+    # The table itself, not a projection inside the engram block (engram.wkv).
+    table = ("ngram_embedding", "engram_table", "engram.embed")
+    return (
+        2
+        if any(
+            any(t in str(n) for t in table) or str(n).rstrip("*").rstrip(".").endswith("engram")
+            for n in names
+        )
+        else 1
+    )
 
 
 def _get_hf_safetensors_file_bytes(
@@ -6843,12 +6857,10 @@ def _get_hf_safetensors_file_bytes(
 
         if hf_env_offline():
             return None
-        from huggingface_hub import HfApi
-        from hub.utils.hf_tokens import call_hub_with_anonymous_retry
+        from utils.models.model_config import _hub_model_info
 
-        info = call_hub_with_anonymous_retry(
-            HfApi().model_info, hf_token, model_name, files_metadata = True
-        )
+        # Bounded, anonymous retry, and shared with the caller's scope when one is open.
+        info = _hub_model_info(model_name, hf_token, files_metadata = True)
         # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
         shards = [
             s

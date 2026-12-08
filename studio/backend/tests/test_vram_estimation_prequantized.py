@@ -172,6 +172,11 @@ def test_dequantize_flag_and_nvfp4_kernels_off_stay_16bit(estimate, monkeypatch)
         _config({**FP8_QUANT, "dequantize": True}), FP8_BYTES, load_in_4bit = False
     )
     assert quantized == plain and "prequantized_weight_gb" not in meta
+    # Per-tensor fp8 with dequantize: 4-bit is dropped, so it is 16 bit with the toggle on too.
+    _, quantized, _ = estimate(
+        _config({"quant_method": "fp8", "dequantize": True}), FP8_BYTES, load_in_4bit = True
+    )
+    assert quantized == plain
     for env in ("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "UNSLOTH_PACKED_EXPERTS"):
         monkeypatch.setenv(env, "0")
         _, quantized, meta = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)
@@ -265,8 +270,8 @@ def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
         "draft/model.safetensors": 1,
         "README.md": 9,
     }
-    import hub.utils.hf_tokens as hf_tokens
     import utils.utils as uu
+    from utils.models import model_config
 
     monkeypatch.setattr(uu, "hf_env_offline", lambda: False)
 
@@ -274,7 +279,7 @@ def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
         info = SimpleNamespace(
             siblings = [SimpleNamespace(rfilename = n, size = b) for n, b in sizes.items()]
         )
-        monkeypatch.setattr(hf_tokens, "call_hub_with_anonymous_retry", lambda *a, **k: info)
+        monkeypatch.setattr(model_config, "_hub_model_info", lambda *a, **k: info)
         return hardware._get_hf_safetensors_file_bytes("org/repo")
 
     assert hub(files) == 7
@@ -290,6 +295,8 @@ def test_quant_config_variants():
         )
         == 2
     )
+    wkv_only = {**MODELOPT_QUANT, "ignore": ["layers.*.engram.wkv"]}  # a projection, not the table
+    assert hardware._frozen_table_stored_bytes_per_param(_config(wkv_only)) == 1
     text_only = _ns(
         {
             "model_type": "qwen4_moe",
