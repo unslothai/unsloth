@@ -282,3 +282,35 @@ def test_resume_checkpoint_saved_with_4bit_embedding_state():
         p.grad = torch.randn_like(p)
     new.step()
     assert all(float(new.state[p]["step"]) == 2 for p in qs)
+
+
+def test_resume_8bit_checkpoint_at_4bit_requantizes():
+    torch.manual_seed(3)
+    emb = torch.nn.Parameter(torch.randn(64, 128))
+    opt = _make(emb, (emb.numel(),))
+    emb.grad = torch.randn_like(emb)
+    opt.step()
+    st = opt.state[emb]
+    m8 = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float())
+    q = torch.nn.Parameter(emb.detach().clone())
+    opt4 = _make(q, (q.numel(),), embedding_bits = 4)
+    opt4.load_state_dict(copy.deepcopy(opt.state_dict()))
+    st4 = opt4.state[q]
+    assert "m_codes" in st4 and "state1" not in st4 and float(st4["step"]) == 1
+    m4, _ = A._dequantize_4bit(st4, q.numel(), opt4._table, 1e-8)
+    assert ((m4 - m8).norm() / m8.norm()).item() < 0.2  # 4-bit NF4 m: ~10%
+
+
+def test_parallel_planner_prices_8bit_embedding_state():
+    from types import SimpleNamespace
+
+    from unsloth import parallel_auto as P
+
+    model = torch.nn.Sequential(torch.nn.Embedding(512, 128))
+    model.get_input_embeddings = lambda: model[0]
+    args = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
+    per = P._adamw_4bit_embedding_bytes(args, model, "adamw_4bit_unsloth")
+    assert per == {512 * 128: 2 + 8 / 256}
+    args.optim_args = "unsloth_adamw_4bit=1,embedding_bits=4"
+    assert P._adamw_4bit_embedding_bytes(args, model, "adamw_4bit_unsloth") == {}
+    assert P._adamw_4bit_embedding_bytes(args, model, "adamw_8bit") == {}

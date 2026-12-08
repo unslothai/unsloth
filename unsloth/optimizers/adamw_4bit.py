@@ -137,6 +137,10 @@ def _store_8bit(st, key, x, e0, e1, code):
     st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
 
 
+def _saved_bits(st):
+    return 4 if "m_codes" in st else 8 if "state1" in st else None
+
+
 def _step_8bit_torch(
     p,
     g,
@@ -544,7 +548,6 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
         self.kernel_8bit_calls = 0  # 8-bit state (embedding) kernel launches (engagement count)
-        self._plans_8bit = {}
         self.native_cpu_calls = 0  # engagement count
         self._numels_8bit = (
             frozenset()
@@ -664,20 +667,11 @@ class AdamW4bit(torch.optim.Optimizer):
         ):
             from ..kernels.adam8bit_blockwise import MultiTensorPlan, bump_versions
             try:
-                key = (p.data_ptr(), p.numel(), p.dtype, st["state1"].data_ptr(), st["state2"].data_ptr(),
-                       st["absmax1"].data_ptr(), st["absmax2"].data_ptr(), st["qmap1"].data_ptr())  # fmt: skip
-                plans = self.__dict__.setdefault("_plans_8bit", {})
-                plan = plans.get(key)
-                t = int(st["step"])
-                if plan is None or getattr(plan, "next_step", None) != t:
-                    if len(plans) >= _MAX_PLANS:
-                        plans.clear()
-                    # The plan keeps the step on the device and advances it before each launch.
-                    plan = plans[key] = MultiTensorPlan([p], [{**st, "step": t - 1}], [0], True)
+                # Built per step (one or two embeddings): a cached plan would pin state offload's staged views.
+                plan = MultiTensorPlan([p], [{**st, "step": int(st["step"]) - 1}], [0], True)
                 plan.set_grads([g])
                 plan.set_seeds([seed] if p.dtype is torch.bfloat16 else None)
                 plan.launch([(group["lr"], b1, b2, eps, group["weight_decay"])], decay_before = True)
-                plan.next_step = t + 1
                 bump_versions([p])
                 self.kernel_8bit_calls = getattr(self, "kernel_8bit_calls", 0) + 1
                 return
@@ -946,10 +940,8 @@ class AdamW4bit(torch.optim.Optimizer):
         id_set = set(ids)
         saved, dense = {}, {}
         saved_eps = {i: g.get("eps", 1e-8) for g in state_dict["param_groups"] for i in g["params"]}
-        to_8bit = {
-            i: (p, group)
-            for i, (p, group) in zip(ids, self._slots())
-            if self._bits(_local(p), group, p.numel()) == 8
+        bits = {
+            i: self._bits(_local(p), group, p.numel()) for i, (p, group) in zip(ids, self._slots())
         }
         light = dict(state_dict)
         light["state"] = {}
@@ -957,9 +949,9 @@ class AdamW4bit(torch.optim.Optimizer):
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
-            elif key in id_set and isinstance(st, dict) and "m_codes" in st and key in to_8bit:
-                # Saved before embeddings moved to 8-bit state: requantize, as from float32 moments (decoded
-                # one weight at a time, with the eps it was encoded with).
+            elif key in bits and isinstance(st, dict) and _saved_bits(st) not in (None, bits[key]):
+                # Saved at another embedding precision: requantize, as from float32 moments (decoded one weight
+                # at a time, 4-bit with the eps it was encoded with).
                 dense[key] = (st, saved_eps[key])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif key in id_set and isinstance(st, dict):
@@ -983,9 +975,13 @@ class AdamW4bit(torch.optim.Optimizer):
             if i in dense:
                 moments = dense.pop(i)
                 if isinstance(moments[0], dict):
-                    moments = _dequantize_4bit(
-                        moments[0], _local(p).numel(), self._table, moments[1]
-                    )
+                    raw, eps = moments
+                    if "m_codes" in raw:
+                        moments = _dequantize_4bit(raw, _local(p).numel(), self._table, eps)
+                    else:
+                        code1, code2 = raw["qmap1"].float(), raw["qmap2"].float()
+                        moments = (_dequantize_8bit(raw["state1"], raw["absmax1"], code1),
+                                   _dequantize_8bit(raw["state2"], raw["absmax2"], code2))  # fmt: skip
                 values = self._load_dense(p, group, _seed_index(index, count, p), *moments)
                 del moments
             else:
@@ -998,7 +994,6 @@ class AdamW4bit(torch.optim.Optimizer):
                     out = v.to(device = out.device, dtype = v.dtype)
                 self.state[p][k] = out
         self._plans.clear()
-        self.__dict__.get("_plans_8bit", {}).clear()
         for hook in list(post_hooks.values()):
             hook(self)
 
