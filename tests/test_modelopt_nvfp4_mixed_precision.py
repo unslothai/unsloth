@@ -423,6 +423,9 @@ def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
     got, want = table(ids).float(), ref[table_name][ids]
     assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
     assert torch.isfinite(model(input_ids = torch.tensor([[3, 4, 5, 6]])).logits).all()
+    # Only a resident FP8 table is recorded for a saved base: the RAM store saves decoded rows.
+    recorded = getattr(model.config, mo.FP8_TABLES_SAVED_ATTR, None)
+    assert recorded == ([table_name] if table_mode == "gpu" else None)
 
 
 def test_glob_end_anchor_of_python_3_14(monkeypatch):
@@ -506,3 +509,27 @@ def test_text_only_config_keeps_the_saved_fp8_table_record():
     text = _get_text_only_config(parent, "x")
     assert getattr(text, mo.FP8_TABLES_SAVED_ATTR) == names
     assert mo.arm_saved_fp8_tables(text)
+
+
+def test_fp8_table_glob_entry(tmp_path):
+    path = str(tmp_path)
+    ref, _ = _write(path)
+    cfg = json.load(open(os.path.join(path, "config.json")))
+    layers = cfg["quantization_config"]["quantized_layers"]
+    layers["model.embed_*"] = layers.pop("model.embed_tokens")
+    json.dump(cfg, open(os.path.join(path, "config.json"), "w"))
+    model, info = _load(path)
+    assert not info["unexpected_keys"], info["unexpected_keys"]
+    emb = model.model.embed_tokens
+    assert type(emb).__name__ == "FP8Embedding"
+    want = ref["model.embed_tokens"]
+    assert ((emb(torch.arange(V)).float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+def test_serialized_globs_use_the_portable_end_anchor(monkeypatch):
+    # A config saved on Python 3.14 (fnmatch ends with \z) must reload where `re` has no \z.
+    real = mo.fnmatch.translate
+    monkeypatch.setattr(mo.fnmatch, "translate", lambda p: real(p)[: -len("\\Z")] + "\\z")
+    entries = mo._ct_ignore(["model.layers.*.self_attn"], None)
+    assert any(e.startswith("re:") for e in entries)
+    assert all(not e.endswith("\\z") for e in entries)

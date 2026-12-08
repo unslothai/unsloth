@@ -103,6 +103,26 @@ def _group_ok(group, mixed: bool = False) -> bool:
     )
 
 
+def _glob_regex(pattern) -> str:
+    # Python 3.14 ends fnmatch.translate with \z, which older `re` rejects when a saved config is reloaded.
+    return re.sub(r"\\z$", r"\\Z", fnmatch.translate(pattern))
+
+
+def _name_hit(mod_name, wanted):
+    """Original quantized_layers entry naming module ``mod_name`` (exact, dotted suffix or glob), else None."""
+    hit = wanted.get(mod_name)
+    if hit is not None:
+        return hit
+    for v, name in wanted.items():
+        if mod_name.endswith("." + v):
+            return name
+        if any(c in v for c in "*?[") and (
+            fnmatch.fnmatchcase(mod_name, v) or fnmatch.fnmatchcase(mod_name, "*." + v)
+        ):
+            return name
+    return None
+
+
 def _ct_ignore(names, config) -> list:
     from .modelopt_fp8 import _checkpoint_renames, _renamed
 
@@ -113,7 +133,7 @@ def _ct_ignore(names, config) -> list:
         variants += ["model." + v for v in variants if not v.startswith(("*", "model."))]
         for v in variants:
             # compressed-tensors matches exact names, or `re:` patterns with re.match.
-            entry = "re:" + fnmatch.translate(v) if any(c in v for c in "*?[") else v
+            entry = "re:" + _glob_regex(v) if any(c in v for c in "*?[") else v
             if entry not in out:
                 out.append(entry)
     return out
@@ -323,16 +343,19 @@ def _swap_in_fp8_tables(model, names) -> int:
             wanted[v] = name
     swapped = 0
     found = {}
+    resident = []
     for mod_name, module in list(model.named_modules()):
-        hit = wanted.get(mod_name)
-        if hit is None:
-            hit = next((n for v, n in wanted.items() if mod_name.endswith("." + v)), None)
+        hit = _name_hit(mod_name, wanted)
         if hit is None:
             continue
         found[mod_name] = hit
         # FP8Embedding: already swapped. UnslothFrozenTableEmbedding: unsloth_zoo streams the table off the GPU
-        # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself.
-        if type(module).__name__ in ("FP8Embedding", "UnslothFrozenTableEmbedding"):
+        # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself;
+        # it also saves decoded rows, so it is not recorded as an FP8 table.
+        if type(module).__name__ == "FP8Embedding":
+            resident.append(mod_name)
+            continue
+        if type(module).__name__ == "UnslothFrozenTableEmbedding":
             continue
         if type(module) is not torch.nn.Embedding:
             raise RuntimeError(
@@ -351,6 +374,7 @@ def _swap_in_fp8_tables(model, names) -> int:
         parent_name, _, child = mod_name.rpartition(".")
         parent = model.get_submodule(parent_name) if parent_name else model
         setattr(parent, child, new)
+        resident.append(mod_name)
         swapped += 1
     missing = sorted(set(names) - set(found.values()))
     if missing:
@@ -360,9 +384,9 @@ def _swap_in_fp8_tables(model, names) -> int:
             "still load, they load without their scale.",
             missing,
         )
-    if found:
+    if resident:
         try:
-            setattr(model.config, FP8_TABLES_SAVED_ATTR, sorted(found))
+            setattr(model.config, FP8_TABLES_SAVED_ATTR, sorted(resident))
         except Exception:
             pass
     return swapped
@@ -375,9 +399,7 @@ def _refuse_nvfp4_tables(model, names) -> None:
     renames = _checkpoint_renames(model.config)
     wanted = {v: name for name in names for v in _variants(name, renames)}
     for mod_name, module in model.named_modules():
-        hit = wanted.get(mod_name) or next(
-            (n for v, n in wanted.items() if mod_name.endswith("." + v)), None
-        )
+        hit = _name_hit(mod_name, wanted)
         if hit is not None and (
             isinstance(module, torch.nn.Embedding)
             or type(module).__name__ == "UnslothFrozenTableEmbedding"
