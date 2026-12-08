@@ -2588,13 +2588,19 @@ export const pl = {
         timeFormatDescription: "Pokazuj godziny w formacie 12- lub 24-godzinnym.",
         timeFormatSystem: "Domyślny systemowy",
         timeFormat12: "12-godzinny",
-        timeFormat24: "24-godzinny",
+        timeFormat24: "Format 24-godzinny",
+        timeZone: "Strefa czasowa",
+        timeZoneDescription: "Pokazuj godziny w wybranej strefie czasowej.",
+        time: "Czas",
+        timeDescription: "Format zegara i strefa czasowa dla wszystkich godzin wyświetlanych w Unsloth.",
+        timeZoneSystem: "Domyślna systemowa",
+        timeZoneSearch: "Szukaj stref czasowych",
+        timeZoneNoResults: "Brak pasujących stref czasowych",
       },
       notifications: {
         sectionTitle: "Powiadomienia",
-        showLoadedModels: "Karta wczytanych modeli",
-        showLoadedModelsDescription:
-          "Karta w rogu ze wszystkimi wczytanymi modelami, aby zwolnić model jednym kliknięciem.",
+        showLoadedModels: "Pokaż kartę załadowanych modeli",
+        showLoadedModelsDescription: "Mała karta w rogu z listą modeli w pamięci, aby zwolnić dowolny z nich jednym kliknięciem.",
         updateReminders: "Przypomnienia o aktualizacjach",
         updateRemindersDescription:
           "Jak często proponować nową wersję, gdy jest gotowa.",
@@ -2628,6 +2634,12 @@ export const pl = {
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:
           "Nie udało się zaktualizować ustawienia uruchamiania po zalogowaniu.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikacja desktopowa",
+      },
+      transfers: {
+        sectionTitle: "Pobieranie i przesyłanie",
       },
       power: {
         sectionTitle: "Zasilanie",
@@ -5350,10 +5362,12 @@ export const pl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "głębokość pobierania z wyprzedzeniem",
       offloadPanelPinned: "przypięte",
-      offloadPanelSweepNote:
-        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Nieznana karta",
+      offloadPanelSweepNote:
+        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
+      offloadPanelRunning: "Działa",
+      offloadPanelLayer: "Warstwa {index}",
       gradCheckpoint: "Punkty kontrolne gradientu",
       gradCheckpointTooltip:
         "Wymień moc obliczeniową na pamięć przez ponowne obliczanie aktywacji.",
@@ -6818,6 +6832,7 @@ export const pl = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizowanie backendu...",
+    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu...",
     downloadingApp: "Pobieranie aktualizacji aplikacji...",
     installing: "Instalowanie aktualizacji...",
     failed: "Aktualizacja nie powiodła się",

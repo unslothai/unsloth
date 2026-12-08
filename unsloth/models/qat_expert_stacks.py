@@ -49,7 +49,7 @@ def nvfp4_nonzero_per_tensor_scale(scale):
 
 
 def _qdq_2d_or_3d(w, quantizer):
-    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
+    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last; contiguous unless NVFP4) with a torchao quantizer."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
 
     if isinstance(quantizer, FakeQuantizerBase):
@@ -61,21 +61,30 @@ def _qdq_2d_or_3d(w, quantizer):
     if name == "NVFP4FakeQuantizeConfig":
         from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
 
+        try:  # also loads standalone (no package), where the kernels may not import
+            from ..kernels.nvfp4_fused_quant import (
+                nvfp4_expert_amax,
+                nvfp4_fake_quantize_fused,
+                to_nvfp4_fused,
+            )
+        except ImportError:
+            nvfp4_expert_amax = nvfp4_fake_quantize_fused = to_nvfp4_fused = None
         scale = None
         if quantizer.use_per_tensor_scale:
-            dims = tuple(range(1, w.dim())) if w.dim() == 3 else None
-            amax = (
-                torch.amax(torch.abs(w), dim = dims, keepdim = True)
-                if dims
-                else torch.max(torch.abs(w))
-            )
+            if nvfp4_expert_amax is not None:
+                amax = nvfp4_expert_amax(w)
+            elif w.dim() == 3:
+                amax = torch.amax(torch.abs(w), dim = (1, 2), keepdim = True)
+            else:
+                amax = torch.max(torch.abs(w))
             scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
+        if nvfp4_fake_quantize_fused is not None:
+            # One pass, any strides: no packed codes, scales or float32 dequantize temporaries.
+            out = nvfp4_fake_quantize_fused(w, scale)
+            if out is not None:
+                return out
         w = w.contiguous()
-        try:  # also loads standalone (no package), where the kernel may not import
-            from ..kernels.nvfp4_fused_quant import to_nvfp4_fused
-            q = to_nvfp4_fused(w, scale)
-        except ImportError:
-            q = None
+        q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
         if q is None:
             q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)
@@ -121,7 +130,8 @@ def fake_quantize_expert_stack(
     assert weight.dim() == 3, f"expected a 3-D expert stack, got {tuple(weight.shape)}"
     _check_batchable(quantizer)
     w = _reduction_last(weight, transposed)
-    if not w.is_contiguous():
+    # NVFP4 reads any strides (its fused kernel, else a copy inside _qdq_2d_or_3d).
+    if not w.is_contiguous() and type(quantizer).__name__ != "NVFP4FakeQuantizeConfig":
         w = w.contiguous()
     if type(quantizer).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         with torch.no_grad():

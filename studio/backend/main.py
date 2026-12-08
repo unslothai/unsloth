@@ -2933,6 +2933,7 @@ def _get_cached_system_gpu_info(
         get_backend_visible_gpu_info,
         get_cross_vendor_inference_gpu_info,
         get_mixed_vulkan_inference_gpu_info,
+        mark_displayed_vulkan_devices,
         get_visible_gpu_utilization,
         get_vulkan_inference_gpu_info,
         gpu_query,
@@ -3049,6 +3050,11 @@ def _get_cached_system_gpu_info(
                     # Pinnable only once the probe enumerated devices: without ordinals there is nothing to offer.
                     "gguf_gpu_ids_supported": bool(vulkan_info.get("devices")),
                 }
+                try:
+                    # The Live monitor bills a Vulkan model's buffers to the displayed cards they sit on.
+                    mark_displayed_vulkan_devices(gpu_info, inference_gpu_info)
+                except Exception as e:
+                    logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
                 # SMI row numbers, not the ordinals a pin is applied in.
                 inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
@@ -3235,6 +3241,23 @@ def _checkpoint_quant_formats() -> list[str]:
         return [*get_checkpoint_quant_formats(), *_engine_checkpoint_formats()]
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
         return []
+
+
+def _lora_precision_support() -> Optional[dict]:
+    """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
+    there is nothing to gate."""
+    try:
+        from utils.hardware import hardware
+
+        if not hardware.DETECTION_COMPLETE.is_set():
+            return None
+        if hardware.DEVICE != hardware.DeviceType.CUDA:
+            return {}
+        from core.training.low_precision import lora_precision_support
+
+        return lora_precision_support()
+    except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return {}
 
 
 def _int8_full_finetuning() -> bool:
@@ -3463,6 +3486,7 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
+        "lora_precision_support": _lora_precision_support(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }

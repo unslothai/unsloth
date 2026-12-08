@@ -12271,9 +12271,11 @@ def finish_block_swap_load(
     model,
     state,
     prefetch_depth = 2,
+    auto = False,
 ):
     """Install the swap over the layers `begin_block_swap_load` moved, once the loader is done
-    patching (their host copies are what the slot pool streams)."""
+    patching (their host copies are what the slot pool streams). `auto`: the count came from
+    offload_layers = "auto", so get_peft_model may re-plan it once the adapters are known."""
     if state is None or getattr(state, "layers", None) is None or not state.indices:
         return None
     head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
@@ -12299,6 +12301,8 @@ def finish_block_swap_load(
     )
     state.layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 
@@ -13800,6 +13804,95 @@ def _auto_block_swap_indices(
     return indices
 
 
+def _wrapper_chain(model):
+    """`model` and the models it wraps (PeftModel -> LoraModel -> the HF model), outermost first."""
+    chain, seen = [], set()
+    while model is not None and id(model) not in seen and hasattr(model, "__dict__"):
+        chain.append(model)
+        seen.add(id(model))
+        inner = model.__dict__.get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("model")
+        model = inner
+    return chain
+
+
+def _replan_load_auto_offload_for_adapters(model, swapper):
+    """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
+    every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
+    only), bring back to the GPU the layers the smaller reserve no longer needs. Never moves more layers out, and
+    keeps the load-time plan when the restore does not fit or nothing would come back."""
+    # The load marked the HF model; get_peft_model hands its PEFT wrapper. Clear the mark wherever it lives.
+    chain = _wrapper_chain(model)
+    depth = next(
+        (
+            m.__dict__["_unsloth_offload_layers_load_auto"]
+            for m in chain
+            if "_unsloth_offload_layers_load_auto" in m.__dict__
+        ),
+        None,
+    )
+    for m in chain:
+        m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if (
+        depth is None
+        # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
+        or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
+        or getattr(model, "peft_config", None) is None
+        or auto_swap_indices is None
+        or estimate_training_reserve_bytes is None
+        or not torch.cuda.is_available()
+    ):
+        return swapper
+    old = list(getattr(swapper, "indices", None) or ())
+    if not old:
+        return swapper
+    layers = find_decoder_layers(model)
+    plan_depth = auto_plan_depth(depth)
+    reserve, _ = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)
+    restore = _offload_restore_bytes(swapper)
+    free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+    if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        return swapper
+    # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
+    per_layer = max(1, swapper.host_bytes() // len(old))
+    short = max(reserve - (f - restore.get(device, 0)) for device, f in free.items())
+    want = 0 if short <= 0 else -(-short // per_layer) + int(plan_depth)
+    if want > len(old) - 2:
+        return swapper
+
+    def point_at(swap):
+        # Every wrapper level that named the old swapper names the new one, so none keeps a removed swap.
+        layers._unsloth_block_swap = swap
+        for m in chain:
+            if m is model or "_unsloth_block_swap" in m.__dict__:
+                m._unsloth_block_swap = swap
+        return swap
+
+    swapper.remove()
+    point_at(None)
+    del swapper
+    try:
+        indices = _auto_block_swap_indices(model, plan_depth)
+        indices = old if len(indices) >= len(old) else indices
+        swapper = point_at(_attach_block_swap(model, indices, depth) if indices else None)
+    except Exception as e:
+        # remove() brought every layer back: put the load-time plan back.
+        print(f"Unsloth: offload_layers = 'auto' kept the load-time plan ({e}).")
+        return point_at(_attach_block_swap(model, old, depth))
+    new = len(getattr(swapper, "indices", None) or ())
+    if new < len(old):
+        # The trainer may still move more out for its real batch (re-planned layers are an "auto" plan).
+        model._unsloth_offload_layers_auto = depth
+        print(
+            f"Unsloth: offload_layers = 'auto' re-planned for the LoRA adapters: {len(old)} -> {new} of "
+            f"{len(layers)} decoder layers in host RAM."
+        )
+    return swapper
+
+
 def install_block_swap(
     model,
     offload_layers = 0,
@@ -13820,6 +13913,11 @@ def install_block_swap(
             "nothing to save and the slot pool runs dry mid-forward."
         )
     if existing is not None:
+        # get_peft_model passes 0 when the caller named no count.
+        if offload_layers in (None, "auto") or (
+            offload_layers == 0 and not isinstance(offload_layers, bool)
+        ):
+            return _replan_load_auto_offload_for_adapters(model, existing)
         return existing
     if getattr(model, "vllm_engine", None) is not None:
         raise ValueError(

@@ -8788,3 +8788,31 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
   --glass-glow: linear-gradient(rgb(255 255 255 / .06), rgb(255 255 255 / .016) 12px, transparent 26px), linear-gradient(to top, rgb(255 255 255 / .032), transparent 24px);
 }
 
+
+@keyframes prompt-enhance-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+.unsloth-composer-input[data-enhancing] {
+	animation: prompt-enhance-breathe 1.4s ease-in-out infinite;
+	cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+	.unsloth-composer-input[data-enhancing] {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

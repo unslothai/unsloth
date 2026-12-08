@@ -147,11 +147,9 @@ class _Rows:
 
 
 def _slice_dataset_rows(monkeypatch):
-    # studio/backend holds a tests/ package that shadows the repo's; leave sys.path restored.
-    monkeypatch.setattr(sys, "path", list(sys.path))
     backend = str(REPO_ROOT / "studio" / "backend")
     if backend not in sys.path:
-        sys.path.insert(0, backend)
+        monkeypatch.syspath_prepend(backend)
     from core.training.dataset_bounds import slice_dataset_rows
 
     return slice_dataset_rows

@@ -19,7 +19,14 @@ _FILE_NAME = "diffusion_quant_probe.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
 # Env prefixes that can change a verdict.
-_ENV_PREFIXES = ("UNSLOTH_DIFFUSION_", "UNSLOTH_NVFP4", "UNSLOTH_INT8", "TORCHAO", "TORCHINDUCTOR_")
+_ENV_PREFIXES = (
+    "UNSLOTH_DIFFUSION_",
+    "UNSLOTH_NVFP4",
+    "UNSLOTH_INT8",
+    "UNSLOTH_NATIVE_INT8",
+    "TORCHAO",
+    "TORCHINDUCTOR_",
+)
 _ENV_IGNORED = frozenset(
     {
         _ENV,
