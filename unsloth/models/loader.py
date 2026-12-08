@@ -1357,14 +1357,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         + ("Load once online, or pass" if offline else "Pass")
         + " use_kernels = False to skip this."
     )
-    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe must not
+    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
     # fail the recovered load.
     try:
         try:
             print(line)
         except UnicodeEncodeError:
             print(line.encode("ascii", "backslashreplace").decode("ascii"))
-    except OSError:
+    except (OSError, ValueError):
         pass
     return None
 

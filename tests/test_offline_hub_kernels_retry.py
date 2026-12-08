@@ -309,3 +309,13 @@ def test_closed_stdout_still_returns_the_model(patched, monkeypatch):
     monkeypatch.setattr(sys, "stdout", Closed())
     model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
     assert model.resets == 1
+
+
+def test_closed_stdout_stream_still_returns_the_model(patched, monkeypatch):
+    import io
+
+    stream = io.StringIO()
+    stream.close()
+    monkeypatch.setattr(sys, "stdout", stream)
+    model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1
