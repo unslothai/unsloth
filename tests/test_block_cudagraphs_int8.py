@@ -24,8 +24,15 @@ class _Layer(torch.nn.Module):
         self.mlp.down_proj = proj
 
 
-def _real_int8_linear():
+def _real_bnb():
     bnb = pytest.importorskip("bitsandbytes")
+    if getattr(bnb, "__unsloth_shim__", False):
+        pytest.skip("the bitsandbytes shim has no 8-bit layers")
+    return bnb
+
+
+def _real_int8_linear():
+    bnb = _real_bnb()
     return bnb.nn.Linear8bitLt(8, 8, bias = False, has_fp16_weights = False)
 
 
@@ -54,7 +61,7 @@ def test_the_scan_never_calls_a_weight_property():
 
 
 def test_an_int8params_weight_alone_marks_the_block():
-    bnb = pytest.importorskip("bitsandbytes")
+    bnb = _real_bnb()
     proj = torch.nn.Module()
     proj.weight = bnb.nn.Int8Params(torch.zeros(8, 8), requires_grad = False)
     layer = _Layer(proj)
