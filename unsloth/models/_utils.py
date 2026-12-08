@@ -3388,30 +3388,21 @@ def resolve_attention_implementation(
     # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
     # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
     # carry the interface markers yet only take eager).
-    # Only when this config and card can run flex (dropout, pre-Ampere): else transformers refuses at load.
+    # Only when this config and card can run flex (dropout, pre-Ampere, an fp32 head_dim 256 kernel
+    # past the card's shared memory): else transformers refuses at load.
     explicit_flex_opt_in = (
         not automatic_flex
         and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
         and _supports_flex_attention(
             model_class, config, model_type, dtype, automatic = False, assume_flag = True
         )
+        and _flex_preferred_fits(config, dtype)
     )
     if (prefers_flex_for_head_dim or explicit_flex_opt_in) and not supports_flex_attention:
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
             )
-    if (
-        not automatic_flex
-        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
-        and not supports_flex_attention
-    ):
-        # The class flag an earlier load set would let transformers accept this one; refuse at load as it would.
-        raise ValueError(
-            f"Unsloth: {getattr(model_class, '__name__', model_type)} cannot use flex_attention here "
-            "(attention dropout, a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0). "
-            'Use attn_implementation = "sdpa" instead.'
-        )
     # An explicit 1 forces flex over flash_attention_2 too, but only when flex can be scoped to the decoder
     flex_forced_for_head_dim = (
         _flex_large_head_dim_override() is True

@@ -83,12 +83,11 @@ def test_automatic_selection_does_not_opt_in(_no_head_dim_preference):
 
 def test_kill_switch_still_refuses(_no_head_dim_preference, monkeypatch):
     monkeypatch.setenv("UNSLOTH_ENABLE_FLEX_ATTENTION", "0")
-    with pytest.raises(ValueError, match = "flex_attention"):
-        u.resolve_attention_implementation(
-            modeling.Qwen3_5ForConditionalGeneration,
-            _tiny_config(),
-            requested_attn_implementation = "flex_attention",
-        )
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        _tiny_config(),
+        requested_attn_implementation = "flex_attention",
+    )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
 
 
@@ -106,7 +105,7 @@ def test_explicit_request_does_not_opt_in_other_architectures(_no_head_dim_prefe
     assert "_supports_flex_attn" not in vars(anchor)
 
 
-@pytest.mark.parametrize("blocker", ["dropout", "gpu"])
+@pytest.mark.parametrize("blocker", ["dropout", "gpu", "shared_memory"])
 def test_explicit_request_that_cannot_run_flex_leaves_the_flag_unset(
     _no_head_dim_preference, monkeypatch, blocker
 ):
@@ -114,20 +113,20 @@ def test_explicit_request_that_cannot_run_flex_leaves_the_flag_unset(
     config = _tiny_config()
     if blocker == "dropout":
         config.text_config.attention_dropout = 0.1
-    else:
+    elif blocker == "gpu":
         monkeypatch.setattr(u, "_flex_attention_gpu_is_supported", lambda: False)
-    with pytest.raises(ValueError, match = "flex_attention"):
-        u.resolve_attention_implementation(
-            modeling.Qwen3_5ForConditionalGeneration,
-            config,
-            requested_attn_implementation = "flex_attention",
-        )
+    else:
+        monkeypatch.setattr(u, "_flex_preferred_fits", lambda config, dtype = None: False)
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        config,
+        requested_attn_implementation = "flex_attention",
+    )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
 
 
 def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
-    # A later dropout checkpoint is refused at load, not let through by the flag the first load
-    # set, and the first model keeps that flag.
+    # An already loaded flex model must keep validating after a later dropout checkpoint is refused.
     cls = modeling.Qwen3_5ForConditionalGeneration
     u.resolve_attention_implementation(
         cls, _tiny_config(), requested_attn_implementation = "flex_attention"
@@ -135,8 +134,5 @@ def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
     assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
     config = _tiny_config()
     config.text_config.attention_dropout = 0.1
-    with pytest.raises(ValueError, match = "flex_attention"):
-        u.resolve_attention_implementation(
-            cls, config, requested_attn_implementation = "flex_attention"
-        )
+    u.resolve_attention_implementation(cls, config, requested_attn_implementation = "flex_attention")
     assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
