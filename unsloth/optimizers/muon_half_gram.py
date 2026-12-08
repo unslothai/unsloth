@@ -211,7 +211,8 @@ def gram_newton_schulz_sym(
     the half-Gram tiles) and touches the m x n stack only twice (R = Y Y^T, then Y <- Q Y). Takes the stack (B, m, n),
     m <= n, out of box and returns it in its dtype. `inner` float16: 3 more mantissa bits than bfloat16 keep R's
     roundoff from growing ~a^2 per step; each block restarts from the new Y. The input stays intact until both kernel
-    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back."""
+    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back, as does running
+    out of memory anywhere in the first block."""
     a, b, c = ns_coefficients
     X = box.pop()
     dtype = X.dtype
@@ -236,25 +237,38 @@ def gram_newton_schulz_sym(
         box.append(X)
         raise
     del X
-    for index, steps in enumerate(blocks):
-        Q = None
-        for step in range(steps):
-            if index or step:
-                if step == 0:
-                    R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
-                B = sym_gram(R, R, alpha = c, beta = b)
-            if step + 1 < steps:
-                T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
-                del R  # one square buffer fewer at the peak
-                R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
-                del T
-            if Q is None:
-                Q = B
-                Q.diagonal(dim1 = -2, dim2 = -1).add_(a)
-            else:
-                Q = sym_gram(B, Q, alpha = 1.0, beta = a, W = Q)  # P Q = a Q + B Q
-            del B
-        del R
-        Y = torch.bmm(Q, Y)
-        del Q
+    T = Q = None
+    first = True
+    try:
+        for index, steps in enumerate(blocks):
+            for step in range(steps):
+                if index or step:
+                    if step == 0:
+                        R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
+                    B = sym_gram(R, R, alpha = c, beta = b)
+                if step + 1 < steps:
+                    T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
+                    R = None  # one square buffer fewer at the peak
+                    R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
+                    T = None
+                if Q is None:
+                    Q = B
+                    Q.diagonal(dim1 = -2, dim2 = -1).add_(a)
+                else:
+                    Q = sym_gram(B, Q, alpha = 1.0, beta = a, W = Q)  # P Q = a Q + B Q
+                B = None
+            R = None
+            Y = torch.bmm(Q, Y)
+            Q = None
+            first = False
+    except torch.cuda.OutOfMemoryError:
+        if not first:
+            raise
+        # The first block has not touched Y: hand the input back (exact from the scaled float16 copy down to
+        # ~1e-7 of the normalized stack) so the caller falls back to the direct iteration.
+        R = B = T = Q = None
+        _drop_tuner_args()
+        box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
+        del Y
+        raise
     return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)

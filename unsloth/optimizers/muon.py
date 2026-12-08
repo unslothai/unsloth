@@ -581,6 +581,8 @@ _GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
 _GRAM_GPU_MIN_ASPECT = 1.5
 _GRAM_GPU_BLOCK = 3
 _GRAM_GPU_CALLS = {"triton": 0}
+# Iteration counts the float16 Gram recurrence was validated for; more steps grow directions float16 cannot hold.
+_GRAM_GPU_MAX_STEPS = 5
 
 
 def _gram_gpu_blocks(ns_steps):
@@ -610,7 +612,7 @@ def _use_gram_gpu(
 ):
     """Y is the wide (m <= n) normalized stack. DDP replicas keep the agreed direct half-Gram: their own autotune of
     these kernels could round differently per rank."""
-    if ns_steps <= 0 or _compiling():
+    if not 0 < ns_steps <= _GRAM_GPU_MAX_STEPS or _compiling():
         return False
     if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return False

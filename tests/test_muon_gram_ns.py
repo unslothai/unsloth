@@ -417,3 +417,59 @@ def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
     e_direct, e_gram = (((outs[g] - ref).norm() / ref.norm()).item() for g in ("0", "1"))
     assert e_gram <= 1.25 * e_direct + 2e-3, (e_gram, e_direct)
     assert outs["1"][1:].norm() > 0.5 * ref[1:].norm()
+
+
+@pytest.mark.parametrize("at", [3, 6, 8, 10])
+def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
+    """Out of memory after the input was released but inside the first block: the direct path still runs on it."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(4))
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    calls = []
+
+    def gram(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == at:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _torch_sym_gram(*args, **kwargs)
+
+    _on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set())
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    assert torch.equal(out, expected)
+    assert M._HALF_GRAM_OOM_SHAPES
+
+
+def test_out_of_memory_after_the_first_block_propagates(monkeypatch):
+    kernel = _kernel_module()
+    calls = []
+
+    def gram(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 11:  # the second block's first Gram (the first block makes 10)
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _torch_sym_gram(*args, **kwargs)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    X = torch.randn(1, 16, 40, dtype = torch.bfloat16)
+    box = [X / torch.linalg.vector_norm(X.float()).to(X.dtype)]
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        kernel.gram_newton_schulz_sym(box, CO, (3, 2))
+    assert box == []
+
+
+def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
+    M = _load()
+    _cuda_like(monkeypatch, M)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
+    assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 6, CO)
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 25, CO)
