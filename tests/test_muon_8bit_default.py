@@ -87,7 +87,7 @@ def test_state_pricing_follows_the_default(tmp_path, gpu):
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     muon = S._sibling("muon")
-    # The by-path sibling is its own module object: route its device check the same way.
+    # by-path sibling is a separate module object: the gpu fixture doesn't patch it.
     muon._on_gpu = lambda p: True
     model = _big_model()
     p = model.proj.weight

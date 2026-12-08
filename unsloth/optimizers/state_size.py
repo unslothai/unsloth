@@ -207,7 +207,7 @@ def state_bytes_fn(
             "momentum_8bit", _parsed_optim_args(muon, args).get("momentum_8bit", None)
         )
         if explicit is None and "adamw_param_ids" in options:
-            explicit = False  # explicit optimizer kwargs without the flag: the class default
+            explicit = False  # kwargs-built optimizer without the flag: class default
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
 

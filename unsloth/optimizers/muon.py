@@ -2944,10 +2944,7 @@ def _distributed_world():
 
 
 def default_momentum_8bit(args, model):
-    """optim = 'muon' without momentum_8bit in optim_args: 8-bit momentum for full finetuning in one process on a
-    GPU (Qwen3-0.6B T4: peak -15%, eval loss equal over 3 seeds, step time flat). LoRA keeps float32 momentum
-    (tiny, and its Newton-Schulz runs in a CUDA graph); multi-process runs keep it for the distributed
-    Newton-Schulz paths. UNSLOTH_MUON_8BIT_DEFAULT=0 keeps float32 momentum everywhere."""
+    """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
     if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES:
         return False
     if model is None or getattr(model, "peft_config", None):
@@ -2959,7 +2956,7 @@ def default_momentum_8bit(args, model):
     except Exception:
         return False
     if len({p.device for p in trainable}) != 1:
-        return False  # weights split over devices (device_map): not measured, keep float32
+        return False
     floor = _muon_8bit_min_numel()
     return any(_on_gpu(p) and p.ndim in (2, 3) and p.numel() >= floor for p in trainable)
 
