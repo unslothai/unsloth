@@ -65,7 +65,7 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
-# Bumped when the counters' meaning changes; 2 = every 16-bit fallback path counts both GEMMs.
+# Bump when counter meanings change; 2 = every 16-bit fallback path counts both GEMMs.
 FP8_LORA_STATS_VERSION = 2
 FP8_LORA_STATS = {
     "fwd": 0,
@@ -1016,8 +1016,7 @@ def _fp8_base_forward(self, x):
             and not x.is_inference()
             and not torch.jit.is_tracing()
         ):
-            # autograd runs the input gradient outside these counters: a hook on this edge fires only when that
-            # GEMM runs (not for a bias-only grad, not on a discarded checkpoint recompute)
+            # Hook fires only if autograd runs the input-gradient GEMM (not bias-only grads or discarded recomputes)
             x = x.view_as(x)
             x.register_hook(_count_dgrad_16bit)
         if counting:

@@ -175,8 +175,6 @@ def test_decode_rows_use_the_16bit_weight():
 
 
 def test_linear_fallback_counts_its_input_gradient_once():
-    # The F.linear fallback leaves the input gradient to autograd: it counts on backward, once, even when
-    # non-reentrant checkpointing recomputes the forward.
     from torch.utils.checkpoint import checkpoint
 
     torch.manual_seed(0)
@@ -190,25 +188,20 @@ def test_linear_fallback_counts_its_input_gradient_once():
     FL.reset_fp8_lora_stats()
     checkpoint(lin, x, use_reentrant = False).float().sum().backward()
     assert FL.FP8_LORA_STATS["dgrad_16bit"] == 1, FL.FP8_LORA_STATS
-    assert (
-        FL.FP8_LORA_STATS["fwd_16bit"] == 2
-    ), FL.FP8_LORA_STATS  # the recompute runs the GEMM again
+    assert FL.FP8_LORA_STATS["fwd_16bit"] == 2, FL.FP8_LORA_STATS
     FL.reset_fp8_lora_stats()
     with torch.no_grad():
         lin(x)
     assert FL.FP8_LORA_STATS["fwd_16bit"] == 1 and FL.FP8_LORA_STATS["dgrad_16bit"] == 0
-    # A grad only for the bias skips the input-gradient GEMM.
     lin.bias = torch.nn.Parameter(torch.zeros(64, dtype = torch.bfloat16))
     FL.reset_fp8_lora_stats()
     torch.autograd.grad(lin(x).float().sum(), lin.bias)
     assert FL.FP8_LORA_STATS["dgrad_16bit"] == 0, FL.FP8_LORA_STATS
-    # An inference tensor that requires grad keeps working (no view, no hook).
     with torch.inference_mode():
         xi = torch.nn.Parameter(torch.randn(8, 64, dtype = torch.bfloat16))
     assert xi.is_inference() and xi.requires_grad
     lin(xi).float().sum().backward()
     assert xi.grad is not None
-    # TorchScript tracing sees the same graph with and without grad.
     torch.jit.trace(lin, x.detach().requires_grad_())
 
 

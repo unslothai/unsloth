@@ -92,7 +92,7 @@ def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
 ) -> Optional[tuple[str, bool]]:
     """(log line, warn) from Core's counters in the already imported kernel module; never imports torch or Unsloth.
-    Core counts only eagerly run GEMMs, so no share is claimed; compiled: warn when no base GEMM was counted."""
+    compiled: warn when no base GEMM was counted."""
     if stats is None:
         import sys
 
@@ -110,7 +110,6 @@ def fp8_lora_gemm_summary(
         return None
     fp8, fallback = fwd + dgrad, fwd_16 + dgrad_16
     if fp8 + fallback == 0:
-        # e.g. fused kernels reading the weight directly; under compile also every fallback
         return "FP8 LoRA: no base GEMM was counted", compiled
     line = (
         f"FP8 LoRA base GEMMs: fp8 forward {fwd}, backward {dgrad}; "

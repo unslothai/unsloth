@@ -41,7 +41,6 @@ def test_summary_all_fp8_has_no_fallback():
 
 
 def test_summary_under_compile_with_nothing_counted_still_warns():
-    # Every GEMM fell back inside compiled layers: all counters stay 0.
     line, warn = fp8_lora_gemm_summary(_stats(), compiled = True)
     assert warn is True and "no base GEMM was counted" in line
     assert fp8_lora_gemm_summary(_stats(quantize = 5)) == (
@@ -56,7 +55,6 @@ def test_summary_none_without_gemms_or_counters(monkeypatch):
     assert fp8_lora_gemm_summary() is None
     assert low_precision._FP8_LORA_KERNELS not in sys.modules
     assert fp8_lora_gemm_summary({"fwd": 100, "dgrad": 0, "quantize": 28}) is None
-    # Older Core without the counter version: some 16-bit paths went uncounted.
     old = types.ModuleType(low_precision._FP8_LORA_KERNELS)
     old.FP8_LORA_STATS = _stats(fwd = 3, dgrad = 3)
     monkeypatch.setitem(sys.modules, low_precision._FP8_LORA_KERNELS, old)
@@ -95,7 +93,7 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
     _needs_trainer()
     from core.training import (
         trainer as trainer_module,
-    )  # before the fake kernel module shadows Core's
+    )
 
     module = _core(_stats(fwd = 3, dgrad_16bit = 3))
     monkeypatch.setitem(sys.modules, low_precision._FP8_LORA_KERNELS, module)
@@ -120,7 +118,7 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
     _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
     assert len(records) == 1 and records[0][0] == "i"
     records.clear()
-    module.FP8_LORA_STATS = _stats()  # compiled, nothing counted: still reported
+    module.FP8_LORA_STATS = _stats()
     _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
     assert len(records) == 1 and records[0][0] == "w"
     records.clear()
