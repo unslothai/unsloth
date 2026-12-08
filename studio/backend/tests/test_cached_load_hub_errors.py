@@ -193,11 +193,7 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
     if hasattr(tf_hub, "_is_offline_mode"):  # 4.57.x snapshots the flag at import
         monkeypatch.setattr(tf_hub, "_is_offline_mode", False)
     # Restore the unguarded classmethods afterwards so later tests see stock transformers.
-    for module, name in probe._TARGETS:
-        try:
-            cls = getattr(__import__(module, fromlist = [name]), name, None)
-        except Exception:  # noqa: BLE001
-            continue
+    for cls in probe._default_targets():
         if isinstance(cls, type) and "_patch_mistral_regex" in cls.__dict__:
             raw = cls.__dict__["_patch_mistral_regex"]
             monkeypatch.setattr(cls, "_patch_mistral_regex", raw)

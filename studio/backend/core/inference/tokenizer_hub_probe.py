@@ -14,16 +14,10 @@ caught, so a broken tokenizer file still fails. Torch-free; a no-op without tran
 from __future__ import annotations
 
 import functools
-import importlib
 import threading
 from typing import Any, Iterable, Optional
 
 _MARK = "_unsloth_hub_probe_guarded"
-_TARGETS = (
-    ("transformers.tokenization_utils_tokenizers", "TokenizersBackend"),
-    ("transformers.tokenization_utils_base", "PreTrainedTokenizerBase"),
-    ("transformers.tokenization_utils_fast", "PreTrainedTokenizerFast"),
-)
 _LOCK = threading.Lock()
 
 
@@ -37,18 +31,18 @@ def hub_probe_error(exc: BaseException) -> bool:
             return True
     except ImportError:
         pass
-    for module, names in (
-        ("httpx", ("HTTPError",)),
-        ("requests", ("RequestException",)),
-    ):
-        try:
-            mod = importlib.import_module(module)
-        except ImportError:
-            continue
-        for name in names:
-            cls = getattr(mod, name, None)
-            if isinstance(cls, type) and isinstance(exc, cls):
-                return True
+    try:
+        import httpx
+        if isinstance(exc, httpx.HTTPError):
+            return True
+    except ImportError:
+        pass
+    try:
+        import requests
+        if isinstance(exc, requests.RequestException):
+            return True
+    except ImportError:
+        pass
     return False
 
 
@@ -67,6 +61,27 @@ def _guard(func: Any) -> Any:
     return _patch_mistral_regex
 
 
+def _default_targets() -> list:
+    """The transformers base classes that define the probe on 5.x (TokenizersBackend) and 4.57.x."""
+    classes = []
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        classes.append(TokenizersBackend)
+    except Exception:  # noqa: BLE001 - not this transformers
+        pass
+    try:
+        from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+        classes.append(PreTrainedTokenizerBase)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from transformers.tokenization_utils_fast import PreTrainedTokenizerFast
+        classes.append(PreTrainedTokenizerFast)
+    except Exception:  # noqa: BLE001
+        pass
+    return classes
+
+
 def install(targets: Optional[Iterable[Any]] = None) -> int:
     """Guard every loaded tokenizer class that defines ``_patch_mistral_regex``; idempotent, never raises.
 
@@ -74,14 +89,7 @@ def install(targets: Optional[Iterable[Any]] = None) -> int:
     done = 0
     try:
         if targets is None:
-            classes = []
-            for module, name in _TARGETS:
-                try:
-                    cls = getattr(importlib.import_module(module), name, None)
-                except Exception:  # noqa: BLE001 - this transformers has no such module
-                    continue
-                if isinstance(cls, type):
-                    classes.append(cls)
+            classes = _default_targets()
         else:
             classes = list(targets)
         with _LOCK:
