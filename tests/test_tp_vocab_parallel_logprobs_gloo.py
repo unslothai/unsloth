@@ -303,6 +303,68 @@ def _case_scorers(rank, world, tmp, head):
         with torch.no_grad():
             out["opd_logps"] = opd._hidden_state_logps(route, h, t, mask, 1.0)
     out["dpo_opd_gathers"] = tpn.VOCAB_PARALLEL_CALLS["gather"] - gathers
+
+    # teacher_model = "base": the head projects with the adapter off, as the teacher's forward ran.
+    if head == "lora":
+        teacher_route = opd._vocab_parallel_route(opd.AdapterOffTeacher(model))
+        with torch.no_grad():
+            out["opd_teacher_logps"] = opd._hidden_state_logps(teacher_route, h, t, mask, 1.0)
+            zb = ref_head.base_layer(h).double()
+            lb = torch.log_softmax(zb, -1).gather(-1, t.unsqueeze(-1)).squeeze(-1)
+            out["opd_teacher_ref"] = torch.where(mask, lb, 0.0)
+    os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"] = "0"
+    try:
+        out["opd_route_opt_out"] = opd._vocab_parallel_route(model)
+    finally:
+        del os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"]
+
+    # Terminal tokens: the per-terminal-id path, never a column gather on the sharded weight.
+    prompt = torch.randint(
+        0, vp_head.weight.shape[0], (2, 3), generator = torch.Generator().manual_seed(5)
+    )
+    completion = t[:, :4].clone()
+    completion[0, 2] = completion[1, 1] = 7
+    cmask = torch.ones_like(completion)
+    terminal = torch.tensor([7, 11])
+    for side, m in (("tp", model), ("ref", ref)):
+        out[f"opd_terminal_{side}"] = opd.score_completion_logps(
+            m, prompt, torch.ones_like(prompt), completion, cmask, terminal_ids = terminal
+        )
+
+    # A user hook on the head keeps GRPO on the head's own forward.
+    handle = vp_head.register_forward_hook(lambda mod, args, output: output)
+    try:
+        out["hooked_with_hook"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
+    finally:
+        handle.remove()
+
+    # Head lookup: a cast of the head's weight resolves to it, a look-alike DTensor of the same layout does not.
+    from torch.distributed.tensor import distribute_tensor
+
+    look_alike = distribute_tensor(
+        torch.randn(tuple(weight.shape), generator = torch.Generator().manual_seed(9)),
+        weight.device_mesh,
+        weight.placements,
+    ).to(weight.dtype)
+    out["head_for_cast"] = tpn.vocab_parallel_head_for(weight.detach().double()) is vp_head
+    out["head_for_look_alike"] = tpn.vocab_parallel_head_for(look_alike)
+
+    # Entropy gradient on a confident row: [32, 18, 0, -1] split over the ranks, against float64.
+    z_full = torch.tensor([[32.0, 18.0, 0.0, -1.0]])
+    width = 4 // world
+    z = z_full[:, rank * width : (rank + 1) * width].clone().requires_grad_(True)
+    target = torch.tensor([2])
+    local = target - rank * width
+    owned = (local >= 0) & (local < width)
+    want = {"entropy": True, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": False}
+    _, entropy, *_ = tpn._VocabParallelSoftmaxStats.apply(
+        z, torch.where(owned, local, 0), owned, vp_head.__dict__["_unsloth_tp_group"], 4, want
+    )
+    entropy.sum().backward()
+    z64 = z_full.double().requires_grad_(True)
+    p64 = torch.log_softmax(z64, -1)
+    (-(p64.exp() * p64).sum()).backward()
+    out["entropy_grad"] = (z.grad.double(), z64.grad[:, rank * width : (rank + 1) * width])
     return out
 
 
@@ -423,3 +485,15 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         if stats_lp is not None:
             _close(stats_lp, res["dpo_v1_ref"][0], "dpo stats logps", rtol = 1e-4)
         _close(res["opd_logps"], res["dpo_v1_ref"][0], "opd logps", rtol = 1e-4)
+        if head == "lora":
+            _close(
+                res["opd_teacher_logps"],
+                res["opd_teacher_ref"],
+                "opd base teacher logps",
+                rtol = 1e-4,
+            )
+        assert res["opd_route_opt_out"] is None
+        _close(res["opd_terminal_tp"], res["opd_terminal_ref"], "opd terminal logps", rtol = 1e-4)
+        assert res["hooked_with_hook"] is True
+        assert res["head_for_cast"] is True and res["head_for_look_alike"] is None
+        _close(*res["entropy_grad"], "confident-row entropy grad", rtol = 1e-4)

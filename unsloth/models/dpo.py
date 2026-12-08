@@ -909,20 +909,28 @@ def unsloth_fused_dpo_compute_loss_v1(
                     ref_hidden, ref_is_hidden = _forward_hidden_states(
                         self.model, unwrapped, head[0], (), ref_model_kwargs
                     )
-                ref_head, ref_transforms = head, transforms
+                    # Inside use_adapter: a LoRA head (vocab-parallel) projects with the reference adapter state.
+                    ref_per_token_logps, _, _ = _token_logps(
+                        ref_hidden[..., :-1, :],
+                        ref_is_hidden,
+                        head,
+                        transforms,
+                        shift_labels,
+                        score_mask,
+                    )
             else:
                 ref_unwrapped, ref_head, ref_transforms = ref
                 ref_hidden, ref_is_hidden = _forward_hidden_states(
                     self.ref_model, ref_unwrapped, ref_head[0], (), ref_model_kwargs
                 )
-            ref_per_token_logps, _, _ = _token_logps(
-                ref_hidden[..., :-1, :],
-                ref_is_hidden,
-                ref_head,
-                ref_transforms,
-                shift_labels,
-                score_mask,
-            )
+                ref_per_token_logps, _, _ = _token_logps(
+                    ref_hidden[..., :-1, :],
+                    ref_is_hidden,
+                    ref_head,
+                    ref_transforms,
+                    shift_labels,
+                    score_mask,
+                )
             del ref_hidden
         if self.ld_alpha is None:
             ref_logps = ref_per_token_logps.sum(dim = 1)

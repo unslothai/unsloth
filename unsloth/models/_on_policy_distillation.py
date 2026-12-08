@@ -518,8 +518,14 @@ def _vocab_parallel_route(model):
     vocab slice (LoRA included) and never gather the whole logits; None for any other head."""
     from .dpo import _global_module_hooks
     from .rl_replacements import _unsloth_pref_logit_transforms
-    from .tp_native import vocab_parallel_active, vocab_parallel_masked_logprobs
+    from .tp_native import (
+        _vocab_logprobs_enabled,
+        vocab_parallel_active,
+        vocab_parallel_masked_logprobs,
+    )
 
+    if not _vocab_logprobs_enabled():
+        return None
     # teacher_model = "base" holds no modules: its head is the student's (adapter disabled while it scores).
     unwrapped = _unwrap(model.__dict__.get("_unsloth_student", model))
     get_head = getattr(unwrapped, "get_output_embeddings", None)
@@ -537,9 +543,15 @@ def _vocab_parallel_route(model):
     if transforms is None:
         return None
 
-    def kernel(hidden, weight, targets, **kwargs):
-        return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
+    student = model.__dict__.get("_unsloth_student")
+    adapter_off = student is not None and getattr(model, "_unsloth_adapter_off_teacher", False)
 
+    def kernel(hidden, weight, targets, **kwargs):
+        # The base teacher's forward ran with the adapter off; its head projection must too.
+        with _adapter_off(student) if adapter_off else contextlib.nullcontext():
+            return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
+
+    kernel._unsloth_vocab_parallel = True
     return head, transforms, kernel
 
 
@@ -670,7 +682,10 @@ def score_completion_logps(
     # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
     # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
-    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0"
+    # A vocab-sharded head cannot gather terminal columns: it takes the per-terminal-id log-prob path.
+    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0" and not (
+        route is not None and getattr(route[2], "_unsloth_vocab_parallel", False)
+    )
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:

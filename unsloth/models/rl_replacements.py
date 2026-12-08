@@ -7291,7 +7291,11 @@ def _unsloth_grpo_head_hooked(model):
         or getattr(_module, "_global_backward_pre_hooks", None)
     ):
         return True
-    if head.__dict__.get("_unsloth_vocab_parallel") and type(weight).__name__ == "DTensor":
+    if (
+        head.__dict__.get("_unsloth_vocab_parallel")
+        and type(weight).__name__ == "DTensor"
+        and not (head._forward_hooks or head._forward_pre_hooks or head._backward_hooks)
+    ):
         # Tensor parallel vocab-parallel head: the zoo scorers route its weight (LoRA included) to
         # tp_native.vocab_parallel_log_probs_and_entropy, which never gathers the whole logits.
         return False

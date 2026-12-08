@@ -4383,6 +4383,9 @@ def _vocab_head_local(
 ):
     """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype (or ``dtype``: the
     projection itself runs in it, e.g. float32 for an fp32 lm_head scorer)."""
+    if dtype is not None and torch.is_autocast_enabled(x.device.type):
+        with torch.autocast(device_type = x.device.type, enabled = False):
+            return _vocab_head_local(head, x, dtype)
     weight, base = _weight(head)
     W = _local(weight)
     rows = head.__dict__.get("_unsloth_vocab_rows")
@@ -4648,7 +4651,8 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
             return None, None, None, None, None, None
         z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
-        log_p = z - (m + log_s).unsqueeze(-1)
+        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
         p = torch.exp(log_p)
         index = local_target.unsqueeze(-1)
         # d log p_t / d z_j = [j == t] - p_j; d H / d z_j = -p_j (log p_j + H).
@@ -4776,6 +4780,15 @@ def vocab_parallel_log_probs_and_entropy(
     return logp.reshape(lead)
 
 
+def _same_first_row(own, weight):
+    # A dtype cast of the head's weight keeps its values; an unrelated DTensor of the same layout does not.
+    a, b = _local(own), _local(weight)
+    if a.shape[0] == 0:
+        return True
+    with torch.no_grad():
+        return bool(torch.equal(a[:1].to(b.dtype), b[:1]))
+
+
 def vocab_parallel_head_for(weight):
     """The live vocab-parallel head that ``weight`` (its sharded weight, or a dtype cast of it, as the RL scorers
     pass) belongs to, else None."""
@@ -4792,6 +4805,7 @@ def vocab_parallel_head_for(weight):
             tuple(own.shape) == tuple(weight.shape)
             and own.device_mesh == weight.device_mesh
             and tuple(own.placements) == tuple(weight.placements)
+            and _same_first_row(own, weight)
         ):
             matches.append(head)
     return matches[0] if len(matches) == 1 else None
