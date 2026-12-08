@@ -55,6 +55,7 @@ def test_cpu_thread_cap_normalises_valid_inputs(raw):
 @pytest.mark.parametrize("raw", [None, "", "   ", "\t"])
 def test_cpu_thread_cap_unset_limits_only_openblas(raw, monkeypatch):
     monkeypatch.setattr(cpu_threads, "_usable_cpus", lambda: 32)
+    monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: None)
     monkeypatch.setattr(cpu_threads, "_openblas_memory_headroom", lambda: None)
     env = {} if raw is None else {"UNSLOTH_CPU_THREADS": raw}
     snapshot = dict(env)

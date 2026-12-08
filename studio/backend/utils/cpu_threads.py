@@ -198,11 +198,91 @@ def _windows_commit_headroom() -> Optional[int]:
     return headroom
 
 
+# A container's CPU quota (Docker --cpus, Vast, Kubernetes limits) is invisible to OpenMP, which sizes its pool by
+# the cores it can see: 128 OpenMP threads sharing a 4-CPU quota spin through every barrier, so a 1 ms CPU op takes
+# ~0.2 s (the diffusion text-encoder probe went from 0.04 s to 29 s that way). Pools default to the quota instead.
+_QUOTA_POOL_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
+_CGROUP_V2_ROOT = "/sys/fs/cgroup"
+_PROC_CGROUP = "/proc/self/cgroup"
+_CGROUP_V1_CPU_DIRS = ("/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct")
+
+
+def _cgroup_v2_cpu_quota(
+    root: str = _CGROUP_V2_ROOT, proc_cgroup: str = _PROC_CGROUP
+) -> Optional[float]:
+    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in CPUs (fractional); None if unlimited."""
+    try:
+        with open(proc_cgroup, encoding = "utf-8") as f:
+            rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
+    except (OSError, StopIteration):
+        rel = "/"
+    limit: Optional[float] = None
+    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+    while True:
+        try:
+            with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
+                quota, period = f.read().split()[:2]
+            if quota != "max" and int(quota) > 0 and int(period) > 0:
+                cpus = int(quota) / int(period)
+                limit = cpus if limit is None else min(limit, cpus)
+        except (OSError, ValueError):
+            pass
+        if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
+            return limit
+        path = os.path.dirname(path)
+
+
+def _cgroup_v1_cpu_quota(dirs: tuple = ()) -> Optional[float]:
+    """cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us in CPUs (fractional); None if unlimited (-1) or absent."""
+    for root in dirs or _CGROUP_V1_CPU_DIRS:
+        try:
+            with open(os.path.join(root, "cpu.cfs_quota_us"), encoding = "utf-8") as f:
+                quota = int(f.read().strip())
+            with open(os.path.join(root, "cpu.cfs_period_us"), encoding = "utf-8") as f:
+                period = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        return quota / period if quota > 0 and period > 0 else None
+    return None
+
+
+def _cpu_quota_cpus() -> Optional[int]:
+    """Whole CPUs this process's cgroup CPU quota pays for (v2 cpu.max, else v1 cfs): floored, so a 30.6-CPU
+    quota runs 30 threads that never queue for the fraction, at least 1; None when unlimited or unreadable."""
+    if not sys.platform.startswith("linux"):
+        return None
+    quota: Optional[float] = None
+    for reader in (_cgroup_v2_cpu_quota, _cgroup_v1_cpu_quota):
+        try:
+            quota = reader()
+        except Exception:  # noqa: BLE001 -- an unreadable quota means no cap
+            quota = None
+        if quota is not None:
+            break
+    return None if quota is None else max(1, int(quota))
+
+
+def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> None:
+    """Default OpenMP / MKL pools to the CPU quota when it is below the CPUs this process can see; a user's own
+    value always wins."""
+    try:
+        quota = _cpu_quota_cpus()
+        if quota is None or quota >= _usable_cpus():
+            return
+    except Exception:  # noqa: BLE001 -- a thread default must never break startup
+        return
+    for variable in _QUOTA_POOL_ENV_VARS:
+        if not environ.get(variable, "").strip():
+            environ[variable] = str(quota)
+
+
 def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> None:
-    """Applies UNSLOTH_CPU_THREADS to CPU pools when set, else caps OpenBLAS; must run before OpenMP or BLAS imports."""
+    """Applies UNSLOTH_CPU_THREADS to CPU pools when set, else caps OpenBLAS and fits OpenMP / MKL to a cgroup CPU
+    quota; must run before OpenMP or BLAS imports."""
     environ = os.environ if env is None else env
     configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
     if not configured:
+        _fit_pools_to_cpu_quota(environ)
         # OpenBLAS reads a blank value as 0 (one thread per core), so blank counts as unset.
         if not environ.get("OPENBLAS_NUM_THREADS", "").strip():
             value = str(default_openblas_threads())
