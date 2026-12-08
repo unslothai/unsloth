@@ -477,6 +477,20 @@ def test_the_race_verdict_key_names_per_row_q_k(monkeypatch):
     assert on == "load#1024x1024|s6#k4" and off != on
 
 
+@pytest.mark.parametrize("env", ["UNSLOTH_H3_QK_ROPE", "UNSLOTH_H3_QK_ROPE_ROCM"])
+def test_the_race_verdict_key_names_stock_q_k(monkeypatch, env):
+    import core.inference.diffusion_batch_race as race
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
+    from core.inference import video_minimax_h3_qknorm as qk
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    monkeypatch.setattr(qk, "is_rocm_torch", lambda torch: True)
+    on = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    monkeypatch.setenv(env, "0")
+    off = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    assert on == "load#1024x1024|s6#k4" and off == on + "#qkstock"
+
+
 # --- CUDA: the real kernel ----------------------------------------------------------------------------------------
 
 

@@ -96,9 +96,11 @@ def _hip_compile(
         from triton.backends.compiler import GPUTarget
         from triton.compiler import ASTSource
     except Exception:  # noqa: BLE001
-        pytest.skip("this Triton has no cross-compile API")
+        pytest.skip(
+            reason = "this Triton has no cross-compile API: the HIP build is checked on a newer Triton"
+        )
     if "amd" not in getattr(triton.backends, "backends", {}):
-        pytest.skip("this Triton ships no AMD backend")
+        pytest.skip(reason = "this Triton ships no AMD backend to cross-compile for gfx1151")
     single, batch_kernel = _build(monkeypatch, False)
     sig = {
         "x_ptr": "*bf16",
@@ -263,7 +265,7 @@ def test_rocm_accepts_a_rounding_step_within_the_oracle_bound(monkeypatch, round
     assert got["fused"] and got["rope"] and got["order"] == ["fused", "rope"]
     assert got["exact"] == {"fused": False, "rope": False}
     for err_kernel, err_stock in got["oracle"].values():
-        assert 0 < err_kernel <= err_stock * 1.5 + 1e-3
+        assert 0 < err_kernel <= err_stock * 1.5 + 1.0
 
 
 @pytest.mark.parametrize("rounding", Q.ROUNDINGS)
@@ -312,10 +314,36 @@ def test_rocm_rejects_a_non_finite_kernel(monkeypatch):
     assert not got["fused"] and not got["rope"]
 
 
-@pytest.mark.parametrize("err, stock, want", [(0.0, 0.0, True), (0.0015, 0.0, False), (0.03, 0.02, True),
-                                              (0.0315, 0.02, False), (float("inf"), 0.01, False)])  # fmt: skip
+@pytest.mark.parametrize("err, stock, want", [(0.0, 0.0, True), (1.0, 0.0, True), (1.01, 0.0, False),
+                                              (4.0, 2.0, True), (4.01, 2.0, False), (float("inf"), 1.0, False)])  # fmt: skip
 def test_oracle_bound(err, stock, want):
     assert Q.within_oracle(err, stock) is want
+
+
+def test_rocm_rejects_a_wrong_unit_column_beside_the_outliers(monkeypatch):
+    # the probe's 40x columns put the stock chain's max-abs error near 0.09: a 0.1 error on a unit column must still fail
+    def off(
+        form,
+        x,
+        w,
+        cos,
+        sin,
+        eps,
+        rounding = Q.ROUNDING_EAGER,
+    ):
+        out = Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding, exact = True).clone()
+        out[..., 10] += 0.1
+        return out
+
+    got = _check(monkeypatch, off, rocm = True)
+    assert not got["fused"] and not got["rope"]
+
+
+def test_rocm_marks_a_skipped_fused_form_inexact(monkeypatch):
+    _check(monkeypatch, _one_ulp_off, rocm = True)  # installs the ROCm / launch / race stubs
+    monkeypatch.setattr(Q, "torch_fused_rms_norm_on_cuda", lambda: False)
+    got = Q._check("cpu", torch.bfloat16, 128, 96)
+    assert not got["fused"] and got["exact"]["fused"] is False
 
 
 @pytest.mark.parametrize("rounding", Q.ROUNDINGS)
@@ -360,6 +388,20 @@ def test_h3_image_rocm_route_installs_the_fused_op_over_the_stock_dispatch(monke
     with torch.no_grad():
         assert torch.equal(out, stock(**inputs)[0])
     assert S._on_rocm("cuda")
+
+
+def test_h3_image_rocm_route_skips_fp16_blocks(monkeypatch):
+    pytest.importorskip("diffusers")
+    pytest.importorskip("accelerate")
+    import test_h3_image_blackwell_strided as base
+    import test_h3_image_rocm_rdna_strided as rdna_tests
+
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
+    base._fake_card(monkeypatch, rdna_tests.T4)
+    rdna_tests._fake_rocm_kernels(monkeypatch)
+    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", lambda: True)
+    levers = rdna_tests._install(base._model().to(torch.float16))
+    assert "h3_qk_rope" not in levers
 
 
 @pytest.mark.parametrize("native_qkv", [False, True])

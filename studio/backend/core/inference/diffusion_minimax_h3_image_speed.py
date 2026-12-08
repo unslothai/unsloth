@@ -355,6 +355,7 @@ def _install(
         not (fused or native_default or int8_forced)
         and not fp16_contract
         and _on_rocm(dev)
+        and str(dtype) == "torch.bfloat16"
         and image_qk_rope_enabled(resident)
         and rocm_qk_rope_enabled()
     )

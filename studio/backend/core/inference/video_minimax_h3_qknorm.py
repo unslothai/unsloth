@@ -589,18 +589,25 @@ def oracle_qk_norm_rope(x: Any, weight: Any, cos: Any, sin: Any, eps: float) -> 
 
 
 def _oracle_errors(got: Any, ref: Any, x: Any, w: Any, cos: Any, sin: Any, eps: float) -> tuple:
+    """(kernel, stock) worst error to the float64 oracle in rounding steps of ``x.dtype`` at each element's magnitude
+    (floored at its row's RMS, so a cancelled sum is not held to its own tiny step); inf when ``got`` is not finite.
+    Per element, not one global max-abs: the probe's 40x outlier columns would otherwise hide a wrong unit column."""
     import torch
 
     oracle = oracle_qk_norm_rope(x, w, cos, sin, eps)
-    err_ref = (ref.double() - oracle).abs().max().item()
+    rms = oracle.pow(2).mean(-1, keepdim = True).sqrt()
+    step = torch.finfo(x.dtype).eps * torch.maximum(oracle.abs(), rms).clamp_min(
+        torch.finfo(x.dtype).tiny
+    )
+    err_ref = ((ref.double() - oracle).abs() / step).max().item()
     if not bool(torch.isfinite(got).all().item()):
         return float("inf"), err_ref
-    return (got.double() - oracle).abs().max().item(), err_ref
+    return ((got.double() - oracle).abs() / step).max().item(), err_ref
 
 
 def within_oracle(err_got: float, err_ref: float) -> bool:
-    """ROCm's acceptance: no further from the float64 oracle than the stock chain, with the LTX-2.5 probe's slack."""
-    return err_got <= err_ref * 1.5 + 1e-3
+    """ROCm's acceptance (errors in rounding steps): within 1.5x the stock chain's worst error plus one step."""
+    return err_got <= err_ref * 1.5 + 1.0
 
 
 def _check(
@@ -625,7 +632,7 @@ def _check(
                 if form == "fused" and not (
                     _fused_row_path(x, w) and torch_fused_rms_norm_on_cuda()
                 ):
-                    passed[form] = False
+                    passed[form] = exact[form] = False
                     continue
                 try:
                     got = _run_form(form, x, w, cos, sin, eps, rounding)

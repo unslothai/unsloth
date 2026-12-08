@@ -26,8 +26,15 @@ cuda = pytest.mark.skipif(
 
 
 def _skip_rocm_fp16(dtype):
-    if dtype == torch.float16 and Q.is_rocm_torch(torch):
-        pytest.skip("fp16 takes the stock math on ROCm")
+    if not Q.is_rocm_torch(torch):
+        return
+    if dtype == torch.float16:
+        pytest.skip(reason = "ROCm admits bf16 only: fp16 takes the stock math (_triton_ok)")
+    # wave64 (CDNA) torch sums the row 64 lanes wide, the kernel 32: _check holds it to the oracle bound there
+    if getattr(torch.cuda.get_device_properties(0), "warp_size", 32) == 64:
+        pytest.skip(
+            reason = "bit-exactness is only claimed on wave32 ROCm; wave64 takes the oracle bound"
+        )
 
 
 @pytest.fixture(autouse = True)
