@@ -33,6 +33,7 @@ def test_get_model_config_resolves_cached_case_before_model_checks(
     import utils.transformers_version as transformers_version
 
     calls: dict[str, str] = {}
+    defaults_lookups: list[str] = []
 
     def _record_config_json(model_name, hf_token = None):
         calls["config_json"] = model_name
@@ -43,7 +44,7 @@ def test_get_model_config_resolves_cached_case_before_model_checks(
         base_model = None
 
     def _record_load(model_name):
-        calls["load_model_defaults"] = model_name
+        defaults_lookups.append(model_name)
         return {}
 
     def _record_vision(
@@ -102,7 +103,9 @@ def test_get_model_config_resolves_cached_case_before_model_checks(
     )
 
     assert result.model_name == "Org/Model"
-    assert calls["load_model_defaults"] == "Org/Model"
+    # The route also reads the "default" recipe to tell a fallback apart.
+    assert defaults_lookups[0] == "Org/Model"
+    assert set(defaults_lookups) <= {"Org/Model", "default"}
     assert calls["is_vision_model"] == "Org/Model"
     assert calls["is_embedding_model"] == "Org/Model"
     assert calls["detect_audio_type"] == "Org/Model"
@@ -126,6 +129,7 @@ def test_get_model_config_inspects_selected_cache_snapshot(
     tokenizer_relative_path, quantization, expected_4bit, tmp_path, monkeypatch
 ):
     calls: dict[str, object] = {}
+    defaults_lookups: list[str] = []
     cache_root = tmp_path / "hub"
     repo_root = cache_root / "models--org--model"
     snapshot_path = repo_root / "snapshots" / "selected"
@@ -187,7 +191,7 @@ def test_get_model_config_inspects_selected_cache_snapshot(
         )
 
     def _record_load(model_name):
-        calls["load_model_defaults"] = model_name
+        defaults_lookups.append(model_name)
         return {}
 
     def _record_vision(
@@ -251,7 +255,8 @@ def test_get_model_config_inspects_selected_cache_snapshot(
     )
 
     assert result.model_name == "org/model"
-    assert calls["load_model_defaults"] == "org/model"
+    assert defaults_lookups[0] == "org/model"
+    assert set(defaults_lookups) <= {"org/model", "default"}
     assert calls["snapshot"] == (
         str(repo_root),
         "model",

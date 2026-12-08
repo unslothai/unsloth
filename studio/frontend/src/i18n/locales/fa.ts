@@ -2547,18 +2547,19 @@ export const fa = {
         timeFormatDescription: "نمایش زمان به صورت ۱۲ ساعته یا ۲۴ ساعته.",
         timeFormatSystem: "پیش‌فرض سیستم",
         timeFormat12: "۱۲ ساعته",
-        timeFormat24: "۲۴ ساعته",
+        timeFormat24: "ساعت ۲۴ ساعته",
         timeZone: "منطقه زمانی",
         timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
+        time: "زمان",
+        timeDescription: "قالب ساعت و منطقه زمانی برای همه زمان‌های نمایش‌داده‌شده در Unsloth.",
         timeZoneSystem: "پیش‌فرض سیستم",
         timeZoneSearch: "جستجوی منطقه‌های زمانی",
         timeZoneNoResults: "هیچ منطقه زمانی منطبقی وجود ندارد",
       },
       notifications: {
         sectionTitle: "اعلان‌ها",
-        showLoadedModels: "کارت مدل‌های بارگذاری‌شده",
-        showLoadedModelsDescription:
-          "یک کارت گوشه‌ای با همهٔ مدل‌های بارگذاری‌شده، برای تخلیهٔ هر کدام با یک کلیک.",
+        showLoadedModels: "نمایش کارت مدل‌های بارگذاری‌شده",
+        showLoadedModelsDescription: "یک کارت کوچک در گوشه که مدل‌های موجود در حافظه را نشان می‌دهد تا هر کدام را با یک کلیک تخلیه کنید.",
         updateReminders: "یادآوری‌های به‌روزرسانی",
         updateRemindersDescription:
           "هر چند وقت یک بار نسخهٔ جدید، وقتی آماده است، پیشنهاد شود.",
@@ -2589,6 +2590,12 @@ export const fa = {
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
+      },
+      desktopApp: {
+        sectionTitle: "برنامه دسکتاپ",
+      },
+      transfers: {
+        sectionTitle: "دانلودها و بارگذاری‌ها",
       },
       power: {
         sectionTitle: "انرژی",
@@ -5176,10 +5183,12 @@ export const fa = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "عمق پیش‌واکشی",
       offloadPanelPinned: "سنجاق‌شده",
-      offloadPanelSweepNote:
-        "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "کارت ناشناخته",
+      offloadPanelSweepNote:
+        "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
+      offloadPanelRunning: "در حال اجرا",
+      offloadPanelLayer: "لایه {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "با محاسبهٔ دوبارهٔ فعال‌سازی‌ها، محاسبهٔ بیشتر را با حافظهٔ کمتر معاوضه می‌کند.",
@@ -6642,6 +6651,7 @@ export const fa = {
   },
   desktopUpdate: {
     updatingBackend: "در حال به‌روزرسانی بک‌اند...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
     downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
     installing: "در حال نصب به‌روزرسانی...",
     failed: "به‌روزرسانی ناموفق بود",

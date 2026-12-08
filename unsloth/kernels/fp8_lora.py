@@ -881,7 +881,7 @@ class Fp8LoRABaseState:
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
         if not self._use_fp8(X2):
-            _count("fwd_16bit")
+            _count("dgrad_16bit" if _is_transposed(W) else "fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
         elif _is_transposed(W):
             result = self.dgrad(X2, W.t())
@@ -901,6 +901,7 @@ class Fp8LoRABaseState:
     ):
         backward = _is_transposed(W)
         if not self._use_fp8(X) or (backward and _DGRAD_DTYPE is None):
+            _count("dgrad_16bit" if backward else "fwd_16bit")
             delta = X.new_empty((X.shape[0], Bt.shape[1]))
             delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))
@@ -914,6 +915,7 @@ class Fp8LoRABaseState:
 
     def dgrad_accum(self, dY, W, delta):
         if _DGRAD_DTYPE is None or not self._use_fp8(dY):
+            _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
         w8, transposed = self._dgrad_weight()
         return fp8_lora_accum(

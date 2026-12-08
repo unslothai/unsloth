@@ -155,6 +155,7 @@ import {
   FINISHED_TEXT_REMEND,
   IncrementalMarkdownCache,
   LITERAL_LINK_REMEND,
+  SETTLED_FRAGMENT_REMEND,
   hasIncompleteLinkRepair,
   markdownRenderKey,
   parseMarkdownIntoRenderableBlocks,
@@ -1589,6 +1590,7 @@ type MarkdownTextRendererProps = {
   messageTextKey: string;
   precedingText: string;
   cut?: boolean;
+  settledFragment?: boolean;
   searchImagesKey: string;
   statusType: string;
   text: string;
@@ -1601,6 +1603,7 @@ function MarkdownTextRenderer({
   messageTextKey,
   precedingText,
   cut = !isStreaming,
+  settledFragment = false,
   searchImagesKey,
   statusType,
   text,
@@ -1699,11 +1702,13 @@ function MarkdownTextRenderer({
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={
-              !cut
-                ? FINISHED_TEXT_STREAMDOWN_REMEND
-                : hasIncompleteLinkRepair(processedText)
-                  ? LITERAL_LINK_STREAMDOWN_REMEND
-                  : DEFAULT_STREAMDOWN_REMEND
+              settledFragment
+                ? SETTLED_FRAGMENT_REMEND
+                : !cut
+                  ? FINISHED_TEXT_STREAMDOWN_REMEND
+                  : hasIncompleteLinkRepair(processedText)
+                    ? LITERAL_LINK_STREAMDOWN_REMEND
+                    : DEFAULT_STREAMDOWN_REMEND
             }
             parseMarkdownIntoBlocksFn={
               incrementalRender?.parseMarkdownIntoBlocks ??
@@ -1794,6 +1799,7 @@ const MarkdownTextSourceImpl = ({
   streaming,
 }: MarkdownTextSourceProps) => (
   <MarkdownTextRenderer
+    settledFragment={!streaming}
     isStreaming={streaming}
     messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
     messageId={messageId}

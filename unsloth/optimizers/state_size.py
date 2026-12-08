@@ -155,6 +155,7 @@ def state_bytes_fn(
     world = 1,
     options = None,
     paged_on_host = False,
+    sharded = False,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
@@ -209,7 +210,7 @@ def state_bytes_fn(
         )
         if explicit is None and kwargs_built:
             explicit = False  # kwargs-built optimizer without the flag: class default
-        eight_bit = muon.resolve_momentum_8bit(args, model, explicit)
+        eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
 
         def per_shard(p, shape, n):

@@ -19,6 +19,7 @@ from core.inference import diffusion_flux3_qk_rope as qr  # noqa: E402
 def _clean(monkeypatch):
     monkeypatch.delenv(qr.QK_NORM_ROPE_ENV, raising = False)
     monkeypatch.delenv(qr.PATCH_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     qr.reset()
     qr.STATS.update(fused = 0, stock = 0)
     yield
