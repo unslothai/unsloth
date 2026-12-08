@@ -2431,7 +2431,10 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     """Check packed document isolation once per model, including a separate reference policy."""
     try:
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
-        if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
+        per_document = getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is True
+        checked = getattr(unwrapped, "_unsloth_packing_boundary_checked", False)
+        # A pass that trusted per-document rows is redone once the model stops declaring them (routing replay on).
+        if checked and not (checked == "per_document" and not per_document):
             return
         from unsloth.utils.packing import (
             _hybrid_varlen_dispatched,
@@ -2444,7 +2447,7 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         blocker = None
         # A model that runs each packed document in its own row (DeepSeek-V4.1) is isolated despite row-blind
         # modules; the leak probe below still checks it.
-        if getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is not True:
+        if not per_document:
             blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
         mixers = _iter_stateful_mixers(unwrapped) if blocker is None else ()
         wrapped = getattr(unwrapped, "_unsloth_varlen_forward_wrapped", False)
@@ -2465,7 +2468,7 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
             wrapped and all(getattr(m, "_unsloth_varlen_wrapped", False) for m, _ in mixers)
         ):
             blocker = "missing_mixer_boundaries"
-        unwrapped._unsloth_packing_boundary_checked = True
+        unwrapped._unsloth_packing_boundary_checked = "per_document" if per_document else True
     except Exception:
         return
     if blocker is None:

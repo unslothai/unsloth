@@ -166,3 +166,16 @@ def test_nograd_forward_size_is_the_repadded_size_for_per_document_models():
 
     assert plan.sizes(_model(128), [8, 3, 3, 3], 64, planner) == 17
     assert plan.sizes(_model(128, True), [8, 3, 0, 3], 64, planner) == 24
+
+
+def test_rloo_layout_sizes_per_document_forwards_by_repadded_tokens():
+    ids = torch.ones(2, 12, dtype = torch.long)
+    mask = torch.ones(2, 12, dtype = torch.long)
+    mask[1, :4] = 0  # second row 8 tokens
+    layout = _rloo_layout()
+    assert layout(ids, mask, 4, _model(None))[2] == 20
+    assert layout(ids, mask, 4, _model(None, True))[2] == 24
+    # an OOM recorded at the re-padded size skips the same shape with fewer real tokens
+    model = _model(None, True)
+    model._unsloth_seq_packing_rloo_unsafe_T = 24
+    assert layout(ids, mask, 4, model) is None
