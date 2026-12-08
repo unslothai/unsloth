@@ -81,3 +81,12 @@ test("the saved draft slot matches the composer's: query chats and shared drafts
     /if \(shared\) publishDraft\(text, ENHANCE_DRAFT_SOURCE\);/,
   );
 });
+
+test("leaving the chat does not save over another writer's draft", () => {
+  const leave = RUN.slice(RUN.indexOf("const leaveChat"));
+  assert.match(leave, /write\(before\);\n\s+if \(settled\) return;/);
+  assert.ok(
+    leave.indexOf("if (settled) return;\n") <
+      leave.indexOf("saveDraft?.(before)"),
+  );
+});

@@ -102,6 +102,7 @@ async function runEnhance(
   const leaveChat = () => {
     if (settled) return;
     write(before);
+    if (settled) return;
     // The chat's saved draft is what it shows when reopened, and it may already hold a partial rewrite.
     saveDraft?.(before);
     settled = true;
