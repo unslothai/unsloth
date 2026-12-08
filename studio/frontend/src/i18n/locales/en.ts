@@ -1548,7 +1548,7 @@ export const en = {
       data: "Data & Archive",
       importExport: "Import & export",
       knowledge: "Knowledge",
-      apiKeys: "API",
+      apiKeys: "API & Serve",
       remoteLan: "Remote & LAN",
       agents: "Agents",
       keyboardShortcuts: "Shortcuts",
@@ -3892,7 +3892,7 @@ export const en = {
         "Reach this Unsloth from your other devices, over your local network or a temporary public URL.",
     },
     apiKeys: {
-      title: "API",
+      title: "API & Serve",
       description: "Access Unsloth through an API compatible with OpenAI and Anthropic.",
       readDocs: "Read the API docs",
       noAccess: "No API access yet.",
