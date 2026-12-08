@@ -88,6 +88,7 @@ for _name in ("size", "dim", "numel", "element_size", "data_ptr", "nelement", "g
 
 
 _DATA_SET = torch._C.TensorBase.data.__set__
+_INPLACE_DUNDERS = {"__setitem__", "__iadd__", "__isub__", "__imul__", "__itruediv__"}
 
 
 class _NF4EmbeddingWeight(torch.Tensor):
@@ -121,9 +122,9 @@ class _NF4EmbeddingWeight(torch.Tensor):
         if func in _METADATA:
             with torch._C.DisableTorchFunctionSubclass():
                 return func(*args, **kwargs)
-        if func is torch.Tensor.requires_grad_ and (
-            (len(args) > 1 and args[1]) or kwargs.get("requires_grad", True)
-        ):
+        if func is torch.Tensor.requires_grad_:
+            if not (args[1] if len(args) > 1 else kwargs.get("requires_grad", True)):
+                return args[0]
             raise RuntimeError(
                 "Unsloth: this embedding is stored in NF4 because it was frozen. Call "
                 "`unsloth.models.nf4_embedding.dequantize_nf4_embeddings(model)` (or unset "
@@ -136,6 +137,21 @@ class _NF4EmbeddingWeight(torch.Tensor):
             _restore_plain(owner)
             owner.weight.data = unwrap(args[1])
             return None
+        name = getattr(func, "__name__", "")
+        target_key = next((k for k in ("tensor", "input", "self") if k in kwargs), None)
+        target = args[0] if args else kwargs.get(target_key)
+        if isinstance(target, _NF4EmbeddingWeight) and (
+            name in _INPLACE_DUNDERS or (name.endswith("_") and not name.endswith("__"))
+        ):
+            # In-place writes (nn.init, PEFT merges, row edits) land on a restored dense parameter.
+            owner = target._nf4_owner()
+            if not args:
+                kwargs = {k: v for k, v in kwargs.items() if k != target_key}
+            rest, kwargs = tree_map(unwrap, tuple(args[1:])), tree_map(unwrap, kwargs)
+            _restore_plain(owner)
+            if args:
+                return func(owner.weight, *rest, **kwargs)
+            return func(**kwargs, **{target_key: owner.weight})
         args, kwargs = tree_map(unwrap, args), tree_map(unwrap, kwargs)
         with torch._C.DisableTorchFunctionSubclass():
             return func(*args, **kwargs)
@@ -210,14 +226,8 @@ def _load_state_dict_pre_hook(
     if is_nf4_embedding(module) and key not in state_dict and "weight" not in module._parameters:
         missing_keys.append(key)
     elif is_nf4_embedding(module) and key in state_dict:
-        value = state_dict[key]
-        if tuple(value.shape) != tuple(module.weight.shape):
-            _restore_plain(module)  # the regular load reports the size mismatch
-            return
-        state_dict.pop(key)
-        if isinstance(value, _NF4EmbeddingWeight):
-            value = value._materialize()
-        _quantize_into(module, value.to(module.nf4_packed.device))
+        # Loaded rows are not the checkpoint's: keep them exact (and shape-checked) as a dense table.
+        _restore_plain(module)
 
 
 def _nf4_deepcopy(self, memo):
@@ -334,10 +344,21 @@ def _shared_with_output(weight, model):
         out = model.get_output_embeddings()
     except Exception:
         out = None
-    head = getattr(out, "weight", None)
-    if head is None:
-        return False
-    return head is weight or head.data_ptr() == weight.data_ptr()
+    # PEFT wrappers (modules_to_save on lm_head) keep the tied original underneath.
+    heads = [out, getattr(out, "original_module", None), getattr(out, "base_layer", None)]
+    for head in heads:
+        head = getattr(head, "weight", None)
+        if head is not None and (head is weight or head.data_ptr() == weight.data_ptr()):
+            return True
+    return False
+
+
+def _config_ties(model):
+    config = getattr(model, "config", None)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return bool(
+        getattr(text, "tie_word_embeddings", False) or getattr(config, "tie_word_embeddings", False)
+    )
 
 
 def _input_table_matches_checkpoint(model, embeddings):
@@ -414,12 +435,15 @@ def quantize_frozen_embeddings_nf4(
             or name.endswith(".base_layer")
         ):
             continue
-        if module is input_embeddings and not input_table_ok:
+        if module is input_embeddings and (not input_table_ok or _config_ties(model)):
             continue
         try:
             before, after = _quantize_module(module)
         except torch.OutOfMemoryError:
-            continue  # stays 16-bit; the embedding offload can still move it
+            # Ranks must agree on the layout; a single process keeps the table 16-bit instead.
+            if torch.distributed.is_available() and torch.distributed.is_initialized():
+                raise
+            continue
         saved += before - after
         converted.append(name)
     if converted:

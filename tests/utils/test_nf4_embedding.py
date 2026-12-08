@@ -155,8 +155,10 @@ def test_state_dict_save_load_roundtrip(monkeypatch):
     # Loading a state dict requantizes into the packed buffers.
     other = Toy()
     _convert(other, monkeypatch)
+    loaded["embed_tokens.weight"] = loaded["embed_tokens.weight"] + 1
     other.load_state_dict(loaded)
-    assert torch.equal(other.embed_tokens.dequantize_weight(), full)
+    assert type(other.embed_tokens) is nn.Embedding  # loaded rows stay exact
+    assert torch.equal(other.embed_tokens.weight, full + 1)
 
 
 def test_tied_and_trainable_untouched(monkeypatch):
@@ -317,3 +319,37 @@ def test_out_of_memory_leaves_table_16bit(monkeypatch):
     model = Toy()
     assert _convert(model, monkeypatch) == 0
     assert isinstance(model.embed_tokens.weight, nn.Parameter)
+
+
+def test_inplace_writes_and_freeze_calls(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    w = model.embed_tokens.weight
+    assert w.requires_grad_(False) is w and nf4.is_nf4_embedding(model.embed_tokens)
+    with torch.no_grad():
+        nn.init.constant_(model.embed_tokens.weight, 2.0)
+    assert type(model.embed_tokens) is nn.Embedding
+    assert torch.equal(
+        model.embed_tokens(torch.tensor([7])), torch.full((1, 256), 2.0, dtype = torch.bfloat16)
+    )
+    with torch.no_grad():
+        model.per_layer.weight[3] = 0
+    assert torch.count_nonzero(model.per_layer.weight[3]) == 0
+
+
+def test_tied_through_peft_lm_head_wrapper(monkeypatch):
+    model = Toy(tie = True)
+    wrapper = nn.Module()
+    wrapper.original_module = model.lm_head
+    wrapper.weight = nn.Parameter(model.lm_head.weight.detach().clone())
+    model.get_output_embeddings = lambda: wrapper
+    _convert(model, monkeypatch)
+    assert not nf4.is_nf4_embedding(model.embed_tokens)
+
+
+def test_config_tie_keeps_only_the_input_table(monkeypatch):
+    model = Toy()
+    model.config = type("C", (), {"tie_word_embeddings": True})()
+    _convert(model, monkeypatch)
+    assert not nf4.is_nf4_embedding(model.embed_tokens)
+    assert nf4.is_nf4_embedding(model.per_layer)
