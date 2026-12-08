@@ -18,7 +18,9 @@ import {
   enhancePrompt,
   orderEnhanceOptions,
   usePromptEnhanceOptions,
+  usePromptEnhanceRun,
 } from "@/features/chat/prompt-enhance";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
@@ -35,10 +37,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, type RefObject, useRef, useState } from "react";
-import { create } from "zustand";
 import { ListScrollbar } from "./composer-model-picker/list-scrollbar";
-
-const useEnhanceRun = create<{ running: boolean }>(() => ({ running: false }));
 
 type Composer = {
   getState: () => { text: string };
@@ -47,14 +46,31 @@ type Composer = {
 
 async function runEnhance(
   composer: Composer,
+  mainThreadId: () => string | undefined,
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
 ) {
   const before = composer.getState().text;
-  if (!before.trim() || useEnhanceRun.getState().running) return;
+  if (!before.trim() || usePromptEnhanceRun.getState().running) return;
+  // The composer client follows whichever chat is shown, so every write checks it is still this one.
+  const threadAtStart = mainThreadId();
+  const sameChat = () => mainThreadId() === threadAtStart;
+  const write = (text: string) => {
+    if (sameChat()) composer.setText(text);
+  };
   const controller = new AbortController();
-  useEnhanceRun.setState({ running: true });
+  // Fires before the runtime switches chats, so the original draft is restored in its own chat.
+  const stopOnSwitch = useChatRuntimeStore.subscribe((state, prev) => {
+    if (
+      state.activeThreadId === prev.activeThreadId ||
+      controller.signal.aborted
+    )
+      return;
+    write(before);
+    controller.abort();
+  });
+  usePromptEnhanceRun.setState({ running: true });
   input?.setAttribute("data-enhancing", "");
   if (input) input.readOnly = true;
   const id = toast.loading(`${label}...`, {
@@ -65,17 +81,17 @@ async function runEnhance(
       before,
       instruction,
       controller.signal,
-      (text) => composer.setText(text),
+      write,
     );
-    composer.setText(after);
+    write(after);
     toast.success("Prompt rewritten", {
       id,
       duration: 8000,
       cancel: undefined,
-      action: { label: "Undo", onClick: () => composer.setText(before) },
+      action: { label: "Undo", onClick: () => write(before) },
     });
   } catch (error) {
-    composer.setText(before);
+    write(before);
     if (controller.signal.aborted) {
       toast.dismiss(id);
     } else {
@@ -89,9 +105,10 @@ async function runEnhance(
       });
     }
   } finally {
+    stopOnSwitch();
     input?.removeAttribute("data-enhancing");
     if (input) input.readOnly = false;
-    useEnhanceRun.setState({ running: false });
+    usePromptEnhanceRun.setState({ running: false });
   }
 }
 
@@ -121,7 +138,7 @@ export function PromptEnhanceSubmenu({
   onClose: () => void;
 }) {
   const aui = useAui();
-  const running = useEnhanceRun((s) => s.running);
+  const running = usePromptEnhanceRun((s) => s.running);
   const custom = usePromptEnhanceOptions((s) => s.custom);
   const save = usePromptEnhanceOptions((s) => s.save);
   const remove = usePromptEnhanceOptions((s) => s.remove);
@@ -145,7 +162,13 @@ export function PromptEnhanceSubmenu({
 
   const run = (instruction: string, label: string) => {
     setDescribe("");
-    void runEnhance(aui.composer(), inputRef.current, instruction, label);
+    void runEnhance(
+      aui.composer(),
+      () => aui.threads().getState().mainThreadId,
+      inputRef.current,
+      instruction,
+      label,
+    );
   };
   const runDescribed = () => {
     const instruction = describe.trim();

@@ -190,6 +190,7 @@ import {
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { usePromptEnhanceRun } from "@/features/chat/prompt-enhance";
 import { PromptEnhanceSubmenu } from "./prompt-enhance-menu";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -5989,6 +5990,12 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
+      // A half-streamed rewrite is not the prompt; later chunks would refill the cleared composer.
+      if (usePromptEnhanceRun.getState().running) {
+        event.preventDefault();
+        toast.error("Wait for the prompt rewrite to finish");
+        return;
+      }
       if (isResearchActive) {
         event.preventDefault();
         return;
@@ -6364,8 +6371,13 @@ const Composer: FC<{
     () => rightControlHandlersRef.current.startDictation(),
     [],
   );
+  const enhanceRunning = usePromptEnhanceRun((s) => s.running);
   const rightControlsDisabled =
-    disabled || !hasSendableContent || isComposing || hasPendingAttachments;
+    disabled ||
+    !hasSendableContent ||
+    isComposing ||
+    hasPendingAttachments ||
+    enhanceRunning;
   // disableQueue makes running threads show Stop instead of Queue.
   const rightControlsQueueDisabled =
     disableQueue ||

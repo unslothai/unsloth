@@ -116,6 +116,11 @@ export const usePromptEnhanceOptions = create<PromptEnhanceOptionsState>()(
 
 syncAcrossWindows(usePromptEnhanceOptions);
 
+/** True while a rewrite streams into the composer; sending waits for it. */
+export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
+  running: false,
+}));
+
 export class PromptEnhanceError extends Error {}
 
 /** External ids as is; a local one only while it is served. */
