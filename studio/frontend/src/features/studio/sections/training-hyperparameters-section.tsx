@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { NewBadge } from "@/components/new-badge";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import {
   Collapsible,
@@ -16,27 +15,30 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePlatformStore } from "@/config/env";
 import {
+  DEFAULT_HYPERPARAMS,
   LR_SCHEDULER_OPTIONS,
   MLX_OPTIMIZER_OPTIONS,
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
-  effectiveTrainingObjective,
+  trainerHooksSupported,
+  trainsOnGguf,
   useTrainingConfigStore,
 } from "@/features/training";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
-import { RlParamsSection } from "./rl/rl-params-section";
 import { TrainingMemoryParams } from "./training-memory-params";
 
-type HyperparameterTab = "optimization" | "schedule" | "memory" | "rl";
+type HyperparameterTab = "optimization" | "schedule" | "memory";
 type StudioT = ReturnType<typeof useT>;
 
 function formatOptimizerLabel(
@@ -57,6 +59,22 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorch");
     case "adamw_torch_fused":
       return t("studio.params.optimizerOptions.adamwTorchFused");
+    case "adamw_torch_8bit":
+      return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_4bit_unsloth":
+      return t("studio.params.optimizerOptions.adamw4bitUnsloth");
+    case "lion_8bit":
+      return t("studio.params.optimizerOptions.lion8bit");
+    case "paged_lion_8bit":
+      return t("studio.params.optimizerOptions.pagedLion8bit");
+    case "ademamix_8bit":
+      return t("studio.params.optimizerOptions.ademamix8bit");
+    case "paged_ademamix_8bit":
+      return t("studio.params.optimizerOptions.pagedAdemamix8bit");
+    case "muon":
+      return t("studio.params.optimizerOptions.muon");
+    case "muon_8bit":
+      return t("studio.params.optimizerOptions.muon8bit");
     default:
       return fallback;
   }
@@ -72,6 +90,10 @@ function formatSchedulerLabel(
       return t("studio.params.lrSchedulerOptions.linear");
     case "cosine":
       return t("studio.params.lrSchedulerOptions.cosine");
+    case "constant_with_warmup":
+      return t("studio.params.lrSchedulerOptions.constantWithWarmup");
+    case "constant":
+      return t("studio.params.lrSchedulerOptions.constant");
     default:
       return fallback;
   }
@@ -86,6 +108,8 @@ export function TrainingHyperparametersSection({
 }): ReactElement {
   const t = useT();
   const platformDeviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) => state.isCpuTrainingHost());
+  const system = useSystemInfo();
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       epochs: state.epochs,
@@ -98,6 +122,10 @@ export function TrainingHyperparametersSection({
       weightDecay: state.weightDecay,
       warmupSteps: state.warmupSteps,
       saveSteps: state.saveSteps,
+      saveTotalLimit: state.saveTotalLimit,
+      asyncCheckpoint: state.asyncCheckpoint,
+      trainingGguf: state.trainingGguf,
+      selectedModel: state.selectedModel,
       evalSteps: state.evalSteps,
       earlyStoppingPatience: state.earlyStoppingPatience,
       randomSeed: state.randomSeed,
@@ -109,6 +137,8 @@ export function TrainingHyperparametersSection({
       setWarmupSteps: state.setWarmupSteps,
       setEpochs: state.setEpochs,
       setSaveSteps: state.setSaveSteps,
+      setSaveTotalLimit: state.setSaveTotalLimit,
+      setAsyncCheckpoint: state.setAsyncCheckpoint,
       setEvalSteps: state.setEvalSteps,
       setEarlyStoppingPatience: state.setEarlyStoppingPatience,
       setRandomSeed: state.setRandomSeed,
@@ -116,45 +146,34 @@ export function TrainingHyperparametersSection({
   );
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
+  const [tab, setTab] = useState<HyperparameterTab>("optimization");
+  const [checkpointLimitDraft, setCheckpointLimitDraft] = useState<
+    string | null
+  >(null);
+  const [lastCheckpointLimit, setLastCheckpointLimit] = useState(
+    DEFAULT_HYPERPARAMS.saveTotalLimit,
+  );
+  const checkpointToggleId = useId();
+  const checkpointLimitId = useId();
+  const asyncCheckpointId = useId();
+  const showAsyncCheckpoint =
+    store.saveSteps > 0 &&
+    !trainsOnGguf(store) &&
+    platformDeviceType !== "mac" &&
+    trainerHooksSupported(system, cpuTrainingHost);
+  const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
-  const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
-    (option) => option.value === store.optimizerType,
-  );
+  const isCudaAliasOptimizer =
+    OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);
   const selectedOptimizer =
     isMac && isCudaAliasOptimizer ? "adamw" : store.optimizerType;
-  const objective = useTrainingConfigStore((s) =>
-    effectiveTrainingObjective(s),
-  );
-  // Picking an RL objective opens its settings; going back to SFT leaves a tab that no longer exists.
-  const [tab, setTab] = useState<HyperparameterTab>(
-    objective !== "sft" ? "rl" : "optimization",
-  );
-  const [tabObjective, setTabObjective] = useState(objective);
-  if (tabObjective !== objective) {
-    setTabObjective(objective);
-    setTab(objective !== "sft" ? "rl" : tab === "rl" ? "optimization" : tab);
-  }
-  const baseTabs = [
+  const tabs = [
     { value: "optimization", label: t("studio.params.optimization") },
     { value: "schedule", label: t("studio.params.schedule") },
     { value: "memory", label: t("studio.params.memory") },
   ] as const;
-  const tabs =
-    objective === "sft"
-      ? baseTabs
-      : ([
-          ...baseTabs,
-          {
-            value: "rl",
-            label: (
-              <span className="flex items-center justify-center gap-1.5">
-                {objective.toUpperCase()}
-                <NewBadge />
-              </span>
-            ),
-          },
-        ] as const);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -396,6 +415,73 @@ export function TrainingHyperparametersSection({
                 />
               </ParamsRow>
             )}
+            {!store.isDecision && (
+              <>
+                <ParamsRow
+                  label={t("studio.params.keepLatestCheckpoints")}
+                  htmlFor={checkpointToggleId}
+                  tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
+                >
+                  <Switch
+                    id={checkpointToggleId}
+                    checked={limitsCheckpoints}
+                    onCheckedChange={(checked) => {
+                      if (!checked) {
+                        setLastCheckpointLimit(store.saveTotalLimit);
+                        setCheckpointLimitDraft(null);
+                      }
+                      store.setSaveTotalLimit(
+                        checked ? lastCheckpointLimit : 0,
+                      );
+                    }}
+                  />
+                </ParamsRow>
+                {limitsCheckpoints && (
+                  <ParamsRow
+                    label={t("studio.params.checkpointLimit")}
+                    htmlFor={checkpointLimitId}
+                  >
+                    <Input
+                      id={checkpointLimitId}
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={checkpointLimitDraft ?? store.saveTotalLimit}
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        setCheckpointLimitDraft(input.value);
+                        if (
+                          input.validity.valid &&
+                          Number.isInteger(input.valueAsNumber)
+                        ) {
+                          store.setSaveTotalLimit(input.valueAsNumber);
+                        }
+                      }}
+                      onBlur={() => setCheckpointLimitDraft(null)}
+                      className="w-28 font-mono"
+                    />
+                  </ParamsRow>
+                )}
+                {showAsyncCheckpoint && (
+                  <ParamsRow
+                    label={t("studio.params.asyncCheckpoint")}
+                    htmlFor={asyncCheckpointId}
+                    tooltip={t("studio.params.asyncCheckpointTooltip")}
+                  >
+                    <Switch
+                      id={asyncCheckpointId}
+                      data-testid="async-checkpoint"
+                      checked={store.asyncCheckpoint}
+                      onCheckedChange={(checked) =>
+                        store.setAsyncCheckpoint(checked)
+                      }
+                    />
+                  </ParamsRow>
+                )}
+              </>
+            )}
             <ParamsRow
               label={t("studio.params.evalSteps")}
               tooltip={t("studio.params.evalStepsTooltip")}
@@ -447,12 +533,6 @@ export function TrainingHyperparametersSection({
           </TabsContent>
 
           <TrainingMemoryParams />
-
-          {objective !== "sft" && (
-            <TabsContent value="rl" className="mt-3 flex flex-col gap-3">
-              <RlParamsSection objective={objective} inTab={true} />
-            </TabsContent>
-          )}
         </Tabs>
       </CollapsibleContent>
     </Collapsible>

@@ -23,6 +23,18 @@ def _no_inherited_gpu_mask(monkeypatch):
         monkeypatch.delenv(_m, raising = False)
 
 
+# Taken before the autouse pin replaces it, so the reader itself stays testable.
+_REAL_CARVE_OUT_READER = LlamaCppBackend._windows_apu_carve_out_free_mib
+
+
+@pytest.fixture(autouse = True)
+def _no_host_carve_out(monkeypatch):
+    """Pin the carve-out: on a Windows runner the real registry and WDDM counters would move the cap."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(lambda: None)
+    )
+
+
 def _fake_torch(
     hip,
     archs,
@@ -70,8 +82,7 @@ def test_apu_guard_scopes_to_selected_gpu(monkeypatch):
 
 
 def test_apu_guard_honors_hip_visible_devices_mask(monkeypatch):
-    # ROCm resolves ids via HIP first: the mask exposes only the APU as ordinal 0
-    # but physical id 1, so the selection [1] must still match.
+    # HIP's mask shows the APU as ordinal 0 but physical id 1, so [1] must still match.
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
@@ -99,11 +110,25 @@ _shortfall = LlamaCppBackend._apu_ram_shortfall_message
 class TestApuRamShortfall:
     """On a unified-memory APU, weights load into RAM, so an oversized model must be refused early."""
 
-    def test_field_case_wsl_cap_refuses(self):
+    def test_field_case_wsl_cap_refuses(self, monkeypatch):
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _shortfall(int(64.6 * _GB), 46 * _MIB_PER_GB)
         assert msg is not None
         assert "65 GB" in msg and "46 GB" in msg
         assert ".wslconfig" in msg
+
+    def test_native_linux_shortfall_has_no_wsl_hint(self, monkeypatch):
+        # #21554: a Radeon 780M on native Linux was told to edit .wslconfig.
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+        msg = _shortfall(int(64.6 * _GB), 46 * _MIB_PER_GB)
+        assert msg is not None
+        assert "65 GB" in msg and "46 GB" in msg
+        assert ".wslconfig" not in msg
+        assert "WSL" not in msg
 
     def test_bare_metal_fits_allows(self):
         assert _shortfall(int(64.6 * _GB), 92 * _MIB_PER_GB) is None
@@ -166,9 +191,7 @@ def _probe(
 
 
 class TestTheRocmProbeReservesHostRamOnAnApu:
-    """ROCm reports no iGPU flag, so before this an APU was sized as a discrete
-    card: no host margin, and an absolute reserve taken off what is really
-    system RAM. The Vulkan probe already did both; this matches it."""
+    """ROCm reports no iGPU flag, so APUs were sized as discrete; the Vulkan probe already handled this."""
 
     def test_an_apu_loses_the_host_reserve_and_reports_no_total(self, monkeypatch):
         assert _probe(monkeypatch, "6.2.0", ["gfx1151:xnack-"]) == [(0, _B200_FREE_MIB - 1024, 0)]
@@ -202,9 +225,7 @@ class TestTheRocmProbeReservesHostRamOnAnApu:
 
 
 class TestTheGateStillFailsOpen:
-    """Every helper in this family answers False rather than raising: they are
-    consulted on the load path, so a bad argument must skip the optimisation,
-    not fail the load."""
+    """Load-path helpers answer False rather than raise, so a bad argument skips the optimisation."""
 
     @pytest.mark.parametrize("gpu_indices", [5, [[0]], "0", [None], object()])
     def test_a_bad_gpu_indices_answers_false(self, monkeypatch, gpu_indices):
@@ -217,9 +238,7 @@ class TestTheGateStillFailsOpen:
 
 
 class TestAmdSdkWheelsCountAsRocm:
-    """AMD SDK / Radeon wheels leave torch.version.hip unset and only encode
-    "rocm" in __version__, which _resolve_visible_physical_ids already handles.
-    The arch map must use the same predicate or an APU goes unrecognised there."""
+    """AMD SDK wheels leave torch.version.hip unset; the arch map must use the same predicate."""
 
     @staticmethod
     def _torch(
@@ -285,6 +304,207 @@ class TestTheApuBudgetIsCappedByHostRam:
         assert self._probe(monkeypatch, "gfx1100", 100_000, 12_000) == [(0, 100_000, 100_000)]
 
 
+class TestAWindowsCarveOutIsCountedAboveHostRam:
+    @staticmethod
+    def _probe(monkeypatch, hip_free_mib, avail_mib, carve_out_free_mib):
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_windows_apu_carve_out_free_mib",
+            staticmethod(lambda: carve_out_free_mib),
+        )
+        return TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", hip_free_mib, avail_mib
+        )
+
+    def test_the_reported_strix_halo_gets_its_carve_out(self, monkeypatch):
+        # #19768: 64 GB, 32 GB carve-out, HIP 44,765 MiB free, Windows 17,002 MiB available.
+        assert self._probe(monkeypatch, 44_765, 17_002, 30_500) == [(0, 44_765 - 1024, 0)]
+
+    def test_the_hip_reading_still_bounds_it(self, monkeypatch):
+        assert self._probe(monkeypatch, 40_000, 17_002, 30_500) == [(0, 40_000 - 1024, 0)]
+
+    def test_a_carve_out_in_use_credits_only_what_is_left(self, monkeypatch):
+        assert self._probe(monkeypatch, 44_765, 17_002, 4_000) == [(0, 21_002 - 1024, 0)]
+
+    def test_no_carve_out_reading_keeps_the_host_ram_cap(self, monkeypatch):
+        assert self._probe(monkeypatch, 44_765, 17_002, None) == [(0, 17_002 - 1024, 0)]
+
+    def test_hip_below_host_ram_never_asks(self, monkeypatch):
+        def _boom():
+            raise AssertionError("read although the RAM cap does not bind")
+
+        monkeypatch.setattr(LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(_boom))
+        assert TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", 78_471, 114_646
+        ) == [(0, 78_471 - 1024, 0)]
+
+    def test_a_discrete_card_never_asks(self, monkeypatch):
+        def _boom():
+            raise AssertionError("read for a discrete card")
+
+        monkeypatch.setattr(LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(_boom))
+        assert TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1100", 100_000, 12_000
+        ) == [(0, 100_000, 100_000)]
+
+
+class TestTheWindowsCarveOutReader:
+    _GIB = 1024**3
+
+    @pytest.fixture(autouse = True)
+    def _no_managed_memory_env(self, monkeypatch):
+        for k in (
+            "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+            "UNSLOTH_GPU_QUERY_CACHE",
+        ):
+            monkeypatch.delenv(k, raising = False)
+
+    @staticmethod
+    def _read(
+        monkeypatch,
+        carve_out,
+        used,
+        *,
+        platform = "win32",
+    ):
+        calls = {"carve_out": 0, "used": 0}
+
+        def _carve_out(*a, **k):
+            calls["carve_out"] += 1
+            assert k.get("rocm_fallback") is False  # the HIP total on Windows includes shared RAM
+            return carve_out
+
+        def _used():
+            calls["used"] += 1
+            return used
+
+        monkeypatch.setattr("core.inference.llama_cpp.sys.platform", platform)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(_carve_out)
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(_used))
+        monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+        return _REAL_CARVE_OUT_READER(), calls
+
+    def test_unused_carve_out_is_returned(self, monkeypatch):
+        answer, _calls = self._read(monkeypatch, 32 * self._GIB, 1.5 * self._GIB)
+        assert answer == 30 * 1024 + 512
+
+    def test_usage_past_the_carve_out_credits_nothing(self, monkeypatch):
+        answer, _calls = self._read(monkeypatch, 32 * self._GIB, 40 * self._GIB)
+        assert answer == 0
+
+    def test_unreadable_usage_is_none(self, monkeypatch):
+        answer, _calls = self._read(monkeypatch, 32 * self._GIB, None)
+        assert answer is None
+
+    @pytest.mark.parametrize("carve_out", [None, 0])
+    def test_no_carve_out_skips_the_counters(self, monkeypatch, carve_out):
+        answer, calls = self._read(monkeypatch, carve_out, 1.0 * self._GIB)
+        assert answer is None
+        assert calls["used"] == 0
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_off_windows_is_none(self, monkeypatch, platform):
+        answer, calls = self._read(monkeypatch, 32 * self._GIB, 0.0, platform = platform)
+        assert answer is None
+        assert calls == {"carve_out": 0, "used": 0}
+
+    @pytest.mark.parametrize(
+        "env",
+        [{"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}],
+    )
+    def test_managed_memory_gets_no_credit(self, monkeypatch, env):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        answer, calls = self._read(monkeypatch, 32 * self._GIB, 1.0 * self._GIB)
+        assert answer is None
+        assert calls == {"carve_out": 0, "used": 0}
+
+    def test_an_opt_out_keeps_the_credit(self, monkeypatch):
+        monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
+        monkeypatch.setenv("UNSLOTH_DISABLE_UNIFIED_MEMORY", "1")
+        answer, _calls = self._read(monkeypatch, 32 * self._GIB, 2.0 * self._GIB)
+        assert answer == 30 * 1024
+
+    def test_a_slow_read_is_still_reused(self, monkeypatch):
+        import core.inference.llama_cpp as lc
+
+        clock = [1000.0]
+        monkeypatch.setattr(lc, "time", types.SimpleNamespace(monotonic = lambda: clock[0]))
+
+        def _slow_used():
+            clock[0] += lc._WINDOWS_APU_CARVE_OUT_TTL_S + 1.0
+            return 2.0 * self._GIB
+
+        self._read(monkeypatch, 32 * self._GIB, 2.0 * self._GIB)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(_slow_used)
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+        _REAL_CARVE_OUT_READER()
+        clock[0] += 1.0
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_windows_apu_gpu_used_bytes",
+            staticmethod(lambda: pytest.fail("re-read inside the TTL")),
+        )
+        assert _REAL_CARVE_OUT_READER() == 30 * 1024
+
+    def test_a_failing_reader_is_none(self, monkeypatch):
+        def _boom(*a, **k):
+            raise OSError("registry")
+
+        self._read(monkeypatch, 32 * self._GIB, 0.0)
+        monkeypatch.setattr(LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(_boom))
+        monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+        assert _REAL_CARVE_OUT_READER() is None
+
+    def test_the_reading_is_reused_until_residency_changes(self, monkeypatch):
+        from utils import gpu_memory_events
+
+        first, calls = self._read(monkeypatch, 32 * self._GIB, 2.0 * self._GIB)
+        assert _REAL_CARVE_OUT_READER() == first
+        assert calls == {"carve_out": 1, "used": 1}
+        gpu_memory_events.invalidate_gpu_memory("test")
+        assert _REAL_CARVE_OUT_READER() == first
+        assert calls == {"carve_out": 2, "used": 2}
+
+    def test_a_fresh_read_skips_the_cached_reading(self, monkeypatch):
+        from utils.hardware import gpu_query
+
+        _first, calls = self._read(monkeypatch, 32 * self._GIB, 1.0 * self._GIB)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(lambda: 20.0 * self._GIB)
+        )
+        with gpu_query.fresh_reads():
+            assert _REAL_CARVE_OUT_READER() == 12 * 1024
+        assert _REAL_CARVE_OUT_READER() == 12 * 1024
+
+    def test_a_disabled_query_cache_skips_the_cached_reading(self, monkeypatch):
+        self._read(monkeypatch, 32 * self._GIB, 1.0 * self._GIB)
+        monkeypatch.setenv("UNSLOTH_GPU_QUERY_CACHE", "0")
+        monkeypatch.setattr(
+            LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(lambda: 20.0 * self._GIB)
+        )
+        assert _REAL_CARVE_OUT_READER() == 12 * 1024
+
+    def test_the_reading_expires(self, monkeypatch):
+        import core.inference.llama_cpp as lc
+
+        clock = [1000.0]
+        monkeypatch.setattr(lc, "time", types.SimpleNamespace(monotonic = lambda: clock[0]))
+        _first, calls = self._read(monkeypatch, 32 * self._GIB, 2.0 * self._GIB)
+        clock[0] += lc._WINDOWS_APU_CARVE_OUT_TTL_S - 0.1
+        _REAL_CARVE_OUT_READER()
+        assert calls["used"] == 1
+        clock[0] += 0.2
+        _REAL_CARVE_OUT_READER()
+        assert calls["used"] == 2
+
+
 class TestRadeonWheelsWithoutAnArchName:
     """Radeon wheels may expose no arch attribute, so this path shares the training worker's classifier."""
 
@@ -313,8 +533,7 @@ class TestRadeonWheelsWithoutAnArchName:
 
 
 class TestTheProbeTestsDoNotDependOnHostRam:
-    """The shared path caps by available system RAM, so the spoofed profile must
-    pin it or every expectation moves with the runner's memory."""
+    """The shared path caps by available RAM, so the spoofed profile must pin availability."""
 
     def test_the_helper_pins_availability(self, monkeypatch):
         """_probe must survive a runner smaller than the spoofed free figure."""
@@ -335,8 +554,7 @@ class TestTheProbeTestsDoNotDependOnHostRam:
 
 
 class TestTheOptOutHelper:
-    """_unified_memory_opted_out, the #8651 escape hatch. ggml tests presence, not
-    value, so only ABSENCE is off and this decides when to make it absent."""
+    """Decides when to make the var absent: ggml tests presence of the variable, not its value."""
 
     @pytest.mark.parametrize(
         "env,expected",
@@ -399,8 +617,7 @@ _GIB = 1024**3
 
 
 class TestTheUnifiedMemorySwapIsOnlyTakenWhenItPays:
-    """Managed allocation is enabled only when host RAM is the larger pool. Every arm
-    prices weights that outgrow the carve-out, so only the pools decide."""
+    """Managed allocation only when host RAM is the larger pool; the pools alone decide."""
 
     def _host(self, monkeypatch, specs, ram_mib):
         monkeypatch.setitem(sys.modules, "torch", _fake_torch_sized(specs))
@@ -602,9 +819,8 @@ class TestTheDirectIoGateNeedsEveryDeviceRead:
         assert LlamaCppBackend._rocm_classification_answered() is True
 
     def test_one_unreadable_device_declines(self, monkeypatch):
-        """The discrete gfx1100 beside it is exactly the trap: the set comes back
-        empty, the launch looks like two discrete cards, and the unreadable one may
-        be the APU."""
+        """A discrete card beside an unreadable device empties the set and looks like two discrete
+        cards, yet the unreadable one may be the APU."""
         monkeypatch.setitem(sys.modules, "torch", self._torch(["gfx1100", "gfx1151"], raises_on = 1))
         assert LlamaCppBackend._rocm_unified_memory_gpu_ids() == set()
         assert LlamaCppBackend._rocm_classification_answered() is False
@@ -618,7 +834,6 @@ class TestTheDirectIoGateNeedsEveryDeviceRead:
         assert LlamaCppBackend._rocm_classification_answered() is False
 
     def test_non_rocm_torch_declines(self, monkeypatch):
-        """No Windows ROCm wheel, so this is the usual answer on the one platform
-        the DirectIO decision runs on."""
+        """No Windows ROCm wheel exists, so the DirectIO decision declines here."""
         monkeypatch.setitem(sys.modules, "torch", _fake_torch(None, ["sm_90"]))
         assert LlamaCppBackend._rocm_classification_answered() is False

@@ -19,6 +19,10 @@ export function authFetch(input: string, init?: RequestInit): Promise<Response> 
   return Promise.resolve(handler(input, init));
 }
 
+export function getAuthSessionEpoch(): number {
+  return 0;
+}
+
 export async function prepareHfTokenForUse(): Promise<null> {
   return null;
 }
@@ -27,13 +31,6 @@ export function useIsAccountOwner(): boolean {
   return true;
 }
 
-let authSessionEpoch = 0;
-export function getAuthSessionEpoch(): number {
-  return authSessionEpoch;
-}
-export function bumpAuthSessionEpoch(): void {
-  authSessionEpoch += 1;
-}
 export function isAccountOwner(): boolean {
   return true;
 }

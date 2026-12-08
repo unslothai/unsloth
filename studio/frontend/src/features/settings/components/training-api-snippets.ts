@@ -19,10 +19,9 @@ export interface TrainingApiSnippetInput {
 const LORA = "LoRA/QLoRA";
 
 /**
- * Where each field Start sends goes in the example. Exhaustive over the request type, so a new
- * field fails typecheck until it is placed: "openai" fields map to the OpenAI job fields, "extra"
- * ones are sent as Studio settings, "derived" ones follow from another field, and "host" ones
- * (secrets, this machine's paths and caches, offload, eval, logging, Hub / S3 data, resume) stay out.
+ * Route per request field, exhaustive so a new field fails typecheck until placed: openai maps to
+ * OpenAI job fields, extra to Studio settings, derived follows another field, host stays out
+ * (secrets, this machine's paths and caches, offload, eval, logging, Hub or S3 data, resume).
  */
 export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" | "extra" | "derived" | "host"> = {
   model_name: "openai",
@@ -47,6 +46,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   warmup_steps: "extra",
   warmup_ratio: "extra",
   save_steps: "extra",
+  save_total_limit: "extra",
   weight_decay: "extra",
   max_grad_norm: "extra",
   max_grad_value: "extra",
@@ -58,6 +58,12 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   lora_dropout: "extra",
   target_modules: "extra",
   gradient_checkpointing: "extra",
+  gguf_int8_base: "extra",
+  lora_base_precision: "extra",
+  qat_scheme: "extra",
+  full_finetuning_precision: "extra",
+  offload_optimizer_state: "extra",
+  async_checkpoint: "extra",
   use_rslora: "extra",
   use_loftq: "extra",
   use_dora: "extra",
@@ -71,18 +77,6 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   is_embedding: "extra",
   is_decision: "extra",
   model_subfolder: "extra",
-  objective: "extra",
-  rl_beta: "extra",
-  rl_max_prompt_length: "extra",
-  rl_system_prompt: "extra",
-  grpo_num_generations: "extra",
-  grpo_max_completion_length: "extra",
-  grpo_temperature: "extra",
-  grpo_enable_thinking: "extra",
-  grpo_variant: "extra",
-  grpo_mask_truncated_completions: "extra",
-  grpo_epsilon_high: "extra",
-  grpo_rewards: "extra",
   use_lora: "derived",
   actual_model_repo_id: "host",
   hf_token: "host",
@@ -106,6 +100,10 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   offload_layers: "host",
   offload_vram_gb: "host",
   offload_vram_gb_per_device: "host",
+  // This machine's GPUs.
+  parallel_mode: "host",
+  parallel_spec: "host",
+  gpu_ids: "host",
   prefetch_depth: "host",
   enable_wandb: "host",
   wandb_token: "host",
@@ -124,7 +122,14 @@ const EXTRA_DEFAULTS = {
   "dataset_slice_end": null,
   "embedding_learning_rate": null,
   "save_steps": 100,
+  "save_total_limit": 2,
   "gradient_checkpointing": "",
+  "gguf_int8_base": "auto",
+  "lora_base_precision": "default",
+  "qat_scheme": null,
+  "full_finetuning_precision": "default",
+  "offload_optimizer_state": false,
+  "async_checkpoint": false,
   "max_grad_norm": null,
   "max_grad_value": null,
   "model_subfolder": null,
@@ -137,21 +142,6 @@ const EXTRA_DEFAULTS = {
   "finetune_attention_modules": true,
   "finetune_mlp_modules": true,
 } as const;
-
-/** Sent only for DPO, ORPO and GRPO, where the objective decides which of them apply. */
-const RL_EXTRAS = [
-  "rl_beta",
-  "rl_max_prompt_length",
-  "rl_system_prompt",
-  "grpo_num_generations",
-  "grpo_max_completion_length",
-  "grpo_temperature",
-  "grpo_enable_thinking",
-  "grpo_variant",
-  "grpo_mask_truncated_completions",
-  "grpo_epsilon_high",
-  "grpo_rewards",
-] as const satisfies readonly (keyof TrainingStartRequest)[];
 
 /**
  * The "extra" fields of `TRAINING_FIELD_ROUTE`, as the Studio settings a fine-tuning job takes beyond
@@ -202,13 +192,6 @@ function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> 
     Object.keys(payload.custom_format_mapping).length > 0
   ) {
     extras.custom_format_mapping = payload.custom_format_mapping;
-  }
-  if (payload.objective && payload.objective !== "sft") {
-    extras.objective = payload.objective;
-    for (const key of RL_EXTRAS) {
-      if (key.startsWith("grpo_") && payload.objective !== "grpo") continue;
-      if (payload[key] != null) extras[key] = payload[key];
-    }
   }
   return extras;
 }

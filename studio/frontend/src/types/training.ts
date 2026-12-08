@@ -10,36 +10,6 @@ export function isTrainingMethod(value: unknown): value is TrainingMethod {
   );
 }
 
-export type TrainingObjective = "sft" | "dpo" | "orpo" | "grpo";
-
-export const TRAINING_OBJECTIVES: readonly TrainingObjective[] = [
-  "sft",
-  "dpo",
-  "orpo",
-  "grpo",
-];
-
-export function isTrainingObjective(
-  value: unknown,
-): value is TrainingObjective {
-  return TRAINING_OBJECTIVES.includes(value as TrainingObjective);
-}
-
-export type GrpoVariant = "dapo" | "dr_grpo" | "bnpo" | "grpo" | "gspo";
-
-export const GRPO_VARIANTS: readonly GrpoVariant[] = [
-  "dapo",
-  "dr_grpo",
-  "gspo",
-  "bnpo",
-  "grpo",
-];
-
-export interface GrpoRewardSelection {
-  name: string;
-  weight: number;
-}
-
 export function isAdapterMethod(method: TrainingMethod): boolean {
   return method === "lora" || method === "qlora" || method === "cpt";
 }
@@ -55,3 +25,45 @@ export interface S3Config {
 }
 export type DatasetFormat = "auto" | "alpaca" | "chatml" | "sharegpt" | "raw";
 export type GradientCheckpointing = "none" | "true" | "unsloth" | "mlx";
+export type GgufInt8Base = "auto" | "on" | "off";
+export type LoraBasePrecision =
+  | "default"
+  | "fp8"
+  | "fp8_block"
+  | "fp8_lora"
+  | "nvfp4"
+  | "mxfp4";
+export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
+  "default",
+  "fp8_lora",
+  "fp8",
+  "fp8_block",
+  "nvfp4",
+  "mxfp4",
+];
+export type FullFinetuningPrecision = "default" | "int8";
+export const FULL_FINETUNING_PRECISIONS: readonly FullFinetuningPrecision[] = [
+  "default",
+  "int8",
+];
+export type QatScheme =
+  | "none"
+  | "int4"
+  | "int8"
+  | "int8-int4"
+  | "fp8-int4"
+  | "fp8-fp8"
+  | "nvfp4"
+  | "mxfp8"
+  | "cactus";
+export const QAT_SCHEMES: readonly QatScheme[] = [
+  "none",
+  "int4",
+  "int8",
+  "int8-int4",
+  "fp8-int4",
+  "fp8-fp8",
+  "nvfp4",
+  "mxfp8",
+  "cactus",
+];

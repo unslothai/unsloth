@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from core.training.rl import (
     build_rl_trainer,
     install_fsdp_import_stub,
-    render_prompts_without_thinking,
+    render_grpo_prompts,
     format_rl_dataset,
     resolve_role_columns,
     rl_lengths,
@@ -43,7 +43,6 @@ def test_grpo_mapping_system_prompt_and_kept_reward_columns():
 
 
 def test_preference_rows_strip_the_user_turn_from_full_conversations():
-    # ultrafeedback_binarized stores chosen/rejected as the whole conversation.
     convo = lambda reply: [
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": reply},
@@ -56,25 +55,59 @@ def test_preference_rows_strip_the_user_turn_from_full_conversations():
 
 
 @pytest.mark.parametrize("objective", ["dpo", "orpo"])
-def test_preference_prompt_is_implicit_like_trl(objective):
-    # trl-lib/ultrafeedback_binarized: no prompt column, the conversations share the user turn.
-    def convo(reply):
-        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": reply}]
-
-    ds = Dataset.from_list(
-        [{"chosen": convo("good"), "rejected": convo("bad"), "score_chosen": 9.0}]
-    )
+def test_preference_rows_without_a_prompt_column_use_the_shared_turns(objective):
+    convo = lambda reply: [
+        {"role": "user", "content": "What is 2 + 2?"},
+        {"role": "assistant", "content": reply},
+    ]
+    ds = Dataset.from_list([{"chosen": convo("4"), "rejected": convo("5")}])
     out, roles = format_rl_dataset(ds, objective)
     assert "prompt" not in roles
-    assert out[0]["prompt"] == [{"role": "user", "content": "q"}]
-    assert out[0]["chosen"] == [{"role": "assistant", "content": "good"}]
-    assert out[0]["rejected"] == [{"role": "assistant", "content": "bad"}]
+    assert out[0]["prompt"] == [{"role": "user", "content": "What is 2 + 2?"}]
+    assert out[0]["chosen"] == [{"role": "assistant", "content": "4"}]
+    assert out[0]["rejected"] == [{"role": "assistant", "content": "5"}]
+    # A conversation opening on an assistant greeting still shares its context (TRL's extract_prompt).
+    greeted = lambda reply: [
+        {"role": "assistant", "content": "Welcome!"},
+        {"role": "user", "content": "What is 2 + 2?"},
+        {"role": "assistant", "content": reply},
+    ]
+    out, _ = format_rl_dataset(
+        Dataset.from_list([{"chosen": greeted("4"), "rejected": greeted("5")}]), objective
+    )
+    assert [m["content"] for m in out[0]["prompt"]] == ["Welcome!", "What is 2 + 2?"]
+    assert out[0]["chosen"] == [{"role": "assistant", "content": "4"}]
+    out, _ = format_rl_dataset(
+        Dataset.from_list([{"chosen": "The sky is blue.", "rejected": "The sky is green."}]),
+        objective,
+    )
+    assert out[0]["prompt"] == [{"role": "user", "content": "The sky is"}]
+    assert out[0]["chosen"] == [{"role": "assistant", "content": " blue."}]
+    assert out[0]["rejected"] == [{"role": "assistant", "content": " green."}]
+    with pytest.raises(ValueError, match = "needs a prompt"):
+        format_rl_dataset(Dataset.from_list([{"chosen": "4", "rejected": "5"}]), objective)
 
 
-def test_implicit_prompt_needs_conversations_that_share_it():
-    ds = Dataset.from_list([{"chosen": "good", "rejected": "bad"}])
-    with pytest.raises(ValueError, match = "Map a Prompt column"):
-        format_rl_dataset(ds, "dpo")
+@pytest.mark.parametrize("objective", ["dpo", "orpo"])
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_an_empty_preference_conversation_is_refused_by_name(objective, empty):
+    row = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "4"}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    good = dict(row)
+    row[empty] = []
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(Dataset.from_list([good, row]), objective)
+
+
+@pytest.mark.parametrize("cell", [None, "", "  "])
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_a_null_or_blank_preference_cell_is_refused_by_name(empty, cell):
+    good = {"prompt": "2+2?", "chosen": "4", "rejected": "5"}
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(Dataset.from_list([good, {**good, empty: cell}]), "dpo")
 
 
 def test_missing_roles_name_the_columns_found():
@@ -134,6 +167,13 @@ def test_request_defaults_to_sft_so_saved_configs_load_unchanged():
         (
             {"objective": "dpo", "drafter": {"enabled": True}},
             "drafter training is not available with DPO",
+        ),
+        (
+            {
+                "objective": "grpo",
+                "grpo_rewards": [{"name": "a", "weight": 0}, {"name": "b", "weight": 0}],
+            },
+            "weight other than 0",
         ),
         ({"objective": "dpo", "rl_beta": 0}, "DPO needs a beta above 0"),
         ({"objective": "orpo", "rl_beta": 0}, "ORPO needs a beta above 0"),
@@ -256,7 +296,6 @@ def test_grpo_drops_non_finite_logits_only_on_fp16_only_gpus(monkeypatch, fp16_o
     class _Config(_FakeGRPOConfig):
         generation_kwargs: dict = None
 
-    monkeypatch.setattr(rl, "_fp16_only_gpu", lambda: fp16_only)
     monkeypatch.setitem(
         sys.modules, "trl", types.SimpleNamespace(GRPOConfig = _Config, GRPOTrainer = lambda **kw: kw)
     )
@@ -270,7 +309,7 @@ def test_grpo_drops_non_finite_logits_only_on_fp16_only_gpus(monkeypatch, fp16_o
         tokenizer = None,
         train_dataset = None,
         eval_dataset = None,
-        config_args = {"output_dir": "o", "max_seq_length": 1024},
+        config_args = {"output_dir": "o", "max_seq_length": 1024, "fp16": fp16_only},
         settings = {},
         reward_specs = [spec],
     )
@@ -304,7 +343,7 @@ def test_default_dapo_falls_back_to_bnpo_on_old_trl(monkeypatch, version, loss_t
         on_warning = warnings.append,
     )
     assert kw["args"].loss_type == loss_type
-    assert bool(warnings) == (loss_type == "bnpo")
+    assert any("DAPO" in w for w in warnings) == (loss_type == "bnpo")
 
 
 def test_request_refuses_unknown_grpo_variant():
@@ -315,7 +354,6 @@ def test_request_refuses_unknown_grpo_variant():
 
 
 def test_fsdp_stub_only_when_the_real_module_cannot_import(monkeypatch):
-    # The stub stands in for torch.distributed.fsdp; it needs torch itself (the no-torch legs lack it).
     pytest.importorskip("torch")
     import builtins
 
@@ -326,7 +364,7 @@ def test_fsdp_stub_only_when_the_real_module_cannot_import(monkeypatch):
             raise ModuleNotFoundError("No module named 'torch._C._distributed_c10d'")
         return real_import(name, *args, **kwargs)
 
-    # Restored by hand: the stub adds modules that monkeypatch would leave for later tests.
+    # Restored by hand: monkeypatch would leave the stub's modules for later tests.
     before = {n: m for n, m in sys.modules.items() if n.startswith("torch.distributed.fsdp")}
     for name in before:
         del sys.modules[name]
@@ -373,19 +411,46 @@ class _ThinkingTokenizer:
 
 def test_thinking_switch_renders_prompts_only_for_templates_that_have_one():
     ds = Dataset.from_list([{"prompt": [{"role": "user", "content": "2+2?"}], "answer": "4"}])
-    out, rendered = render_prompts_without_thinking(ds, _ThinkingTokenizer(), False)
+    out, rendered = render_grpo_prompts(ds, _ThinkingTokenizer(), False)
     assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><think></think>"
     assert out[0]["answer"] == "4"
 
     class Plain:
         chat_template = "{{ messages }}"
 
-    same, rendered = render_prompts_without_thinking(ds, Plain(), False)
+    same, rendered = render_grpo_prompts(ds, Plain(), False)
     assert not rendered and same[0]["prompt"] == [{"role": "user", "content": "2+2?"}]
 
 
+def test_grpo_rows_keep_their_own_template_kwargs():
+    # TRL's GRPO reads no per-row kwargs: a row's enable_thinking wins over the run's switch.
+    class Tok:
+        chat_template = "{{ enable_thinking }}"
+
+        def apply_chat_template(
+            self,
+            messages,
+            tokenize,
+            add_generation_prompt,
+            enable_thinking = None,
+            **kwargs,
+        ):
+            return f"{messages[-1]['content']}|{enable_thinking}"
+
+    ds = Dataset.from_list(
+        [
+            {"question": "a", "answer": "1", "chat_template_kwargs": {"enable_thinking": False}},
+            {"question": "b", "answer": "2", "chat_template_kwargs": None},
+        ]
+    )
+    out, _ = format_rl_dataset(ds, "grpo")
+    assert "chat_template_kwargs" in out.column_names
+    rendered, done = render_grpo_prompts(out, Tok(), True)
+    assert done and "chat_template_kwargs" not in rendered.column_names
+    assert [r["prompt"] for r in rendered] == ["a|False", "b|True"]
+
+
 def test_resume_payload_from_stored_config_keeps_rl_settings():
-    # A resume posts the stored worker config back: RL fields sit under rl_settings / reward_specs.
     stored = {
         **BASE,
         "objective": "grpo",
@@ -423,13 +488,12 @@ def test_grpo_reward_column_kept_when_it_also_fills_a_role():
 
 
 def test_grpo_reward_column_missing_from_dataset_is_refused():
-    ds = Dataset.from_list([{"question": "2+2?", "response": "4"}])
+    ds = Dataset.from_list([{"question": "2+2?", "notes": "4"}])
     with pytest.raises(ValueError, match = "compares against answer"):
         format_rl_dataset(ds, "grpo", keep_columns = ("answer",))
 
 
 def test_trl_config_without_max_prompt_length_still_builds(monkeypatch):
-    # TRL 1.x dropped max_prompt_length from DPOConfig / GRPOConfig.
     @dataclasses.dataclass
     class _NoPromptLenDPOConfig:
         output_dir: str = None
@@ -520,8 +584,10 @@ class _FakeGRPOConfigWithGenBatch(_FakeGRPOConfig):
     generation_batch_size: int = None
 
 
-@pytest.mark.parametrize("generations, expected", [(3, 6), (5, 5), (4, 4)])
-def test_grpo_generation_batch_holds_whole_prompt_groups(monkeypatch, generations, expected):
+@pytest.mark.parametrize(
+    "generations, expected, batch", [(3, 36, 4), (5, None, 5), (4, None, 4), (6, None, 6)]
+)
+def test_grpo_generation_batch_holds_whole_prompt_groups(monkeypatch, generations, expected, batch):
     fake = types.SimpleNamespace(
         GRPOConfig = _FakeGRPOConfigWithGenBatch, GRPOTrainer = lambda **kw: kw
     )
@@ -545,10 +611,8 @@ def test_grpo_generation_batch_holds_whole_prompt_groups(monkeypatch, generation
         settings = {"num_generations": generations},
         reward_specs = [spec],
     )
-    # Batch 4 x accumulation 8 grows to the next batch that holds whole prompt groups; TRL's own
-    # default (one generation batch per optimizer step) is left alone.
-    assert kw["args"].per_device_train_batch_size == expected
-    assert kw["args"].generation_batch_size is None
+    assert kw["args"].generation_batch_size == expected
+    assert kw["args"].per_device_train_batch_size == batch
 
 
 def test_grpo_generation_batch_counts_every_process(monkeypatch):
@@ -576,39 +640,9 @@ def test_grpo_generation_batch_counts_every_process(monkeypatch):
         settings = {"num_generations": 3},
         reward_specs = [spec],
     )
-    # Global batch 2 is no multiple of three generations: the per-device batch grows to 3.
+    # Batch 1 on two processes is raised to one whole group per process.
     assert kw["args"].per_device_train_batch_size == 3
     assert kw["args"].generation_batch_size is None
-
-
-def test_grpo_notebook_config_trains_one_prompt_group_per_step(monkeypatch):
-    # Qwen2.5-3B GRPO notebook: batch 1, accumulation 1, 8 generations.
-    fake = types.SimpleNamespace(
-        GRPOConfig = _FakeGRPOConfigWithGenBatch, GRPOTrainer = lambda **kw: kw
-    )
-    monkeypatch.setitem(sys.modules, "trl", fake)
-    spec = {"name": "len", "rule": {"type": "length", "max_chars": 9, "score": {}}}
-    kw = build_rl_trainer(
-        "grpo",
-        model = None,
-        tokenizer = None,
-        train_dataset = None,
-        eval_dataset = None,
-        config_args = {
-            "output_dir": "o",
-            "max_seq_length": 512,
-            "per_device_train_batch_size": 1,
-            "gradient_accumulation_steps": 1,
-        },
-        settings = {"num_generations": 8},
-        reward_specs = [spec],
-    )
-    args = kw["args"]
-    assert args.per_device_train_batch_size == 8
-    assert args.generation_batch_size is None
-    assert getattr(args, "steps_per_generation", None) is None
-    # TRL then runs steps_per_generation = gradient_accumulation_steps = 1.
-    assert args.gradient_accumulation_steps == 1
 
 
 def test_resume_refuses_a_changed_reward_set():
@@ -631,7 +665,6 @@ def test_resume_refuses_a_changed_reward_set():
     assert _resume_reward_mismatch(
         stored, [S(name = "a", weight = 1.0), S(name = "b", weight = 0.5), S(name = "c", weight = 1.0)]
     )
-    # Runs stored before reward specs were recorded keep resuming.
     assert not _resume_reward_mismatch({}, [S(name = "c", weight = 1.0)])
 
 
@@ -666,7 +699,6 @@ def test_grpo_epoch_rows_drop_the_partial_prompt_group():
     from core.training.trainer import grpo_completion_rows
 
     args = types.SimpleNamespace(num_generations = 4, generation_batch_size = 8)
-    # Five prompts in groups of two: TRL trains four, so 16 completion rows.
     assert grpo_completion_rows(5, args) == 16
     assert grpo_completion_rows(6, args) == 24
     assert grpo_completion_rows(5, types.SimpleNamespace(num_generations = 4)) == 20
@@ -678,30 +710,6 @@ def test_grpo_step_estimate_counts_every_process():
         grpo_global_batch(types.SimpleNamespace(per_device_train_batch_size = 4, world_size = 2)) == 8
     )
     assert grpo_global_batch(types.SimpleNamespace(per_device_train_batch_size = 4)) == 4
-
-
-def test_grpo_step_estimate_matches_the_notebook_one_prompt_per_step():
-    from core.training.trainer import grpo_completion_rows, grpo_global_batch
-
-    # Batch grown to 8 for 8 generations; TRL fills generation_batch_size = 8 itself.
-    args = types.SimpleNamespace(
-        num_generations = 8, generation_batch_size = 8, per_device_train_batch_size = 8
-    )
-    rows = grpo_completion_rows(100, args)
-    assert rows // grpo_global_batch(args) == 100
-
-
-@pytest.mark.parametrize("objective", ["dpo", "orpo", "grpo"])
-def test_rl_objectives_never_pack_or_mask_to_completions(objective):
-    rewards = {"grpo_rewards": [{"name": "exact-answer"}]} if objective == "grpo" else {}
-    req = TrainingStartRequest(**BASE, objective = objective, **rewards)
-    assert not req.packing and not req.train_on_completions
-    asked = TrainingStartRequest(
-        **BASE, objective = objective, packing = True, train_on_completions = True, **rewards
-    )
-    assert not asked.packing and not asked.train_on_completions
-    sft = TrainingStartRequest(**BASE)
-    assert sft.packing and sft.train_on_completions
 
 
 def test_ignored_column_is_not_auto_mapped():
@@ -973,7 +981,6 @@ def test_template_keys_only_some_rows_set_are_not_passed_as_null():
             **kw,
         ):
             if "reasoning_effort" in kw:
-                # GPT-OSS concatenates the value into the system turn.
                 return "effort " + kw["reasoning_effort"]
             return "plain"
 
@@ -1495,7 +1502,6 @@ def test_tool_ended_preference_rows_never_repeat_the_prompt_in_a_completion():
             **kw,
         ):
             text = "".join(f"<{m['role']}>{m['content']}" for m in messages)
-            # Like Qwen3 with thinking off: the generation header carries an empty think block.
             return text + ("<assistant><think></think>" if add_generation_prompt else "")
 
     prompt = [{"role": "user", "content": "w?"}, {"role": "tool", "content": "sunny"}]
@@ -1583,7 +1589,6 @@ def test_preference_rows_slice_both_branches_from_one_prompt():
     from core.training.rl import render_preference_rows
 
     class _Tok:
-        # Qwen3 with thinking off: an empty think block in the header, a filled one on reasoning.
         def apply_chat_template(
             self,
             messages,
@@ -1842,7 +1847,6 @@ def test_preference_rows_drop_arrow_padding_from_structured_tool_arguments():
             "rejected": [{"role": "assistant", "content": "No."}],
         }
 
-    # Two rows calling different tools: Arrow pads each row's arguments with the other's keys.
     ds = Dataset.from_list(
         [
             row(call("weather", {"city": "Paris"})),
@@ -1945,8 +1949,6 @@ def test_grpo_keeps_a_zero_kl_coefficient():
 
 
 class _SingleCallTemplate:
-    """gpt-oss-like: shows only a message's first call and fails on a None content."""
-
     def apply_chat_template(
         self,
         messages,
@@ -2012,6 +2014,119 @@ def test_grpo_prompts_show_every_parallel_call_and_omit_null_content():
     assert "[weather]" in out[0]["prompt"] and "[time]" in out[0]["prompt"]
 
 
+def _dpo_warnings(monkeypatch, continues_adapter):
+    @dataclasses.dataclass
+    class _DPOConfig:
+        output_dir: str = None
+        beta: float = 0.1
+        max_length: int = None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "trl",
+        types.SimpleNamespace(DPOConfig = _DPOConfig, DPOTrainer = lambda **kw: kw),
+    )
+    monkeypatch.setitem(sys.modules, "unsloth", types.SimpleNamespace(PatchDPOTrainer = lambda: None))
+    warnings = []
+    build_rl_trainer(
+        "dpo",
+        # A fresh LoRA run has a peft_config too: get_peft_model ran before the trainer.
+        model = types.SimpleNamespace(peft_config = {"default": object()}),
+        tokenizer = None,
+        train_dataset = None,
+        eval_dataset = None,
+        config_args = {"output_dir": "o", "max_seq_length": 1024},
+        settings = {},
+        on_warning = warnings.append,
+        continues_adapter = continues_adapter,
+    )
+    return warnings
+
+
+def test_dpo_reference_warning_only_when_continuing_a_loaded_adapter(monkeypatch):
+    assert _dpo_warnings(monkeypatch, continues_adapter = False) == []
+    assert len(_dpo_warnings(monkeypatch, continues_adapter = True)) == 1
+
+
+def test_grpo_batch_below_the_generation_count_trains_a_whole_group_per_step(monkeypatch):
+    # The Qwen2.5 GRPO notebook's settings: batch 1, 8 generations.
+    monkeypatch.setitem(
+        sys.modules,
+        "trl",
+        types.SimpleNamespace(GRPOConfig = _FakeGRPOConfigWithGenBatch, GRPOTrainer = lambda **kw: kw),
+    )
+    warnings = []
+    kw = build_rl_trainer(
+        "grpo",
+        model = None,
+        tokenizer = None,
+        train_dataset = [{"prompt": "x"}],
+        eval_dataset = None,
+        config_args = {
+            "output_dir": "o",
+            "max_seq_length": 512,
+            "per_device_train_batch_size": 1,
+            "gradient_accumulation_steps": 1,
+        },
+        settings = {"num_generations": 8},
+        reward_specs = [
+            {
+                "name": "l",
+                "rule": {"type": "length", "max_chars": 9, "score": {"over": 0.0, "under": 1.0}},
+            }
+        ],
+        on_warning = warnings.append,
+    )
+    assert kw["args"].per_device_train_batch_size == 8
+    assert kw["args"].generation_batch_size is None
+    assert warnings and "raised to 8" in warnings[0]
+
+
+def test_grpo_tool_rows_get_sfts_schema_normalisation():
+    from core.training.rl import _row_tools
+
+    bare = {"name": "weather", "parameters": {"type": "object", "properties": {}}}
+    assert _row_tools({"tools": [bare]}) == [{"type": "function", "function": bare}]
+    typeless = {"function": {"name": "w", "parameters": {}}}
+    assert _row_tools({"tools": json.dumps([typeless])}) == [{"type": "function", **typeless}]
+
+
+@pytest.mark.parametrize("column", ["output", "response", "completion"])
+def test_grpo_reads_alpaca_style_answer_columns(column):
+    columns = ["instruction", "input", column]
+    assert resolve_role_columns(columns, "grpo")["answer"] == column
+
+
+@pytest.mark.parametrize(
+    "objective, vision, refused",
+    [("dpo", True, True), ("orpo", True, True), ("grpo", True, False), ("dpo", False, False)],
+)
+def test_preference_objectives_refuse_a_vision_model_before_it_loads(
+    monkeypatch, objective, vision, refused
+):
+    from fastapi import HTTPException
+
+    import routes.training as training_routes
+    import utils.models.model_config as model_config
+
+    probed = []
+    monkeypatch.setattr(
+        model_config,
+        "is_vision_model_checked",
+        lambda name, *a, **k: probed.append(name) or (vision, True),
+    )
+    preflight = training_routes._ModelPreflightResult(
+        model_name = "unsloth/gemma-4-E4B-it", model_local_path = None, cached_model_pin = None
+    )
+    if refused:
+        with pytest.raises(HTTPException) as exc:
+            training_routes._refuse_preference_objective_on_vision_model(objective, preflight, None)
+        assert exc.value.status_code == 400 and "vision-language" in exc.value.detail
+    else:
+        training_routes._refuse_preference_objective_on_vision_model(objective, preflight, None)
+    assert probed == ([] if objective == "grpo" else ["unsloth/gemma-4-E4B-it"])
+
+
 def test_rl_system_prompt_keeps_its_whitespace():
     from routes.training import _rl_system_prompt
 
@@ -2034,31 +2149,125 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
     ]
 
 
-@pytest.mark.parametrize("continues_adapter", [False, True])
-def test_dpo_warns_about_its_reference_only_when_continuing_an_adapter(
-    monkeypatch, continues_adapter
-):
-    # A fresh LoRA run has peft_config too; its base model is the right reference.
-    @dataclasses.dataclass
-    class _DPOConfig:
-        output_dir: str = None
-        beta: float = 0.1
-        max_length: int = None
+@pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
+def test_unsloth_optimizers_reach_an_rl_config(optim):
+    # TRL's own configs reject these names; SFT builds its args through the same helper.
+    from trl.trainer.dpo_config import DPOConfig
 
-    fake = types.SimpleNamespace(DPOConfig = _DPOConfig, DPOTrainer = lambda **kw: kw)
-    monkeypatch.setitem(sys.modules, "trl", fake)
-    monkeypatch.setitem(sys.modules, "unsloth", types.SimpleNamespace(PatchDPOTrainer = lambda: None))
-    warnings = []
-    build_rl_trainer(
-        "dpo",
-        model = types.SimpleNamespace(peft_config = {"default": object()}),
-        tokenizer = None,
-        train_dataset = None,
-        eval_dataset = None,
-        config_args = {"output_dir": "o", "max_seq_length": 1024},
-        settings = {},
-        reward_specs = [],
-        on_warning = warnings.append,
-        continues_adapter = continues_adapter,
+    from core.training.rl import _build_config
+
+    with pytest.raises(ValueError):
+        DPOConfig(output_dir = "o", optim = optim, report_to = "none")
+    assert _build_config(DPOConfig, output_dir = "o", optim = optim, report_to = "none")
+
+
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_a_preference_reply_with_no_text_is_refused_by_name(empty):
+    good = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "4"}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(
+            Dataset.from_list([good, {**good, empty: [{"role": "assistant", "content": " "}]}]),
+            "dpo",
+        )
+
+
+def test_a_tool_call_reply_with_no_text_is_a_reply():
+    call = {"type": "function", "function": {"name": "add", "arguments": '{"a": 2}'}}
+    row = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "", "tool_calls": [call]}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    format_rl_dataset(Dataset.from_list([row]), "dpo")
+
+
+def test_nested_padding_in_tool_calls_is_rendered_away():
+    from core.training.rl import _has_null_fields
+
+    call = {"id": None, "type": "function", "function": {"name": "f", "arguments": {"x": None}}}
+    padded = Dataset.from_list(
+        [
+            {
+                "prompt": [
+                    {"role": "user", "content": "q"},
+                    {"role": "assistant", "tool_calls": [call]},
+                ]
+            }
+        ]
     )
-    assert bool(warnings) is continues_adapter
+    assert _has_null_fields(padded)
+    # A null tool argument can be the answer: on its own it is not padding.
+    from core.training.rl import _holds_padding
+
+    assert not _holds_padding(
+        [{"type": "function", "function": {"name": "f", "arguments": {"x": None}}}]
+    )
+
+
+def test_an_assistant_prefill_prompt_is_rendered_and_its_prefill_kept():
+    from core.training.rewards import PREFILL_COLUMN
+
+    class Tok:
+        chat_template = "{{ messages }}"
+
+        def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kwargs):
+            return "".join(f"<{m['role']}>{m['content']}" for m in messages)
+
+    ds = Dataset.from_list(
+        [
+            {
+                "prompt": [
+                    {"role": "user", "content": "2+2?"},
+                    {"role": "assistant", "content": "<answer>"},
+                ]
+            }
+        ]
+    )
+    out, rendered = render_grpo_prompts(ds, Tok(), None)
+    assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><answer>"
+    assert out[0][PREFILL_COLUMN] == "<answer>"
+
+
+@pytest.mark.parametrize(
+    "objective, profile, refused",
+    [
+        ("grpo", "llada", True),
+        ("dpo", "dream", True),
+        ("sft", "llada", False),
+        ("grpo", None, False),
+    ],
+)
+def test_rl_refuses_a_text_diffusion_model_before_it_loads(
+    monkeypatch, objective, profile, refused
+):
+    from fastapi import HTTPException
+
+    import routes.training as training_routes
+    import utils.models.diffusion_lm as diffusion_lm
+
+    monkeypatch.setattr(diffusion_lm, "diffusion_lm_profile_for_model", lambda *a, **k: profile)
+    preflight = training_routes._ModelPreflightResult(
+        model_name = "GSAI-ML/LLaDA-8B-Instruct", model_local_path = None, cached_model_pin = None
+    )
+    if refused:
+        with pytest.raises(HTTPException) as exc:
+            training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+        assert exc.value.status_code == 400 and "text-diffusion" in exc.value.detail
+    else:
+        training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+
+
+@pytest.mark.parametrize("objective", ["dpo", "grpo"])
+@pytest.mark.parametrize("cell", [None, "", "   "])
+def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
+    good = {"question": "2+2?", "chosen": "4", "rejected": "5", "answer": "4"}
+    with pytest.raises(ValueError, match = "empty 'question' cell"):
+        format_rl_dataset(
+            Dataset.from_list([good, {**good, "question": cell}]),
+            objective,
+            mapping = {"question": "prompt"},
+        )

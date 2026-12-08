@@ -244,13 +244,33 @@ def test_gpu_runs_cap_host_threads_unless_the_user_set_a_budget(fake_binary, tmp
     monkeypatch.setattr(srv.subprocess, "Popen", spy)
     monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
     monkeypatch.setattr(srv.os, "cpu_count", lambda: 192)
+    monkeypatch.setattr(srv, "_cpu_backend_threads", lambda: 12)
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
     monkeypatch.setattr(srv, "select_backend", lambda binary, force_cpu: "cuda")
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "32")
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
-    assert "--threads" not in seen[0]
+    assert seen[0][-2:] == ["--threads", "12"]
     assert seen[1][-2:] == ["--threads", "8"] and seen[2][-2:] == ["--threads", "32"]
+
+
+def test_cpu_runs_never_fall_back_to_the_servers_single_thread(monkeypatch):
+    # audiocpp_server's own default is 1 compute thread (#21973): a CPU run always passes a count.
+    from core.inference import sd_cpp_backend
+
+    monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
+    for cores, expected in ((96, 16), (6, 6), (1, 1)):
+        monkeypatch.setattr(sd_cpp_backend, "_default_threads", lambda smt = True, c = cores: c)
+        assert srv._cpu_backend_threads() == expected
+
+    def unreadable(smt = True):
+        raise OSError("no topology")
+
+    monkeypatch.setattr(sd_cpp_backend, "_default_threads", unreadable)
+    monkeypatch.setattr(srv.os, "cpu_count", lambda: 32)
+    assert srv._cpu_backend_threads() == 16
+    monkeypatch.setattr(srv.os, "cpu_count", lambda: None)
+    assert srv._cpu_backend_threads() == 1
 
 
 def test_a_custom_build_launches_on_a_backend_it_was_compiled_with(tmp_path, monkeypatch):
@@ -517,8 +537,7 @@ def test_cancelled_start_does_not_retry(monkeypatch):
 
 
 def test_stop_survives_a_server_slow_to_exit_after_sigkill(tmp_path):
-    # A server switching task mid-request (Vevo2 Clone <-> Edit) failed the request when the old
-    # process outlived the SIGKILL wait in GPU teardown.
+    # A mid-request task switch failed when the old server outlived the SIGKILL wait.
     class Stuck:
         pid = 999999999
         waits: list = []

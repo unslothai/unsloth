@@ -13,6 +13,8 @@ from typing import Any, Optional
 
 from .diffusion_autoopt.patches import source_digest
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 EAGER_FAST_ENV = "UNSLOTH_DIFFUSION_Q21_EAGER_FAST"
 
@@ -47,7 +49,7 @@ def active(module: Any) -> bool:
     import torch
 
     state = module.__dict__.get(_ATTR)
-    if state is None or torch.compiler.is_compiling() or torch.is_grad_enabled():
+    if state is None or _thread_compiling() or torch.is_grad_enabled():
         return False
     if state == EAGER:
         return True
@@ -62,6 +64,9 @@ def _modules(transformer: Any) -> list:
         attn = getattr(block, "attn", None)
         if attn is not None:
             out.append(attn)
+    from .diffusion_tp2 import shard_attentions
+
+    out.extend(m for m in shard_attentions(transformer) if all(m is not o for o in out))
     return out
 
 
@@ -73,7 +78,13 @@ def set_state(transformer: Any, state: Optional[str]) -> None:
             module.__dict__[_ATTR] = state
 
 
+def _rocm() -> bool:
+    import torch
+    return is_rocm_torch(torch)
+
+
 @functools.lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernel() -> Any:
     import triton
     import triton.language as tl
@@ -84,10 +95,24 @@ def _kernel() -> Any:
         from triton.language.extra.cuda import libdevice
 
     # Module globals, which the JIT resolves. *_rn: Triton would otherwise FMA-contract the products eager rounds.
+    # The HIP libdevice has no *_rn: plain ops there, launched with enable_fp_fusion=False (``_launch_options``).
     global _rsqrt, _mul, _add
-    _rsqrt, _mul, _add = libdevice.rsqrt, libdevice.mul_rn, libdevice.add_rn
+    if _rocm():
 
-    @triton.jit
+        @triton.jit
+        def _mul_plain(a, b):
+            return a * b
+
+        @triton.jit
+        def _add_plain(a, b):
+            return a + b
+
+        _rsqrt, _mul, _add = libdevice.rsqrt, _mul_plain, _add_plain
+    else:
+        _rsqrt, _mul, _add = libdevice.rsqrt, libdevice.mul_rn, libdevice.add_rn
+
+    # n_rows keeps its % 16 hint: runtime it was 2.5% slower at even token counts on A100.
+    @triton.jit(do_not_specialize = ["n_seq"])
     def _norm_rope_kernel(
         x_ptr,
         w_ptr,
@@ -101,10 +126,10 @@ def _kernel() -> Any:
         stride_h,
         f_stride,
         eps,
-        HALF: tl.constexpr,
-        ROWS: tl.constexpr,
-        REAL_FMA_X: tl.constexpr,
-        IMAG_FMA_X: tl.constexpr,
+        HALF: tl.constexpr,  # hd // 2
+        ROWS: tl.constexpr,  # rows per program
+        REAL_FMA_X: tl.constexpr,  # fma pairing of real part
+        IMAG_FMA_X: tl.constexpr,  # fma pairing of imag part
     ):
         pid = tl.program_id(0).to(tl.int64)
         rows = pid * ROWS + tl.arange(0, ROWS).to(tl.int64)
@@ -160,6 +185,10 @@ def _fusion(device: Any) -> Optional[tuple]:
         except Exception:  # noqa: BLE001 - unknown pairing: keep the stock RoPE
             _FUSION[index] = None
     return _FUSION[index]
+
+
+def _launch_options() -> dict:
+    return {"enable_fp_fusion": False} if _rocm() else {}
 
 
 def _eligible(x: Any, norm: Any, freqs: Any) -> bool:
@@ -245,6 +274,7 @@ def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
                 REAL_FMA_X = fusion[0] == "x",
                 IMAG_FMA_X = fusion[1] == "x",
                 num_warps = _WARPS,
+                **_launch_options(),
             )
     except Exception:  # noqa: BLE001 - a JIT / driver failure: the stock math for the rest of the process
         _FAILED[0] = True
@@ -253,13 +283,46 @@ def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
     return out
 
 
+# diffusion_qwenimage21_qkrope's per-attention mark (set by the pre-compile stage); read here without importing it.
+_QKROPE_MARK = "_unsloth_q21_qkrope"
+
+
+def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
+    """The Q/K-RoPE fusion claims this attention: it runs its own q/k prologue, so this one steps aside whichever
+    of the two wrapped the QKV helper first (a later load on a process whose compile installed it; never both)."""
+    if not attn.__dict__.get(_QKROPE_MARK, False):
+        return False
+    try:
+        from .diffusion_qwenimage21_qkrope import wants
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(wants(attn, hidden_states, rotary_emb))
+
+
+def _live_stock(stock: Any) -> Any:
+    """``stock`` minus any fused-QKV helper torn down while ours sat on it (it can no longer remove itself)."""
+    if not getattr(stock, "__unsloth_q21_fused__", False):
+        return stock
+    from . import diffusion_qwenimage21_fused as q21f
+
+    while (
+        getattr(stock, "__unsloth_q21_fused__", False)
+        and getattr(stock, "__wrapped__", None) is not None
+        and q21f._STATE.get("installed") is not stock
+    ):
+        stock = stock.__wrapped__
+    return stock
+
+
 def _make_prepare(mod: Any, stock: Any) -> Any:
-    @functools.wraps(stock)
+    over_fused = bool(getattr(stock, "__unsloth_q21_fused__", False))
+
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
-        if rotary_emb is None or not active(attn):
-            return stock(
+        if rotary_emb is None or not active(attn) or _shard_fused(attn, hidden_states, rotary_emb):
+            fn = _live_stock(stock) if over_fused else stock
+            return fn(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
         import torch
@@ -291,8 +354,42 @@ def _make_prepare(mod: Any, stock: Any) -> Any:
                 value = torch.cat([cached_v, value], dim = 1)
         return query, key, value, query.shape[1]
 
+    # updated=(): never copy the wrapped helper's markers (the fused-QKV helper's would make ours pass as it)
+    functools.update_wrapper(
+        _qwenimage21_prepare_qkv,
+        stock,
+        assigned = ("__module__", "__name__", "__qualname__", "__doc__"),
+        updated = (),
+    )
     _qwenimage21_prepare_qkv.__unsloth_q21_eager__ = True
     return _qwenimage21_prepare_qkv
+
+
+def _wraps(fn: Any, target: Any) -> bool:
+    seen = 0
+    while fn is not None and seen < 16:
+        if fn is target:
+            return True
+        fn, seen = getattr(fn, "__wrapped__", None), seen + 1
+    return False
+
+
+def _unpatched_rmsnorm_forward(forward: Any) -> Any:
+    """The stock forward under the eager tier's compile-safe RMSNorm patch, which ``_stock_norm`` accepts too."""
+    import inspect
+
+    try:
+        from . import diffusion_eager_patches as ep
+    except Exception:  # noqa: BLE001
+        return forward
+    orig = ep._orig_rmsnorm_forward
+    if (
+        forward is not None
+        and orig is not None
+        and getattr(inspect.unwrap(forward), "__code__", None) is ep._rmsnorm_forward.__code__
+    ):
+        return orig
+    return forward
 
 
 def why_unsupported(mod: Any) -> Optional[str]:
@@ -300,6 +397,8 @@ def why_unsupported(mod: Any) -> Optional[str]:
         obj = mod
         for part in name.split("."):
             obj = getattr(obj, part, None)
+        if name == "RMSNorm.forward":
+            obj = _unpatched_rmsnorm_forward(obj)
         got = source_digest(obj)
         if got not in want:
             return f"{name} differs from the version this was written against ({got})"
@@ -309,14 +408,21 @@ def why_unsupported(mod: Any) -> Optional[str]:
 def install(logger: Any = None) -> bool:
     try:
         import torch
-        if is_rocm_torch(torch) or not torch.cuda.is_available():
+        if not torch.cuda.is_available():
             return False
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001 - no CUDA, or diffusers without Qwen-Image 2.1
         return False
-    with _LOCK:
+    from . import diffusion_qwenimage21_fused as q21f
+
+    # Same lock order as uninstall: the fused helper cannot install between the read and the swap.
+    with _LOCK, q21f._LOCK:
         current = getattr(mod, "_qwenimage21_prepare_qkv", None)
         if getattr(current, "__unsloth_q21_eager__", False):
+            return True
+        installed = _STOCK.get("installed")
+        if installed is not None and _wraps(current, installed):
+            # the fused-QKV helper wrapped ours after it installed (a background compile): still in the chain
             return True
         why = why_unsupported(mod)
         if why is not None:
@@ -324,8 +430,8 @@ def install(logger: Any = None) -> bool:
                 logger.info("diffusion.q21_eager: stock eager step kept: %s", why)
             return False
         _STOCK["prepare"] = current
-        _STOCK["rmsnorm_forward"] = mod.RMSNorm.forward
-        mod._qwenimage21_prepare_qkv = _make_prepare(mod, current)
+        _STOCK["rmsnorm_forward"] = _unpatched_rmsnorm_forward(mod.RMSNorm.forward)
+        _STOCK["installed"] = mod._qwenimage21_prepare_qkv = _make_prepare(mod, current)
     return True
 
 
@@ -334,12 +440,36 @@ def uninstall() -> None:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001
         return
-    with _LOCK:
-        stock = _STOCK.pop("prepare", None)
-        if stock is not None and getattr(
-            getattr(mod, "_qwenimage21_prepare_qkv", None), "__unsloth_q21_eager__", False
-        ):
+    from . import diffusion_qwenimage21_fused as q21f
+
+    # Lock order eager -> fused (the fused module never takes ours): its teardown cannot interleave the unwind.
+    with _LOCK, q21f._LOCK:
+        # Only from the top, by identity: under another wrapper (the fused-QKV helper) ours stays, with its state.
+        installed = _STOCK.get("installed")
+        if installed is None or getattr(mod, "_qwenimage21_prepare_qkv", None) is not installed:
+            return
+        stock = _live_stock(_STOCK.pop("prepare", None))
+        _STOCK.pop("installed", None)
+        if stock is not None:
             mod._qwenimage21_prepare_qkv = stock
+
+
+def wanted_on_load(
+    speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool
+) -> bool:
+    """Every load whose renders run eager: the deferred profile's first renders, the eager tier (explicit, or unset
+    speed promoted on ROCm) and an unset-speed ROCm load that never compiles (RDNA W8A8). Never an explicit `off`."""
+    from .diffusion_speed import SPEED_EAGER, SPEED_OFF, normalize_speed_mode
+
+    if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+        return False
+    if deferred or effective_speed == SPEED_EAGER:
+        return True
+    return (
+        speed_mode is None
+        and effective_speed == SPEED_OFF
+        and getattr(target, "backend", None) == "rocm"
+    )
 
 
 def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
@@ -351,13 +481,17 @@ def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
     set_state(transformer, EAGER)
     if logger is not None:
         logger.info(
-            "diffusion.q21_eager: renders before the deferred compile run the fused q/k RMSNorm + RoPE "
-            "and broadcast modulation"
+            "diffusion.q21_eager: eager renders run the fused q/k RMSNorm + RoPE and broadcast modulation"
         )
     return True
 
 
 def demote(pipe: Any) -> None:
     transformer = getattr(pipe, "transformer", None)
-    if transformer is not None and getattr(transformer, "__dict__", {}).get(_ATTR) is not None:
-        set_state(transformer, BG)
+    if transformer is None or getattr(transformer, "__dict__", {}).get(_ATTR) is None:
+        return
+    from .diffusion_tp2 import is_installed, stages_compile
+
+    if is_installed(transformer) and not stages_compile():
+        return
+    set_state(transformer, BG)

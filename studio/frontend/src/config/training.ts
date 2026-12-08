@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ModelType } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  ModelType,
+  QatScheme,
+} from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -103,10 +109,19 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  { value: "adamw_bnb_8bit", label: "AdamW BNB 8-bit" },
+  // Same optimizer as adamw_8bit (Unsloth's 8-bit kernels, with or without bitsandbytes).
+  { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_torch_8bit", label: "AdamW 8-bit (torchao)" },
+  { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "lion_8bit", label: "Lion 8-bit" },
+  { value: "paged_lion_8bit", label: "Paged Lion 8-bit" },
+  { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
+  { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
+  { value: "muon", label: "Muon" },
+  { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 
 // Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.
@@ -128,6 +143,8 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
 /** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
@@ -142,33 +159,6 @@ export const CPT_LORA_HYPERPARAMS = {
   loraAlpha: 32,
   loraVariant: "rslora",
 } as const;
-
-// The answer format every Unsloth GRPO notebook puts in the system prompt; the default rewards grade it.
-export const GRPO_DEFAULT_SYSTEM_PROMPT =
-  "Respond in the following format:\n<reasoning>\n...\n</reasoning>\n<answer>\n...\n</answer>";
-
-// Kept out of DEFAULT_HYPERPARAMS so the advanced-settings summary does not count them.
-export const DEFAULT_RL_SETTINGS = {
-  trainingObjective: "sft" as import("@/types/training").TrainingObjective,
-  rlBeta: null as number | null,
-  rlMaxPromptLength: null as number | null,
-  rlRoleMapping: {} as Record<string, string>,
-  grpoNumGenerations: 4,
-  grpoMaxCompletionLength: null as number | null,
-  grpoTemperature: 1.0,
-  grpoSystemPrompt: GRPO_DEFAULT_SYSTEM_PROMPT,
-  grpoEnableThinking: false,
-  grpoVariant: "dapo" as import("@/types/training").GrpoVariant,
-  grpoMaskTruncatedCompletions: false,
-  grpoEpsilonHigh: null as number | null,
-  grpoRewards: [
-    { name: "strict-xml-format", weight: 1 },
-    { name: "exact-answer", weight: 1 },
-  ] as import("@/types/training").GrpoRewardSelection[],
-};
-
-// Learning rates the TRL notebooks use for each objective; SFT keeps the method default.
-export const RL_LEARNING_RATES = { dpo: 5e-6, orpo: 8e-6, grpo: 5e-6 } as const;
 
 export const DEFAULT_HYPERPARAMS = {
   epochs: 3,
@@ -189,6 +179,7 @@ export const DEFAULT_HYPERPARAMS = {
   warmupSteps: 5,
   maxSteps: 60,
   saveSteps: 0,
+  saveTotalLimit: 2,
   evalSteps: 0.0,
   earlyStoppingPatience: 0,
   drafterEnabled: false,
@@ -201,7 +192,14 @@ export const DEFAULT_HYPERPARAMS = {
   packing: true,
   trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
-  offloadLayers: 0 as number | "auto",
+  ggufInt8Base: "auto" as GgufInt8Base,
+  loraBasePrecision: "default" as LoraBasePrecision,
+  qatScheme: "none" as QatScheme,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
   prefetchDepth: 2 as number | "auto",

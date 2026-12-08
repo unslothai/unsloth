@@ -9,7 +9,10 @@ import {
 import { cn } from "@/lib/utils";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactNode } from "react";
+import { type ReactNode, createContext, useContext } from "react";
+
+/** Rows under it drop their description line: a string one becomes the info tooltip. */
+export const CompactRowsContext = createContext(false);
 
 export function SettingsRow({
   label,
@@ -38,12 +41,20 @@ export function SettingsRow({
   /** Lets a control that shows a value it must not clip (a folder path) pass the shared cap. */
   wideControl?: boolean;
 }) {
+  const compact = useContext(CompactRowsContext);
+  const shownHint =
+    hint ?? (compact && typeof description === "string" ? description : undefined);
+  if (compact) {
+    description = undefined;
+  }
+  hint = shownHint;
   return (
     <div
       data-settings-label={label}
       className={cn(
         // Controls are fixed-width, so wrap to avoid starving the label.
-        "flex flex-wrap justify-end gap-x-6 gap-y-2 py-3",
+        "flex flex-wrap justify-end gap-x-6 gap-y-2",
+        compact ? "py-2" : "py-3",
         description ? "items-start" : "items-center",
         destructive && "border-t border-border/60 mt-2 pt-4",
         className,

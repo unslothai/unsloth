@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import inspect
 import os
+import weakref
 
 import torch
 
@@ -17,6 +18,7 @@ __all__ = [
     "install_fsdp2_policy_provenance",
     "install_fsdp2_prepare_hook",
     "install_fsdp2_no_sync",
+    "install_fsdp2_offload_clip",
     "install_fsdp2_peft_full_state_dict",
 ]
 
@@ -115,7 +117,8 @@ def fill_fsdp2_mixed_precision(accelerator):
         return policy
     if (
         policy.param_dtype != compute
-        # torch 2.6 stores reduce_dtype None when it equals param_dtype; both reduce in compute.
+        # torch 2.6 stores reduce_dtype None when it equals param_dtype. None reduces in param_dtype up to
+        # torch 2.14 and in the parameter's own dtype from 2.15; both get the explicit float32 below.
         or policy.reduce_dtype not in (None, compute)
         or getattr(policy, "output_dtype", None) not in (None, compute)
     ):
@@ -267,6 +270,23 @@ def _decoder_blocks(model):
     return [m for m in model.modules() if any(c.__name__ in names for c in type(m).__mro__)]
 
 
+def _block_units(model, parents, FSDPModule):
+    """Each decoder block's FSDP unit: the block itself, or the activation checkpoint wrapper around it
+    (accelerate >= 1.16 shards the wrapper, so the block inside is no FSDPModule)."""
+    units = []
+    for block in _decoder_blocks(model):
+        if isinstance(block, FSDPModule):
+            units.append(block)
+            continue
+        parent = parents.get(id(block))
+        if (
+            isinstance(parent, FSDPModule)
+            and getattr(parent, "_checkpoint_wrapped_module", None) is block
+        ):
+            units.append(parent)
+    return units
+
+
 def _all_ranks_agree(value, device):
     """True only when every rank says True, so every rank takes the same branch."""
     try:
@@ -383,6 +403,208 @@ def _gather_units_read_directly(model, blocks, parents, FSDPModule):
     return len(units)
 
 
+# Roots after_fsdp2_wrap prepared. generate() runs on the inner model, so the root's pre-forward
+# (and its gather of the units Unsloth reads directly) never fires there.
+_FSDP2_ROOTS = weakref.WeakSet()
+
+
+def _param_groups(unit):
+    state = unit._get_fsdp_state()
+    groups = getattr(state, "_fsdp_param_groups", None)
+    if groups is None:  # torch < 2.8 keeps a single group
+        group = getattr(state, "_fsdp_param_group", None)
+        groups = [] if group is None else [group]
+    return list(groups)
+
+
+@contextlib.contextmanager
+def fsdp2_full_params_for_generate(module):
+    """Every FSDP2 unit of the prepared root holding `module` gathered, and kept gathered, for one
+    generate(): Unsloth's fast decode reads weights directly (inference RMSNorm, fast linear), which
+    FSDP's per-module hooks never gather, and the post-forward reshard of a block would hand the next
+    decode step its shard. Yields False (nothing done) outside accelerate FSDP2."""
+    FSDPModule = _fsdp_module_class()
+    root = None
+    if FSDPModule is not None:
+        root = next((r for r in list(_FSDP2_ROOTS) if any(m is module for m in r.modules())), None)
+    if root is None:
+        yield False
+        return
+    units = [m for m in root.modules() if isinstance(m, FSDPModule)]
+    # The root's first forward lazily initializes FSDP (which state is the root, the comm streams).
+    # generate() bypasses it, and the first unit whose forward runs would claim the root instead
+    # ("requires running forward through the root module first" at the next training forward).
+    lazy_init = getattr(root._get_fsdp_state(), "_lazy_init", None)
+    if lazy_init is not None:
+        lazy_init()
+    saved = []
+    try:
+        for unit in units:
+            for group in _param_groups(unit):
+                if hasattr(group, "post_forward_mesh_info"):
+                    saved.append((group, group.post_forward_mesh_info))
+                    group.post_forward_mesh_info = None  # no reshard after a block's forward
+            unit.unshard()
+        yield True
+    finally:
+        for group, info in saved:
+            group.post_forward_mesh_info = info
+        for unit in reversed(units):
+            unit.reshard()
+
+
+def _output_head_plan(trainer, model, FSDPModule):
+    if not isinstance(model, FSDPModule):
+        # Replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
+        for module in model.modules():
+            if (
+                isinstance(module, FSDPModule)
+                or type(module).__name__ == "FullyShardedDataParallel"
+            ):
+                return None
+        if any(
+            hasattr(p, "to_local") or type(p).__name__ == "FlatParameter"
+            for p in model.parameters()
+        ):
+            return None
+        return []
+    if not hasattr(model, "unshard"):
+        return None
+    get_output = getattr(model, "get_output_embeddings", None)
+    try:
+        output = get_output() if callable(get_output) else None
+    except Exception:
+        output = None
+    if not isinstance(output, torch.nn.Module):
+        return None
+    owner = _fsdp_owner(output, _parents(model), FSDPModule)
+    if owner is None:
+        return None
+    # Only the trained model sees a backward; elsewhere no post-backward would reshard the head.
+    trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
+    if any(t is not None for t in trained) and not any(model is t for t in trained):
+        return None
+    units = [model] if owner is model else [model, owner]
+    # Unsharding before the root's first forward would let a later unit claim the root.
+    lazy_init = getattr(model._get_fsdp_state(), "_lazy_init", None)
+    if lazy_init is not None:
+        lazy_init()
+    groups = [group for unit in units for group in _param_groups(unit)]
+    if not groups or not all(hasattr(group, "post_forward_mesh_info") for group in groups):
+        return None
+    return units
+
+
+def _keep_head_gathered_past_hidden_forwards(model, plan):
+    """Keep the plan's units gathered past a hidden-states forward, which accelerate < 1.14 would reshard."""
+    groups = [group for unit in plan for group in _param_groups(unit)]
+    saved = []
+
+    def keep(module, args):
+        if saved or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
+            return
+        for group in groups:
+            saved.append((group, group.post_forward_mesh_info))
+            group.post_forward_mesh_info = None
+
+    def restore(module, args, output):
+        while saved:
+            group, info = saved.pop()
+            group.post_forward_mesh_info = info
+
+    def carry_grad(module, args, output):
+        # Without a grad-requiring output, the root's post-backward never runs and the head stays gathered.
+        if (
+            not torch.is_grad_enabled()
+            or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1"
+        ):
+            return None
+        get_output = getattr(module, "get_output_embeddings", None)
+        head = get_output() if callable(get_output) else None
+        if not isinstance(head, torch.nn.Module) or not any(
+            p.requires_grad for p in head.parameters()
+        ):
+            return None
+        if isinstance(output, torch.Tensor):
+            hidden = output
+        elif isinstance(output, dict):
+            hidden = output.get("logits")
+        elif isinstance(output, (tuple, list)) and output:
+            hidden = output[0]
+        else:
+            return None
+        if (
+            not isinstance(hidden, torch.Tensor)
+            or hidden.requires_grad
+            or not hidden.is_floating_point()
+        ):
+            return None
+        hidden = hidden.detach().requires_grad_(True)
+        if isinstance(output, torch.Tensor):
+            return hidden
+        if isinstance(output, dict):
+            output["logits"] = hidden
+            return output
+        return (
+            type(output)([hidden, *output[1:]])
+            if isinstance(output, list)
+            else (hidden, *output[1:])
+        )
+
+    model.register_forward_pre_hook(keep)
+    # Before FSDP's own post-forward, which registers the pre-backward hook on the outputs.
+    model.register_forward_hook(carry_grad, prepend = True)
+    model.register_forward_hook(restore, always_call = True)
+
+
+def fsdp2_gather_output_head(trainer, model):
+    """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
+
+    Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
+    output head, if accelerate split it off) is gathered now. An OOM must raise, not fall back on one rank."""
+    if getattr(trainer, "is_deepspeed_enabled", False):
+        return False
+    if not getattr(trainer, "is_fsdp_enabled", False):
+        return True
+    if os.environ.get("UNSLOTH_FSDP2_CHUNKED_HEAD", "1").strip().lower() in _FALSY:
+        return False
+    plugin = getattr(
+        getattr(getattr(trainer, "accelerator", None), "state", None), "fsdp_plugin", None
+    )
+    if getattr(plugin, "fsdp_version", 1) != 2:
+        return False
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(model, torch.nn.Module):
+        return False
+    sharded = isinstance(model, FSDPModule)
+    # fully_shard wraps the model in place, so a plan made before prepare is redone once it is sharded.
+    if (
+        "_unsloth_output_head_plan" not in model.__dict__
+        or model.__dict__.get("_unsloth_output_head_plan_sharded") != sharded
+    ):
+        try:
+            plan = _output_head_plan(trainer, model, FSDPModule)
+        except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
+            raise
+        except Exception:
+            plan = None
+        device = getattr(getattr(trainer, "accelerator", None), "device", None)
+        if device is None:
+            device = next((p.device for p in model.parameters()), torch.device("cpu"))
+        if not _all_ranks_agree(plan is not None, device):
+            plan = None
+        if plan:
+            _keep_head_gathered_past_hidden_forwards(model, plan)
+        model.__dict__["_unsloth_output_head_plan"] = plan
+        model.__dict__["_unsloth_output_head_plan_sharded"] = sharded
+    plan = model.__dict__["_unsloth_output_head_plan"]
+    if plan is None:
+        return False
+    for unit in plan:
+        unit.unshard()
+    return True
+
+
 def after_fsdp2_wrap(accelerator, model):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(model, FSDPModule):
@@ -390,8 +612,9 @@ def after_fsdp2_wrap(accelerator, model):
     if getattr(model, "_unsloth_fsdp2_prepared", False):
         return
     model._unsloth_fsdp2_prepared = True
+    _FSDP2_ROOTS.add(model)
     parents = _parents(model)
-    blocks = [b for b in _decoder_blocks(model) if isinstance(b, FSDPModule)]
+    blocks = _block_units(model, parents, FSDPModule)
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     if (
         blocks
@@ -432,9 +655,12 @@ def install_fsdp2_prepare_hook():
     def fsdp2_prepare_model(accelerator, model, *args, **kwargs):
         from .fsdp2_qlora import fsdp2_qlora_wrap
 
-        # The 4-bit fallback to uint8 storage first: float-packed weights would count as frozen
-        # 16-bit weights in the dtype unification.
-        with fsdp2_qlora_wrap(model, original) as qlora:
+        plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
+        # cpu_ram_efficient_loading reloads the state dict into meta-sharded parameters, which has no
+        # entry for an absmax holder: keep the absmax replicated there.
+        shard_absmax = not getattr(plugin, "cpu_ram_efficient_loading", False)
+        # uint8 storage first: float-packed 4-bit weights would count as frozen 16-bit weights.
+        with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
             fill_fsdp2_mixed_precision(accelerator)
             unify_trainable_dtypes(accelerator, model)
             unify_frozen_dtypes(accelerator, model)
@@ -443,6 +669,8 @@ def install_fsdp2_prepare_hook():
             note = "" if qlora["patched"] else f" FSDPParam was not patched: {qlora['reason']}."
             if qlora.get("reverted"):
                 note += f" {qlora['reverted']} float-packed weights kept as uint8, which this wrap preserves."
+            if qlora.get("absmax_sharded"):
+                note += f" absmax of {qlora['absmax_sharded']} sharded with them."
             _print_rank0(
                 f"Unsloth: FSDP2 QLoRA: {qlora['params4bit']} 4-bit weights packed as "
                 f"{'/'.join(qlora['storage'])} ({qlora['converted']} repacked from uint8).{note}"
@@ -452,6 +680,79 @@ def install_fsdp2_prepare_hook():
 
     setattr(fsdp2_prepare_model, _PATCHED, True)
     accelerator_module.fsdp2_prepare_model = fsdp2_prepare_model
+    install_fsdp2_bnb_optimizer_hook()
+    return True
+
+
+_BNB_ALTERNATIVE = (
+    "Use optim = 'adamw_8bit' / 'paged_adamw_8bit' (bitsandbytes Adam / AdamW step each rank's local "
+    "shard), or optim = 'adamw_torch' / 'adamw_torch_fused'."
+)
+
+
+def _localize_or_refuse_bnb(objects):
+    """accelerate's FSDP2 swaps the optimizer's parameters for DTensors in Accelerator._prepare_fsdp2;
+    bitsandbytes' kernels take plain tensors. A bitsandbytes Adam / AdamW is made to step the local
+    shards (fsdp2_bnb_optim, as native FSDP2 does); any other bitsandbytes optimizer is refused here,
+    before its first step would fail with "got mixed torch.Tensor and DTensor" (unsloth#3551)."""
+    from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _optimizer_on_cpu
+    for obj in objects:
+        if not isinstance(obj, torch.optim.Optimizer):
+            continue
+        inner = _inner_optimizer(obj)
+        if not _is_bnb_optimizer_class(type(inner)):
+            continue
+        from .fsdp2_bnb_optim import (
+            bnb_local_shards_enabled,
+            bnb_steps_cpu_tensors,
+            localize_bnb_optimizer,
+        )
+
+        name = type(inner).__name__
+        if not bnb_local_shards_enabled():
+            raise ValueError(
+                f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step, "
+                "and UNSLOTH_FSDP2_BNB_LOCAL=0 turns off stepping the local shards. Unset it, or use "
+                "optim = 'adamw_torch' / 'adamw_torch_fused'."
+            )
+        if _optimizer_on_cpu(inner) and not bnb_steps_cpu_tensors():
+            raise ValueError(
+                f"Unsloth: FSDP2 keeps the parameters on the CPU (CPU offload), and this bitsandbytes "
+                f"cannot step CPU tensors with {name}. Upgrade bitsandbytes (>= 0.50), turn CPU offload "
+                "off, or use optim = 'adamw_torch'."
+            )
+        if not localize_bnb_optimizer(inner):
+            raise ValueError(
+                f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step "
+                f"(only bitsandbytes Adam / AdamW step local shards). {_BNB_ALTERNATIVE}"
+            )
+        _print_rank0(
+            f"Unsloth: FSDP2 keeps the bitsandbytes optimizer ({name}): it steps each rank's local "
+            "shard of the DTensor parameters (8-bit state per shard)."
+        )
+
+
+def install_fsdp2_bnb_optimizer_hook():
+    """Wrap Accelerator._prepare_fsdp2: after it maps the optimizer onto the DTensor parameters,
+    localize (or refuse) a bitsandbytes optimizer."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "_prepare_fsdp2", None)
+    if original is None:
+        return False
+    if getattr(original, _PATCHED, False):
+        return True
+
+    @functools.wraps(original)
+    def _prepare_fsdp2(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        _localize_or_refuse_bnb(result if isinstance(result, (tuple, list)) else (result,))
+        return result
+
+    setattr(_prepare_fsdp2, _PATCHED, True)
+    Accelerator._prepare_fsdp2 = _prepare_fsdp2
     return True
 
 
@@ -486,6 +787,50 @@ def install_fsdp2_no_sync():
     no_sync.__doc__ = original.__doc__
     setattr(no_sync, _PATCHED, True)
     Accelerator.no_sync = no_sync
+    return True
+
+
+def _offloaded_dtensor_grads(parameters):
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return False
+    for param in parameters:
+        grad = getattr(param, "grad", None)
+        if isinstance(grad, DTensor):
+            local = getattr(grad, "_local_tensor", None)
+            if local is not None and local.device.type == "cpu":
+                return True
+    return False
+
+
+def install_fsdp2_offload_clip():
+    """Offloaded grads take the native clip: accelerate's CPU DTensor all-reduce fails on NCCL-only groups."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = Accelerator.clip_grad_norm_
+    if getattr(original, _PATCHED, False):
+        return True
+
+    @functools.wraps(original)
+    def clip_grad_norm_(
+        self,
+        parameters,
+        max_norm,
+        norm_type = 2,
+    ):
+        if getattr(self, "is_fsdp2", False):
+            parameters = list(parameters)
+            if _offloaded_dtensor_grads(parameters):
+                from .fsdp2_native import native_clip_grad_norm_
+                self.unscale_gradients()
+                return native_clip_grad_norm_(parameters, max_norm, norm_type)
+        return original(self, parameters, max_norm, norm_type = norm_type)
+
+    setattr(clip_grad_norm_, _PATCHED, True)
+    Accelerator.clip_grad_norm_ = clip_grad_norm_
     return True
 
 
@@ -528,8 +873,12 @@ def install_fsdp2_peft_full_state_dict():
     ):
         if _full_peft(model, adapter_only, sd_options):
             from torch.distributed.checkpoint.state_dict import get_model_state_dict
+
+            from .fsdp2_native import frozen_tables_hidden
+
             options = dataclasses.replace(sd_options, ignore_frozen_params = True)
-            return get_model_state_dict(model, options = options)
+            with frozen_tables_hidden(model):  # a frozen lookup table is no adapter weight
+                return get_model_state_dict(model, options = options)
         return original_get(model, adapter_only = adapter_only, sd_options = sd_options)
 
     @functools.wraps(original_set)
@@ -557,6 +906,7 @@ def install_fsdp2_hooks():
     install_fsdp2_policy_provenance()
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
@@ -571,6 +921,7 @@ def fsdp2_trainer_setup(trainer):
         return False, None
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 

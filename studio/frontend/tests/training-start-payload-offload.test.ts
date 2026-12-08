@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Offload layers in the start payload: off by default, a full finetune always sends it off,
-// and the VRAM budget goes out only with "auto", the one mode that sizes to it, per card when
-// training sees several GPUs.
+// Offload layers default to Auto and are always off for a full finetune; the VRAM budget is sent
+// only with "auto", per card on multi-GPU runs.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -24,13 +23,23 @@ const { initialTrainingConfigState } = await import(
 
 const base = { ...initialTrainingConfigState, trainingMethod: "lora" as const };
 
-test("defaults send offload off at depth 2", () => {
+test("defaults send offload Auto at depth 2, with no budget", () => {
   assert.deepEqual(offloadPayload(base), {
-    offload_layers: 0,
+    offload_layers: "auto",
     offload_vram_gb: null,
     offload_vram_gb_per_device: null,
     prefetch_depth: 2,
   });
+});
+
+test("the Auto default is sent off wherever offload cannot run", () => {
+  for (const unsupported of [
+    { trainingMethod: "full" as const },
+    { isEmbeddingModel: true },
+    { gradientCheckpointing: "none" as const },
+  ]) {
+    assert.equal(offloadPayload({ ...base, ...unsupported }).offload_layers, 0, JSON.stringify(unsupported));
+  }
 });
 
 test("auto carries the budget and an auto depth", () => {
@@ -123,6 +132,8 @@ test("offload goes out off wherever the run cannot offload", () => {
     assert.equal(offloadPayload({ ...on, ...blocked }).offload_vram_gb, null);
   }
   assert.equal(offloadSupported(on), true);
+  // Gemma 3n/4 take audio input on a decoder that streams like any other.
+  assert.equal(offloadSupported({ ...on, isAudioModel: true, isVisionModel: true }), true);
 });
 
 test("a count above the backend limit is clamped instead of failing the start", () => {

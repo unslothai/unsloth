@@ -3,6 +3,7 @@
 
 import { useIsAccountOwner } from "@/features/auth";
 import { Button } from "@/components/ui/button";
+import { ArrowRightIcon } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -15,10 +16,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -30,25 +27,14 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { usePlatformStore } from "@/config/env";
 import {
-  COMBINED_EXPORT_FORMATS_LIST,
-  EXPORT_FORMATS_LIST,
-  type FineTuneFormat,
   archiveAllChatItems,
+  BulkExportItems,
   bulkExportConversationsByScope,
-  clearAllChats,
+  clearAllChatsWithToast,
   countAllChats,
   DeleteChatFilesSwitch,
   downloadArchivedChatExport,
-  downloadChatExport,
-  exportFineTuneJsonl,
-  importConversationsFromSource,
-  nativeImportSource,
-  fileImportSource,
-  type ImportSource,
-  notifyChatProjectsUpdated,
-  offerToDeleteKeptSandboxes,
   useChatPreferencesStore,
   useChatRuntimeStore,
   useChatSidebarItems,
@@ -67,14 +53,12 @@ import {
   useRagAvailabilityStore,
 } from "@/features/rag";
 import { useLocale, useT } from "@/i18n";
-
-import { isTauri } from "@/lib/api-base";
 import {
   ChevronDownStandardIcon,
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
+import { isDownloadCancelled, } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import {
   ArchiveIcon,
@@ -86,15 +70,7 @@ import {
 import { AiSpeechIcon, MessageCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
-import {
-  EXTERNAL_IMPORT_LABELS,
-  EXTERNAL_IMPORT_SOURCES,
-  type ExternalImportSource,
-  type ExternalImportStatus,
-  importExternalChats,
-  loadExternalImportStatus,
-} from "../api/external-import";
+import { useEffect, useState } from "react";
 import { ArchivedChatsView } from "../components/archived-chats-dialog";
 import {
   type ArchivedMediaKind,
@@ -106,14 +82,6 @@ import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { UploadedFilesView } from "../components/uploaded-files-dialog";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
-import {
-  type FineTuneAction,
-  useSettingsPanelPrefsStore,
-} from "../stores/settings-panel-prefs-store";
-import { Tick02Icon } from "@/lib/tick-icon";
-
-// Display order, and the guard against a persisted action this build dropped.
-const FINE_TUNE_ACTIONS: FineTuneAction[] = ["export", "train", "recipes"];
 
 function LibraryDataSection() {
   const t = useT();
@@ -200,7 +168,6 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       : archivedRequested ? SUBPAGE_FOR_SHELF[archivedRequested] : "main",
   );
   const [count, setCount] = useState<number | null>(null);
-  const [exporting, setExporting] = useState(false);
   const [archivedExporting, setArchivedExporting] = useState(false);
   const { archivedItems } = useChatSidebarItems({
     requireMessages: false,
@@ -208,34 +175,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
   });
   const [clearing, setClearing] = useState(false);
   const [archiving, setArchiving] = useState(false);
-  // A source's row appears only once its probe reports conversations.
-  const [externalStatus, setExternalStatus] = useState<
-    Partial<Record<ExternalImportSource, ExternalImportStatus>>
-  >({});
-  const [externalImporting, setExternalImporting] =
-    useState<ExternalImportSource | null>(null);
-  const [fineTuneExporting, setFineTuneExporting] = useState(false);
-  const [openingRecipe, setOpeningRecipe] = useState(false);
-  const [loadingTraining, setLoadingTraining] = useState(false);
-  // Hosts that cannot train redirect /studio, so a Train-tab load would strand the user.
-  const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const ragUnavailable = useRagAvailabilityStore((s) => s.isUnavailable());
   const ragAvailabilityUnknown = useRagAvailabilityStore((s) =>
     s.availabilityUnknown(),
   );
-  const storedFineTuneAction = useSettingsPanelPrefsStore(
-    (s) => s.fineTuneAction,
-  );
-  const setFineTuneAction = useSettingsPanelPrefsStore(
-    (s) => s.setFineTuneAction,
-  );
-  const restoredAction = FINE_TUNE_ACTIONS.includes(storedFineTuneAction)
-    ? storedFineTuneAction
-    : "export";
-  // derived, not corrected: a stored "train" returns when Train becomes available.
-  const fineTuneAction =
-    trainUnavailable && restoredAction === "train" ? "export" : restoredAction;
-  const fineTuneFormat: FineTuneFormat = "openai";
   // Search needs the main-page anchors even when a subpage is open.
   useEffect(() => {
     const next = searchEntry
@@ -322,37 +265,6 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     };
   }, [subpage, t]);
 
-  const refreshExternalStatus = (source: ExternalImportSource) =>
-    loadExternalImportStatus(source)
-      .catch(() => null)
-      .then((status) =>
-        setExternalStatus((prev) => ({
-          ...prev,
-          [source]: status?.available ? status : undefined,
-        })),
-      );
-
-  useEffect(() => {
-    for (const source of EXTERNAL_IMPORT_SOURCES) {
-      void refreshExternalStatus(source);
-    }
-  }, []);
-
-  const handleExport = async () => {
-    setExporting(true);
-    try {
-      await downloadChatExport();
-    } catch (error) {
-      if (!isDownloadCancelled(error)) {
-        toast.error(t("settings.data.exportFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const handleExportArchived = async () => {
     setArchivedExporting(true);
     try {
@@ -372,116 +284,6 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       }
     } finally {
       setArchivedExporting(false);
-    }
-  };
-
-  const importInputRef = useRef<HTMLInputElement>(null);
-  const [importing, setImporting] = useState(false);
-  const handleImport = async (source: ImportSource) => {
-    setImporting(true);
-    const toastId = toast.loading(
-      t("settings.chat.importingChats", { count: 0, percent: 0 }),
-    );
-    try {
-      const { imported, failed } = await importConversationsFromSource(
-        source,
-        // No destination picker here, so a backup keeps its own projects.
-        undefined,
-        {
-          onProgress: ({ imported: done, bytesRead, totalBytes }) => {
-            const percent = totalBytes
-              ? Math.min(100, Math.round((bytesRead / totalBytes) * 100))
-              : 0;
-            toast.loading(
-              t("settings.chat.importingChats", { count: done, percent }),
-              { id: toastId },
-            );
-          },
-        },
-      );
-      if (imported === 0 && failed === 0) {
-        toast.info(t("settings.chat.importNoConversations"), { id: toastId });
-        return;
-      }
-      if (imported === 0) {
-        toast.error(t("settings.chat.importFailed"), {
-          id: toastId,
-          description: t("settings.chat.importedChatCountPartial", { count: 0, failed }),
-        });
-        return;
-      }
-      toast.success(
-        failed > 0
-          ? t("settings.chat.importedChatCountPartial", { count: imported, failed })
-          : imported === 1
-            ? t("settings.chat.importedOneChat")
-            : t("settings.chat.importedChatCount", { count: imported }),
-        { id: toastId },
-      );
-    } catch (error) {
-      toast.error(t("settings.chat.importFailed"), {
-        id: toastId,
-        description: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      setImporting(false);
-      // Chats saved before a failed read still changed the count.
-      setCount(await countAllChats().catch(() => count));
-    }
-  };
-
-  const handleImportClick = async () => {
-    if (!isTauri) {
-      importInputRef.current?.click();
-      return;
-    }
-    try {
-      const selected = await pickNativeChatImport();
-      if (!selected) {
-        return;
-      }
-      await handleImport(nativeImportSource(selected));
-    } catch (error) {
-      toast.error(t("settings.chat.importFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const handleExternalImport = async (source: ExternalImportSource) => {
-    setExternalImporting(source);
-    try {
-      const result = await importExternalChats(source);
-      notifyChatProjectsUpdated();
-      setCount(await countAllChats().catch(() => count));
-      await refreshExternalStatus(source);
-      const vars = { source: EXTERNAL_IMPORT_LABELS[source] };
-      if (result.warnings.length > 0) {
-        toast.warning(t("settings.chat.importedSourcePartial", vars), {
-          description: result.warnings.join("\n"),
-        });
-      } else if (result.newChats === 0) {
-        toast.success(
-          result.messages > 0
-            ? t("settings.chat.sourceUpdated", { ...vars, count: result.messages })
-            : t("settings.chat.sourceUpToDate", vars),
-        );
-      } else {
-        toast.success(
-          result.newChats === 1
-            ? t("settings.chat.importedSourceOneChat", vars)
-            : t("settings.chat.importedSourceChatCount", {
-                ...vars,
-                count: result.newChats,
-              }),
-        );
-      }
-    } catch (error) {
-      toast.error(t("settings.chat.importFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setExternalImporting(null);
     }
   };
 
@@ -508,74 +310,6 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     }
   };
 
-  const handleFineTuneExport = async () => {
-    setFineTuneExporting(true);
-    try {
-      await exportFineTuneJsonl(fineTuneFormat);
-    } catch (error) {
-      if (!isDownloadCancelled(error)) {
-        toast.error(t("settings.data.fineTuneExportFailed"), {
-          description: error instanceof Error ? error.message : undefined,
-        });
-      }
-    } finally {
-      setFineTuneExporting(false);
-    }
-  };
-
-  const handleOpenInRecipes = async () => {
-    setOpeningRecipe(true);
-    try {
-      const { createFineTuneRecipeFromChats } = await import(
-        "../components/finetune-recipe"
-      );
-      const recipeId = await createFineTuneRecipeFromChats(fineTuneFormat);
-      if (!recipeId) return;
-      useSettingsDialogStore.getState().closeDialog();
-      void navigate({ to: "/data-recipes/$recipeId", params: { recipeId } });
-    } catch (error) {
-      toast.error(t("settings.data.fineTuneRecipeFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      setOpeningRecipe(false);
-    }
-  };
-
-  const handleUseInTraining = async () => {
-    setLoadingTraining(true);
-    try {
-      // Deferred so Recipe Studio stays out of the startup bundle; the training store is eager anyway.
-      const { loadFineTuneDatasetInTrainTab } = await import(
-        "../components/finetune-recipe"
-      );
-      const loaded = await loadFineTuneDatasetInTrainTab(fineTuneFormat);
-      if (!loaded) return;
-      useSettingsDialogStore.getState().closeDialog();
-      void navigate({ to: "/studio" });
-    } catch (error) {
-      toast.error(t("settings.data.fineTuneTrainFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      setLoadingTraining(false);
-    }
-  };
-
-  const fineTuneActionLabels = {
-    train: t("settings.data.fineTuneTrainAction"),
-    recipes: t("settings.data.fineTuneOpenRecipesAction"),
-    export: t("settings.data.fineTuneExportAction"),
-  } as const;
-  const fineTuneBusy = loadingTraining || openingRecipe || fineTuneExporting;
-  const runFineTuneAction = () => {
-    if (fineTuneAction === "train") {
-      if (trainUnavailable) return;
-      void handleUseInTraining();
-    } else if (fineTuneAction === "recipes") void handleOpenInRecipes();
-    else void handleFineTuneExport();
-  };
-
   const openClearConfirmation = (deleteFiles?: boolean) => {
     setDeleteFilesOnClear(deleteFiles ?? alwaysDeleteChatFiles);
     setConfirmOpen(true);
@@ -584,60 +318,15 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
   const handleClear = async () => {
     setClearing(true);
     try {
-      const result = await clearAllChats({
-        deleteFiles: deleteFilesOnClear,
-      });
-      refreshLibraryStorage();
-      const clearedCount = result.deletedThreadIds.length;
-      // After a clear there is no row left to reach a kept sandbox from.
-      offerToDeleteKeptSandboxes(result.sandboxesKept);
-      const hasFailedStore =
-        result.backend === "failed" || result.legacy === "failed";
-      if (!hasFailedStore && result.failedThreadIds.length === 0) {
-        setCount(0);
+      const { result, remaining } = await clearAllChatsWithToast(
+        { deleteFiles: deleteFilesOnClear },
+        count,
+      );
+      setCount(remaining);
+      if (result) {
+        refreshLibraryStorage();
         setConfirmOpen(false);
-        toast.success(
-          clearedCount === 0
-            ? t("settings.chat.clearedAllChats")
-            : clearedCount === 1
-              ? t("settings.chat.clearedOneChat")
-              : t("settings.chat.clearedChatCount", { count: clearedCount }),
-        );
-        return;
       }
-
-      const fallbackRemaining =
-        result.failedThreadIds.length > 0
-          ? result.failedThreadIds.length
-          : (count ?? 0);
-      const remaining = await countAllChats().catch(() => fallbackRemaining);
-      setCount(remaining);
-      setConfirmOpen(false);
-      toast.warning(t("settings.chat.someChatsCouldNotBeCleared"), {
-        description:
-          result.failedThreadIds.length > 0
-            ? clearedCount === 1 && result.failedThreadIds.length === 1
-              ? t("settings.chat.oneChatClearedRemainOne")
-              : clearedCount === 1
-                ? t("settings.chat.oneChatClearedRemain", {
-                    remainingCount: result.failedThreadIds.length,
-                  })
-                : result.failedThreadIds.length === 1
-                  ? t("settings.chat.chatsClearedRemainOne", { clearedCount })
-                  : t("settings.chat.chatsClearedRemain", {
-                      clearedCount,
-                      remainingCount: result.failedThreadIds.length,
-                    })
-            : remaining === 1
-              ? t("settings.chat.storageClearFailedOne")
-              : t("settings.chat.storageClearFailed", { count: remaining }),
-      });
-    } catch (error) {
-      const remaining = await countAllChats().catch(() => count);
-      setCount(remaining);
-      toast.error(t("settings.chat.failedToClearChats"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
     } finally {
       setClearing(false);
     }
@@ -669,26 +358,41 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             </p>
           </div>
           {archivedItems.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-[var(--ui-title-cap-inset)] shrink-0"
-              onClick={handleExportArchived}
-              disabled={archivedExporting}
-            >
-              {archivedExporting ? (
-                <Spinner className="size-4" />
-              ) : (
-                <HugeiconsIcon
-                  icon={Download01Icon}
-                  strokeWidth={1.75}
-                  className="size-4"
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild={true}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-[var(--ui-title-cap-inset)] shrink-0"
+                  disabled={archivedExporting}
+                >
+                  {archivedExporting ? (
+                    <Spinner className="size-4" />
+                  ) : (
+                    <HugeiconsIcon
+                      icon={Download01Icon}
+                      strokeWidth={1.75}
+                      className="size-4"
+                    />
+                  )}
+                  {archivedExporting
+                    ? t("settings.data.exportingArchivedChats")
+                    : t("settings.data.exportArchivedChats")}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <BulkExportItems
+                  combinedLead={
+                    <DropdownMenuItem onSelect={() => void handleExportArchived()}>
+                      JSON
+                    </DropdownMenuItem>
+                  }
+                  onExport={(fmt, merged) =>
+                    void bulkExportConversationsByScope("archived", fmt, merged)
+                  }
                 />
-              )}
-              {archivedExporting
-                ? t("settings.data.exportingArchivedChats")
-                : t("settings.data.exportArchivedChats")}
-            </Button>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
         <ArchivedChatsView />
@@ -800,6 +504,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
           >
             <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} className="size-4" />
             {t("settings.data.manageFiles.action")}
+            <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
           </Button>
         </SettingsRow>
       </SettingsSection>
@@ -872,191 +577,6 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             <HugeiconsIcon icon={ArchiveIcon} data-icon="inline-start" />
             {t("settings.data.archiveAllAction")}
           </Button>
-        </SettingsRow>
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.data.transferSection")}>
-        <SettingsRow
-          label={t("settings.chat.importChats")}
-          description={t("settings.chat.importChatsDescription")}
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleImportClick()}
-            // A second import would interleave streams and, on desktop, retire the running handle.
-            disabled={importing}
-          >
-            {importing && <Spinner className="size-3.5 mr-1.5" />}
-            {t("settings.chat.importChatsAction")}
-          </Button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".json,.jsonl,.ndjson,.csv,.md,.markdown"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void handleImport(fileImportSource(file));
-            }}
-          />
-        </SettingsRow>
-        {EXTERNAL_IMPORT_SOURCES.map((source) =>
-          externalStatus[source] ? (
-            <SettingsRow
-              key={source}
-              label={t("settings.chat.importFromSource", {
-                source: EXTERNAL_IMPORT_LABELS[source],
-              })}
-              description={t("settings.chat.importFromSourceDescription", {
-                source: EXTERNAL_IMPORT_LABELS[source],
-              })}
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void handleExternalImport(source)}
-                disabled={externalImporting !== null}
-              >
-                {externalImporting === source && (
-                  <Spinner className="size-3.5 mr-1.5" />
-                )}
-                {externalImporting === source
-                  ? t("settings.chat.importingAction")
-                  : t("settings.chat.importChatsAction")}
-              </Button>
-            </SettingsRow>
-          ) : null,
-        )}
-        <SettingsRow
-          label={t("settings.chat.exportHistory")}
-          description={t("settings.chat.exportHistoryDescription")}
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExport}
-            disabled={exporting || count === 0}
-          >
-            {exporting
-              ? t("settings.chat.exportingAction")
-              : t("settings.chat.exportAction")}
-          </Button>
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.exportConversations")}
-          description={t("settings.data.exportFormatsSummary")}
-          hint={t("settings.chat.exportConversationsDescription")}
-        >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild={true}>
-              <Button variant="outline" size="sm" disabled={count === 0}>
-                {t("settings.chat.exportConversationsAction")}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {(
-                [
-                  { scope: "recents", label: "exportScopeRecents" },
-                  { scope: "all", label: "exportScopeAll" },
-                ] as const
-              ).map(({ scope, label }) => (
-                <DropdownMenuSub key={scope}>
-                  <DropdownMenuSubTrigger>
-                    <HugeiconsIcon
-                      icon={Download01Icon}
-                      className="size-3.5 mr-1"
-                    />
-                    {t(`settings.chat.${label}`)}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-56">
-                    {COMBINED_EXPORT_FORMATS_LIST.map(({ fmt, label: fmtLabel }) => (
-                      <DropdownMenuItem
-                        key={`${scope}-m-${fmt}`}
-                        onSelect={() =>
-                          void bulkExportConversationsByScope(scope, fmt, true)
-                        }
-                      >
-                        {fmtLabel} {t("settings.chat.exportCombinedSuffix")}
-                      </DropdownMenuItem>
-                    ))}
-                    <DropdownMenuSeparator />
-                    {EXPORT_FORMATS_LIST.map(({ fmt, label: fmtLabel }) => (
-                      <DropdownMenuItem
-                        key={`${scope}-s-${fmt}`}
-                        onSelect={() =>
-                          void bulkExportConversationsByScope(scope, fmt, false)
-                        }
-                      >
-                        {fmtLabel} {t("settings.chat.exportPerChatSuffix")}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.data.fineTuneExport")}
-          description={t("settings.data.trainingSummary")}
-          hint={t("settings.data.fineTuneExportDescription")}
-        >
-          <div className="flex items-center gap-2">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild={true}>
-                <Button
-                  variant="picker"
-                  size="sm"
-                  disabled={count === 0}
-                  className="w-44 justify-between"
-                >
-                  <span className="truncate">
-                    {fineTuneActionLabels[fineTuneAction]}
-                  </span>
-                  <HugeiconsIcon
-                    icon={ChevronDownStandardIcon}
-                    className="size-3.5 shrink-0"
-                  />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                {FINE_TUNE_ACTIONS.map((action) => (
-                  <DropdownMenuItem
-                    key={action}
-                    disabled={action === "train" && trainUnavailable}
-                    onSelect={() => setFineTuneAction(action)}
-                  >
-                    <span className="flex-1">
-                      {fineTuneActionLabels[action]}
-                    </span>
-                    {fineTuneAction === action ? (
-                      <HugeiconsIcon icon={Tick02Icon} className="size-4" />
-                    ) : null}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Button
-              size="icon-sm"
-              onClick={runFineTuneAction}
-              disabled={fineTuneBusy || count === 0}
-              aria-label={t("settings.data.fineTuneRunAction")}
-              title={`${t("settings.data.fineTuneRunAction")}: ${fineTuneActionLabels[fineTuneAction]}`}
-              className="shrink-0 rounded-full"
-            >
-              {fineTuneBusy ? (
-                <Spinner className="size-4" />
-              ) : (
-                <HugeiconsIcon
-                  icon={ChevronRightStandardIcon}
-                  strokeWidth={2.5}
-                  className="size-4"
-                />
-              )}
-            </Button>
-          </div>
         </SettingsRow>
       </SettingsSection>
 

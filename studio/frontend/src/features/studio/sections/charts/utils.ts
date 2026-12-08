@@ -5,8 +5,7 @@ import type { LossHistoryItem, OutlierMode, SmoothedLossItem } from "./types";
 
 export const CHART_SYNC_ID = "train-metrics-sync";
 export const MAX_RENDER_POINTS = 800;
-export const CHART_CONTAINER_CLASS =
-  "h-[calc(220px*var(--ui-space-scale,1))] 4xl:h-[calc(300px*var(--ui-space-scale,1))] w-full";
+export const CHART_CONTAINER_CLASS = "h-[calc(220px*var(--ui-space-scale,1))] 4xl:h-[calc(300px*var(--ui-space-scale,1))] w-full";
 export const DEFAULT_CHART_MARGIN = { top: 4, right: 8, bottom: 0, left: 4 };
 export const DEFAULT_Y_AXIS_WIDTH = 45;
 const TRAILING_ZEROES_RE = /\.?0+$/;
@@ -61,25 +60,12 @@ export function formatMetric(value: number): string {
   return trimFormatted(value.toFixed(decimals));
 }
 
-// New TRL logs rewards/<fn>/mean; older TRL (and the notebook tables) log rewards/<fn>.
-export const REWARD_LOG_KEY = /^rewards\/(.+?)(\/mean)?$/;
-
-/** The reward's own id: its TRL function name swaps the id's hyphens for underscores. */
-export function rewardLogLabel(key: string): string {
-  return key.replace(REWARD_LOG_KEY, "$1").replace(/_/g, "-");
-}
-
 export function formatAxisMetric(value: number): string {
   if (!Number.isFinite(value)) {
     return "0";
   }
 
   const abs = Math.abs(value);
-  if (abs > 0 && abs < 0.001) {
-    // GRPO losses sit near 1e-5: fixed decimals would label every tick 0.
-    const [mantissa, exponent] = value.toExponential(2).split("e");
-    return `${trimFormatted(mantissa)}e${exponent}`;
-  }
   let decimals = 4;
 
   if (abs >= 1000) {
@@ -147,23 +133,29 @@ export function buildStepTicks(
   return Array.from(new Set(ticks));
 }
 
-export function buildYDomain(values: number[]): [number, number] {
+/** floor: a bound the series never crosses (a learning rate is never negative), so the padding stops there. */
+export function buildYDomain(
+  values: number[],
+  floor?: number,
+): [number, number] {
   const finiteValues = values.filter((value) => Number.isFinite(value));
   if (finiteValues.length === 0) {
-    return [0, 1];
+    return [floor ?? 0, (floor ?? 0) + 1];
   }
 
   const min = Math.min(...finiteValues);
   const max = Math.max(...finiteValues);
+  const atFloor = (low: number): number =>
+    floor !== undefined && min >= floor ? Math.max(floor, low) : low;
 
   if (min === max) {
     const base = Math.abs(min);
     const pad = base > 0 ? base * 0.08 : 0.1;
-    return [min - pad, max + pad];
+    return [atFloor(min - pad), max + pad];
   }
 
   const pad = (max - min) * 0.12;
-  return [min - pad, max + pad];
+  return [atFloor(min - pad), max + pad];
 }
 
 function getUpperPercentile(

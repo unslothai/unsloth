@@ -5,13 +5,14 @@ import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
   GradientCheckpointing,
   ModelType,
-  GrpoRewardSelection,
-  GrpoVariant,
   S3Config,
   TrainingMethod,
-  TrainingObjective,
 } from "@/types/training";
 import type {
   BackendModelConfig,
@@ -28,7 +29,8 @@ export interface ModelCacheReferenceOptions {
   modelFormat?: ModelInventoryFormat | null;
 }
 
-export interface TrainingModelSelectionOptions extends ModelCacheReferenceOptions {
+export interface TrainingModelSelectionOptions
+  extends ModelCacheReferenceOptions {
   isEmbedding?: boolean | null;
   isAudio?: boolean | null;
   isVision?: boolean | null;
@@ -129,6 +131,7 @@ export interface TrainingConfigState {
   warmupSteps: number;
   maxSteps: number;
   saveSteps: number;
+  saveTotalLimit: number;
   evalSteps: number;
   /** Evaluations without a lower eval loss before the run stops; 0 = off. */
   earlyStoppingPatience: number;
@@ -148,6 +151,12 @@ export interface TrainingConfigState {
   /** Explicit user/YAML choices, separate from automatic model and dataset defaults. */
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
+  ggufInt8Base: GgufInt8Base;
+  loraBasePrecision: LoraBasePrecision;
+  qatScheme: QatScheme;
+  fullFinetuningPrecision: FullFinetuningPrecision;
+  offloadOptimizerState: boolean;
+  asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
@@ -172,6 +181,8 @@ export interface TrainingConfigState {
   trainOnCompletionsDefaultPendingFor: string | null;
   isCheckingDataset: boolean;
   isDatasetImage: boolean | null;
+  /** Train split row count from the dataset check; null until checked or when unknown. */
+  datasetTotalRows: number | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
   trustRemoteCode: boolean;
@@ -182,22 +193,9 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
+  trainingGguf: { model: string; file: string; quant: string | null } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
-  trainingObjective: TrainingObjective;
-  rlBeta: number | null;
-  rlMaxPromptLength: number | null;
-  /** dataset column -> RL role (prompt, answer, chosen, rejected, system). */
-  rlRoleMapping: Record<string, string>;
-  grpoNumGenerations: number;
-  grpoMaxCompletionLength: number | null;
-  grpoTemperature: number;
-  grpoSystemPrompt: string;
-  grpoEnableThinking: boolean;
-  grpoVariant: GrpoVariant;
-  grpoMaskTruncatedCompletions: boolean;
-  grpoEpsilonHigh: number | null;
-  grpoRewards: GrpoRewardSelection[];
 }
 
 export type AdvancedSettingsBaseline = Partial<
@@ -208,6 +206,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "weightDecay"
     | "warmupSteps"
     | "saveSteps"
+    | "saveTotalLimit"
     | "evalSteps"
     | "randomSeed"
     | "packing"
@@ -299,6 +298,7 @@ export interface TrainingConfigActions {
   setWarmupSteps: (value: number) => void;
   setMaxSteps: (value: number) => void;
   setSaveSteps: (value: number) => void;
+  setSaveTotalLimit: (value: number) => void;
   setEvalSteps: (value: number) => void;
   setEarlyStoppingPatience: (value: number) => void;
   setDrafterEnabled: (value: boolean) => void;
@@ -312,6 +312,12 @@ export interface TrainingConfigActions {
   setPacking: (value: boolean) => void;
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
+  setGgufInt8Base: (value: GgufInt8Base) => void;
+  setLoraBasePrecision: (value: LoraBasePrecision) => void;
+  setQatScheme: (value: QatScheme) => void;
+  setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;
@@ -329,23 +335,7 @@ export interface TrainingConfigActions {
   setFinetuneMLPModules: (value: boolean) => void;
   setTargetModules: (value: string[]) => void;
   setS3Config: (value: S3Config | null) => void;
-  setTrainingObjective: (value: TrainingObjective) => void;
-  setRlBeta: (value: number | null) => void;
-  setRlMaxPromptLength: (value: number | null) => void;
-  setRlRoleMapping: (value: Record<string, string>) => void;
-  setGrpoNumGenerations: (value: number) => void;
-  setGrpoMaxCompletionLength: (value: number | null) => void;
-  setGrpoTemperature: (value: number) => void;
-  setGrpoSystemPrompt: (value: string) => void;
-  setGrpoEnableThinking: (value: boolean) => void;
-  setGrpoVariant: (value: GrpoVariant) => void;
-  setGrpoMaskTruncatedCompletions: (value: boolean) => void;
-  setGrpoEpsilonHigh: (value: number | null) => void;
-  setGrpoRewards: (value: GrpoRewardSelection[]) => void;
-  /** Returns the RL objective that was loaded as SFT (Apple Silicon), else null. */
-  restoreRunConfig: (
-    config: Record<string, unknown>,
-  ) => Exclude<TrainingObjective, "sft"> | null;
+  restoreRunConfig: (config: Record<string, unknown>) => void;
   reset: () => void;
   resetToModelDefaults: () => void;
   applyConfigPatch: (config: BackendModelConfig) => void;

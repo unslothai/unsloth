@@ -5,18 +5,8 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
-import { effectiveTrainingObjective } from "./rl-roles";
-import { type YamlRlSettings, parseRlSection } from "./rl-settings-config";
 
-export type { YamlRlSettings };
-
-const EXPECTED_TOP_KEYS = new Set([
-  "training",
-  "lora",
-  "logging",
-  "inference",
-  "rl",
-]);
+const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
 export function parseYamlConfig(text: string): BackendModelConfig {
   const parsed = yaml.load(text);
@@ -27,7 +17,9 @@ export function parseYamlConfig(text: string): BackendModelConfig {
   }
 
   const raw = parsed as Record<string, unknown>;
-  const unknownKeys = Object.keys(raw).filter((k) => !EXPECTED_TOP_KEYS.has(k));
+  const unknownKeys = Object.keys(raw).filter(
+    (k) => !EXPECTED_TOP_KEYS.has(k),
+  );
   if (unknownKeys.length > 0) {
     console.warn("Ignored unknown YAML keys:", unknownKeys.join(", "));
   }
@@ -39,13 +31,13 @@ export function parseYamlConfig(text: string): BackendModelConfig {
     typeof rawTraining === "object" &&
     !Array.isArray(rawTraining);
   let trainingObj: Record<string, unknown>;
-  if (isPlainTrainingObject) {
+  if (!isPlainTrainingObject) {
+    trainingObj = { vision_image_size: null };
+  } else {
     trainingObj = { ...(rawTraining as Record<string, unknown>) };
     if (!Object.hasOwn(trainingObj, "vision_image_size")) {
       trainingObj.vision_image_size = null;
     }
-  } else {
-    trainingObj = { vision_image_size: null };
   }
 
   return {
@@ -87,6 +79,7 @@ export function serializeConfigToYaml(
     warmup_steps: state.warmupSteps,
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
+    save_total_limit: state.saveTotalLimit,
     eval_steps: state.evalSteps,
     early_stopping_patience: state.earlyStoppingPatience,
     weight_decay: state.weightDecay,
@@ -98,6 +91,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    gguf_int8_base: state.ggufInt8Base,
+    lora_base_precision: state.loraBasePrecision,
+    qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    full_finetuning_precision: state.fullFinetuningPrecision,
+    offload_optimizer_state: state.offloadOptimizerState,
+    async_checkpoint: state.asyncCheckpoint,
     optim: state.optimizerType,
     lr_scheduler_type: state.lrSchedulerType,
   };
@@ -110,7 +109,7 @@ export function serializeConfigToYaml(
     training.vision_image_size = state.visionImageSize;
   }
 
-  const config: Record<string, unknown> = {
+  const config = {
     training,
     lora,
     // Include every non-secret logging field read by parseYamlConfig.
@@ -123,35 +122,5 @@ export function serializeConfigToYaml(
     },
   };
 
-  // What the run would train: a model that forces SFT exports no RL section.
-  const objective = effectiveTrainingObjective(state);
-  if (objective !== "sft") {
-    config.rl = {
-      objective,
-      beta: state.rlBeta,
-      max_prompt_length: state.rlMaxPromptLength,
-      ...(objective === "grpo"
-        ? {
-            variant: state.grpoVariant,
-            num_generations: state.grpoNumGenerations,
-            max_completion_length: state.grpoMaxCompletionLength,
-            temperature: state.grpoTemperature,
-            epsilon_high: state.grpoEpsilonHigh,
-            mask_truncated_completions: state.grpoMaskTruncatedCompletions,
-            enable_thinking: state.grpoEnableThinking,
-            system_prompt: state.grpoSystemPrompt,
-            rewards: state.grpoRewards,
-          }
-        : {}),
-    };
-  }
-
   return yaml.dump(config, { lineWidth: -1, noRefs: true });
-}
-
-/** The objective and RL settings from a saved YAML. A file with no rl section is SFT;
- * fields with the wrong type are dropped so the current value stays. */
-export function parseYamlRlSettings(text: string): YamlRlSettings {
-  const parsed = yaml.load(text) as Record<string, unknown> | null;
-  return parseRlSection(parsed?.rl);
 }

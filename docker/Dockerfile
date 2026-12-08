@@ -339,6 +339,9 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
+    # Cap workers because Python 3.12 sizes the default pool from host CPUs.
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.
@@ -419,6 +422,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # Keep the arch list at runtime so an in-container source build gets the same
     # SASS coverage as the builder (10.3 omitted; cu12.8 can't emit it).
     TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX"
+
+# The base's cuda>=12.8 makes `--gpus` refuse GeForce / RTX hosts below driver 570; entrypoint.sh select_cuda_driver
+# runs them on the host driver. Floor 12.4: llama.cpp's compressed fatbins fail below it (#12842). Base 470/535 clauses kept.
+ENV NVIDIA_REQUIRE_CUDA="cuda>=12.4 brand=unknown,driver>=470,driver<471 brand=grid,driver>=470,driver<471 brand=tesla,driver>=470,driver<471 brand=nvidia,driver>=470,driver<471 brand=quadro,driver>=470,driver<471 brand=quadrortx,driver>=470,driver<471 brand=nvidiartx,driver>=470,driver<471 brand=vapps,driver>=470,driver<471 brand=vpc,driver>=470,driver<471 brand=vcs,driver>=470,driver<471 brand=vws,driver>=470,driver<471 brand=cloudgaming,driver>=470,driver<471 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536"
 
 # System packages needed by the notebooks:
 #   zstd    Ollama installer (`curl ollama.com/install.sh | sh`) extracts a zstd tarball

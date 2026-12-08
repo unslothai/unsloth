@@ -38,7 +38,7 @@ def _clef(folder: Path, config = _QWEN35) -> Path:
 
 
 def _client(monkeypatch, backend = None) -> TestClient:
-    async def _supported():
+    async def _supported(*_args, **_kwargs):
         pass
 
     monkeypatch.setattr(export_routes, "_ensure_export_supported", _supported)

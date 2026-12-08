@@ -46,6 +46,8 @@ def dnp(monkeypatch):
     module = _load_module()
     module.reset_warning_state()
     monkeypatch.delenv(module.NUM_PROC_ENV_VAR, raising = False)
+    monkeypatch.delenv("LOCAL_WORLD_SIZE", raising = False)
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
     # macOS is refused by policy, so pin a forking platform; platform tests override.
     monkeypatch.setattr(module.sys, "platform", "linux")
     # Pin memory at its sources: free RAM and cgroup clamps would otherwise skew counts.
@@ -219,6 +221,64 @@ def test_explicit_value_is_clamped_by_memory(monkeypatch, dnp, capsys):
     )
     assert dnp.get_dataset_num_proc(48) == 8
     assert "reducing dataset_num_proc 48 -> 8" in capsys.readouterr().out
+
+
+def _free_memory(monkeypatch, gb):
+    psutil = pytest.importorskip("psutil")
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: type("m", (), {"available": gb * 1024**3})()
+    )
+
+
+def test_co_located_ranks_split_the_auto_budget(monkeypatch, dnp):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _force_cpus(monkeypatch, dnp, 64)
+    _free_memory(monkeypatch, 64)
+    assert dnp.get_dataset_num_proc(None) == dnp.AUTO_NUM_PROC_CAP
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    monkeypatch.setenv("WORLD_SIZE", "8")
+    per_rank = dnp.get_dataset_num_proc(None)
+    assert per_rank == 4
+    assert per_rank * 8 * dnp.WORKER_MEMORY_BUDGET_GB <= 64 * dnp.MEMORY_BUDGET_FRACTION
+
+
+def test_co_located_ranks_split_the_cpus(monkeypatch, dnp):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _force_cpus(monkeypatch, dnp, 16)
+    _free_memory(monkeypatch, 1024)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
+    assert dnp.get_dataset_num_proc(None) == 2
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "16")
+    assert dnp.get_dataset_num_proc(None) is None
+    assert dnp.get_dataset_num_proc(None, serial_as_none = False) == 1
+
+
+def test_co_located_ranks_clamp_an_explicit_count_by_their_memory_share(monkeypatch, dnp, capsys):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _free_memory(monkeypatch, 64)
+    assert dnp.get_dataset_num_proc(16) == 16
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    assert dnp.get_dataset_num_proc(16) == 4
+    assert "reducing dataset_num_proc 16 -> 4" in capsys.readouterr().out
+
+
+def test_local_world_size_wins_over_world_size(monkeypatch, dnp):
+    monkeypatch.setenv("WORLD_SIZE", "16")
+    assert dnp._ranks_on_this_host() == 16
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    assert dnp._ranks_on_this_host() == 2
+    for raw in ("", "x", "0", "-3"):
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", raw)
+        monkeypatch.delenv("WORLD_SIZE", raising = False)
+        assert dnp._ranks_on_this_host() == 1
+
+
+def test_env_override_is_not_split_across_ranks(monkeypatch, dnp):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _free_memory(monkeypatch, 64)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "12")
+    assert dnp.get_dataset_num_proc(None) == 12
 
 
 def test_explicit_value_is_not_capped_by_the_auto_cap(monkeypatch, dnp):
@@ -540,13 +600,8 @@ def test_zoo_sft_prepare_dataset_anchor_has_not_drifted():
 
 
 def test_the_narrow_num_proc_anchor_still_matches_the_installed_zoo():
-    """The num_proc site has a second, narrower anchor; it needs its own canary.
-
-    The block anchor drifting is survivable precisely because this regex catches
-    the assignment the block ends on. If the Zoo ever renames or restructures
-    that line too, both anchors are gone and nothing rewrites the worker count --
-    so pin it here, in CI, rather than discovering it from a user's Pool(1).
-    """
+    """The narrow num_proc anchor backs up the block anchor; if both break, nothing rewrites the
+    worker count, so this canary pins it in CI."""
     source = _zoo_source_as_anchored()
     pattern = _narrow_num_proc_pattern()
 
@@ -1396,9 +1451,8 @@ def test_the_unaided_reader_picks_its_own_v1_line_too(monkeypatch, dnp, tmp_path
 
 
 def test_the_hatch_wins_on_a_small_split_too(monkeypatch, dnp):
-    """A split under the threshold is where the resolver would otherwise stand
-    down, and standing down there would silently discard the count a user set
-    by hand to get workers on a small dataset."""
+    """The env override must win on a split under the threshold too, where the resolver would
+    otherwise stand down and silently drop a hand-set worker count."""
     _force_start_method(monkeypatch, dnp, "fork")
     _force_stdlib_start_method(monkeypatch, dnp, "fork")
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "16")

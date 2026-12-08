@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from utils.account_context import account_thread
 from loggers import get_logger
+import contextlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -23,7 +24,7 @@ import re
 import types
 import subprocess as _sp
 from pathlib import Path
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.training.training import TrainingProgress
@@ -51,17 +52,26 @@ activate_happy_eyeballs()
 install_openblas_runtime_cap()
 
 from utils.hardware import apply_gpu_ids
+from utils.keep_awake import keeps_system_awake
 from utils.hf_dataset_options import hf_dataset_split_instruction_names
+from utils.process_memory_peaks import PeakStampingQueue as _PeakStampingQueue
+from utils.process_memory_peaks import process_memory_peaks as _process_memory_peaks
 
 # Light module: the MLX branch runs on torch-less hosts.
 from core.training.dataset_bounds import (
+    ROW_BOUND_MARKER_FILE,
     bound_dataset_rows,
     max_train_rows_for_config,
     record_row_bound,
     row_bound_for_resume,
+    slice_dataset_rows,
     world_size_from_env,
 )
-from core.training.resume import _checkpoint_state, session_eta_seconds
+from core.training.resume import (
+    _checkpoint_state,
+    checked_resume_checkpoint,
+    session_eta_seconds,
+)
 from utils.training_runs import build_default_output_dir_name
 from utils.kernel_install import (
     CAUSAL_CONV1D,
@@ -95,8 +105,21 @@ def _output_dir_from_resume_checkpoint(resume_from_checkpoint: str | None) -> st
     return str(path.parent if path.name.startswith("checkpoint-") else path)
 
 
-def _data_parallel_world_size() -> int:
-    """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1."""
+def _studio_main_rank() -> bool:
+    from core.training.parallel_launch import is_main_rank
+    return is_main_rank()
+
+
+def _data_parallel_world_size(config: Optional[dict] = None) -> int:
+    """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1.
+    A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows, and a layer split
+    is one process training one copy over every visible GPU."""
+    from core.training import parallel_launch
+
+    if parallel_launch.is_multi_process():
+        return parallel_launch.data_parallel_size()
+    if ((config or {}).get("parallel") or {}).get("mode") == "layer_split":
+        return 1
     sizes = [world_size_from_env()]
     torch_module = sys.modules.get("torch")
     if torch_module is not None:
@@ -127,11 +150,6 @@ def _dataset_local_files_only(config: dict) -> bool:
     return bool(config.get("dataset_snapshot_path"))
 
 
-def _uses_mlx_training_backend() -> bool:
-    from core.training.training import should_use_mlx_training_backend
-    return should_use_mlx_training_backend()
-
-
 def _adapter_trains_embeddings(model) -> bool:
     """Whether a loaded adapter already trains embed_tokens or lm_head in full (#13140)."""
     for adapter in (getattr(model, "peft_config", None) or {}).values():
@@ -160,7 +178,13 @@ def _adapter_base_changed_error(config: dict) -> str | None:
 
 def _escaping_weights_error(config: dict) -> str | None:
     from utils.security.file_security import escaping_weight_references
-    for key in ("model_name", "model_local_path", "model_snapshot_path", "adapter_base_pin"):
+    for key in (
+        "model_name",
+        "model_local_path",
+        "model_snapshot_path",
+        "adapter_base_pin",
+        "resume_from_checkpoint",
+    ):
         if config.get(key) and escaping_weight_references(config[key]):
             return "This model's weight index names files outside its folder."
     return None
@@ -168,15 +192,13 @@ def _escaping_weights_error(config: dict) -> str | None:
 
 def _untrainable_model_format_error(config: dict) -> str | None:
     model_format = str(config.get("model_format") or "").strip().lower()
-    if model_format == "gguf":
+    if model_format == "gguf" and not config.get("gguf_file"):
         return "GGUF models are inference-only and cannot be trained."
     if model_format == "adapter":
         # LoRA / CPT may continue from a saved adapter; full finetune still cannot (#13140).
-        # The embedding, decision and MLX runners wrap a fresh adapter; only the CUDA trainer continues one.
+        # The embedding and decision runners wrap a fresh adapter, so they still need a base.
         if config.get("training_type") in ("LoRA/QLoRA", "Continued Pretraining") and not (
-            config.get("is_embedding", False)
-            or config.get("is_decision", False)
-            or _uses_mlx_training_backend()
+            config.get("is_embedding", False) or config.get("is_decision", False)
         ):
             from utils.paths import is_local_path
 
@@ -193,6 +215,25 @@ def _untrainable_model_format_error(config: dict) -> str | None:
             return None
         return "Adapter models are inference-only and cannot be trained as base models."
     return None
+
+
+def _cpt_target_modules_error(config: dict) -> str | None:
+    targets = config.get("target_modules") or []
+    if (
+        config.get("training_type") != "Continued Pretraining"
+        or not targets
+        or config.get("is_embedding")
+        or str(config.get("model_format") or "").strip().lower() == "adapter"
+        or config.get("adapter_base_pin") is not None
+        or config.get("resume_from_checkpoint")
+    ):
+        return None
+    if any(str(module).rsplit(".", 1)[-1] not in _CPT_TARGET_NAMES for module in targets):
+        return None
+    return (
+        "Continued pretraining trains embed_tokens and lm_head alongside LoRA adapters, not on "
+        "their own. Select at least one projection module, such as q_proj, in Target Modules."
+    )
 
 
 def _lora_uses_loftq(config: dict) -> bool:
@@ -225,6 +266,12 @@ def _worker_hf_token(config: dict):
     return hf_token_arg(
         config.get("hf_token"), allow_ambient_token = config.get("allow_ambient", True)
     )
+
+
+FORCED_16BIT_WARNING = (
+    "4-bit (QLoRA) is not available yet for this new model architecture, so it trains in 16-bit LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
 
 
 def _effective_training_load_in_4bit(
@@ -552,7 +599,11 @@ def _mlx_diffusion_lm_error(config: dict, model_load_target: str) -> str | None:
 def _validate_training_worker_config(config: dict, event_queue: Any) -> bool:
     if not _verify_config_pins(config, event_queue):
         return False
-    format_error = _untrainable_model_format_error(config) or _adapter_base_changed_error(config)
+    format_error = (
+        _untrainable_model_format_error(config)
+        or _adapter_base_changed_error(config)
+        or _cpt_target_modules_error(config)
+    )
     if format_error:
         event_queue.put(
             {
@@ -611,6 +662,7 @@ def _load_hf_train_and_eval_datasets(
     from core.training.eval_dataset import (
         EVAL_SPLIT_CANDIDATES,
         MIN_EVAL_ROWS,
+        STREAMING_EVAL_MAX_SAMPLES,
         evaluation_enabled,
     )
 
@@ -633,13 +685,24 @@ def _load_hf_train_and_eval_datasets(
         else:
             logger.warning(message)
 
-    def load_remote(split: str):
+    def load_remote(split: str, streaming: bool = False):
         kwargs = {"split": split, "token": token}
         if subset:
             kwargs["name"] = subset
         if revision:
             kwargs["revision"] = revision
+        if streaming:
+            kwargs["streaming"] = True
         return load_dataset(hf_dataset, **kwargs)
+
+    if config.get("dataset_streaming"):
+        # As on CUDA: eval needs its own split, capped so each pass ends.
+        status_callback(f"Streaming dataset: {hf_dataset}")
+        dataset = load_remote(train_split, streaming = True)
+        eval_dataset = None
+        if eval_enabled and eval_split and eval_split != train_split:
+            eval_dataset = load_remote(eval_split, streaming = True).take(STREAMING_EVAL_MAX_SAMPLES)
+        return dataset, eval_dataset
 
     if _dataset_local_files_only(config):
         status_callback(f"Loading cached dataset: {hf_dataset}")
@@ -838,9 +901,9 @@ def _pre_detect_load_in_4bit(config: dict, model_load_target: str, hf_token: str
     """Mirrors the real load's 4-bit flip so detection reads the repo the loader fetches."""
     if not bool(config.get("load_in_4bit", True)):
         return False
-    from utils.transformers_version import latest_tier_active_for
+    from utils.transformers_version import latest_tier_forces_16bit
 
-    return not latest_tier_active_for(model_load_target, hf_token)
+    return not latest_tier_forces_16bit(model_load_target, hf_token)
 
 
 def _pre_detect_training_model(
@@ -938,8 +1001,83 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
         raise ValueError(_NOTHING_TO_TRAIN)
 
 
+def _ignored_selector_warning(trainer, config: dict) -> str | None:
+    """The text branch builds adapters from target_modules alone; say so when a module-type selector is off."""
+    if config.get("training_type", "LoRA/QLoRA") != "LoRA/QLoRA" or not config.get(
+        "use_lora", True
+    ):
+        return None
+    if getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False):
+        return None
+    _, _, attention, mlp = _finetune_selectors(config)
+    if attention and mlp:
+        return None
+    off = [
+        name
+        for name, on in (("finetune_attention_modules", attention), ("finetune_mlp_modules", mlp))
+        if not on
+    ]
+    return (
+        f"{' and '.join(off)} = False only applies to vision models. This text model trains the target modules "
+        f"list ({', '.join(config.get('target_modules') or []) or 'default'}); remove modules from that list "
+        "instead (gate_proj, up_proj and down_proj also cover MoE experts)."
+    )
+
+
 # On CPT, MLX trains these regardless of the layer-family flags.
 _CPT_TARGET_NAMES = frozenset({"embed_tokens", "lm_head"})
+_MLX_DEFAULT_LORA_TARGETS = (
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+)
+
+
+def _trains_embedding_modules(trainable_names, full_module_keys = ()) -> bool:
+    """Whether the embedding or output head trains in full, from a fresh CPT wrap or a continued adapter.
+
+    ``full_module_keys`` are the weights zoo resolved for embed_tokens / lm_head, which cover heads named otherwise.
+    """
+    for name in trainable_names:
+        if name in full_module_keys:
+            return True
+        parts = set(name.split("."))
+        if parts & _CPT_TARGET_NAMES and not parts & {"lora_a", "lora_b"}:
+            return True
+    return False
+
+
+def _mlx_quantized_cpt_modules(model, names) -> set:
+    """The requested embed_tokens / lm_head this load quantized (a 4-bit checkpoint or load), which zoo cannot
+    train in full. A tied head is the embedding, so it goes with it."""
+    quantized, found = set(), set()
+    for path, module in model.named_modules():
+        leaf = path.rsplit(".", 1)[-1]
+        if leaf in names:
+            found.add(leaf)
+            if any(hasattr(child, "scales") for _, child in module.named_modules()):
+                quantized.add(leaf)
+    if "embed_tokens" in quantized and "lm_head" in names and "lm_head" not in found:
+        quantized.add("lm_head")
+    return quantized
+
+
+def _mlx_cpt_embedding_learning_rate(requested, lr_value, *, trains_embeddings):
+    """The CUDA CPT rule: lr/10 unless set, and dropped when no embedding module trains."""
+    if not trains_embeddings:
+        if requested is not None:
+            logger.warning(
+                "CPT: embedding_learning_rate was provided but neither embed_tokens "
+                "nor lm_head is being trained; ignoring the override."
+            )
+        return None
+    if requested is None:
+        return lr_value / 10.0
+    return float(requested)
 
 
 def _names_a_cpt_target(target_modules) -> bool:
@@ -1286,9 +1424,7 @@ _IMPORT_PROBE_TIMEOUT = 300
 
 
 def _is_importable_isolated(import_name: str) -> bool:
-    """Probe the import in a child process. A wrong-arch wheel can abort or segfault in its
-    initialiser instead of raising, which would kill this worker rather than fall back. A child
-    turns that into a return code (negative = fatal signal)."""
+    """Probe the import in a child: a wrong-arch wheel can abort or segfault, killing this worker."""
     return _import_probe_isolated(
         import_name, "import importlib, sys; importlib.import_module(sys.argv[1])"
     )
@@ -1371,14 +1507,8 @@ def _install_package_wheel_first(
     extension: str | None = None,
     **kwargs: Any,
 ) -> bool:
-    """Install a fast-path package, wheel first, and never leave an unusable one behind. The two
-    "touch nothing" guards run here, outside the cleanup: an already-working package returns
-    before any subprocess, and offline changes nothing. Everything after them is an install
-    attempt, so ANY unsuccessful exit -- timeout, failed install, bad import -- discards what is
-    left rather than leaving metadata the in-process import would pick up. Enforced here rather
-    than at each return because four separate exits have now been found that forgot to clean up.
-    With *extension*, a copy without that compiled module (the extension-free mamba_ssm wheel) is
-    replaced rather than accepted."""
+    """Install a wheel-first fast-path package; any unsuccessful exit discards what it left; offline
+    changes nothing; with extension, an extension-free copy is replaced, not accepted."""
     from utils.ssm_runtime import _unblock_import, forget_imported_modules
 
     _unblock_import(import_name)  # an earlier in-process block; this call probes afresh
@@ -1391,9 +1521,8 @@ def _install_package_wheel_first(
         return True
 
     def drop_extension_free_copy() -> None:
-        # The CUDA route cannot use an extension-free copy: left in place, transformers takes
-        # mamba_ssm's fast path and fails in selective_scan_fn. Removing it is local (allowed
-        # offline) and runs under the same per-env lock as an install.
+        # CUDA route cannot keep an extension-free mamba_ssm (transformers takes its fast path and
+        # fails); removal is allowed offline and runs under the same per-env lock as installs.
         if extension is None or not _is_importable(import_name):
             return
         from utils.kernel_install import OPTIONAL_KERNEL_LOCK_WAIT, kernel_install_lock
@@ -1443,9 +1572,8 @@ def _install_package_wheel_first(
         kernel_install_lock,
     )
 
-    # One install per package and environment at a time, across Studio workers: precheck, install,
-    # verify and cleanup are one transaction, or a failed peer could remove what another verified.
-    # An optional acceleration does not hold a run for a peer's half-hour build.
+    # One install per package and env across workers: precheck, install, verify and cleanup are one
+    # transaction; an optional acceleration does not hold a run for a peer's build.
     with kernel_install_lock(
         import_name,
         on_wait = lambda: _send_status(
@@ -1776,19 +1904,15 @@ def _ensure_mamba_ssm(
     essential: bool | None = None,
     triton_only: bool = False,
 ) -> bool | None:
-    # `required` is the config-resolved answer (resolved_model_is_ssm); the name is the fallback.
-    # `essential`: Nemotron-H, Falcon-H1, Granite-4.0-H, which may build it from source. Training
-    # stays best effort as at 9f5b13325: their native transformers path can run without it, so a
-    # missing mamba-ssm is left to the model load. The others have a torch path and get mamba-ssm
-    # only as a prebuilt wheel where unsloth_zoo keeps its fast path on, never as a source build.
+    # Only Nemotron-H, Falcon-H1, Granite-4.0-H may build mamba-ssm from source, best effort: a
+    # missing one is left to the model load; others get prebuilt wheels only.
     if required is None:
         required = _model_is_ssm(model_name)
     if not required:
         return
     if essential is None:
-        # Unspecified (the worker passes the config's answer): only the families named for it
-        # (Nemotron-H, Falcon-H1, Granite-4.0-H) may build from source, never Mamba / Mamba2 /
-        # Jamba / Zamba / Bamba, which a caller leaving it out must not turn into a source build.
+        # Unspecified: only Nemotron-H, Falcon-H1 and Granite-4.0-H may build from source, never
+        # other SSMs.
         from utils.ssm_runtime import model_requires_mamba_ssm
         essential = model_requires_mamba_ssm(model_name)
 
@@ -1829,9 +1953,7 @@ def _ensure_mamba_ssm(
     )
 
 
-# Integrated-only Radeon names for the other APU targets, as whole tokens (a substring would read "RX 7600M" as "600M"):
-# 820M Krackan Point 2 (gfx1153), 8040S Strix Halo (gfx1151), 780M / 760M / 740M Phoenix / Hawk Point (gfx1103),
-# 680M / 660M Rembrandt (gfx1035), 610M Raphael / Dragon Range / Mendocino (gfx1036 / gfx1037).
+# Integrated-only Radeon names match as whole tokens (a substring reads RX 7600M as 600M).
 _ROCM_APU_NAME_RE = re.compile(r"(?<![\w-])(?:820m|8040s|780m|760m|740m|680m|660m|610m)(?!\w)")
 
 
@@ -2497,15 +2619,86 @@ def _resize_mlx_vlm_images(
     return _resize_mlx_vlm_image(value, resize, image_layout = image_layout)
 
 
+_RESOLVE_IMAGE_COLUMN = object()
+
+
+def _mlx_audio_rows(
+    dataset,
+    processor,
+    custom_format_mapping = None,
+    image_col = _RESOLVE_IMAGE_COLUMN,
+    warn = None,
+) -> tuple:
+    """CUDA transcription rows with clips left decoded for the zoo rate check, plus row images
+    beside them; returns (rows, image column); eval takes the train image column, None for none."""
+    from datasets import Audio
+    from unsloth_zoo.mlx.utils import audio_extractor_sampling_rate
+
+    from utils.datasets.audio_decode import ensure_audio_decoding
+    from utils.datasets.audio_rows import (
+        audio_transcription_messages,
+        prepare_audio_vlm_image_column,
+        resolve_audio_columns,
+        resolve_audio_vlm_image_column,
+    )
+    from utils.datasets.cells import cell_text
+
+    if not ensure_audio_decoding():
+        raise RuntimeError(
+            "No audio decoder is available: install the audio runtime (librosa and soundfile)."
+        )
+    columns = resolve_audio_columns(dataset, custom_format_mapping)
+    audio_col, text_col = columns["audio_col"], columns["text_col"]
+    if not audio_col or not text_col:
+        raise ValueError(
+            f"Audio dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
+        )
+    train_split = image_col is _RESOLVE_IMAGE_COLUMN
+    if train_split:
+        image_col = resolve_audio_vlm_image_column(
+            dataset, custom_format_mapping, audio_col, text_col, columns["speaker_col"]
+        )
+    elif image_col not in dataset.column_names:
+        image_col = None
+    rate = audio_extractor_sampling_rate(processor) or 16000
+    dataset = dataset.cast_column(audio_col, Audio(sampling_rate = rate))
+    if image_col:
+        dataset = prepare_audio_vlm_image_column(dataset, image_col)
+    rows = []
+    blank = 0
+    for row in dataset:
+        text = cell_text(row[text_col])
+        if not text.strip():
+            blank += 1
+            continue
+        images = row[image_col] if image_col else None
+        if not isinstance(images, list):
+            images = [] if images is None else [images]
+        images = [image for image in images if image is not None]
+        item = {"messages": audio_transcription_messages(row[audio_col], text, len(images))}
+        if images:
+            item["images"] = images
+        rows.append(item)
+    if not rows and train_split:
+        raise ValueError(f"Every transcript in the '{text_col}' column is blank.")
+    if blank:
+        (warn or logger.warning)(
+            f"Skipped {blank:,} of {blank + len(rows):,} audio rows with a blank transcript."
+        )
+    return rows, image_col
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
     image_layout = None,
+    hub = None,
 ):
     """mlx-vlm needs images at top level to build pixel_values, not inside message content."""
     adapted = []
     for item in items:
         images = []
+        videos = []
         messages = []
         for msg in item.get("messages", []):
             content = msg.get("content", "")
@@ -2523,16 +2716,33 @@ def _adapt_for_mlx_vlm(
                                 )
                             )
                         new_content.append({"type": "image"})
+                    elif isinstance(part, dict) and part.get("type") == "video":
+                        video = part.get("video")
+                        if video is not None:
+                            # Parts beyond the formatter's detection sample were never checked there.
+                            videos.append(_own_mlx_video_values(video, hub))
+                        # Decode hints (fps, nframes, ...) stay: the collator pairs them with the hoisted clip.
+                        new_content.append(
+                            {k: v for k, v in part.items() if k != "video" and v is not None}
+                        )
                     else:
                         new_content.append(part)
                 messages.append({"role": msg["role"], "content": new_content})
             else:
                 messages.append(msg)
         out = {"messages": messages}
+        placeholders = sum(
+            1
+            for msg in messages
+            if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+            if isinstance(part, dict) and part.get("type") == "video"
+        )
+        # The collator reads `image` only when every placeholder is an image, so mixed rows need `images`.
         if images:
-            out["image"] = images[0] if len(images) == 1 else images
+            out["images"] = images[0] if len(images) == 1 else images
         elif "image" in item:
-            out["image"] = _resize_mlx_vlm_images(
+            out["images" if placeholders else "image"] = _resize_mlx_vlm_images(
                 item["image"],
                 resize,
                 image_layout = image_layout,
@@ -2543,11 +2753,71 @@ def _adapt_for_mlx_vlm(
                 resize,
                 image_layout = image_layout,
             )
+        if videos:
+            out["videos"] = videos[0] if len(videos) == 1 else videos
+        elif item.get("videos") is not None:
+            out["videos"] = _own_mlx_video_values(item["videos"], hub)
+        elif item.get("video") is not None:
+            out["videos"] = _own_mlx_video_values(item["video"], hub)
+        hoisted = out.get("videos")
+        hoisted_count = (
+            len(hoisted) if isinstance(hoisted, list) else (1 if hoisted is not None else 0)
+        )
+        if placeholders > hoisted_count:
+            raise ValueError(
+                "A message references a video but no clip was provided for it; "
+                'every {"type": "video"} part needs a clip in the same message '
+                "or a video in the row's video column."
+            )
         adapted.append(out)
     return adapted
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+def _own_mlx_video_values(value, hub = None):
+    """Top-level video columns bypass the message-part ownership checks, so apply them here."""
+    from utils.account_context import current_account
+    from utils.datasets.format_conversion import _own_video_part
+
+    account = current_account()
+    values = value if isinstance(value, list) else [value]
+    owned = [_own_video_part(video, account, hub) for video in values]
+    return owned if isinstance(value, list) else owned[0]
+
+
+_MLX_ZOO_VIDEO_TOO_OLD = "Training on video needs a newer unsloth-zoo; update it and retry."
+
+
+def _mlx_zoo_collates_video():
+    import inspect
+
+    from unsloth_zoo.mlx import utils as mlx_utils
+    return "all_videos" in inspect.signature(mlx_utils._processor_vlm_inputs).parameters
+
+
+def _mlx_video_preflight(dataset):
+    if _mlx_zoo_collates_video():
+        return
+    from utils.datasets.format_detection import detect_video_columns, video_sample
+
+    first_row = next(iter(dataset), None)
+    if isinstance(first_row, dict) and detect_video_columns(video_sample(dataset, first_row)):
+        raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
+
+
+def _require_mlx_video_collation(*splits):
+    """The preflight sees one train row; this covers eval splits and list-valued video columns."""
+    if _mlx_zoo_collates_video():
+        return
+    if any(
+        isinstance(row, dict) and row.get("videos") not in (None, [], ())
+        for split in splits
+        if split is not None
+        for row in split
+    ):
+        raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
+
+
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -2564,6 +2834,14 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_hf",
         "adamw_anyprecision",
         "adamw_apex_fused",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
+        "muon_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")
@@ -2586,6 +2864,21 @@ def _normalize_mlx_studio_optimizer(value):
                 f"Supported optimizers: {supported}."
             )
         return opt
+
+
+def _mlx_drop_vision_kwargs(use_lora: bool, text_dataset: bool) -> dict:
+    """Skip reading a VLM's vision tower for text-only LoRA, on a zoo that trains and saves adapters without it."""
+    if not (use_lora and text_dataset):
+        return {}
+    try:
+        from unsloth_zoo.mlx import loader
+    except ImportError:
+        return {}
+
+    # Older zoos accept drop_vision_weights but refuse LoRA on the result, so check the marker, not the kwarg.
+    if getattr(loader, "DROP_VISION_WEIGHTS_TRAINS_LORA", False) is not True:
+        return {}
+    return {"drop_vision_weights": True}
 
 
 def _mlx_dora_peft_kwargs(config, get_peft_model):
@@ -2636,7 +2929,9 @@ def _resolve_mlx_local_dataset_path(dataset_file) -> Path:
     return Path(str(resolve_dataset_path(str(dataset_file))))
 
 
-def _resolve_mlx_local_dataset_files(file_paths: list) -> list[str]:
+def _resolve_mlx_local_dataset_files(
+    file_paths: list, splits: tuple[str, ...] = ("train",)
+) -> list[str]:
     """Resolve CLI paths and Unsloth local dataset uploads without importing the GPU trainer."""
     from utils.paths import dataset_files_in_dir
 
@@ -2645,7 +2940,7 @@ def _resolve_mlx_local_dataset_files(file_paths: list) -> list[str]:
         file_path_obj = _resolve_mlx_local_dataset_path(dataset_file)
 
         if file_path_obj.is_dir():
-            all_files.extend(str(p) for p in dataset_files_in_dir(file_path_obj))
+            all_files.extend(str(p) for p in dataset_files_in_dir(file_path_obj, splits))
             continue
 
         all_files.append(str(file_path_obj))
@@ -2767,6 +3062,15 @@ def _resolve_mlx_training_steps(
     )
 
 
+def _slice_streaming_dataset(dataset, slice_start, slice_end):
+    """A stream slices lazily, as on CUDA, and has no length to bound."""
+    if slice_start:
+        dataset = dataset.skip(slice_start)
+    if slice_end is not None:
+        dataset = dataset.take(max(0, slice_end - (slice_start or 0) + 1))
+    return dataset
+
+
 def _configure_mlx_training_schedule(
     trainer,
     requested_max_steps,
@@ -2787,9 +3091,9 @@ def _configure_mlx_training_schedule(
     )
     trainer.args.max_steps = max_steps
     if warmup_ratio is not None:
-        trainer.args.warmup_steps = int(round(warmup_ratio * max_steps))
+        trainer.args.warmup_steps = math.ceil(warmup_ratio * max_steps)
     if eval_steps_ratio is not None:
-        trainer.args.eval_steps = max(1, int(eval_steps_ratio * max_steps))
+        trainer.args.eval_steps = max(1, math.ceil(eval_steps_ratio * max_steps))
     return max_steps, int(trainer.args.eval_steps)
 
 
@@ -2924,12 +3228,32 @@ def _synchronize_mlx_before_final_save(trainer, synchronize):
     raise_distributed_failure(error is not None, "final synchronization", error)
 
 
+def _remove_untrained_mlx_output_dir(output_dir):
+    try:
+        if os.listdir(output_dir) == [ROW_BOUND_MARKER_FILE]:
+            os.remove(os.path.join(output_dir, ROW_BOUND_MARKER_FILE))
+            os.rmdir(output_dir)
+    except OSError:
+        pass
+
+
 def _finalize_mlx_training(
-    trainer, snapshot_stop, output_dir, synchronize, send, write_stop_checkpoint
+    trainer,
+    snapshot_stop,
+    output_dir,
+    synchronize,
+    send,
+    write_stop_checkpoint,
+    owns_output_dir = False,
 ):
     stopped, cancelled = _mlx_worker_finalization_state(trainer, snapshot_stop)
     if cancelled:
         send("complete", output_dir = None, status_message = "Training cancelled")
+        return
+    if stopped and getattr(trainer, "_global_step", None) == 0:
+        if owns_output_dir and bool(trainer.is_main_process):
+            _remove_untrained_mlx_output_dir(output_dir)
+        send("complete", output_dir = None, saved = False, status_message = "Training stopped")
         return
 
     if stopped:
@@ -3000,10 +3324,20 @@ def _resolve_mlx_max_grad_norm(value):
     return value
 
 
-def _run_mlx_training(event_queue, stop_queue, config):
-    """Self-contained MLX training path for Apple Silicon. Uses unsloth_zoo's MLXTrainer directly
-    (no torch/SFTTrainer). Mirrors the event_queue protocol so the parent process pump works
-    unchanged."""
+_MLX_AUDIO_NEEDS_AUDIO_INPUT_MODEL = (
+    "Audio dataset training on Apple Silicon needs an audio-input model such as "
+    "Gemma 3n or Gemma 4; text-to-speech and speech-recognition checkpoints are not "
+    "supported on MLX yet."
+)
+
+
+def _run_mlx_training(
+    event_queue,
+    stop_queue,
+    config,
+    exit_stack = None,
+):
+    """Apple Silicon MLX path via unsloth_zoo's MLXTrainer, no torch; same event_queue protocol."""
     import time
     import math
     from pathlib import Path
@@ -3025,6 +3359,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
     _send("status", status_message = "Loading MLX libraries...")
 
     import mlx.core as mx
+    from mlx.utils import tree_flatten
 
     try:
         from unsloth_zoo.mlx.loader import FastMLXModel
@@ -3033,6 +3368,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
             MLXTrainingConfig,
             train_on_responses_only,
         )
+        from unsloth_zoo.mlx.utils import iter_mlx_lora_modules
     except ImportError as e:
         raise ImportError(
             "Unsloth: MLX training requires unsloth-zoo with the MLX modules "
@@ -3066,10 +3402,6 @@ def _run_mlx_training(event_queue, stop_queue, config):
         message = "Embedding model training is not supported for MLX training yet."
         _send("error", error = message)
         raise NotImplementedError(message)
-    if config.get("training_type") == "Continued Pretraining":
-        message = "Continued Pretraining is not supported for MLX training yet."
-        _send("error", error = message)
-        raise NotImplementedError(message)
     # Decided before the model loads, so version skew does not cost a download.
     try:
         mlx_dora_kwargs = _mlx_dora_peft_kwargs(config, FastMLXModel.get_peft_model)
@@ -3081,14 +3413,34 @@ def _run_mlx_training(event_queue, stop_queue, config):
     lr_scheduler_type = _normalize_mlx_studio_scheduler(config.get("lr_scheduler_type", "linear"))
 
     # Force text-only for non-image datasets even on vision-capable models (e.g. Qwen3.5-VL on alpaca).
-    _send("status", status_message = f"Loading {model_name}...")
     # Forward resume_from_checkpoint to MLXTrainer.train(); else Resume silently restarts from step 0.
     resume_from_checkpoint = config.get("resume_from_checkpoint") or None
-    is_dataset_image = bool(config.get("is_dataset_image", False))
     training_type = config.get("training_type", "LoRA/QLoRA")
-    use_lora = training_type == "LoRA/QLoRA"
+    is_cpt = training_type == "Continued Pretraining"
+    # As on CUDA, CPT trains on raw text, so an image dataset loads and formats as text.
+    is_dataset_image = bool(config.get("is_dataset_image", False)) and not is_cpt
+    # CUDA takes its raw-text path (CPT or format "raw") before the audio one.
+    is_dataset_audio = bool(config.get("is_dataset_audio", False)) and not (
+        is_cpt or config.get("format_type") == "raw"
+    )
+    from utils.models import detect_audio_type
+
+    audio_type = (
+        detect_audio_type(
+            model_load_name,
+            hf_token,
+            local_files_only = model_local_only,
+            revision = model_revision,
+        )
+        if is_dataset_audio
+        else None
+    )
+    if audio_type not in (None, "audio_vlm"):
+        raise ValueError(_MLX_AUDIO_NEEDS_AUDIO_INPUT_MODEL)
+    use_lora = training_type in ("LoRA/QLoRA", "Continued Pretraining")
     # Before the download/load below: unlike the CUDA path, this needs none of the model.
-    if use_lora:
+    # A continued adapter keeps its own targets, and CPT builds its adapter from target_modules alone.
+    if use_lora and not is_cpt and config.get("model_format") != "adapter":
         _check_mlx_finetune_targets(config)
     # Normalize seed; explicit None must not reach the seed chain.
     _raw_seed = config.get("random_seed", 3407)
@@ -3104,16 +3456,106 @@ def _run_mlx_training(event_queue, stop_queue, config):
         _send("error", **security_error)
         return
 
+    # Fetch the dataset before the model so a dataset error does not wait on the model download.
+    _send("status", status_message = "Loading dataset...")
+    if config.get("is_dataset_audio"):
+        # Raw-text runs still read rows carrying the Audio column, so install the decoder for them too.
+        from utils.datasets.audio_decode import ensure_audio_decoding
+        ensure_audio_decoding()
+    hf_dataset = config.get("hf_dataset", "")
+    dataset_streaming = bool(hf_dataset and config.get("dataset_streaming"))
+    config["_dataset_loaded_from_exact_snapshot"] = False
+
+    def _load_local(file_paths, splits = ("train",)):
+        from utils.datasets.saved import load_saved_dataset
+
+        if len(file_paths) == 1:
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            if saved is not None:
+                return saved
+        all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
+        if not all_files:
+            raise ValueError("No local dataset files found")
+        from utils.datasets.cells import csv_as_text_kwargs
+
+        loader = _mlx_local_dataset_loader_for_files(all_files)
+        return load_dataset(
+            loader,
+            data_files = all_files,
+            split = "train",
+            **csv_as_text_kwargs(all_files),
+        )
+
+    eval_dataset = None
+    if hf_dataset:
+        dataset, eval_dataset = _load_hf_train_and_eval_datasets(
+            config,
+            hf_token,
+            load_dataset,
+            lambda message: _send("status", status_message = message),
+            lambda message: _send("warning", message = message),
+        )
+    elif config.get("local_datasets"):
+        dataset = _load_local(config["local_datasets"])
+    elif config.get("s3_config"):
+        from core.training.s3_dataset import (
+            S3DownloadCancelled,
+            prepare_s3_dataset_download,
+        )
+        _send("status", status_message = "Downloading dataset from S3...")
+        try:
+            s3_download = prepare_s3_dataset_download(
+                config["s3_config"],
+                cancel_callback = _is_stop_requested,
+            )
+            try:
+                dataset = _load_local(s3_download.files)
+            finally:
+                # Rows decode audio from the download in _mlx_audio_rows, after model load.
+                if exit_stack is not None and config.get("is_dataset_audio"):
+                    exit_stack.callback(s3_download.cleanup)
+                else:
+                    s3_download.cleanup()
+        except S3DownloadCancelled:
+            _send(
+                "complete",
+                output_dir = None,
+                status_message = "Training stopped" if _stop_save[0] else "Training cancelled",
+            )
+            return
+    else:
+        raise ValueError("No dataset specified")
+
+    from core.training.eval_dataset import evaluation_enabled
+
+    eval_enabled = evaluation_enabled(config.get("eval_steps"))
+    if eval_enabled and not hf_dataset and config.get("local_eval_datasets"):
+        from utils.paths import EVAL_SPLITS
+        eval_dataset = _load_local(config["local_eval_datasets"], EVAL_SPLITS)
+
+    if _is_stop_requested():
+        _send(
+            "complete",
+            output_dir = None,
+            status_message = "Training stopped" if _stop_save[0] else "Training cancelled",
+        )
+        return
+
+    _send("status", status_message = f"Loading {model_name}...")
+    drop_vision_kwargs = _mlx_drop_vision_kwargs(
+        use_lora, not (is_dataset_image or is_dataset_audio)
+    )
     try:
         model, tokenizer = FastMLXModel.from_pretrained(
             model_load_name,
             load_in_4bit = config.get("load_in_4bit", True),
             full_finetuning = not use_lora,
-            text_only = None if is_dataset_image else True,
+            text_only = None if is_dataset_image or is_dataset_audio else True,
             token = hf_token,
             trust_remote_code = bool(config.get("trust_remote_code", False)),
             random_state = model_random_state,
             revision = model_revision,
+            **drop_vision_kwargs,
         )
     except Exception as error:
         if not model_local_only:
@@ -3144,11 +3586,12 @@ def _run_mlx_training(event_queue, stop_queue, config):
             model_load_name,
             load_in_4bit = config.get("load_in_4bit", True),
             full_finetuning = not use_lora,
-            text_only = None if is_dataset_image else True,
+            text_only = None if is_dataset_image or is_dataset_audio else True,
             token = hf_token,
             trust_remote_code = bool(config.get("trust_remote_code", False)),
             random_state = model_random_state,
             revision = model_revision,
+            **drop_vision_kwargs,
         )
 
     from utils.models.model_identity import restore_hf_cache_repo_identity
@@ -3165,12 +3608,16 @@ def _run_mlx_training(event_queue, stop_queue, config):
         )
 
     loaded_model_for_provenance = model
-    is_vlm = bool(is_dataset_image and getattr(model, "_is_vlm_model", False))
+    is_vlm = bool((is_dataset_image or is_dataset_audio) and getattr(model, "_is_vlm_model", False))
     model._is_vlm_model = is_vlm
+    if is_dataset_audio and not is_vlm:
+        # zoo trains audio only as input to an audio-capable vision-language model.
+        raise ValueError(_MLX_AUDIO_NEEDS_AUDIO_INPUT_MODEL)
     vision_image_size = config.get("vision_image_size")
     # DeepSeek OCR uses a coupled preset tuple; skip resize like the Torch path.
-    _model_name_lower = str(config.get("model_name", "")).lower()
-    _is_deepseek_ocr = "deepseek" in _model_name_lower and "ocr" in _model_name_lower
+    from core.inference.model_ids import trains_as_deepseek_ocr
+
+    _is_deepseek_ocr = trains_as_deepseek_ocr(model, config.get("model_name"))
     if is_vlm and vision_image_size is not None and _is_deepseek_ocr:
         _send(
             "status",
@@ -3194,7 +3641,42 @@ def _run_mlx_training(event_queue, stop_queue, config):
     else:
         use_grad_checkpoint = gc_setting
 
-    if use_lora:
+    # A reloaded adapter stays trainable; never stack a second one on it (#13140).
+    continues_adapter = use_lora and next(iter_mlx_lora_modules(model), None) is not None
+    if continues_adapter:
+        _send(
+            "status",
+            status_message = "Continuing from existing LoRA adapters (kept the adapter's settings)",
+        )
+    elif is_cpt:
+        _send("status", status_message = "Configuring LoRA for continued pretraining...")
+        # As on CUDA, embed_tokens / lm_head train as full modules rather than through LoRA.
+        user_modules = config.get("target_modules") or []
+        leaf = lambda module: str(module).rsplit(".", 1)[-1]  # noqa: E731
+        full_modules = {leaf(m) for m in user_modules} & _CPT_TARGET_NAMES
+        quantized = _mlx_quantized_cpt_modules(model, full_modules)
+        if quantized:
+            _send(
+                "warning",
+                message = (
+                    f"This 4-bit load quantized {' and '.join(sorted(quantized))}, which cannot "
+                    "train in full, so continued pretraining leaves them frozen. Load the 16-bit "
+                    "model to train them."
+                ),
+            )
+            full_modules -= quantized
+        peft_kwargs = dict(
+            r = config.get("lora_r", 128),
+            lora_alpha = config.get("lora_alpha", 32),
+            lora_dropout = config.get("lora_dropout", 0.0),
+            use_rslora = config.get("use_rslora", False),
+            random_state = lora_random_state,
+            target_modules = [m for m in user_modules if leaf(m) not in _CPT_TARGET_NAMES]
+            or list(_MLX_DEFAULT_LORA_TARGETS),
+            modules_to_save = sorted(full_modules) or None,
+            use_gradient_checkpointing = use_grad_checkpoint,
+        )
+    elif use_lora:
         _send("status", status_message = "Configuring LoRA adapters...")
         peft_kwargs = dict(
             r = config.get("lora_r", 16),
@@ -3203,23 +3685,16 @@ def _run_mlx_training(event_queue, stop_queue, config):
             use_rslora = config.get("use_rslora", False),
             init_lora_weights = config.get("init_lora_weights", True),
             random_state = lora_random_state,
-            target_modules = config.get("target_modules")
-            or [
-                "q_proj",
-                "k_proj",
-                "v_proj",
-                "o_proj",
-                "gate_proj",
-                "up_proj",
-                "down_proj",
-            ],
+            target_modules = config.get("target_modules") or list(_MLX_DEFAULT_LORA_TARGETS),
             use_gradient_checkpointing = use_grad_checkpoint,
         )
-        peft_kwargs.update(mlx_dora_kwargs)
         finetune_language = config.get("finetune_language_layers", True)
         finetune_attention = config.get("finetune_attention_modules", True)
         finetune_mlp = config.get("finetune_mlp_modules", True)
-        finetune_vision = config.get("finetune_vision_layers", False) if is_vlm else False
+        # Audio-only rows give vision LoRA no gradient, and zoo refuses Gemma 3n's linear-free vision tower.
+        finetune_vision = (
+            config.get("finetune_vision_layers", False) if is_vlm and is_dataset_image else False
+        )
 
         if (finetune_attention or finetune_mlp) and not finetune_language and not finetune_vision:
             finetune_language = True
@@ -3236,13 +3711,12 @@ def _run_mlx_training(event_queue, stop_queue, config):
         peft_kwargs["finetune_mlp_modules"] = finetune_mlp
         if is_vlm:
             peft_kwargs["finetune_vision_layers"] = finetune_vision
+    if use_lora and not continues_adapter:
+        peft_kwargs.update(mlx_dora_kwargs)
         model = FastMLXModel.get_peft_model(model, **peft_kwargs)
 
-    _send("status", status_message = "Loading dataset...")
-    hf_dataset = config.get("hf_dataset", "")
     slice_start = config.get("dataset_slice_start")
     slice_end = config.get("dataset_slice_end")
-    config["_dataset_loaded_from_exact_snapshot"] = False
 
     # max_steps runs cannot reach the whole dataset; bound rows before mapping.
     mlx_raw_text_mode = (
@@ -3252,7 +3726,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
     mlx_max_train_rows = max_train_rows_for_config(
         config,
         branch_never_packs = is_vlm and not mlx_raw_text_mode,
-        world_size = _data_parallel_world_size(),
+        world_size = _data_parallel_world_size(config),
     )
     # Resume replays a batch cursor, so the bound must match the checkpoint's marker.
     mlx_max_train_rows, mlx_max_train_rows_seed = row_bound_for_resume(
@@ -3269,13 +3743,11 @@ def _run_mlx_training(event_queue, stop_queue, config):
         _send("status", status_message = f"Using {kept} of {total} rows (max_steps run)")
 
     def _slice(ds):
+        if dataset_streaming:
+            return _slice_streaming_dataset(ds, slice_start, slice_end)
         if slice_start is not None or slice_end is not None:
-            start = slice_start if slice_start is not None else 0
-            end = slice_end if slice_end is not None else len(ds) - 1
-            if end < start:
-                return ds.select([])
             # The user named these rows; the bound below defers to that.
-            return ds.select(range(start, min(end + 1, len(ds))))
+            return slice_dataset_rows(ds, slice_start, slice_end)[0]
         if mlx_split_names_rows:
             return ds
         return bound_dataset_rows(
@@ -3285,88 +3757,69 @@ def _run_mlx_training(event_queue, stop_queue, config):
             on_bound = _on_bound,
         )
 
-    def _load_local(file_paths):
-        from utils.datasets.saved import load_saved_dataset
+    dataset = _slice(dataset)
 
-        if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
-            if saved is not None:
-                return saved
-        all_files = _resolve_mlx_local_dataset_files(file_paths)
-        if not all_files:
-            raise ValueError("No local dataset files found")
-        from utils.datasets.cells import csv_as_text_kwargs
-
-        loader = _mlx_local_dataset_loader_for_files(all_files)
-        return load_dataset(
-            loader,
-            data_files = all_files,
-            split = "train",
-            **csv_as_text_kwargs(all_files),
-        )
-
-    eval_dataset = None
-    if hf_dataset:
-        dataset, eval_dataset = _load_hf_train_and_eval_datasets(
-            config,
-            hf_token,
-            load_dataset,
-            lambda message: _send("status", status_message = message),
-            lambda message: _send("warning", message = message),
-        )
-        dataset = _slice(dataset)
-    elif config.get("local_datasets"):
-        dataset = _load_local(config["local_datasets"])
-        dataset = _slice(dataset)
-    elif config.get("s3_config"):
-        from core.training.s3_dataset import (
-            S3DownloadCancelled,
-            prepare_s3_dataset_download,
-        )
-
-        _send("status", status_message = "Downloading dataset from S3...")
-        try:
-            s3_download = prepare_s3_dataset_download(
-                config["s3_config"],
-                cancel_callback = _is_stop_requested,
-            )
-            try:
-                dataset = _load_local(s3_download.files)
-            finally:
-                s3_download.cleanup()
-        except S3DownloadCancelled:
-            _send("complete", output_dir = None, status_message = "Training cancelled")
-            return
-        dataset = _slice(dataset)
-    else:
-        raise ValueError("No dataset specified")
-
-    _emit_resource_provenance(
+    if not _emit_resource_provenance(
         event_queue,
         config,
         loaded_model_for_provenance,
         model_load_target = model_load_name,
         model_load_in_4bit = bool(config.get("load_in_4bit")),
         dataset_loaded_from_exact_snapshot = bool(config.get("_dataset_loaded_from_exact_snapshot")),
-    )
-
-    from core.training.eval_dataset import evaluation_enabled
-
-    eval_enabled = evaluation_enabled(config.get("eval_steps"))
-    if eval_enabled and not hf_dataset and config.get("local_eval_datasets"):
-        eval_dataset = _load_local(config["local_eval_datasets"])
+    ):
+        return
 
     # Reuse the GPU format pipeline for VLM (OCR/caption/llava/sharegpt+images) and text.
-    format_type = config.get("format_type", "")
+    format_type = "raw" if is_cpt else config.get("format_type", "")
     custom_format_mapping = config.get("custom_format_mapping")
+    prefer_native_alpaca = config.get("prefer_native_alpaca", False)
+    dataset_template = None
     dataset_final_format = ""
     eval_final_format = ""
     try:
         from utils.datasets import format_and_template_dataset
+
         def _fmt_progress(status_message = "", **_kw):
             _send("status", status_message = status_message)
 
-        if is_vlm:
+        # Before formatting: it would fetch every Hub clip only to be refused.
+        if is_vlm and not is_dataset_audio:
+            _mlx_video_preflight(dataset)
+
+        if is_dataset_audio:
+            _send("status", status_message = "Formatting audio dataset...")
+            _warn = lambda message: _send("warning", message = message)
+            dataset, audio_image_col = _mlx_audio_rows(
+                dataset, tokenizer, custom_format_mapping, warn = _warn
+            )
+            if eval_dataset is not None:
+                eval_dataset, _ = _mlx_audio_rows(
+                    eval_dataset, tokenizer, custom_format_mapping, audio_image_col, warn = _warn
+                )
+                if not eval_dataset:
+                    _send(
+                        "warning",
+                        message = "The eval dataset is empty after preprocessing, so this run has no evaluation.",
+                    )
+                    eval_dataset = None
+                    eval_enabled = False
+            if audio_image_col:
+                image_layout = (
+                    _mlx_vlm_resized_image_layout(tokenizer)
+                    if vision_image_size is not None
+                    else None
+                )
+                dataset = _adapt_for_mlx_vlm(
+                    dataset, resize = vision_image_size, image_layout = image_layout
+                )
+                if eval_dataset is not None:
+                    eval_dataset = _adapt_for_mlx_vlm(
+                        eval_dataset, resize = vision_image_size, image_layout = image_layout
+                    )
+        elif is_vlm:
+            from utils.datasets.format_conversion import _HubClips
+
+            clip_hub = _HubClips(hf_dataset, config.get("dataset_revision"))
             _send("status", status_message = "Formatting VLM dataset...")
             vlm_info = format_and_template_dataset(
                 dataset,
@@ -3374,8 +3827,10 @@ def _run_mlx_training(event_queue, stop_queue, config):
                 tokenizer = tokenizer,
                 is_vlm = True,
                 dataset_name = hf_dataset or "local",
+                dataset_revision = config.get("dataset_revision"),
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
+                seed = mlx_max_train_rows_seed,
             )
             if vlm_info.get("success"):
                 vision_image_layout = (
@@ -3387,6 +3842,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
                     vlm_info["dataset"],
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
+                    hub = clip_hub,
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3397,8 +3853,12 @@ def _run_mlx_training(event_queue, stop_queue, config):
                     model_name = model_name,
                     tokenizer = tokenizer,
                     is_vlm = True,
+                    # Per-row eval questions stay; the training prompt is only the fallback.
+                    vlm_fallback_instruction = vlm_info.get("vlm_instruction"),
                     dataset_name = hf_dataset or "local",
+                    dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
+                    seed = mlx_max_train_rows_seed,
                 )
                 if ev_info.get("success"):
                     vision_image_layout = (
@@ -3410,6 +3870,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
                         ev_info["dataset"],
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
+                        hub = clip_hub,
                     )
 
         elif format_type:
@@ -3422,6 +3883,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
                 format_type = format_type,
                 dataset_name = hf_dataset or "local",
                 custom_format_mapping = custom_format_mapping,
+                prefer_native_alpaca = prefer_native_alpaca,
                 progress_callback = _fmt_progress,
             )
             if info.get("success", True):
@@ -3434,6 +3896,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
             for message in info.get("run_warnings", []):
                 _send("warning", message = message)
             dataset_final_format = str(info.get("final_format", "") or "").lower()
+            dataset_template = info.get("dataset_template")
             eval_final_format = dataset_final_format
             if eval_dataset is not None:
                 ev = format_and_template_dataset(
@@ -3446,6 +3909,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
                     custom_format_mapping = custom_format_mapping,
                     split_name = "eval",
                     raw_text_column = info.get("raw_text_column"),
+                    prefer_native_alpaca = prefer_native_alpaca,
                 )
                 if ev.get("success", True):
                     eval_dataset = ev.get("dataset", eval_dataset)
@@ -3470,6 +3934,9 @@ def _run_mlx_training(event_queue, stop_queue, config):
                     _send("warning", message = message)
     except ImportError:
         _send("status", status_message = "Format helper unavailable, using raw dataset")
+
+    if is_vlm:
+        _require_mlx_video_collation(dataset, eval_dataset)
 
     if not is_vlm and dataset_final_format:
         # get_chat_template returns a new tokenizer unless it is an mlx-lm wrapper, so the rows' template stayed in
@@ -3518,7 +3985,19 @@ def _run_mlx_training(event_queue, stop_queue, config):
     batch_size = config.get("batch_size", 4)
     grad_accum = config.get("gradient_accumulation_steps", 4)
 
-    lr_value = float(config.get("learning_rate", "2e-4"))
+    lr_value = float(config.get("learning_rate", "5e-5" if is_cpt else "2e-4"))
+    embedding_lr_value = (
+        _mlx_cpt_embedding_learning_rate(
+            config.get("embedding_learning_rate"),
+            lr_value,
+            trains_embeddings = _trains_embedding_modules(
+                (name for name, _ in tree_flatten(model.trainable_parameters())),
+                getattr(model, "_unsloth_cpt_full_module_weight_keys", None) or (),
+            ),
+        )
+        if is_cpt
+        else None
+    )
 
     # Warmup: prefer warmup_steps; fall back to warmup_ratio
     warmup_steps = config.get("warmup_steps")
@@ -3566,7 +4045,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
     weight_decay = config.get("weight_decay", 0.001)
     weight_decay = 0.001 if weight_decay is None else float(weight_decay)
 
-    # `streaming` stays off: without a pass length zoo cannot end an epoch on an optimizer step or report a real epoch.
+    # A sized dataset stays eager: without a pass length zoo cannot end an epoch on an optimizer step.
     mlx_config_kwargs = dict(
         per_device_train_batch_size = batch_size,
         gradient_accumulation_steps = grad_accum,
@@ -3585,6 +4064,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
         compile = True,
         gradient_checkpointing = use_grad_checkpoint,
         packing = bool(config.get("packing", False)),
+        streaming = dataset_streaming,
         output_dir = output_dir,
         save_steps = int(config.get("save_steps", 0) or 0),
         eval_steps = eval_steps_val,
@@ -3602,9 +4082,12 @@ def _run_mlx_training(event_queue, stop_queue, config):
             True if _raw_cast is None else bool(_raw_cast)
         )
     if "dataset_order" in _supported_fields:
-        mlx_config_kwargs["dataset_order"] = "torch_randperm"
+        # CUDA's trainer reads a stream in source order; a sized dataset gets its RandomSampler order.
+        mlx_config_kwargs["dataset_order"] = "sequential" if dataset_streaming else "torch_randperm"
     if "max_grad_leaf_norm" in _supported_fields:
         mlx_config_kwargs["max_grad_leaf_norm"] = max_grad_leaf_norm
+    if "save_total_limit" in _supported_fields:
+        mlx_config_kwargs["save_total_limit"] = int(config.get("save_total_limit", 2) or 0)
     if "report_grad_norm" in _supported_fields:
         # Grad norm is free under global-norm clipping; switching clip modes would change loss.
         mlx_config_kwargs["report_grad_norm"] = True
@@ -3619,6 +4102,8 @@ def _run_mlx_training(event_queue, stop_queue, config):
         if patience and eval_dataset is not None and eval_steps_value > 0:
             mlx_config_kwargs["early_stopping_patience"] = patience
             mlx_config_kwargs["load_best_model_at_end"] = True
+    if embedding_lr_value is not None:
+        mlx_config_kwargs["embedding_learning_rate"] = embedding_lr_value
     if "append_eos" in _supported_fields:
         # Unsloth SFT formatting owns rendered examples; raw/CPT text still needs MLX to append EOS.
         mlx_config_kwargs["append_eos"] = bool(raw_text_mode)
@@ -3633,13 +4118,15 @@ def _run_mlx_training(event_queue, stop_queue, config):
     max_steps, eval_steps_val = _configure_mlx_training_schedule(
         trainer,
         requested_max_steps,
-        len(dataset),
+        None if dataset_streaming else len(dataset),
         batch_size,
         grad_accum,
         num_epochs,
         warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
         eval_steps_ratio = eval_steps_ratio,
     )
+    # A step-0 stop may remove only a folder this run created, never one that already existed.
+    owns_output_dir = not os.path.exists(output_dir)
     _prepare_mlx_output_dir(trainer, output_dir, ensure_dir, event_queue)
 
     def _record_mlx_row_bound():
@@ -3694,8 +4181,12 @@ def _run_mlx_training(event_queue, stop_queue, config):
             trainer,
             model_name,
             train_on_responses_only,
-            notify = lambda level, message: _send("status", status_message = message),
-            dataset_template = "alpaca" if dataset_final_format == "alpaca" else None,
+            notify = lambda level, message: (
+                _send("warning", message = message)
+                if level == "objective_warning"
+                else _send("status", status_message = message)
+            ),
+            dataset_template = dataset_template,
         )
         if not masking_applied:
             # Masking miss changes the run's objective, so warn in the sticky warning list, not a status line.
@@ -3747,6 +4238,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
             eval_loss = None,
             status_message = None,
             peak_memory_gb = peak_gb,
+            memory_peaks = _process_memory_peaks(),
         )
         if wandb_run is not None:
             try:
@@ -3812,7 +4304,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
 
     trainer.save_model = _skip_internal_final_save
     try:
-        trainer.train(resume_from_checkpoint = resume_from_checkpoint)
+        trainer.train(resume_from_checkpoint = checked_resume_checkpoint(resume_from_checkpoint))
     finally:
         trainer.save_model = _save_model
 
@@ -3837,6 +4329,7 @@ def _run_mlx_training(event_queue, stop_queue, config):
             mx.synchronize,
             _send,
             lambda: _write_mlx_stop_checkpoint(trainer, _opt_ref[0], output_dir),
+            owns_output_dir = owns_output_dir,
         )
     finally:
         _finish_tracking()
@@ -3891,17 +4384,6 @@ def run_mlx_training_process(
         )
         return
 
-    if config.get("is_dataset_audio"):
-        event_queue.put(
-            {
-                "type": "error",
-                "error": "Audio dataset training is not yet supported on Apple Silicon.",
-                "stack": "",
-                "ts": time.time(),
-            }
-        )
-        return
-
     try:
         try:
             if config.get("is_decision"):
@@ -3915,7 +4397,8 @@ def run_mlx_training_process(
                     from core.training.decision_trainer import run_decision_training
                     run_decision_training(event_queue, stop_queue, config)
             else:
-                _run_mlx_training(event_queue, stop_queue, config)
+                with contextlib.ExitStack() as exit_stack:
+                    _run_mlx_training(event_queue, stop_queue, config, exit_stack)
         finally:
             try:
                 stop_queue.put({"type": _MLX_WORKER_COMPLETE})
@@ -3930,12 +4413,17 @@ def run_mlx_training_process(
                 "ts": time.time(),
             }
         )
+    _end_abandoned_decision_download(event_queue)
+
+
+def _end_abandoned_decision_download(event_queue: Any) -> None:
+    trainer = sys.modules.get("core.training.decision_trainer")
+    if trainer is not None:
+        trainer.end_abandoned_download(event_queue)
 
 
 def _training_job_is_local(config) -> bool:
-    """True when neither the model nor the dataset needs the Hub, so the probe is wasted. Fail
-    closed: anything unresolvable counts as remote, since skipping a needed probe costs the retry
-    backoff the probe exists to avoid."""
+    """True when neither model nor dataset needs the Hub; unresolvable means remote (fail closed)."""
     try:
         from utils.paths import is_local_path
     except Exception:
@@ -4005,15 +4493,44 @@ def _download_decision_checkpoint(event_queue: Any, config: dict) -> None:
         event_queue.put({"type": "model_load_completed", "ts": time.time()})
 
 
+# unsloth reads UNSLOTH_GGUF_LORA_INT8 at import; "auto" leaves the user's environment / unsloth's default.
+_GGUF_INT8_BASE_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_gguf_int8_base(config: dict) -> None:
+    choice = str(config.get("gguf_int8_base") or "auto").strip().lower()
+    value = _GGUF_INT8_BASE_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_GGUF_LORA_INT8"] = value
+
+
+_TRAINING_ENV_TOGGLES = (
+    ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
+    ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+)
+
+
+def _apply_training_env_toggles(config: dict) -> None:
+    for key, env in _TRAINING_ENV_TOGGLES:
+        if config.get(key) is True:
+            os.environ[env] = "1"
+
+
+@keeps_system_awake
 def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
-    """Subprocess entrypoint. Fresh Python, no stale module state. ``event_queue`` carries
-    progress/status/error events to the parent, ``stop_queue`` carries stop commands from it, and
-    ``config`` is the training config dict."""
+    """Fresh subprocess entrypoint: events out on event_queue, stop commands in on stop_queue."""
+    # Error and complete events from every exit path carry this process's memory peaks.
+    event_queue = _PeakStampingQueue(event_queue)
     # Off on Linux: forked map() workers deadlock.
     os.environ["TOKENIZERS_PARALLELISM"] = (
         "true" if sys.platform in ("win32", "darwin") else "false"
     )
     os.environ["PYTHONWARNINGS"] = "ignore"  # before imports
+    # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
+    # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
+    os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    _apply_gguf_int8_base(config)
+    _apply_training_env_toggles(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -4112,6 +4629,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     if not _validate_training_worker_config(config, event_queue):
         return
+    # Start the other ranks before torch / unsloth import so every rank reads the same env.
+    if (config.get("parallel") or {}).get("launcher") == "multi_process":
+        from core.training.parallel_launch import launch_ranks
+        launch_ranks(config, event_queue)
     # Before any backend dispatch: the MLX, decision and embedding runners load these weights too.
     weights_error = _escaping_weights_error(config)
     if weights_error:
@@ -4162,10 +4683,22 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     try:
-        _activate_transformers_version(
-            model_load_target,
-            _worker_hf_token(config),
-        )
+        if config.get("gguf_file"):
+            from utils.transformers_version import (
+                TRANSFORMERS_GGUF_VERSION,
+                activate_transformers_for_gguf_training,
+            )
+            _send_status(
+                event_queue,
+                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
+                "(installed once, on the first GGUF run)...",
+            )
+            activate_transformers_for_gguf_training()
+        else:
+            _activate_transformers_version(
+                model_load_target,
+                _worker_hf_token(config),
+            )
     except Exception as exc:
         event_queue.put(
             {
@@ -4233,8 +4766,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             wants_causal_conv1d = kernels.causal_conv1d
             from utils.ssm_runtime import mamba2_runs_on_triton
 
-            # Mamba-2 families on a zoo with the Triton conv drop-ins: no causal-conv1d, and the
-            # extension-free mamba_ssm wheel.
+            # Mamba-2 on Triton drop-ins: no causal-conv1d, extension-free mamba_ssm wheel.
             triton_only = mamba2_runs_on_triton(kernels)
             if triton_only:
                 # The extension-free wheel first. Not published, refused or not importable: this
@@ -4305,6 +4837,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     install_torchao_windows_rocm_stub()
 
+    # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
+    from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+
+    install_windows_rocm_wide_head_sdpa_guard(logger)
+
     # Single-GPU never inits the process group, but transformers/trl import these torch.distributed attrs anyway.
     _td_stubs = {
         "is_initialized": lambda: False,
@@ -4362,12 +4899,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 os.environ["TORCHDYNAMO_DISABLE"] = "1"
                 logger.info("Windows ROCm: torch.compile (dynamo) disabled")
 
-            # bitsandbytes probes hipinfo.exe from PATH; the venv Scripts dir is only on PATH when activated.
-            _scripts_dir = os.path.dirname(sys.executable)
-            if os.path.isfile(os.path.join(_scripts_dir, "hipInfo.exe")):
-                import shutil as _shutil
-                if not _shutil.which("hipinfo.exe"):
-                    os.environ["PATH"] = _scripts_dir + os.pathsep + os.environ.get("PATH", "")
+            # bnb never reads its hipinfo.exe arch; the venv copy is unsigned (Smart App Control blocks it).
+            import logging as _logging
+
+            _logging.getLogger("bitsandbytes.cuda_specs").addFilter(
+                lambda _r: _r.funcName != "get_rocm_gpu_arch"
+            )
 
             # AMD's Windows BNB DLL suffix may not match torch.version.hip; detect the real one. Caller-set BNB_ROCM_VERSION stays authoritative.
             if (
@@ -4694,10 +5231,14 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             _flash_linear_attention_importable(),
         )
     except Exception as exc:
+        # Unsloth validates UNSLOTH_PARALLEL on import: that refusal is the layout's, not a broken install.
+        layout_refusal = isinstance(
+            exc, (ValueError, NotImplementedError)
+        ) and "UNSLOTH_PARALLEL" in str(exc)
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": str(exc) if layout_refusal else f"Failed to import ML libraries: {exc}",
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -4705,6 +5246,24 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
+
+    # Resolved here so the diffusion check, the VRAM budget and the loader all see one value.
+    if config.get("offload_layers") is None:
+        from core.training.offload_default import default_offload_layers
+        _plain_text_run = not (
+            config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
+        )
+        config["offload_layers"] = (
+            default_offload_layers(
+                full_finetuning = config.get("training_type", "LoRA/QLoRA")
+                not in ("LoRA/QLoRA", "Continued Pretraining"),
+                use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
+                is_dataset_audio = bool(config.get("is_dataset_audio")),
+                gpu_ids = config.get("resolved_gpu_ids"),
+            )
+            if _plain_text_run
+            else 0
+        )
 
     if config.get("offload_layers"):
         from utils.models.diffusion_lm import diffusion_lm_profile_for_model
@@ -4724,43 +5283,41 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 }
             )
 
-    # Offload layers sizes "auto" to what the allocator may use, so a budget makes the run fit in it,
-    # and two runs on one card can each take their share.
-    # ── 2b. Training VRAM budget ──
-    # Only "auto" sizes to a budget, and only LoRA runs outside decision / embedding offload.
-    _wants_budget = bool(
-        (config.get("offload_vram_gb") or config.get("offload_vram_gb_per_device"))
-        and config.get("offload_layers") == "auto"
-        and config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")
-        and not config.get("is_decision")
-        and not config.get("is_embedding")
-    )
-    # Vision / audio loads on several GPUs cannot offload at load, and LoRA setup allocates adapters before it swaps:
-    # a cap would OOM either step, so those runs offload Auto uncapped.
-    _budget_unsupported = (
-        _wants_budget
-        and (len(gpu_ids) if gpu_ids else _visible_gpu_count()) > 1
-        and bool(config.get("is_dataset_image") or config.get("is_dataset_audio"))
-    )
-
-    if _budget_unsupported:
-        logger.info(
-            "Training VRAM budget not applied: multi-GPU vision / audio runs offload at LoRA setup"
+    def _configure_training_vram_budget() -> None:
+        _wants_budget = bool(
+            (config.get("offload_vram_gb") or config.get("offload_vram_gb_per_device"))
+            and config.get("offload_layers") == "auto"
+            and config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")
+            and not config.get("is_decision")
+            and not config.get("is_embedding")
         )
-        # An out-of-memory error then must not blame a cap that was never set.
-        config["offload_vram_gb"] = None
-        config["offload_vram_gb_per_device"] = None
-    elif _wants_budget:
-        try:
-            import torch as _torch_budget
-            _apply_training_vram_budget(
-                _torch_budget,
-                config.get("offload_vram_gb"),
-                config.get("offload_vram_gb_per_device"),
-                gpu_ids,
+        # Multi-GPU vision/audio runs can't take a cap: load-time offload and LoRA setup would both OOM.
+        _budget_unsupported = (
+            _wants_budget
+            and (len(gpu_ids) if gpu_ids else _visible_gpu_count()) > 1
+            and bool(config.get("is_dataset_image") or config.get("is_dataset_audio"))
+        )
+
+        if _budget_unsupported:
+            logger.info(
+                "Training VRAM budget not applied: multi-GPU vision / audio runs offload at LoRA setup"
             )
-        except Exception as _budget_err:
-            logger.warning("Could not apply the training VRAM budget: %s", _budget_err)
+            config["offload_vram_gb"] = None
+            config["offload_vram_gb_per_device"] = None
+        elif _wants_budget:
+            try:
+                import torch as _torch_budget
+                _apply_training_vram_budget(
+                    _torch_budget,
+                    config.get("offload_vram_gb"),
+                    config.get("offload_vram_gb_per_device"),
+                    gpu_ids,
+                )
+            except Exception as _budget_err:
+                logger.warning("Could not apply the training VRAM budget: %s", _budget_err)
+
+    if not config.get("s3_config") or config.get("batch_members"):
+        _configure_training_vram_budget()
 
     if config.get("is_decision", False):
         try:
@@ -4775,6 +5332,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "ts": time.time(),
                 }
             )
+        _end_abandoned_decision_download(event_queue)
         return
 
     if config.get("batch_members"):
@@ -4792,8 +5350,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             )
         return
 
-    # Embedding models use a different pipeline (FastSentenceTransformer + SentenceTransformerTrainer +
-    # MultipleNegativesRankingLoss), so branch early.
+    # Embedding models branch early: FastSentenceTransformer plus MultipleNegativesRankingLoss.
     if config.get("is_embedding", False):
         try:
             _run_embedding_training(event_queue, stop_queue, config)
@@ -4809,6 +5366,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     trainer = UnslothTrainer()
+    trainer.gguf_file = config.get("gguf_file") or None
+    trainer.lora_base_precision = config.get("lora_base_precision") or "default"
+    trainer.qat_scheme = config.get("qat_scheme") or None
+    trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 
@@ -4842,6 +5403,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             result = trainer.load_and_format_dataset(
                 dataset_source = hf_dataset if hf_dataset and hf_dataset.strip() else None,
                 format_type = config.get("format_type", ""),
+                prefer_native_alpaca = config.get("prefer_native_alpaca", False),
                 local_datasets = config.get("local_datasets") or None,
                 local_eval_datasets = config.get("local_eval_datasets") or None,
                 custom_format_mapping = config.get("custom_format_mapping"),
@@ -4934,7 +5496,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         max_train_rows = max_train_rows_for_config(
             config,
             branch_never_packs = branch_never_packs,
-            world_size = _data_parallel_world_size(),
+            world_size = _data_parallel_world_size(config),
         )
         # Resume uses the recorded subset; with no marker it trained unbounded, so bounding now would continue on unrelated rows.
         resumed_rows, max_train_rows_seed = row_bound_for_resume(
@@ -4981,6 +5543,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     }
                 )
             return
+
+        if config.get("s3_config"):
+            # Weight loading must match the formatter, which can resolve audio from the S3 manifest.
+            config["is_dataset_audio"] = trainer._is_dataset_audio
+            _check_finetune_targets_after_detect(trainer, config)
+            _configure_training_vram_budget()
 
         # Start the tqdm monitor early to capture download + tokenization bars.
         import threading as _th
@@ -5047,6 +5615,17 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "training load (4-bit is disabled for brand-new architectures)",
                     model_load_name,
                 )
+            if config.get("load_in_4bit_forced_16bit") or (
+                config["load_in_4bit"] and not _train_load_in_4bit
+            ):
+                event_queue.put(
+                    {"type": "warning", "message": FORCED_16BIT_WARNING, "ts": time.time()}
+                )
+            _selector_warning = _ignored_selector_warning(trainer, config)
+            if _selector_warning:
+                event_queue.put(
+                    {"type": "warning", "message": _selector_warning, "ts": time.time()}
+                )
             success = trainer.load_model(
                 on_model_resolved = _report_model_repo,
                 model_name = model_name,
@@ -5063,7 +5642,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 actual_model_repo_id = config.get("actual_model_repo_id"),
                 model_revision = model_revision,
                 use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                offload_layers = config.get("offload_layers", 0),
+                offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
             )
@@ -5132,7 +5711,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         actual_model_repo_id = config.get("actual_model_repo_id"),
                         model_revision = model_revision,
                         use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                        offload_layers = config.get("offload_layers", 0),
+                        offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
                     )
@@ -5156,7 +5735,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 )
             return
 
-        _emit_resource_provenance(
+        if not _emit_resource_provenance(
             event_queue,
             config,
             trainer.model,
@@ -5165,7 +5744,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             dataset_loaded_from_exact_snapshot = bool(
                 getattr(trainer, "dataset_loaded_from_exact_snapshot", False)
             ),
-        )
+        ):
+            return
 
         if eval_dataset is not None:
             event_queue.put(
@@ -5297,9 +5877,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         output_dir = str(resolve_output_dir(output_dir))
         ensure_dir(Path(output_dir))
         _emit_output_dir(event_queue, output_dir)
-        # Pin the subset before any checkpoint lands here, so a resume reads it back rather than deriving it from a
-        # config the user may have edited in between.
-        if not record_row_bound(output_dir, max_train_rows, max_train_rows_seed) and max_train_rows:
+        # Pinned before any checkpoint so resume reads it back rather than re-deriving it.
+        if (
+            _studio_main_rank()
+            and not record_row_bound(output_dir, max_train_rows, max_train_rows_seed)
+            and max_train_rows
+        ):
             # Not fatal, no fallback: the dataset is already bounded; a resume will read this run as unbounded.
             logger.warning(
                 f"Could not record the max_steps row bound in {output_dir}: "
@@ -5333,10 +5916,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             warmup_ratio = config.get("warmup_ratio"),
             max_steps = max_steps if max_steps and max_steps > 0 else 0,
             save_steps = save_steps if save_steps and save_steps > 0 else 0,
+            save_total_limit = config.get("save_total_limit", 2),
             weight_decay = config.get("weight_decay", 0.001),
-            max_grad_norm = config.get("max_grad_norm"),
-            adam_beta1 = config.get("adam_beta1"),
-            adam_beta2 = config.get("adam_beta2"),
             random_seed = config.get("random_seed", 3407),
             packing = config.get("packing", False),
             train_on_completions = False if is_cpt else config.get("train_on_completions", False),
@@ -5360,6 +5941,24 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         )
 
         _tqdm_stop.set()
+
+        from core.training import parallel_launch as _parallel_launch
+
+        if not _parallel_launch.is_main_rank():
+            progress = trainer.get_training_progress()
+            if progress.error:
+                event_queue.put(
+                    {"type": "error", "error": progress.error, "stack": "", "ts": time.time()}
+                )
+            return
+        if _parallel_launch.is_multi_process() and not trainer.get_training_progress().error:
+            # TP / PP ranks write rank-local checkpoints: report done only once all exit cleanly.
+            rank_failure = _parallel_launch.wait_for_ranks()
+            if rank_failure:
+                event_queue.put(
+                    {"type": "error", "error": rank_failure, "stack": "", "ts": time.time()}
+                )
+                return
 
         progress = trainer.get_training_progress()
         drafter_note = ""
@@ -5395,6 +5994,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "output_dir": saved_output_dir,
                     "status_message": (progress.status_message or "Training completed")
                     + drafter_note,
+                    "memory_peaks": _process_memory_peaks(),
                     "ts": time.time(),
                 }
             )
@@ -5460,10 +6060,12 @@ def _emit_resource_provenance(
     model_load_target: str,
     model_load_in_4bit: bool,
     dataset_loaded_from_exact_snapshot: bool,
-) -> None:
+) -> bool:
+    """False, after reporting why, when a resumed run loaded a different base than it trained on."""
     from core.training.provenance import (
         build_worker_provenance_event,
         incomplete_worker_provenance_event,
+        resumed_model_mismatch,
     )
 
     try:
@@ -5478,7 +6080,15 @@ def _emit_resource_provenance(
         logger.warning("Could not attest training resource provenance", exc_info = True)
         event = incomplete_worker_provenance_event("provenance_attestation_failed")
     event["ts"] = time.time()
+    expected = config.get("resume_expected_model")
+    mismatch = resumed_model_mismatch(expected, event) if expected else None
+    if mismatch:
+        # Record only the dataset, so the next resume still checks this run's expected base.
+        event_queue.put({**event, "model": incomplete_worker_provenance_event()["model"]})
+        event_queue.put({"type": "error", "error": mismatch, "stack": "", "ts": time.time()})
+        return False
     event_queue.put(event)
+    return True
 
 
 def _mlx_has_checkpoint_at_step(output_dir, step: int) -> bool:
@@ -5490,9 +6100,36 @@ def _mlx_has_checkpoint_at_step(output_dir, step: int) -> bool:
     )
 
 
+def _prune_mlx_stop_checkpoints(trainer, output_dir, stop_step: int) -> None:
+    limit = getattr(getattr(trainer, "args", None), "save_total_limit", None)
+    if not limit or limit <= 0:
+        return
+
+    best_step = getattr(getattr(trainer, "state", None), "best_global_step", None)
+    protected_steps = {stop_step, best_step}
+    protected_count = 0
+    candidates = []
+    for checkpoint in Path(output_dir).glob("checkpoint-*"):
+        if checkpoint.is_symlink() or not checkpoint.is_dir():
+            continue
+        step = _checkpoint_state(checkpoint)
+        if step is None or checkpoint.name != f"checkpoint-{step}":
+            continue
+        if step in protected_steps:
+            protected_count += 1
+        else:
+            candidates.append((step, checkpoint))
+
+    remaining = max(0, limit - protected_count)
+    for _, checkpoint in sorted(candidates, reverse = True)[remaining:]:
+        try:
+            shutil.rmtree(checkpoint)
+        except OSError:
+            logger.warning("Failed to prune old MLX checkpoint %s", checkpoint, exc_info = True)
+
+
 def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
-    """Write a full resume checkpoint for a stopped MLX run. Returns True when a checkpoint for the
-    current training step exists."""
+    """Writes a resume checkpoint for a stopped MLX run; True if the current step is covered."""
     step = int(getattr(trainer, "_global_step", 0) or 0)
     # A periodic save or a resumed run may already cover the current step.
     if _mlx_has_checkpoint_at_step(output_dir, step):
@@ -5524,7 +6161,10 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
-    return _mlx_has_checkpoint_at_step(output_dir, step)
+    checkpoint_valid = _mlx_has_checkpoint_at_step(output_dir, step)
+    if checkpoint_valid:
+        _prune_mlx_stop_checkpoints(trainer, output_dir, step)
+    return checkpoint_valid
 
 
 def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingProgress], None]:
@@ -5575,6 +6215,7 @@ def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingPro
                     "rl_metrics": progress.rl_metrics,
                     "status_message": progress.status_message,
                     "offload": getattr(progress, "offload", None),
+                    "memory_peaks": _process_memory_peaks(),
                     "ts": time.time(),
                 }
             )
@@ -5713,6 +6354,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -5881,9 +6523,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         local_datasets = config.get("local_datasets") or []
         csv_text_columns: list[str] = []
 
-        def _load_local_embedding_dataset(dataset_paths: list[str]):
+        def _load_local_embedding_dataset(dataset_paths: list[str], splits = ("train",)):
             from utils.paths import dataset_files_in_dir
 
+            csv_text_columns.clear()
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (
@@ -5896,7 +6539,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                 )
                 if os.path.isdir(file_path):
                     file_path_obj = Path(file_path)
-                    all_files.extend(str(p) for p in dataset_files_in_dir(file_path_obj))
+                    all_files.extend(str(p) for p in dataset_files_in_dir(file_path_obj, splits))
                 else:
                     all_files.append(file_path)
 
@@ -5985,9 +6628,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         slice_start = config.get("dataset_slice_start")
         slice_end = config.get("dataset_slice_end")
         if slice_start is not None or slice_end is not None:
-            start = slice_start if slice_start is not None else 0
-            end = slice_end if slice_end is not None else len(dataset)
-            dataset = dataset.select(range(start, min(end + 1, len(dataset))))
+            dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
         if csv_text_columns:
             kept = dataset.filter(
@@ -6008,6 +6649,53 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                 )
             dataset = kept
 
+        from core.training.eval_dataset import (
+            MIN_TOTAL_ROWS_FOR_EVAL,
+            evaluation_enabled,
+            split_dataset_for_evaluation,
+        )
+        from utils.paths import EVAL_SPLITS
+
+        eval_dataset = None
+        if evaluation_enabled(config.get("eval_steps")):
+            eval_split = config.get("eval_split")
+            if hf_dataset and eval_split and eval_split != (config.get("train_split") or "train"):
+                eval_dataset = _load_embedding_hf_dataset(
+                    {
+                        **config,
+                        "train_split": eval_split,
+                        "dataset_slice_start": None,
+                        "dataset_slice_end": None,
+                    },
+                    load_dataset,
+                    lambda message: _send_status(event_queue, message),
+                )
+            elif not hf_dataset and config.get("local_eval_datasets"):
+                eval_dataset = _load_local_embedding_dataset(
+                    config["local_eval_datasets"], EVAL_SPLITS
+                )
+                if csv_text_columns:
+                    eval_dataset = eval_dataset.filter(
+                        lambda *columns: [None not in cells for cells in zip(*columns)],
+                        input_columns = csv_text_columns,
+                        batched = True,
+                    )
+            else:
+                split_result = split_dataset_for_evaluation(dataset)
+                if split_result is None:
+                    event_queue.put(
+                        {
+                            "type": "warning",
+                            "message": "Evaluation is enabled, but the training dataset has only "
+                            f"{len(dataset)} rows; at least {MIN_TOTAL_ROWS_FOR_EVAL} are required "
+                            "to create a held-out eval split. Training will continue without "
+                            "evaluation.",
+                            "ts": time.time(),
+                        }
+                    )
+                else:
+                    dataset, eval_dataset = split_result
+
         logger.info(f"Embedding dataset loaded: {len(dataset)} samples")
     except Exception as e:
         event_queue.put(
@@ -6024,14 +6712,15 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
 
-    _emit_resource_provenance(
+    if not _emit_resource_provenance(
         event_queue,
         config,
         loaded_model_for_provenance,
         model_load_target = model_load_name,
         model_load_in_4bit = False,
         dataset_loaded_from_exact_snapshot = bool(config.get("_dataset_loaded_from_exact_snapshot")),
-    )
+    ):
+        return
 
     loss = MultipleNegativesRankingLoss(model)
 
@@ -6102,16 +6791,30 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     elif warmup_steps_val is not None and warmup_steps_val > 0:
         training_args_kwargs["warmup_steps"] = warmup_steps_val
 
-    apply_save_strategy(training_args_kwargs, save_steps_val)
+    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
 
-    args = SentenceTransformerTrainingArguments(**training_args_kwargs)
+    if eval_dataset is not None:
+        training_args_kwargs["eval_strategy"] = "steps"
+        training_args_kwargs["eval_steps"] = float(config["eval_steps"])
+        training_args_kwargs["per_device_eval_batch_size"] = batch_size
+
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
+    args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(
@@ -6126,6 +6829,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,
+            eval_dataset = eval_dataset,
             loss = loss,
             args = args,
             callbacks = [progress_callback],
@@ -6133,7 +6837,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         # disable_tqdm only swaps ProgressCallback for PrinterCallback, both to stdout.
         _drop_hf_stdout_callbacks(trainer)
 
-        trainer.train(resume_from_checkpoint = resume_from_checkpoint)
+        trainer.train(resume_from_checkpoint = checked_resume_checkpoint(resume_from_checkpoint))
     except Exception as e:
         event_queue.put(
             {

@@ -103,10 +103,6 @@ def test_rule_types(body, text, reference, expected):
         ("type: regex\npattern: x", "frontmatter"),
         (_md("t", "type: shell\ncmd: rm"), "type must be one of"),
         (_md("t", "type: regex\npattern: '('"), "Invalid regex"),
-        (
-            _md("t", "type: regex\npattern: '" + "(" * 500 + "a" + ")" * 500 + "'"),
-            "nested too deeply",
-        ),
         (_md("t", "type: regex\npattern: x", kind = "python"), "Python rewards are not supported"),
         (_md("t", "import os\nimport sys", kind = "python"), "Python rewards are not supported"),
         (_md("Bad Name", "type: regex\npattern: x"), "lowercase"),
@@ -589,12 +585,59 @@ def test_json_schema_scoring_stays_fast_on_an_unclosed_fence():
     assert time.perf_counter() - start < 1.0
 
 
-@pytest.mark.parametrize("field", ["within", "score"])
-def test_an_integer_past_the_float_range_is_a_reward_error(field):
-    band = {"within": 0, "score": 1.0}
-    band[field] = 10**400
+def test_deeply_nested_yaml_is_a_400_not_a_500(client):
+    raw = _md("deep", "type: length\nmax_chars: 10\nscore: {over: 0, under: 1}\nx: " + "[" * 400)
+    with pytest.raises(rewards.RewardError, match = "invalid YAML"):
+        rewards.parse_reward_markdown(raw)
+    response = client.post("/api/rewards", json = {"markdown": raw})
+    assert response.status_code == 400, response.text
+
+
+# 500 groups overflow re's parser; 400 pass it and overflow regex's, which does the scoring.
+@pytest.mark.parametrize("depth", [400, 500])
+def test_deeply_nested_regex_groups_are_a_400_not_a_500(client, depth):
+    pattern = "(" * depth + "a" + ")" * depth
+    assert len(pattern) < rewards.MAX_PATTERN_CHARS
+    raw = _md("deep", f"type: regex\npattern: '{pattern}'")
+    with pytest.raises(rewards.RewardError, match = "nested too deeply"):
+        rewards.parse_reward_markdown(raw)
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+    preview = {"rewards": [{"markdown": raw}], "completion": "a"}
+    assert client.post("/api/rewards/preview", json = preview).status_code == 400
+
+
+def test_an_integer_past_the_float_range_is_a_400_not_a_500(client):
+    raw = _md("big", "type: length\nmax_chars: 10\nscore: {over: 0, under: " + "9" * 401 + "}")
     with pytest.raises(rewards.RewardError, match = "finite number"):
-        rewards.validate_rule({"type": "numeric", "bands": [band]})
+        rewards.parse_reward_markdown(raw)
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+    raw = _md("big", "type: length\nmax_chars: " + "9" * 401 + "\nscore: {over: 0, under: 1}")
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+
+
+def test_a_currency_sign_does_not_cost_a_correct_answer(user_root):
+    specs = {r["name"]: r for r in rewards.list_rewards()}
+    numeric, exact = specs["numeric-close"]["rule"], specs["exact-answer"]["rule"]
+    gsm8k = "Each costs $9, so 2 cost $18.\n#### 18"
+    assert rewards.score_rule(numeric, "<answer>$18</answer>", gsm8k) == 3.0
+    assert rewards.score_rule(exact, "<answer>$18</answer>", gsm8k) == 2.0
+    # A wrong number with a thousands separator still scores below the right one.
+    assert rewards.score_rule(numeric, "<answer>1,800</answer>", gsm8k) == -1.0
+    assert rewards.score_rule(numeric, "<answer>18</answer>", "$1,800") == -1.0
+    assert rewards.score_rule(numeric, "<answer>€1,800</answer>", "1800") == 3.0
+
+
+def test_export_names_the_reward_as_the_library_lists_it(client, user_root):
+    response = client.get("/api/rewards/Exact-Answer/export")
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "exact-answer"
+
+
+def test_a_merge_key_of_an_inline_mapping_parses():
+    spec = rewards.parse_reward_markdown(
+        _md("merged", "type: length\nmax_chars: 9\nscore: {<<: {over: -1}, under: 1}")
+    )
+    assert spec["rule"]["score"] == {"over": -1.0, "under": 1.0}
 
 
 def test_a_score_too_large_to_weight_is_refused_not_a_500(client):
@@ -622,3 +665,12 @@ def test_a_score_too_large_to_weight_is_refused_not_a_500(client):
 def test_every_rule_score_is_bounded(body):
     with pytest.raises(rewards.RewardError, match = "must be between"):
         rewards.parse_reward_markdown(_md("t", body))
+
+
+def test_try_it_without_a_row_compares_every_column_to_the_reference(client):
+    # A one-reward tester sends one reward and the cell of its own compare_to column.
+    md = _md("cat", "type: exact_match\ncompare_to: category\nscore: {match: 1.0, miss: -1.0}")
+    body = {"rewards": [{"markdown": md}], "completion": "math", "reference": "math"}
+    response = client.post("/api/rewards/preview", json = body)
+    assert response.status_code == 200, response.text
+    assert response.json()["scores"][0]["score"] == 1.0

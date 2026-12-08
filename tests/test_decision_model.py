@@ -251,6 +251,35 @@ def test_dataset_skips_bad_rows_and_names_the_most_common_reason(checkpoint):
     assert torch.allclose(batch["target"].sum(-1), torch.ones(3))
 
 
+@pytest.mark.parametrize("clef", [False, True])
+def test_rows_problem_needs_no_model_and_stops_at_the_first_usable_row(clef):
+    assert FastDecisionModel.rows_problem([], clef) == ""
+    no_gold = {**_row(0), "gold": {}}
+    no_questions = {"state": "only a state"}
+    assert FastDecisionModel.rows_problem([no_questions], clef) == (
+        "row 1 needs state, questions and gold"
+    )
+    assert FastDecisionModel.rows_problem([no_questions, no_questions], clef) == (
+        "row 1 needs state, questions and gold (and 1 more like it)"
+    )
+    assert FastDecisionModel.rows_problem([no_gold], clef).startswith('row 1: "')
+
+    def record(name, question):
+        seen.append(name)
+
+    seen = []
+    assert FastDecisionModel.rows_problem([no_gold, _row(1), no_questions], clef, record) is None
+    assert len(seen) == 1
+
+
+def test_rows_problem_applies_the_callers_validation():
+    def refuse(name, question):
+        raise ValueError("is over the limit")
+
+    problem = FastDecisionModel.rows_problem([_row(0)], False, refuse)
+    assert problem.endswith("is over the limit (and 2 more like it)")
+
+
 def test_holdout_takes_whole_rows_and_never_overshoots():
     items = [{"row": row} for row in range(50) for _ in range(3)]
     train, held = FastDecisionModel.split_holdout(items, 3407)
@@ -331,6 +360,26 @@ def test_head_learning_rate_and_weight_decay(checkpoint, tmp_path, lora):
         for name, group in grouped:
             assert group["lr"] == (8e-4 if name.startswith("encoder.") else head_lr)
             assert group["weight_decay"] == (0.0 if name in no_decay else 0.01)
+
+
+@pytest.mark.skipif(
+    not hasattr(TrainingArguments, "activation_checkpointing"),
+    reason = "transformers < 5.23 reads gradient_checkpointing",
+)
+def test_trainer_checkpoints_the_encoder_not_the_wrapper(checkpoint, tmp_path):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(4)], tokenizer, model)
+    trainer = DecisionTrainer(
+        model = model,
+        args = _args(tmp_path, max_steps = 1, gradient_checkpointing = True),
+        train_dataset = items,
+        processing_class = tokenizer,
+    )
+    assert trainer.args.activation_checkpointing is False
+    assert model.encoder.is_gradient_checkpointing
+    trainer.train()
 
 
 def test_length_grouping_only_with_gradient_accumulation(checkpoint, tmp_path):
@@ -473,6 +522,8 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     assert not compiled
     assert _decision_fast._wants_compile(model, 10**6) == next(model.parameters()).is_cuda
     monkeypatch.setattr(_decision_fast, "_on_gpu", lambda model: True)
+    # A GPU host has triton; macOS and Windows CPU runners do not, and would never compile.
+    monkeypatch.setattr(_decision_fast, "_has_triton", lambda: True)
     assert _decision_fast._wants_compile(model, _decision_fast.COMPILE_MIN_FORWARDS)
     assert not _decision_fast._wants_compile(model, _decision_fast.COMPILE_MIN_FORWARDS - 1)
     monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", "1")
@@ -567,6 +618,29 @@ def test_compiled_layers_checkpoint_with_torch_and_get_unsloths_back(
         assert not compiled
         assert all(layer._compiled_call_impl is None for layer in layers)
         assert all(layer._gradient_checkpointing_func is offloaded for layer in layers)
+
+
+@pytest.mark.parametrize("instructions", [None, ""])
+def test_a_question_without_instructions_is_read_by_its_id(checkpoint, instructions):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    state = "the server is down again"
+    blank = {"type": "noul", "instructions": instructions}
+    named = {name: {"type": "noul", "instructions": name} for name in ("outage", "billing")}
+
+    answers = FastDecisionModel.predict(model, tokenizer, state, dict.fromkeys(named, blank))
+    assert answers == FastDecisionModel.predict(model, tokenizer, state, named)
+
+    def tokens(questions):
+        gold = dict.fromkeys(questions, {"label": "true"})
+        row = {"state": state, "questions": questions, "gold": gold}
+        return [
+            item["input_ids"]
+            for item in FastDecisionModel.build_dataset([row], tokenizer, model)[0]
+        ]
+
+    assert tokens(dict.fromkeys(named, blank)) == tokens(named)
 
 
 def test_a_resized_laya_vocabulary_saves_and_reloads(checkpoint, tmp_path):
@@ -666,9 +740,8 @@ def test_clef_backbone_stays_on_one_device_unless_the_caller_places_it(tmp_path,
 
 
 def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
-    # On CPU everywhere: the toy task plateaus near loss 0.45 and leaves it by step ~70 on CPU but
-    # only after ~100 steps on a GPU (same curve otherwise, any precision), so 80 steps is a threshold
-    # tuned to CPU arithmetic, not a GPU defect.
+    # The toy task plateaus near loss 0.45 and leaves it by step ~70 on CPU but only after ~100
+    # steps on GPU, so 80 steps is tuned to CPU arithmetic, not a GPU defect.
     monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
     # Eager too: a compiled encoder draws the same accuracy from a different 45-decision RNG stream.
     monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", "0")
@@ -1060,6 +1133,62 @@ def test_clef_encoding_is_token_identical_to_cloudflares():
             ]
 
 
+JSON_TEXT = '{"b": 1, "a": [2, {"d": 3, "c": 4}]}'
+
+
+def test_clef_trains_on_a_json_text_state_as_written(capsys):
+    from transformers import AutoTokenizer
+
+    from unsloth.models.clef import encode_record, render
+
+    tokenizer = AutoTokenizer.from_pretrained(TINY_QWEN3_5)
+    value = json.loads(JSON_TEXT)
+    states = ["plain text", JSON_TEXT, value, render(value)]
+    items, report = _clef_items_with(
+        tokenizer, [{**_row(i), "state": s} for i, s in enumerate(states)]
+    )
+    assert report["skipped"] == 0 and report["json_text_states"] == 1
+    # As Cloudflare's encoding and every server read it: text as written, an object sorted.
+    assert [item[1] for item in items] == [
+        encode_record(tokenizer, {"state": s, "questions": QUESTIONS}, max_length = 4096).input_ids
+        for s in states
+    ]
+    assert "1 of 4 states are JSON text" in capsys.readouterr().out
+    # Read as text a state can stop fitting; it is counted all the same.
+    rows, report = [{**_row(0), "state": JSON_TEXT}], {"total": 0, "skipped": 0}
+    assert decision._clef_items(rows, tokenizer, 50, None, report, lambda *a: None) == []
+    assert report["json_text_states"] == 1
+
+
+def test_predict_reads_a_clef_json_text_state_as_written_and_laya_decodes_it(
+    checkpoint, monkeypatch
+):
+    seen = []
+
+    def clef_decide(model, tokenizer, state, *args, **kwargs):
+        seen.append(state)
+        return {"answers": {}}
+
+    monkeypatch.setattr(decision, "_clef_decide", clef_decide)
+    FastDecisionModel.predict(
+        types.SimpleNamespace(is_clef = True, decision_config = {}), None, JSON_TEXT, QUESTIONS
+    )
+    assert seen == [JSON_TEXT]
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    common = _laya().common
+    build = common.build_sequence
+    spy = lambda tokenizer, state, *args: seen.append(state) or build(tokenizer, state, *args)
+    monkeypatch.setattr(common, "build_sequence", spy)
+    FastDecisionModel.predict(model, tokenizer, JSON_TEXT, QUESTIONS)
+    assert seen[1:] == [json.loads(JSON_TEXT)] * len(QUESTIONS)
+    # Every model's report has the count Unsloth Studio reads.
+    row = {**_row(0), "state": JSON_TEXT}
+    assert FastDecisionModel.build_dataset([row], tokenizer, model)[1]["json_text_states"] == 0
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -1247,6 +1376,80 @@ def _chosen_kernel(layer, forward, global_name, attr):
     return getattr(top, "__module__", None)
 
 
+def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
+    from transformers import default_data_collator
+
+    class ToyDecisionModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = torch.nn.Linear(3, 3, bias = False)
+            self.encoder.config = types.SimpleNamespace(_attn_implementation = "eager")
+            self.head = torch.nn.Linear(3, 3, bias = False)
+
+        def forward(self, input_ids, marker_mask):
+            features = torch.nn.functional.one_hot(input_ids.flatten(), 3).float()
+            return self.head(self.encoder(features)), None
+
+    class SequentialDecisionTrainer(DecisionTrainer):
+        def _get_train_sampler(self, train_dataset = None):
+            return torch.utils.data.SequentialSampler(
+                self.train_dataset if train_dataset is None else train_dataset
+            )
+
+    def train(batch_size, order):
+        torch.manual_seed(17)
+        model = ToyDecisionModel()
+        dataset = [
+            {
+                "input_ids": torch.tensor([i % 3]),
+                "marker_mask": torch.ones(3, dtype = torch.bool),
+                "target": torch.nn.functional.one_hot(torch.tensor(i // 2), 3).float(),
+                "ordinal": torch.tensor(i < 2),
+            }
+            for i in order
+        ]
+        trainer = SequentialDecisionTrainer(
+            model = model,
+            args = _args(
+                tmp_path,
+                use_cpu = True,
+                per_device_train_batch_size = batch_size,
+                gradient_accumulation_steps = 4 // batch_size,
+                max_steps = 1,
+                max_grad_norm = 0.0,
+            ),
+            data_collator = default_data_collator,
+            train_dataset = dataset,
+            ordinal_weight = 1.0,
+            optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None),
+        )
+        loss = trainer.train().training_loss
+        return loss, model.state_dict()
+
+    expected_loss, expected_weights = train(4, (0, 1, 2, 3))
+    for order in ((0, 2, 1, 3), (0, 1, 2, 3)):
+        loss, weights = train(2, order)
+        assert loss == pytest.approx(expected_loss, rel = 1e-6)
+        torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
+
+
+@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
+def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.ordinal_weight = 1.0
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+    )
+    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    monkeypatch.setattr(
+        decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
+    )
+    batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
+    for batch in batches:
+        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)
@@ -1428,6 +1631,11 @@ def test_a_failed_save_leaves_the_previous_clef_checkpoint_loadable(
     assert sorted(p.name for p in out.iterdir()) == before
     assert (out / "joint_head.safetensors").read_bytes() == head
     FastDecisionModel.from_pretrained(str(out), max_seq_length = 512)
+
+
+def test_structured_instructions_train_as_written():
+    question = {"type": "noul", "instructions": {"ask": "これは緊急ですか"}}
+    assert "これは緊急ですか" in _decision_common._internal(question)["ins"]
 
 
 def test_kl_regularization_needs_a_lora_clef(clef_checkpoint, tmp_path):

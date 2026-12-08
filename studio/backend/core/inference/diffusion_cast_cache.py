@@ -163,6 +163,39 @@ def _cast_bytes(shards: list) -> Optional[int]:
     return total if seen else None
 
 
+def _narrow_cast_bytes(
+    shards: list,
+    want: str,
+    keep_in_fp32: Iterable = (),
+) -> Optional[int]:
+    from .video_small_host import _keep_regex
+
+    other = {"F16": "BF16", "BF16": "F16"}.get(want)
+    if other is None:
+        return None
+    keep = _keep_regex(keep_in_fp32)
+    seen = False
+    total = 0
+    for shard in shards:
+        header = _shard_header(shard)
+        if header is None:
+            return None
+        for name, entry in header.items():
+            if not isinstance(entry, dict):
+                continue
+            tag = entry.get("dtype")
+            try:
+                begin, end = (int(v) for v in entry.get("data_offsets") or (0, 0))
+            except (TypeError, ValueError):
+                return None
+            if tag in _FLOAT_TAGS and tag not in (want, other, "F32"):
+                return None
+            seen = seen or tag == other
+            wide = tag in (want, other) and keep is not None and keep.search(name)
+            total += (end - begin) * (2 if wide else 1)
+    return total if seen else None
+
+
 def _fit_budget(cands: list, logger: Any = None) -> list:
     """A set over the LRU budget would evict its own entries every load. Greedy largest-first, so it is deterministic."""
     budget = _cache.max_cache_bytes()
@@ -181,6 +214,31 @@ def _fit_budget(cands: list, logger: Any = None) -> list:
         used += cand.nbytes
         keep.add(cand.component)
     return [c for c in cands if c.component in keep]
+
+
+def fit_beside(
+    narrow: list,
+    cands: list,
+    logger: Any = None,
+) -> list:
+    """``narrow`` candidates that fit the budget left by ``cands``: one over it would evict this load's staged entry."""
+    budget = _cache.max_cache_bytes()
+    if budget is None:
+        return narrow
+    used = sum(c.nbytes for c in cands)
+    keep = set()
+    for cand in sorted(narrow, key = lambda c: (-c.nbytes, c.component)):
+        if used + cand.nbytes > budget:
+            _log(
+                logger,
+                "info",
+                f"{cand.component}: not mapped ({cand.nbytes / 2**30:.1f} GiB would not fit the "
+                f"{budget / 2**30:.0f} GiB cache budget beside this load's other components)",
+            )
+            continue
+        used += cand.nbytes
+        keep.add(cand.component)
+    return [c for c in narrow if c.component in keep]
 
 
 def _load_class(library: str, class_name: str) -> Any:
@@ -203,9 +261,11 @@ def candidates(
     skip: Iterable[str] = (),
     base_repo: Optional[str] = None,
     logger: Any = None,
+    narrow: bool = False,
+    budget: bool = True,
 ) -> list:
-    """Components at ``source`` that load fp32 shards at float16 / bfloat16, with cache keys. Local reads only; never
-    raises."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
+    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -233,6 +293,12 @@ def candidates(
                 continue
             shards = _shards_of(source, component, _STEMS[library], cache_dir, revision)
             nbytes = _cast_bytes(shards) if shards else None
+            if narrow:
+                if nbytes is not None or not shards or dtype != torch.float16:
+                    continue
+                nbytes = _narrow_cast_bytes(
+                    shards, "F16", getattr(cls, "_keep_in_fp32_modules", None) or ()
+                )
             if nbytes is None:
                 continue
             config_path = _cache._local_file(
@@ -260,6 +326,8 @@ def candidates(
                 "torch": _cache._minor(torch.__version__),
                 library: _minor(library),
             }
+            if narrow:
+                parts["from"] = "bfloat16"
             if class_name == "AutoencoderKL":
                 # Retires entries written from an fp16-decode-rescaled VAE.
                 parts["vae_fp16_decode"] = 1
@@ -281,7 +349,7 @@ def candidates(
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"candidates skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return []
-    return _fit_budget(out, logger)
+    return _fit_budget(out, logger) if budget else out
 
 
 def cached_components(cands: list) -> list:
@@ -465,10 +533,17 @@ def _tied_keys(module: Any) -> set:
     return keys
 
 
+def _tree_lock() -> Any:
+    """Held while the render swaps a block list (guidance pairing); reads by module path wait for it."""
+    from .diffusion_cfg_pair import SWAP_LOCK
+    return SWAP_LOCK
+
+
 def _resolve_ref(module: Any, name: str) -> Any:
     """The Parameter / buffer itself (offload groups key host copies by it)."""
     parent_name, _, leaf = name.rpartition(".")
-    parent = module.get_submodule(parent_name) if parent_name else module
+    with _tree_lock():
+        parent = module.get_submodule(parent_name) if parent_name else module
     tensor = (
         parent._parameters.get(leaf) if leaf in parent._parameters else parent._buffers.get(leaf)
     )
@@ -506,7 +581,9 @@ def _state_names(module: Any) -> Optional[list]:
     tied = _tied_keys(module)
     seen: dict = {}
     out = []
-    for name, tensor in module.state_dict(keep_vars = True).items():
+    with _tree_lock():
+        state = module.state_dict(keep_vars = True)
+    for name, tensor in state.items():
         if type(tensor) not in (torch.Tensor, torch.nn.Parameter) or tensor.device.type == "meta":
             return None
         ident = (tensor.data_ptr(), tensor.dtype, tuple(tensor.shape), tensor.device)
@@ -529,6 +606,12 @@ def capture(
         try:
             module = getattr(pipe, cand.component, None)
             if module is None or type(module).__name__ != cand.class_name:
+                continue
+            from .diffusion_te_preload import built_short
+
+            if built_short(module):
+                # Built without its dead tail / lm_head: a cached copy would be short for every other load.
+                _log(logger, "info", f"{cand.component}: not cached (built without its dead tail)")
                 continue
             names = _state_names(module)
             if not names:
@@ -559,7 +642,8 @@ class _Reader:
         self.check = check
         self.groups = _offload_groups(module)
         self.wait = _ONLOAD_WAIT_SECONDS if _hooked(module) else 0.0
-        self.stream = None
+        # one side stream per card: a layer split puts blocks of the same component on several cards
+        self.streams: dict = {}
 
     def _host_copy(self, ref: Any) -> Any:
         for group in self.groups:
@@ -624,12 +708,16 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        torch.cuda.synchronize(tensor.device)
-        if self.stream is None:
-            self.stream = torch.cuda.Stream(device = tensor.device)
-        with torch.cuda.stream(self.stream):
-            host = tensor.to("cpu", non_blocking = False)
-        self.stream.synchronize()
+        from .diffusion_cuda_graph import device_read_outside_capture
+
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
+        with device_read_outside_capture(tensor.device):
+            stream = self.streams.get(tensor.device.index)
+            if stream is None:
+                stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
+            with torch.cuda.stream(stream):
+                host = tensor.to("cpu", non_blocking = False)
+            stream.synchronize()
         return host
 
 
@@ -772,103 +860,12 @@ def save(
                 logger, "info", f"{cand.component}: not cached (rescaled in place for fp16 decode)"
             )
             return None
-        names = list(cand.names)
         reader = _Reader(module, check)
         why = _matches_source(cand, reader)
         if why is not None:
             _log(logger, "info", f"{cand.component}: not cached ({why})")
             return None
-        import torch
-
-        nbytes = 0
-        for _n, dtype, shape in names:
-            count = 1
-            for d in shape:
-                count *= int(d)
-            nbytes += count * torch.empty((), dtype = dtype).element_size()
-        budget = _cache.max_cache_bytes()
-        if budget is not None and nbytes > budget:
-            _log(logger, "info", f"{cand.component}: not cached (larger than the cache budget)")
-            return None
-        with _cache._writer_lock(root, cand.key) as locked:
-            if not locked:
-                return None
-            existing = _cache._entry(cand.key)
-            if existing is not None:
-                with _cache._lock:
-                    rejected = os.path.realpath(str(existing)) in _cache._REJECTED
-                if not rejected:
-                    return None
-                _cache._reclaim(root / cand.key)
-            root.mkdir(parents = True, exist_ok = True)
-            need = nbytes + max(_cache._DISK_MARGIN_BYTES, nbytes // 20)
-            free = shutil.disk_usage(str(root)).free
-            if free < need:
-                _cache.evict(root = root, extra_free_bytes = need - free, keep = cand.key, logger = logger)
-                free = shutil.disk_usage(str(root)).free
-            if free < need:
-                _log(
-                    logger,
-                    "info",
-                    f"{cand.component}: not cached (disk short: {free / 2**30:.1f} GiB free, "
-                    f"need {need / 2**30:.1f} GiB)",
-                )
-                return None
-            source_bytes = sum(os.path.getsize(os.path.realpath(s)) for s in cand.shards)
-            meta = {
-                "key": cand.key,
-                "component": cand.component,
-                "class": cand.class_name,
-                "dtype": cand.parts["dtype"],
-                "source_gib": round(source_bytes / 2**30, 2),
-                "torch_version": str(torch.__version__),
-            }
-            kdir = root / cand.key
-            kdir.mkdir(parents = True, exist_ok = True)
-            shutil.copyfile(cand.config_path, kdir / "config.json")
-            fd, tmp = tempfile.mkstemp(
-                dir = str(kdir), prefix = f".{_cache.FILE_NAME}.", suffix = _cache._TEMP_SUFFIX
-            )
-            os.close(fd)
-            hasher = hashlib.sha256()
-            try:
-                size = _write(
-                    tmp,
-                    cand,
-                    {CAST_META_KEY: json.dumps(meta, sort_keys = True)},
-                    hasher,
-                    reader,
-                )
-                os.replace(tmp, kdir / _cache.FILE_NAME)
-                tmp = None
-            finally:
-                if tmp is not None:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
-            sha = hasher.hexdigest()
-            _cache._record_verified(kdir, sha)
-            manifest = {
-                "key": cand.key,
-                "bytes": size,
-                "sha256": sha,
-                "created": time.time(),
-                "parts": cand.parts,
-            }
-            _cache._atomic_bytes(
-                kdir / _cache.MANIFEST_NAME,
-                json.dumps(manifest, indent = 1, default = str).encode("utf-8"),
-            )
-            _cache._touch(kdir)
-        _log(
-            logger,
-            "info",
-            f"{cand.component}: saved the {cand.parts['dtype']} cast ({cand.key}, {size / 2**30:.2f} GiB from "
-            f"{source_bytes / 2**30:.2f} GiB of source shards, in {time.perf_counter() - t0:.1f} s)",
-        )
-        _cache.evict(logger = logger, keep = cand.key)
-        return str(kdir / _cache.FILE_NAME)
+        return _persist(cand, reader, logger = logger, t0 = t0)
     except Exception as exc:  # noqa: BLE001 - a cache write never fails a load
         _log(
             logger,
@@ -876,6 +873,223 @@ def save(
             f"{cand.component}: save failed: {type(exc).__name__}: {str(exc)[:200]}",
         )
         return None
+
+
+def _persist(
+    cand: CastCandidate,
+    reader: Any,
+    *,
+    logger: Any = None,
+    t0: float = 0.0,
+) -> Optional[str]:
+    """Write ``cand.names`` through ``reader`` into the cast cache; returns the artifact path or None. Raises."""
+    import torch
+
+    root = _cache.cache_root()
+    names = list(cand.names)
+    nbytes = 0
+    for _n, dtype, shape in names:
+        count = 1
+        for d in shape:
+            count *= int(d)
+        nbytes += count * torch.empty((), dtype = dtype).element_size()
+    budget = _cache.max_cache_bytes()
+    if budget is not None and nbytes > budget:
+        _log(logger, "info", f"{cand.component}: not cached (larger than the cache budget)")
+        return None
+    with _cache._writer_lock(root, cand.key) as locked:
+        if not locked:
+            return None
+        existing = _cache._entry(cand.key)
+        if existing is not None:
+            with _cache._lock:
+                rejected = os.path.realpath(str(existing)) in _cache._REJECTED
+            if not rejected:
+                return None
+            _cache._reclaim(root / cand.key)
+        root.mkdir(parents = True, exist_ok = True)
+        need = nbytes + max(_cache._DISK_MARGIN_BYTES, nbytes // 20)
+        free = shutil.disk_usage(str(root)).free
+        if free < need:
+            _cache.evict(root = root, extra_free_bytes = need - free, keep = cand.key, logger = logger)
+            free = shutil.disk_usage(str(root)).free
+        if free < need:
+            _log(
+                logger,
+                "info",
+                f"{cand.component}: not cached (disk short: {free / 2**30:.1f} GiB free, "
+                f"need {need / 2**30:.1f} GiB)",
+            )
+            return None
+        source_bytes = sum(os.path.getsize(os.path.realpath(s)) for s in cand.shards)
+        meta = {
+            "key": cand.key,
+            "component": cand.component,
+            "class": cand.class_name,
+            "dtype": cand.parts["dtype"],
+            "source_gib": round(source_bytes / 2**30, 2),
+            "torch_version": str(torch.__version__),
+        }
+        kdir = root / cand.key
+        kdir.mkdir(parents = True, exist_ok = True)
+        shutil.copyfile(cand.config_path, kdir / "config.json")
+        fd, tmp = tempfile.mkstemp(
+            dir = str(kdir), prefix = f".{_cache.FILE_NAME}.", suffix = _cache._TEMP_SUFFIX
+        )
+        os.close(fd)
+        hasher = hashlib.sha256()
+        try:
+            size = _write(
+                tmp,
+                cand,
+                {CAST_META_KEY: json.dumps(meta, sort_keys = True)},
+                hasher,
+                reader,
+            )
+            os.replace(tmp, kdir / _cache.FILE_NAME)
+            tmp = None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        sha = hasher.hexdigest()
+        _cache._record_verified(kdir, sha)
+        manifest = {
+            "key": cand.key,
+            "bytes": size,
+            "sha256": sha,
+            "created": time.time(),
+            "parts": cand.parts,
+        }
+        _cache._atomic_bytes(
+            kdir / _cache.MANIFEST_NAME,
+            json.dumps(manifest, indent = 1, default = str).encode("utf-8"),
+        )
+        _cache._touch(kdir)
+    _log(
+        logger,
+        "info",
+        f"{cand.component}: saved the {cand.parts['dtype']} cast ({cand.key}, {size / 2**30:.2f} GiB from "
+        f"{source_bytes / 2**30:.2f} GiB of source shards, in {time.perf_counter() - t0:.1f} s)",
+    )
+    _cache.evict(logger = logger, keep = cand.key)
+    return str(kdir / _cache.FILE_NAME)
+
+
+class _ShardReader:
+    """``tensor(name)`` straight from the source shards, cast to the cached dtype: one tensor in RAM at a time."""
+
+    def __init__(self, cand: CastCandidate, where: dict, check: Any) -> None:
+        self.cand = cand
+        self.where = where
+        self.check = check
+        self.dtypes = {n: d for n, d, _s in cand.names}
+        self._open: dict = {}
+
+    def tensor(self, name: str) -> Any:
+        from safetensors import safe_open
+
+        shard = self.where[name]
+        fh = self._open.get(shard)
+        if fh is None:
+            for old in self._open.values():
+                old.__exit__(None, None, None)
+            self._open = {shard: safe_open(shard, framework = "pt").__enter__()}
+            fh = self._open[shard]
+        return fh.get_tensor(name).to(self.dtypes[name])
+
+    def close(self) -> None:
+        for fh in self._open.values():
+            try:
+                fh.__exit__(None, None, None)
+            except Exception:  # noqa: BLE001
+                pass
+        self._open = {}
+
+
+def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
+    """(name, dtype, shape) list and name -> shard map of a ``cand.dtype`` load; (None, {}) when class and headers disagree."""
+    import torch
+
+    from accelerate import init_empty_weights
+
+    folder = os.path.dirname(cand.config_path)
+    if cand.library == "diffusers":
+        config = cand.cls.load_config(folder)
+        with init_empty_weights():
+            model = cand.cls.from_config(config)
+    elif (
+        cand.library == "transformers"
+        and cand.dtype == torch.float16
+        and cand.parts.get("from") == "bfloat16"
+    ):
+        # transformers keeps _keep_in_fp32_modules wide at float16, as listed below.
+        config = cand.cls.config_class.from_pretrained(folder)
+        with init_empty_weights():
+            model = cand.cls(config)
+    else:
+        return None, {}
+    keep = tuple(str(m) for m in (getattr(cand.cls, "_keep_in_fp32_modules", None) or ()))
+    tied = _tied_keys(model)
+    where: dict = {}
+    tags: dict = {}
+    for shard in cand.shards:
+        header = _shard_header(shard) or {}
+        for key, entry in header.items():
+            if key != "__metadata__" and isinstance(entry, dict):
+                where[key] = shard
+                tags[key] = entry
+    names = []
+    for name, tensor in model.state_dict(keep_vars = True).items():
+        if name in tied and name not in where:
+            continue
+        entry = tags.get(name)
+        if entry is None or [int(d) for d in entry.get("shape", ())] != [
+            int(d) for d in tensor.shape
+        ]:
+            return None, {}
+        dtype = tensor.dtype
+        if dtype.is_floating_point:
+            dtype = torch.float32 if any(k in name.split(".") for k in keep) else cand.dtype
+        names.append((name, dtype, tuple(int(d) for d in tensor.shape)))
+    return names, where
+
+
+def save_from_source(
+    cand: CastCandidate,
+    *,
+    logger: Any = None,
+    check: Optional[Any] = None,
+) -> Optional[str]:
+    """Write ``cand``'s cast straight from its source shards, one tensor in RAM at a time, for a component whose
+    dense load would not fit host RAM; the load then maps the cached file. Returns the path or None. Never raises."""
+    check = check or (lambda: None)
+    t0 = time.perf_counter()
+    reader = None
+    try:
+        names, where = _source_names(cand)
+        if not names:
+            _log(
+                logger,
+                "info",
+                f"{cand.component}: not cached from source (its tensors do not match the class)",
+            )
+            return None
+        cand.names = names
+        reader = _ShardReader(cand, where, check)
+        return _persist(cand, reader, logger = logger, t0 = t0)
+    except Exception as exc:  # noqa: BLE001 - the dense load still runs
+        _log(
+            logger,
+            "warning",
+            f"{cand.component}: source cast failed: {type(exc).__name__}: {str(exc)[:200]}",
+        )
+        return None
+    finally:
+        if reader is not None:
+            reader.close()
 
 
 class CastWrites:

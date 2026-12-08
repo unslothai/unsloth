@@ -10,6 +10,7 @@ import pytest
 import core.inference.tools as tools_mod
 from core.inference import llama_cpp
 from core.inference.context_window import retrieval_budget
+from core.inference.mcp_images import count_image_parts
 from core.inference.orchestrator import InferenceOrchestrator
 
 INSTRUCTION = "Standing instruction for the rest of this task: always answer in a markdown table."
@@ -125,6 +126,73 @@ def test_a_prompt_the_fit_must_not_touch_is_returned_unchanged(case):
     assert result["events"] == [] and "boundary_applied" not in result
 
 
+PICTURE = "cGl4ZWxz"
+
+
+def _pictured(text):
+    return {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}
+
+
+def _count_pictures(
+    messages,
+    *_args,
+    images = (),
+    **_kwargs,
+):
+    assert len(images) == count_image_parts(messages, "image")
+    return _count(messages)[0] + 300 * len(images), "mlx-test"
+
+
+@pytest.mark.parametrize("owner, dropped", [(2, [0]), (-1, [])], ids = ["old_turn", "newest_turn"])
+def test_a_picture_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls, owner, dropped):
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_pictures
+    messages[owner] = _pictured(messages[owner]["content"])
+
+    result = _fit(backend, messages, thread_id = "thread-1", images = [PICTURE])
+
+    [truncation] = result["events"]
+    kept = count_image_parts(result["messages"], "image")
+    assert truncation["fits"] and truncation["dropped_messages"] > 0
+    assert result["dropped_images"] == dropped and kept == 1 - len(dropped)
+    assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 300 * kept
+
+
+def test_a_picture_without_its_marker_leaves_the_prompt_unfitted():
+    messages = _thread()
+
+    result = _fit(_backend(), messages, images = [PICTURE])
+
+    assert result["messages"] == messages and result["events"] == []
+
+
+def test_the_tool_loop_stops_sending_a_picture_once_its_turn_is_dropped(monkeypatch, archive_calls):
+    backend, sent = _backend(), []
+    backend.models["mlx-test"]["is_vision"] = True
+    backend.count_chat_tokens = _count_pictures
+
+    def _generate(**call):
+        sent.append((count_image_parts(call["messages"], "image"), call["images"]))
+        yield CALL % len(sent) if len(sent) < 3 else "done"
+
+    monkeypatch.setattr(backend, "generate_chat_response", _generate)
+    monkeypatch.setattr(tools_mod, "execute_tool", lambda *_a, **_k: "r" * 2400)
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [_pictured("o" * 400), ANSWERED, QUESTION],
+            tools = [WEB],
+            images = [PICTURE],
+            caller_image_indexes = (0,),
+            max_tokens = 200,
+            context_overflow = "truncate_oldest",
+            thread_id = "thread-1",
+        )
+    )
+
+    assert any(event.get("dropped_messages") for event in events)
+    assert sent[0] == (1, [PICTURE]) and sent[-1] == (0, None)
+
+
 def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered_tool(
     archive_calls, monkeypatch
 ):
@@ -170,6 +238,50 @@ def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered
     assert whole > retrieval_budget(1200, 200, after, reply_returns = True)
 
 
+def test_a_checkpoint_reset_restates_the_previous_turn(archive_calls):
+    """The orchestrator fit (MLX, managed engines) restates the reply a follow-up points at."""
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = [*_thread()[:-1], *previous, followup]
+
+    result = _fit(
+        _backend(),
+        messages,
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+    )
+
+    truncation = result["events"][-1]
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 1
+    assert result["messages"][1:] == [*previous, followup]
+    assert truncation["boundary_messages"] == len(messages) - 1
+
+
+def test_a_checkpoint_reset_restates_an_older_picture_turn(archive_calls):
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_pictures
+    messages[2] = _pictured("The depot sign.")
+
+    result = _fit(
+        backend,
+        messages,
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+        images = [PICTURE],
+    )
+
+    truncation = result["events"][-1]
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 2
+    assert result["messages"][1:3] == messages[2:4] and result["dropped_images"] == []
+
+
 QUESTION = {"role": "user", "content": "What changed in release 4?"}
 ANSWERED = {"role": "assistant", "content": "OK."}
 CALL = '<tool_call>{"name":"web_search","arguments":{"query":"release %d"}}</tool_call>'
@@ -193,9 +305,8 @@ def _run_loop(monkeypatch, messages, replies, result_chars, **kwargs):
         tools = [WEB],
         max_tokens = 200,
         nudge_tool_calls = True,
-        thread_id = "thread-1",
         context_overflow = "truncate_oldest",
-        **kwargs,
+        **{"thread_id": "thread-1", **kwargs},
     )
     truncated = [event for event in events if event.get("type") == "context_truncated"]
     return truncated, prompts, branches
@@ -211,6 +322,7 @@ def test_the_tool_loop_refits_every_turn_and_keeps_the_question_past_a_reprompt(
         {"role": "assistant", "content": "", "tool_calls": [{"id": "0"}]},
         {"role": "tool", "content": "h" * old_result_chars},
     ]
+    progress = Mock()
     truncated, prompts, branches = _run_loop(
         monkeypatch,
         [old, *(old_exchange if old_result_chars else []), ANSWERED, QUESTION],
@@ -218,6 +330,7 @@ def test_the_tool_loop_refits_every_turn_and_keeps_the_question_past_a_reprompt(
         2400,
         max_tool_iterations = 3,
         context_policy = policy,
+        perf_callback = progress,
     )
 
     final = prompts[-1]
@@ -232,6 +345,7 @@ def test_the_tool_loop_refits_every_turn_and_keeps_the_question_past_a_reprompt(
     # The recall query comes from the client's turns, never from a re-prompt the loop added (#16187).
     assert [m for m in last_fit["query_messages"] if m["role"] == "user"][-1] is QUESTION
     assert len(truncated) == fits and all(event["fits"] for event in truncated)
+    assert progress.compacting.call_count == fits
     assert bool(truncated[0].get("checkpoint_started")) is (policy == "checkpoint")
     assert last_fit["thread_id"] == "thread-1"
 
@@ -245,9 +359,9 @@ def test_a_turn_that_is_not_fitted_leaves_the_saved_boundary_to_the_next(
 
     def _saved_boundary(*_args, **_kwargs):
         asked.append(1)
-        return saved, False
+        return saved, False, False
 
-    monkeypatch.setattr(llama_cpp, "_sticky_compaction_state", _saved_boundary)
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", _saved_boundary)
     first, second = ({"role": "user", "content": letter * 400} for letter in "ab")
     resumed = {"role": "assistant", "content": "Let me"}
     _, prompts, _ = _run_loop(
@@ -264,8 +378,7 @@ def test_a_turn_that_is_not_fitted_leaves_the_saved_boundary_to_the_next(
     assert len(asked) == 1
 
 
-# The cap's budget notice; then the no-op notice a repeated call earns, once, twice, and
-# twice with the model's own words in between.
+# The cap's budget notice, then no-op notices: once, twice, and twice with model text between.
 @pytest.mark.parametrize(
     "replies, chars, fits, dropped",
     [
@@ -289,3 +402,31 @@ def test_the_only_tool_result_is_not_evicted_to_make_room_for_what_the_loop_says
     # Dropping the result would fit but leave nothing to answer from.
     assert truncation["fits"] is fits and truncation["dropped_messages"] == dropped
     assert [m["role"] for m in prompts[-1]].count("tool") == 1
+
+
+@pytest.fixture
+def fresh_cut_memory():
+    from core.inference import prefix_boundary
+
+    prefix_boundary.clear()
+    yield
+    prefix_boundary.clear()
+
+
+def test_a_threadless_tool_loop_keeps_its_cut_between_rounds(
+    monkeypatch, archive_calls, fresh_cut_memory
+):
+    rounds = 16
+    _, prompts, _ = _run_loop(
+        monkeypatch,
+        [QUESTION],
+        [CALL % i for i in range(rounds)] + ["done"],
+        400,
+        max_tool_iterations = rounds,
+        context_policy = "rolling",
+        thread_id = None,
+    )
+
+    heads = [str(prompt[:3]) for prompt in prompts]
+    moves = sum(before != after for before, after in zip(heads, heads[1:]))
+    assert moves < len(prompts) // 2, moves

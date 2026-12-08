@@ -9,7 +9,7 @@ import {
 import type { TrainingViewData } from "@/features/training";
 import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
 import { OffloadPanel } from "./sections/offload-panel";
@@ -19,12 +19,6 @@ import {
   mapRunConfigToOverride,
 } from "./sections/run-config-override";
 import { TrainingStartOverlay } from "./training-start-overlay";
-
-const RlChartsGrid = lazy(() =>
-  import("./sections/charts/rl-charts").then((module) => ({
-    default: module.RlChartsGrid,
-  })),
-);
 
 /** A lookup issued as the run starts can briefly miss the row. */
 const RUN_CONFIG_FETCH_RETRIES = 5;
@@ -46,9 +40,11 @@ export function LiveTrainingView(): ReactElement {
     useShallow((state) => ({
       jobId: state.jobId,
       phase: state.phase,
+      drafterProgress: state.drafterProgress,
       message: state.message,
       error: state.error,
       warnings: state.warnings,
+      parallel: state.parallel,
       currentStep: state.currentStep,
       totalSteps: state.totalSteps,
       currentEpoch: state.currentEpoch,
@@ -69,7 +65,6 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
-      rlMetricHistory: state.rlMetricHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -85,6 +80,7 @@ export function LiveTrainingView(): ReactElement {
   );
 
   // Show the active run's saved config, not the editable form store.
+  const [hiddenJobId, setHiddenJobId] = useState<string | null>(null);
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
@@ -136,6 +132,7 @@ export function LiveTrainingView(): ReactElement {
 
   const viewData: TrainingViewData = {
     phase: runtime.phase,
+    drafterProgress: runtime.drafterProgress,
     currentStep: runtime.currentStep,
     totalSteps: runtime.totalSteps,
     currentLoss: runtime.currentLoss,
@@ -153,6 +150,7 @@ export function LiveTrainingView(): ReactElement {
     error: runtime.error,
     warnings: runtime.warnings,
     isTrainingRunning: runtime.isTrainingRunning,
+    parallel: runtime.parallel,
     modelName: runtime.startModelName ?? config.selectedModel ?? "",
     projectName: activeProjectName,
     // The form may have been edited since start (e.g. LoRA -> Full).
@@ -174,10 +172,12 @@ export function LiveTrainingView(): ReactElement {
     runtime.phase === "configuring";
   const isWaitingForFirstStep =
     runtime.phase === "training" && !runtime.firstStepReceived;
+  const overlayHidden = hiddenJobId !== null && hiddenJobId === runtime.jobId;
   const showOverlay =
-    runtime.isStarting ||
-    isPreparingPhase ||
-    (isWaitingForFirstStep && runtime.currentStep <= 0);
+    !overlayHidden &&
+    (runtime.isStarting ||
+      isPreparingPhase ||
+      (isWaitingForFirstStep && runtime.currentStep <= 0));
 
   return (
     <div className={cn("relative", showOverlay && "min-h-[72dvh]")}>
@@ -206,16 +206,12 @@ export function LiveTrainingView(): ReactElement {
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
         />
-        {runtime.rlMetricHistory.length > 0 ? (
-          <Suspense fallback={null}>
-            <RlChartsGrid history={runtime.rlMetricHistory} />
-          </Suspense>
-        ) : null}
       </div>
       {showOverlay ? (
         <TrainingStartOverlay
           message={runtime.message}
           currentStep={runtime.currentStep}
+          onHide={runtime.jobId ? () => setHiddenJobId(runtime.jobId) : undefined}
         />
       ) : null}
     </div>

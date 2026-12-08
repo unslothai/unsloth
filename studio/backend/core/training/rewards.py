@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO reward library: REWARD.md folders on disk, and the evaluator for rule rewards.
+"""GRPO reward library: ``rewards/<name>/REWARD.md`` folders and the rule-reward evaluator.
 
-A reward lives in ``rewards/<name>/REWARD.md``: YAML frontmatter (name, kind, description) followed
-by a YAML body describing the rule. Rule rewards are pure data scored here, so an imported one runs
-no user code. ``kind: python`` is reserved for sandboxed code rewards and is refused for now.
+Rule rewards are pure data, so an imported one runs no user code; ``kind: python`` is refused.
 """
 
 from __future__ import annotations
@@ -40,7 +38,9 @@ MAX_PATTERN_CHARS = 2_000
 # regex compiles {n} repeats by unrolling them, nested counts multiplying.
 MAX_PATTERN_EXPANSION = 10_000
 RULE_TYPES = ("regex", "exact_match", "numeric", "json_schema", "length")
-NORMALIZERS = ("strip", "lower", "remove_commas", "collapse_spaces")
+NORMALIZERS = ("strip", "lower", "remove_commas", "remove_currency", "collapse_spaces")
+# GSM8K-style answers often carry a unit sign ("$18"); it must not decide the score.
+_CURRENCY_RE = re.compile(r"[$\u00a2-\u00a5\u20a0-\u20bf]")
 
 _BUNDLED_ROOT = Path(__file__).with_name("bundled_rewards")
 _MANAGED_DIR = "rewards"
@@ -92,7 +92,7 @@ def _split_markdown(raw: str) -> tuple[dict, dict]:
         if isinstance(meta, dict) and meta.get("kind") == "python":
             raise RewardError("Python rewards are not supported yet; only rule rewards can run.")
         rule = yaml.load(body.lstrip("-\n"), Loader = _NoAliasLoader) or {}
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:  # deep [[[ nesting overflows the composer
         raise RewardError("REWARD.md contains invalid YAML.") from exc
     if not isinstance(meta, dict) or not isinstance(rule, dict):
         raise RewardError("REWARD.md frontmatter and body must both be mappings.")
@@ -100,22 +100,27 @@ def _split_markdown(raw: str) -> tuple[dict, dict]:
 
 
 class _NoAliasLoader(yaml.SafeLoader):
-    """Aliases (and the merge keys built on them) let a few hundred bytes expand without bound."""
+    """Aliases let a few hundred bytes expand without bound. A merge key (<<) of an inline mapping
+    still parses; one that merges an alias is refused with the alias."""
 
     def compose_node(self, parent, index):
         if self.check_event(yaml.events.AliasEvent):
-            raise RewardError("REWARD.md cannot use YAML aliases (*name) or merge keys.")
+            raise RewardError(
+                "REWARD.md cannot use YAML aliases (*name), including merge keys built on them."
+            )
         return super().compose_node(parent, index)
 
 
 def _number(value: Any, field: str) -> float:
-    if not isinstance(value, bool) and isinstance(value, (int, float)):
-        try:
-            if math.isfinite(value):
-                return float(value)
-        except OverflowError:  # an int past the float range
-            pass
-    raise RewardError(f"{field} must be a finite number.")
+    try:
+        # An integer past the float range raises instead of reading as infinite.
+        numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+        finite = numeric and math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise RewardError(f"{field} must be a finite number.")
+    return float(value)
 
 
 def _validate_extract(extract: Any) -> Optional[dict]:
@@ -139,15 +144,12 @@ def _validate_extract(extract: Any) -> Optional[dict]:
     return {"regex": extract["regex"]}
 
 
-# Names GRPOTrainer passes to reward functions itself (or never passes); a column cannot use them.
-# Names TRL passes to rewards itself, plus dataset schema keys it reinterprets (chosen next to a
-# conversational prompt raises "Invalid keys in the example").
+# Names TRL passes to rewards itself, or schema keys it reinterprets; a column cannot use them.
 _TRL_REWARD_ARGS = frozenset(
     {"prompt", "prompts", "completion", "completions", "completion_ids", "trainer_state"}
     | {"chosen", "rejected", "messages", "label", "image", "images"}
 )
 
-# Seconds one user-pattern match may take before it scores as a miss (needs the regex module).
 MATCH_TIMEOUT_S = 1.0
 
 
@@ -176,8 +178,8 @@ def _check_expansion(pattern: str) -> None:
         size = _expanded_size(_sre_parse.parse(pattern, re.DOTALL | re.MULTILINE))
     except re.error as exc:
         raise RewardError(f"Invalid regex: {exc}") from exc
-    except RecursionError as exc:  # deep nesting, well under the length limit
-        raise RewardError("Invalid regex: groups are nested too deeply.") from exc
+    except RecursionError as exc:  # a few hundred nested groups overflow the parser
+        raise RewardError("Regex groups are nested too deeply.") from exc
     if size > MAX_PATTERN_EXPANSION:
         raise RewardError("Regex repeat counts are too large; use * or + for long runs.")
 
@@ -190,12 +192,12 @@ def _match(
     if _rx is None:
         raise RewardError(_NO_REGEX_MODULE)
     _check_expansion(pattern)
-    compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
     try:
+        compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
         if fullmatch:
             return compiled.fullmatch(text, timeout = MATCH_TIMEOUT_S)
         return compiled.search(text, timeout = MATCH_TIMEOUT_S)
-    except TimeoutError:
+    except (TimeoutError, RecursionError):  # a deeper call stack than validation had
         return None
 
 
@@ -209,9 +211,14 @@ def _compile(pattern: Any) -> re.Pattern:
         raise RewardError(f"pattern must be a non-empty string under {MAX_PATTERN_CHARS} chars.")
     _check_expansion(pattern)
     try:
-        return re.compile(pattern, re.DOTALL | re.MULTILINE)
-    except re.error as exc:
+        compiled = re.compile(pattern, re.DOTALL | re.MULTILINE)
+        # Scoring runs on regex, whose parser overflows on shallower nesting than re's.
+        _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
+    except (re.error, _rx.error) as exc:
         raise RewardError(f"Invalid regex: {exc}") from exc
+    except RecursionError as exc:
+        raise RewardError("Regex groups are nested too deeply.") from exc
+    return compiled
 
 
 # Weighted and summed in preview and training; a bound keeps every total finite.
@@ -236,7 +243,6 @@ def _validate_score(score: Any, keys: Iterable[str]) -> dict:
 
 
 def validate_rule(rule: dict) -> dict:
-    """Return a cleaned copy of a rule body, or raise RewardError."""
     kind = rule.get("type")
     if kind not in RULE_TYPES:
         raise RewardError(f"type must be one of {', '.join(RULE_TYPES)}.")
@@ -249,7 +255,6 @@ def validate_rule(rule: dict) -> dict:
             raise RewardError("regex mode must be 'fullmatch' or 'search'.")
         out["mode"] = mode
         if rule.get("extract") is not None:
-            # Kept only when given, so rules saved without one keep their shape.
             out["extract"] = _validate_extract(rule["extract"])
         out["score"] = _validate_score(rule.get("score", {}), ("match", "miss"))
     elif kind in ("exact_match", "numeric"):
@@ -266,7 +271,6 @@ def validate_rule(rule: dict) -> dict:
         if column in ("tools", PREFILL_COLUMN):
             raise RewardError(f"compare_to cannot be '{column}': Studio uses that column itself.")
         out["compare_to"] = column
-        # GSM8K-style references ("...reasoning #### 72") need their answer pulled out too.
         out["reference_extract"] = _validate_extract(rule.get("reference_extract"))
         out["missing"] = _score_number(rule.get("missing", 0.0), "missing")
         if kind == "exact_match":
@@ -291,7 +295,7 @@ def validate_rule(rule: dict) -> dict:
                 ),
                 key = lambda b: b["within"],
             )
-            # The error a band is compared with is never negative, so the band would never match.
+            # The compared error is never negative, so such a band never matches.
             if out["bands"][0]["within"] < 0:
                 raise RewardError("bands.within can't be negative.")
             out["else"] = _score_number(rule.get("else", 0.0), "else")
@@ -309,7 +313,6 @@ def validate_rule(rule: dict) -> dict:
         schema_type = schema.get("type", "object")
         if not isinstance(schema_type, str) or schema_type not in _JSON_TYPES:
             raise RewardError(f"schema.type must be one of {', '.join(_JSON_TYPES)}.")
-        # Strings only: str() of a nested YAML alias expands it exponentially.
         required = schema.get("required", []) or []
         if (
             not isinstance(required, list)
@@ -327,11 +330,9 @@ def validate_rule(rule: dict) -> dict:
             raise RewardError("max_chars must be a whole number.")
         out["max_chars"] = int(max_chars)
         out["score"] = _validate_score(rule.get("score", {}), ("over", "under"))
-    # Dropped silently, it would score a different text than the rule says.
     for key in ("extract", "reference_extract"):
         if rule.get(key) is not None and key not in out:
             raise RewardError(f"{kind} rules take no {key}.")
-    # A misspelled field (normalise) would fall back to its default instead.
     unknown = [str(k) for k in rule if k not in out and k not in ("extract", "reference_extract")]
     if unknown:
         raise RewardError(f"{kind} rules take no {unknown[0]}.")
@@ -408,7 +409,6 @@ def _read_root(source: str, root: Path) -> list[dict]:
 
 
 def list_rewards() -> list[dict]:
-    """User rewards shadow bundled ones of the same name."""
     with _LOCK:
         seen: set[str] = set()
         out: list[dict] = []
@@ -434,7 +434,6 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     spec = parse_reward_markdown(raw)
     target = _user_root() / spec["name"]
     with _LOCK:
-        # Same rule as the listing: never write through a link planted in the library.
         if target.is_symlink() or (target / "REWARD.md").is_symlink():
             raise RewardError(f"'{spec['name']}' is a link; remove it before importing.")
         if (target / "REWARD.md").exists() and not overwrite:
@@ -447,8 +446,7 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
         ):
             # The listing reads only the first MAX_REWARDS_PER_ROOT entries, so more would vanish.
             raise RewardError(f"The reward library is full ({MAX_REWARDS_PER_ROOT} rewards).")
-        # Re-render from the parsed spec so only validated fields reach disk; defaults it fills in
-        # can push a file near the limit over it.
+        # Re-render from the parsed spec: only validated fields reach disk (defaults can grow it).
         text = render_reward_markdown(spec)
         if len(text.encode("utf-8")) > MAX_REWARD_MD_BYTES:
             raise RewardError(
@@ -456,7 +454,6 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
             )
         created = not target.exists()
         target.mkdir(parents = True, exist_ok = True)
-        # Replace atomically so a failed write never leaves a truncated reward (or an empty folder).
         tmp = target / f".REWARD.md.{os.getpid()}.tmp"
         try:
             tmp.write_text(text, encoding = "utf-8")
@@ -524,6 +521,8 @@ def _normalize(value: str, norms: list[str]) -> str:
             value = value.lower()
         elif norm == "remove_commas":
             value = value.replace(",", "")
+        elif norm == "remove_currency":
+            value = _CURRENCY_RE.sub("", value)
         elif norm == "collapse_spaces":
             value = " ".join(value.split())
     return value
@@ -531,25 +530,22 @@ def _normalize(value: str, norms: list[str]) -> str:
 
 def _to_float(value: Any) -> Optional[float]:
     try:
-        number = float(str(value).replace(",", "").strip())
+        number = float(_CURRENCY_RE.sub("", str(value).replace(",", "")).strip())
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
-
-
-def _reject_constant(name: str):
-    # NaN / Infinity are not JSON (RFC 8259 section 6); json.loads accepts them by default.
-    raise ValueError(f"{name} is not valid JSON")
 
 
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "number": (int, float)}
 
 
 def _json_matches(text: str, schema: dict) -> bool:
-    # No \s* before the body: with .*? it backtracks quadratically on an unclosed fence, and
-    # json.loads skips the whitespace anyway.
+    from core.inference.relaxed_json import _reject_constant
+
+    # No \s* before the body: with .*? it backtracks quadratically on an unclosed fence.
     fenced = re.search(r"```(?:json)?(.*?)```", text, re.DOTALL)
     try:
+        # NaN / Infinity are not JSON (RFC 8259 section 6); json.loads accepts them by default.
         value = json.loads(fenced.group(1) if fenced else text, parse_constant = _reject_constant)
     except (ValueError, TypeError, RecursionError):
         return False
@@ -594,7 +590,6 @@ def score_rule(
         return rule["missing"]
     reference = str(reference)
     if rule.get("reference_extract"):
-        # No match means the reference is already the bare answer.
         extracted = _extract(reference, rule["reference_extract"])
         reference = reference if extracted is None else extracted
     if kind == "exact_match":
@@ -625,7 +620,6 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
         **kwargs,
     ) -> list[float]:
         references = kwargs.get(column) if column else None
-        # A pre-rendered prompt's assistant prefill, which TRL would have restored itself.
         prefills = kwargs.get(PREFILL_COLUMN)
         out = []
         for i, completion in enumerate(completions or []):
@@ -645,7 +639,7 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
 
 
 # Try it's sample when there is no dataset row yet.
-_SAMPLE_ROW = {"prompt": "", "answer": "72"}
+_SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 
 def preview_scores(
@@ -661,8 +655,8 @@ def preview_scores(
     from core.training.rl import grpo_reward_inputs, reward_keep_columns
 
     if row is None:
-        # Other compare_to columns are empty cells here: no dataset to read them from yet.
-        row = {**dict.fromkeys(reward_keep_columns(specs)), **_SAMPLE_ROW}
+        # No dataset yet: the reference (None is a missing one) stands in for every compare_to column.
+        row = {**_SAMPLE_ROW, **dict.fromkeys(reward_keep_columns(specs), reference)}
         mapping = None
     try:
         prompts, kwargs = grpo_reward_inputs(row, specs, mapping, system_prompt, reference)

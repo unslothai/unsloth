@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { NewBadge } from "@/components/new-badge";
 import { PICKER_TRIGGER_CLASS } from "@/components/resource-picker/picker-focus";
 import { SectionBox, SectionField } from "@/components/section-box";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
@@ -17,7 +16,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { usePlatformStore } from "@/config/env";
 import { HfTokenIndicator } from "@/features/hub";
 import {
   DECISION_MODEL_LABELS,
@@ -28,17 +26,13 @@ import {
   type DecisionCheckpoint,
   TRAINING_METHOD_META,
   TRAINING_METHOD_ORDER,
-  isTrainingMethodSupportedOnDevice,
   useTrainingConfigStore,
-  effectiveTrainingObjective,
 } from "@/features/training";
 import { useT } from "@/i18n";
 import { ChipIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import type { TrainingMethod } from "@/types/training";
 import {
-  Award01Icon,
-  BubbleChatEditIcon,
   Database02Icon,
   Edit03Icon,
 } from "@hugeicons/core-free-icons";
@@ -46,12 +40,8 @@ import type { ReactNode } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
+import { GpusSection } from "../sections/gpus-section";
 import { ParamsSection } from "../sections/params-section";
-import { ObjectiveSelect } from "../sections/rl/objective-select";
-import { PromptFormatSection } from "../sections/rl/prompt-format-section";
-import { RewardsSection } from "../sections/rl/rewards-section";
-import { RlDatasetRoles } from "../sections/rl/rl-dataset-roles";
-import { RlParamsSection } from "../sections/rl/rl-params-section";
 import { ConfigActions } from "./config-actions";
 import type { ParamMode } from "./training-param-mode";
 
@@ -88,19 +78,16 @@ function ParamModeToggle({
 function SetupField({
   label,
   hint,
-  badge,
   children,
 }: {
   label: string;
   hint?: string;
-  badge?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <SectionField
       label={label}
       hint={hint ? <FieldHint text={hint} label={label} /> : null}
-      badge={badge}
     >
       {children}
     </SectionField>
@@ -118,7 +105,6 @@ function TrainingMethodSelect() {
       s.modelType === "decision" &&
       (s.decisionLayout === "clef" || s.decisionLayout === "llm"),
   );
-  const deviceType = usePlatformStore((state) => state.deviceType);
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -162,14 +148,10 @@ function TrainingMethodSelect() {
             (decisionTakesQlora && method === "qlora"),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
-          const unsupportedOnMlx = !isTrainingMethodSupportedOnDevice(
-            method,
-            deviceType,
-          );
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method} disabled={unsupportedOnMlx}>
+                <SelectItem value={method}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -179,11 +161,6 @@ function TrainingMethodSelect() {
                       )}
                     />
                     {t(meta.labelKey)}
-                    {unsupportedOnMlx && (
-                      <span className="text-ui-10 text-muted-foreground">
-                        · {t("studio.params.notSupportedAppleSilicon")}
-                      </span>
-                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>
@@ -192,9 +169,7 @@ function TrainingMethodSelect() {
                 sideOffset={10}
                 className="max-w-[calc(220px*var(--ui-space-scale,1))] text-ui-11p5 leading-snug"
               >
-                {unsupportedOnMlx
-                  ? t("studio.params.notSupportedAppleSilicon")
-                  : t(meta.hintKey)}
+                {t(meta.hintKey)}
               </TooltipContent>
             </Tooltip>
           );
@@ -301,9 +276,6 @@ function ModelPanel() {
   const decisionCheckpoints = useTrainingConfigStore((s) =>
     s.modelType === "decision" ? s.decisionCheckpoints : null,
   );
-  const isDecisionModel = useTrainingConfigStore(
-    (s) => s.modelType === "decision",
-  );
   // Text and vision LLMs can also train as decision models; Laya, Clef, audio and embeddings cannot.
   const canTrainAsDecision = useTrainingConfigStore(
     (s) =>
@@ -353,17 +325,6 @@ function ModelPanel() {
           <CheckpointSelect checkpoints={decisionCheckpoints} />
         </SetupField>
       ) : null}
-      {isDecisionModel ? null : (
-        <div className="@md/train-section:col-span-2 @2xl/train-section:col-span-3">
-          <SetupField
-            label={t("rl.objective.label")}
-            hint={t("rl.objective.tooltip")}
-            badge={<NewBadge />}
-          >
-            <ObjectiveSelect />
-          </SetupField>
-        </div>
-      )}
     </div>
   );
 }
@@ -376,9 +337,6 @@ export function TrainingWizard({
   onParamModeChange: (next: ParamMode) => void;
 }) {
   const t = useT();
-  const objective = useTrainingConfigStore((s) =>
-    effectiveTrainingObjective(s),
-  );
   return (
     <div className="flex flex-col gap-6">
       <SectionBox
@@ -399,36 +357,7 @@ export function TrainingWizard({
         titleAction={<DatasetSourceToggleAction />}
       >
         <DatasetPanel />
-        {objective !== "sft" && (
-          <div className="mt-5">
-            <RlDatasetRoles objective={objective} />
-          </div>
-        )}
       </SectionBox>
-
-      {objective === "grpo" && (
-        <SectionBox
-          title={t("rl.prompt.title")}
-          titleBadge={<NewBadge />}
-          description={t("rl.prompt.description")}
-          icon={BubbleChatEditIcon}
-          chipTint="var(--chart-1)"
-        >
-          <PromptFormatSection />
-        </SectionBox>
-      )}
-
-      {objective === "grpo" && (
-        <SectionBox
-          title={t("rl.rewards.title")}
-          titleBadge={<NewBadge />}
-          description={t("rl.rewards.description")}
-          icon={Award01Icon}
-          chipTint="var(--chart-1)"
-        >
-          <RewardsSection />
-        </SectionBox>
-      )}
 
       <SectionBox
         title={t("studio.wizard.paramsTitle")}
@@ -441,12 +370,9 @@ export function TrainingWizard({
         }
       >
         <ParamsSection mode={paramMode} />
-        {objective !== "sft" && paramMode === "simple" && (
-          <div className="mt-5">
-            <RlParamsSection objective={objective} />
-          </div>
-        )}
       </SectionBox>
+
+      <GpusSection />
 
       <SectionBox
         title={t("studio.wizard.configTitle")}
