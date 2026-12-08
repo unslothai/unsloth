@@ -347,9 +347,9 @@ def _plan(root, select, keep, what, allow_cpu):
     free, where = _free_bytes(device)
     if select == "adapters" and coalesced_gather._enabled():
         # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
-        # bucket's send / receive buffers; without room for that, gather per tensor.
+        # bucket's send + receive buffers (the bucket cap); without room for that, gather per tensor.
         sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
-        need = (kept if keep else sharded) + 2 * min(sharded, coalesced_gather._bucket_bytes())
+        need = (kept if keep else sharded) + min(2 * sharded, coalesced_gather._bucket_bytes())
         if _short(_room(need + workspace, free, device)) is None:
             return items, device, True
     room = _room(kept + workspace, free, device)

@@ -91,11 +91,16 @@ def coalesced_full_tensors(tensors, fallback = None):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        # Autograd needs the differentiable full_tensor(); meta shards have no collective kernel; a
-        # tensor subclass shard must keep its own gather.
+        # Autograd needs the differentiable full_tensor(); meta / offloaded shards have no collective on
+        # the mesh's device; a tensor subclass or sparse shard must keep its own gather.
         plan = None
         local = t.to_local()
-        plain = type(local) is torch.Tensor and not local.is_meta
+        plain = (
+            type(local) is torch.Tensor
+            and local.layout == torch.strided
+            and local.device.type
+            == t.device_mesh.device_type  # not offloaded off the mesh's device
+        )
         if enabled and plain and not (t.requires_grad and torch.is_grad_enabled()):
             plan = _plan(t, orders)
         if plan is None:

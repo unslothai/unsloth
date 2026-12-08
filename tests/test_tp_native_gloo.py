@@ -1182,6 +1182,7 @@ def _case_coalesced_adapter_gather(rank, world, tmp, arch):
     dist.all_gather_into_tensor, DTensor.full_tensor = gather, full_tensor
     try:
         os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+        os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
         head = run()
         os.environ["UNSLOTH_COALESCED_GATHER"] = "0"
         base = run()
@@ -1205,6 +1206,8 @@ def _case_replica_adapters_tight_memory(rank, world, tmp):
 
     from unsloth.models import tp_replica
 
+    os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+    os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
     repo, overrides = ARCHS["llama"]
     model = build(repo, overrides)
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
