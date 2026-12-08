@@ -76,6 +76,11 @@ import {
   useOnlineStatus,
   UpdateConfirmDialog,
 } from "@/features/hub";
+import { selectActiveJob } from "@/features/hub/download-manager";
+import {
+  getGgufVariantsCacheVersion,
+  subscribeGgufVariantsCache,
+} from "@/features/hub/inventory/gguf-variants-cache-events";
 import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
 import {
   checkpointQuantFormat,
@@ -87,6 +92,7 @@ import {
   hfCacheRepoId,
   isStandaloneGgufPath,
 } from "@/features/hub/lib/model-identity";
+import { isHuggingFaceOffline } from "@/features/hub/lib/network";
 import {
   AUDIO_CATALOG,
   ConnectedModelInfoDialog,
@@ -219,7 +225,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
+import {
+  applyPickerUpdates,
+  createPickerUpdates,
+  pickerRowUpdates,
+} from "./picker-updates";
 import { useAnimatedListHeight } from "./animated-height";
 import { useComposerModelPickerSource } from "./context";
 import { useCustomFolders } from "./custom-folders";
@@ -338,92 +350,16 @@ function writeExpanded(expanded: boolean): void {
   }
 }
 
-const KNOWN_UPDATES_KEY = "unsloth_composer_picker_known_updates";
-// A remembered answer shows for a day; the background scan asks again once it is six hours old.
-const KNOWN_UPDATES_TTL_MS = 24 * 60 * 60 * 1000;
-const KNOWN_UPDATES_RECHECK_MS = 6 * 60 * 60 * 1000;
-// The scan starts after the picker has settled, one repo at a time, with a pause between.
 const BACKGROUND_SCAN_START_MS = 4000;
-const BACKGROUND_SCAN_GAP_MS = 1500;
-const KNOWN_UPDATES_MAX = 100;
-// When the Hub last answered for each row, so a write never renews another row's day.
-const knownUpdatesAt = new Map<string, number>();
-
-function readKnownUpdates(): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  try {
-    const raw = JSON.parse(localStorage.getItem(KNOWN_UPDATES_KEY) ?? "{}");
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return out;
-    }
-    const now = Date.now();
-    for (const [key, entry] of Object.entries(raw)) {
-      const { quants, at } = (entry ?? {}) as { quants?: unknown; at?: unknown };
-      if (
-        Array.isArray(quants) &&
-        typeof at === "number" &&
-        now - at < KNOWN_UPDATES_TTL_MS
-      ) {
-        knownUpdatesAt.set(key, at);
-        out.set(
-          key,
-          new Set(quants.filter((q): q is string => typeof q === "string")),
-        );
-      }
-    }
-  } catch {
-    // Unreadable or blocked storage: no remembered updates.
-  }
-  return out;
-}
-
-function writeKnownUpdates(map: ReadonlyMap<string, Set<string>>): void {
-  try {
-    const entries = [...map]
-      .slice(-KNOWN_UPDATES_MAX)
-      .map(([key, quants]) => [
-        key,
-        { quants: [...quants], at: knownUpdatesAt.get(key) ?? Date.now() },
-      ]);
-    localStorage.setItem(
-      KNOWN_UPDATES_KEY,
-      JSON.stringify(Object.fromEntries(entries)),
-    );
-  } catch {
-    // Storage blocked.
+const pickerUpdates = createPickerUpdates();
+// Cache invalidations can precede the picker's lazy import.
+for (const key of pickerUpdates.getSnapshot().answers.keys()) {
+  const repoId = key.slice("gguf:".length);
+  if (getGgufVariantsCacheVersion(repoId) !== "0:0") {
+    pickerUpdates.invalidate(repoId);
   }
 }
-
-function knownUpdatesFresh(key: string): boolean {
-  const at = knownUpdatesAt.get(key);
-  return at !== undefined && Date.now() - at < KNOWN_UPDATES_RECHECK_MS;
-}
-
-function recordKnownUpdates(
-  map: Map<string, Set<string>>,
-  key: string,
-  updated: Set<string>,
-): void {
-  // An empty set is kept too: it records that the Hub was asked and had nothing newer.
-  map.set(key, updated);
-  knownUpdatesAt.set(key, Date.now());
-  writeKnownUpdates(map);
-}
-
-function forgetKnownUpdate(
-  map: Map<string, Set<string>> | null,
-  repoId: string,
-  quant: string,
-): void {
-  const known = map?.get(`gguf:${repoId}`);
-  if (!map || !known?.delete(quant.toLowerCase())) {
-    return;
-  }
-  if (known.size === 0) {
-    map.delete(`gguf:${repoId}`);
-  }
-  writeKnownUpdates(map);
-}
+subscribeGgufVariantsCache(pickerUpdates.invalidate);
 
 const QUANTS_OPEN_KEY = "unsloth_composer_picker_quants_open";
 const QUANTS_OPEN_MAX = 200;
@@ -661,6 +597,45 @@ async function rowQuants(
     hasVision:
       typeof res?.has_vision === "boolean" ? res.has_vision : undefined,
   };
+}
+
+async function scanRowUpdates(
+  row: Row,
+  live: () => boolean,
+  {
+    background,
+    onReadStart,
+  }: { background?: boolean; onReadStart?: () => void } = {},
+): Promise<void> {
+  const target = quantTarget(row);
+  const canRead = () =>
+    live() && !isHuggingFaceOffline() && !modelDownloading(row.id);
+  if (!target || !canRead()) {
+    return;
+  }
+  await pickerUpdates.readSerial(
+    () => {
+      if (!canRead()) {
+        return;
+      }
+      const finish = pickerUpdates.beginScan(row.id);
+      if (!finish) {
+        return;
+      }
+      onReadStart?.();
+      return rowQuants({ ...target, remote: true, everyQuant: true }).then(
+        ({ quants }) => finish(quants),
+        () => finish(),
+      );
+    },
+    background,
+  );
+}
+
+function modelDownloading(repoId: string): boolean {
+  return Boolean(
+    selectActiveJob(useDownloadManagerStore.getState(), "model", repoId),
+  );
 }
 
 function hubParts(
@@ -1150,7 +1125,6 @@ const JUMP_LABEL: Partial<Record<ListSection, string>> = {
   custom: "Go to custom folders",
 };
 
-/** A span that acts as a button: these tags sit inside the row's own button, which a real one cannot nest in. */
 function tagPress(onPress: () => void) {
   return {
     role: "button" as const,
@@ -1244,7 +1218,6 @@ function QuantStatus({
   recommended: boolean;
   /** Off Discover every quant is on disk, and a dot marks the loaded one. */
   onDevice: boolean;
-  /** Pressing the Update tag asks to update this quant, as its menu does. */
   onUpdate?: () => void;
 }) {
   const tags: ReactNode[] = [];
@@ -1882,9 +1855,22 @@ export function ComposerModelPicker({
     setHighlightState(next);
   }, []);
   const [resolving, setResolving] = useState<string | null>(null);
-  const [deviceQuants, setDeviceQuants] = useState<
+  const [diskQuants, setDiskQuants] = useState<
     ReadonlyMap<string, GgufVariantDetail[]>
   >(() => new Map());
+  const { answers, scanVersion } = useSyncExternalStore(
+    pickerUpdates.subscribe,
+    pickerUpdates.getSnapshot,
+  );
+  const deviceQuants = useMemo(() => {
+    const next = new Map(diskQuants);
+    for (const [key, list] of diskQuants) {
+      if (key.startsWith("gguf:")) {
+        next.set(key, applyPickerUpdates(list, answers.get(key.toLowerCase())));
+      }
+    }
+    return next;
+  }, [diskQuants, answers]);
   const [devicePartials, setDevicePartials] = useState<
     ReadonlyMap<string, GgufVariantDetail[]>
   >(() => new Map());
@@ -2648,40 +2634,9 @@ export function ComposerModelPicker({
     [open, inventory.cachedGguf, loraModels],
   );
   const quantsReadAt = useRef(new Map<string, object>());
-  // Quants the Hub said have an update, by row, kept in storage for a day. The disk read below redoes the list on
-  // every open and has no such flag, so without this the "Update" tag vanished once the picker closed. A newer
-  // Hub read of the row replaces it, and starting the update drops it. Nothing here asks the Hub again.
-  const knownUpdates = useRef<Map<string, Set<string>> | null>(null);
-  knownUpdates.current ??= readKnownUpdates();
-  // A fresh Hub answer is the whole answer: a quant it no longer lists loses an old tag.
-  const applyKnownUpdates = useCallback(
-    (key: string, updated: ReadonlySet<string>) => {
-      setDeviceQuants((prev) => {
-        const onDisk = prev.get(key);
-        if (!onDisk) {
-          return prev;
-        }
-        const next = new Map(prev);
-        next.set(
-          key,
-          onDisk.map((v) => ({
-            ...v,
-            update_available: updated.has(v.quant.toLowerCase()),
-          })),
-        );
-        return next;
-      });
-    },
-    [],
-  );
-  // Background scan: every downloaded GGUF repo whose answer is missing or old, so the tag is ready before the
-  // picker opens. One request at a time, only while the page is visible and the browser idle, and a repo the Hub
-  // could not answer is not retried until the page reloads.
-  const scanFailed = useRef(new Set<string>());
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the rows are the trigger; the refs hold the rest.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
   useEffect(() => {
-    const known = knownUpdates.current;
-    if (!known) {
+    if (!online) {
       return;
     }
     const due = rows.filter(
@@ -2689,9 +2644,7 @@ export function ComposerModelPicker({
         row.kind === "gguf" &&
         row.gguf &&
         !row.partial &&
-        !knownUpdatesFresh(row.key) &&
-        !scanFailed.current.has(row.key) &&
-        quantTarget(row),
+        pickerUpdates.canScan(row.id),
     );
     if (due.length === 0) {
       return;
@@ -2711,44 +2664,22 @@ export function ComposerModelPicker({
     void (async () => {
       await wait(BACKGROUND_SCAN_START_MS);
       for (const row of due) {
-        if (!live) {
-          return;
-        }
-        if (document.hidden) {
-          // Resume on a later rows change or focus; do not poll a hidden tab.
+        if (!live || document.hidden) {
           return;
         }
         await idle();
-        const target = quantTarget(row);
-        if (!live || !target) {
+        if (!live || document.hidden) {
           return;
         }
-        try {
-          const { quants } = await rowQuants({
-            ...target,
-            remote: true,
-            everyQuant: true,
-          });
-          if (!live) {
-            return;
-          }
-          const updated = new Set(
-            quants
-              .filter((v) => v.downloaded && v.update_available)
-              .map((v) => v.quant.toLowerCase()),
-          );
-          recordKnownUpdates(known, row.key, updated);
-          applyKnownUpdates(row.key, updated);
-        } catch {
-          scanFailed.current.add(row.key);
-        }
-        await wait(BACKGROUND_SCAN_GAP_MS);
+        await scanRowUpdates(row, () => live && !document.hidden, {
+          background: true,
+        });
       }
     })();
     return () => {
       live = false;
     };
-  }, [rows]);
+  }, [online, rows, scanVersion]);
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -2794,21 +2725,11 @@ export function ComposerModelPicker({
       for (const [key] of found) {
         quantsReadAt.current.set(key, epoch);
       }
-      setDeviceQuants((prev) => {
+      setDiskQuants((prev) => {
         const next = new Map(prev);
         for (const [key, list] of found) {
           if (list) {
-            const known = knownUpdates.current?.get(key);
-            next.set(
-              key,
-              known
-                ? list.map((v) =>
-                    known.has(v.quant.toLowerCase())
-                      ? { ...v, update_available: true }
-                      : v,
-                  )
-                : list,
-            );
+            next.set(key, list);
           } else if (!next.has(key)) {
             next.set(key, []);
           }
@@ -3547,6 +3468,14 @@ export function ComposerModelPicker({
       return;
     }
     const abort = new AbortController();
+    const updateGeneration = pickerUpdates.generation(row.id);
+    const recordOfferUpdates =
+      row.kind === "gguf" &&
+      target.remote &&
+      target.everyQuant &&
+      online &&
+      !isHuggingFaceOffline() &&
+      !modelDownloading(row.id);
     offerAbort.current = abort;
     setOffer({
       key: row.key,
@@ -3584,6 +3513,9 @@ export function ComposerModelPicker({
       }
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
+      }
+      if (recordOfferUpdates) {
+        pickerUpdates.record(row.id, list, updateGeneration);
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
         pickWhole();
@@ -3729,77 +3661,53 @@ export function ComposerModelPicker({
 
   // The disk read cannot see newer uploads: an open quant list asks the Hub once, as the header picker did.
   const updatesReadAt = useRef(new Map<string, object>());
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the open rows are the trigger; variantCount reads deviceQuants.
+  const updateEpoch = useMemo(
+    () => ({ quantsEpoch, scanVersion }),
+    [quantsEpoch, scanVersion],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: raw quant lists and expansion state trigger the read.
   useEffect(() => {
-    if (!open) {
+    if (!open || !online) {
       return;
     }
     const queue = shownRows.filter(
       (row) =>
         row.kind === "gguf" &&
         !row.favoriteQuant &&
-        variantCount(row) > 1 &&
+        (diskQuants.get(row.key)?.length ?? 0) + partialsOf(row).length > 1 &&
         quantsOpenFor(row.key) &&
-        !knownUpdatesFresh(row.key) &&
-        updatesReadAt.current.get(row.key) !== quantsEpoch,
+        pickerUpdates.canScan(row.id) &&
+        updatesReadAt.current.get(row.key) !== updateEpoch,
     );
     if (queue.length === 0) {
       return;
     }
     let live = true;
-    const epoch = quantsEpoch;
-    for (const row of queue) {
-      updatesReadAt.current.set(row.key, epoch);
-    }
     void readBounded(
       queue,
       QUANT_READ_WORKERS,
       async (row) => {
-        const target = quantTarget(row);
-        if (!target) {
-          return null;
-        }
-        try {
-          const { quants } = await rowQuants({
-            ...target,
-            remote: true,
-            everyQuant: true,
-          });
-          return [row.key, quants] as const;
-        } catch {
-          return null;
-        }
+        await scanRowUpdates(row, () => live, {
+          onReadStart: () => {
+            updatesReadAt.current.set(row.key, updateEpoch);
+          },
+        });
       },
-      (found) => {
-        if (!found || quantsEpochRef.current !== epoch) {
-          return;
-        }
-        const [key, listed] = found;
-        const updated = new Set(
-          listed
-            .filter((v) => v.update_available)
-            .map((v) => v.quant.toLowerCase()),
-        );
-        if (knownUpdates.current) {
-          recordKnownUpdates(knownUpdates.current, key, updated);
-        }
-        applyKnownUpdates(key, updated);
-      },
+      () => undefined,
       () => live,
     );
     return () => {
       live = false;
-      for (const row of queue) {
-        updatesReadAt.current.delete(row.key);
-      }
     };
   }, [
     open,
     shownRows,
-    deviceQuants,
+    diskQuants,
+    devicePartials,
     expandQuantizations,
     quantsOpenByRow,
-    quantsEpoch,
+    online,
+    updateEpoch,
   ]);
 
   const downloadUnloadableMlx = (row: Row) => {
@@ -4468,8 +4376,9 @@ export function ComposerModelPicker({
       variant: variant.quant,
       expectedBytes: quantBytes(variant),
     });
-    forgetKnownUpdate(knownUpdates.current, repoId, variant.quant);
-    if (outcome === "conflict") {
+    if (outcome === "started") {
+      pickerUpdates.forget(repoId, variant.quant);
+    } else if (outcome === "conflict") {
       setUpdateConflictKey(jobKeyOf("model", repoId, variant.quant));
     } else if (outcome === "busy") {
       toast.info("A download for this model is already in progress", {
@@ -4503,23 +4412,25 @@ export function ComposerModelPicker({
         }
       : undefined;
 
-  // The Update tag asks the same question the menu does; the dialog sits at the picker's root.
   const [tagUpdate, setTagUpdate] = useState<{
     row: Row;
     variant: GgufVariantDetail;
   } | null>(null);
-  const pressUpdateFor = (row: Row, variant: GgufVariantDetail) =>
-    updateFor(row, variant) && !source?.deleteDisabled
+  const pressUpdateFor = (row: Row, variant: GgufVariantDetail) => {
+    const update = updateFor(row, variant);
+    return update && !update.disabled
       ? () => setTagUpdate({ row, variant })
       : undefined;
-  // A row header can only name the quant when exactly one on disk has an update.
-  const soleUpdate = (row: Row, onDisk: readonly GgufVariantDetail[]) => {
-    const updatable = onDisk.filter((v) => v.update_available);
-    return updatable.length === 1
-      ? pressUpdateFor(row, updatable[0])
-      : undefined;
   };
-  const tagUpdateInfo = tagUpdate
+  const tagUpdateAvailable = tagUpdate && answers
+    .get(`gguf:${tagUpdate.row.id.toLowerCase()}`)
+    ?.quants.has(tagUpdate.variant.quant.toLowerCase());
+  useEffect(() => {
+    if (!open || !tagUpdateAvailable) {
+      setTagUpdate(null);
+    }
+  }, [open, tagUpdateAvailable]);
+  const tagUpdateInfo = tagUpdate && tagUpdateAvailable
     ? updateFor(tagUpdate.row, tagUpdate.variant)
     : undefined;
 
@@ -4780,6 +4691,13 @@ export function ComposerModelPicker({
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
+    const headerUpdates = pickerRowUpdates(
+      onDisk,
+      row.favoriteQuant ? (savedVariant ?? null) : undefined,
+    );
+    const pressHeaderUpdate = headerUpdates.length === 1
+      ? pressUpdateFor(row, headerUpdates[0])
+      : undefined;
     // Known without a quant listing, for Reset run settings and the gear's saved state.
     const savedMeta = savedVariant
       ? ggufMeta(row, savedVariant, true, true, row.gguf?.has_vision)
@@ -4929,13 +4847,11 @@ export function ComposerModelPicker({
                   row.resumable ? PARTIAL_HINT.resumable : PARTIAL_HINT.restart
                 }
               />
-            ) : onDisk.some((v) => v.update_available) ? (
+            ) : headerUpdates.length > 0 ? (
               <AmberTag
                 label="Update"
-                hint={
-                  soleUpdate(row, onDisk) ? UPDATE_PRESS_HINT : UPDATE_HINT
-                }
-                onPress={soleUpdate(row, onDisk)}
+                hint={pressHeaderUpdate ? UPDATE_PRESS_HINT : UPDATE_HINT}
+                onPress={pressHeaderUpdate}
               />
             ) : null}
             {soleQuant ? (
@@ -5025,7 +4941,7 @@ export function ComposerModelPicker({
                         />
                       ) : undefined
                     }
-                    update={wholeQuant ? updateFor(row, onDisk[0]) : undefined}
+                    update={updateFor(row, savedVariant)}
                     pin={
                       canStar
                         ? {
@@ -5537,7 +5453,9 @@ export function ComposerModelPicker({
       );
     }
     const { ordered, recommended } = pickerOrderedGgufVariants(
-      offer.quants,
+      row.kind === "gguf"
+        ? applyPickerUpdates(offer.quants, answers.get(row.key.toLowerCase()))
+        : offer.quants,
       offer.defaultVariant,
       quantBudget,
     );
@@ -6553,33 +6471,33 @@ export function ComposerModelPicker({
             ) : null}
           </div>
         ) : null}
+        {open && tagUpdateInfo && !tagUpdateInfo.disabled ? (
+          <UpdateConfirmDialog
+            open={true}
+            onOpenChange={(next) => {
+              if (!next) {
+                setTagUpdate(null);
+              }
+            }}
+            title={tagUpdateInfo.title}
+            description={tagUpdateInfo.description}
+            updating={false}
+            onConfirm={() => {
+              setTagUpdate(null);
+              void Promise.resolve()
+                .then(tagUpdateInfo.onConfirm)
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error ? err.message : "Failed to start update",
+                  );
+                });
+            }}
+          />
+        ) : null}
       </PopoverContent>
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
         : null}
-      {tagUpdateInfo ? (
-        <UpdateConfirmDialog
-          open={true}
-          onOpenChange={(next) => {
-            if (!next) {
-              setTagUpdate(null);
-            }
-          }}
-          title={tagUpdateInfo.title}
-          description={tagUpdateInfo.description}
-          updating={false}
-          onConfirm={() => {
-            setTagUpdate(null);
-            void Promise.resolve()
-              .then(tagUpdateInfo.onConfirm)
-              .catch((err) => {
-                toast.error(
-                  err instanceof Error ? err.message : "Failed to start update",
-                );
-              });
-          }}
-        />
-      ) : null}
       <TransportConflictDialog
         conflict={updateConflict}
         onCancel={() => {

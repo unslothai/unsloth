@@ -1,45 +1,70 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The "Update" tag the Hub read finds must survive the disk read that redoes the quant list each time the picker opens.
-
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
+import {
+  applyPickerUpdates,
+  createPickerUpdates,
+  pickerRowUpdates,
+} from "../src/components/assistant-ui/composer-model-picker/picker-updates.ts";
 
-const src = readFileSync(
-  new URL(
-    "../src/components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-    import.meta.url,
-  ),
-  "utf8",
-);
+const repo = "Org/Model";
+const key = "gguf:org/model";
+const q4 = { quant: "Q4_K_M", downloaded: true, update_available: false };
+const q8 = { quant: "Q8_0", downloaded: true, update_available: false };
 
-test("Hub-found updates are remembered per row and reapplied to the disk read", () => {
-  assert.match(src, /knownUpdates\.current \?\?= readKnownUpdates\(\)/);
-  assert.match(src, /map\.set\(key, updated\);\s*knownUpdatesAt\.set\(key, Date\.now\(\)\)/);
-  assert.match(src, /const known = knownUpdates\.current\?\.get\(key\)/);
-  // Kept for a day in storage, and a Hub read the picker already makes is the only thing that replaces it.
-  assert.match(src, /KNOWN_UPDATES_TTL_MS = 24 \* 60 \* 60 \* 1000/);
-  assert.match(src, /forgetKnownUpdate\(knownUpdates\.current, repoId, variant\.quant\)/);
-  assert.doesNotMatch(src, /knownUpdates\.current\.clear\(\)/);
+test("both picker views apply a single scan result and clear a started quant immediately", () => {
+  let persisted = "";
+  let reads = 0;
+  const store = createPickerUpdates({
+    getItem: () => {
+      reads++;
+      return persisted;
+    },
+    setItem: (_key, value) => {
+      persisted = value;
+    },
+  });
+  const disk = [q4, q8];
+  const tags = () =>
+    applyPickerUpdates(disk, store.getSnapshot().answers.get(key))
+      .filter((variant) => variant.update_available)
+      .map((variant) => variant.quant);
+  const left: string[][] = [];
+  const right: string[][] = [];
+  const stopLeft = store.subscribe(() => left.push(tags()));
+  store.subscribe(() => right.push(tags()));
+  const finish = store.beginScan(repo);
+  assert.ok(finish);
+  assert.equal(store.beginScan(repo.toLowerCase()), undefined);
+  finish([
+    { ...q4, update_available: true },
+    { ...q8, update_available: true },
+  ]);
+  assert.deepEqual(left, [["Q4_K_M", "Q8_0"]]);
+  assert.deepEqual(right, left);
+  assert.equal(store.beginScan(repo), undefined);
+  assert.equal(reads, 1);
+
+  stopLeft();
+  store.forget("ORG/MODEL", "q8_0");
+  assert.deepEqual(right, [["Q4_K_M", "Q8_0"], ["Q4_K_M"]]);
+  assert.equal(left.length, 1);
+  assert.deepEqual(JSON.parse(persisted)[key].quants, ["q4_k_m"]);
+  const openOffer = [{ ...q8, update_available: true }];
+  assert.equal(
+    applyPickerUpdates(openOffer, store.getSnapshot().answers.get(key))[0].update_available,
+    false,
+  );
 });
 
-test("a background scan fills the cache one repo at a time, when idle, without re-asking fresh rows", () => {
-  assert.match(src, /KNOWN_UPDATES_RECHECK_MS = 6 \* 60 \* 60 \* 1000/);
-  assert.match(src, /!knownUpdatesFresh\(row\.key\) &&\s*!scanFailed\.current\.has\(row\.key\)/);
-  assert.match(src, /await idle\(\);/);
-  assert.match(src, /if \(document\.hidden\)/);
-  assert.match(src, /for \(const row of due\)/);
-  // The expanded-row read leaves a row alone while its answer is fresh.
-  assert.match(src, /!knownUpdatesFresh\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/);
-});
-
-test("the Update tag is pressable and asks the same question the menu does", () => {
-  assert.match(src, /const UPDATE_PRESS_HINT = "A newer upload is on Hugging Face\. Click to update\."/);
-  // A span, not a button: the tag sits inside the row's own button.
-  assert.match(src, /role: "button" as const/);
-  assert.match(src, /onUpdate: pressUpdateFor\(row, variant\)/);
-  assert.match(src, /<UpdateConfirmDialog[\s\S]*?tagUpdateInfo\.onConfirm/);
-  assert.match(src, /updatable\.length === 1/);
+test("a pinned row shows only its own quant's update", () => {
+  const variants = [{ ...q4, update_available: true }, q8];
+  assert.deepEqual(pickerRowUpdates(variants, q8), []);
+  assert.deepEqual(pickerRowUpdates(variants, null), []);
+  const updatedQ8 = { ...q8, update_available: true };
+  assert.deepEqual(pickerRowUpdates([variants[0], updatedQ8], updatedQ8), [
+    updatedQ8,
+  ]);
 });
