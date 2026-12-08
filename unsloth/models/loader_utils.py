@@ -5006,6 +5006,9 @@ def check_and_disable_bitsandbytes_loading(
         from .packed_expert_loader import install_packed_expert_loading
 
         install_packed_expert_loading()
+        from .modelopt_nvfp4 import arm_saved_fp8_tables
+
+        arm_saved_fp8_tables(model_config)
 
     # Packed compressed-tensors: drop its quant config here and keep load_in_4bit for on-the-fly bnb re-quantization.
     if (

@@ -423,3 +423,52 @@ def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
     got, want = table(ids).float(), ref[table_name][ids]
     assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
     assert torch.isfinite(model(input_ids = torch.tensor([[3, 4, 5, 6]])).logits).all()
+
+
+def test_glob_end_anchor_of_python_3_14(monkeypatch):
+    # Python 3.14's fnmatch.translate ends with \z instead of \Z; both must leave a prefixable body.
+    real = mo.fnmatch.translate
+    monkeypatch.setattr(mo.fnmatch, "translate", lambda p: real(p)[: -len("\\Z")] + "\\z")
+    import re
+
+    allow = mo._only_these_linears(["model.layers.*.self_attn"], None)[3:]
+    assert not re.match(allow, "model.layers.3.self_attn.q_proj")
+    assert re.match(allow, "model.layers.3.mlp.gate")
+
+
+def test_text_only_names_and_saved_record():
+    # text_only drops the VLM prefix: model.language_model.layers.* loads as model.layers.*.
+    class Tower(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ngram_embedding = torch.nn.Embedding(8, 4)
+
+    model = torch.nn.Module()
+    model.config = transformers.PretrainedConfig()
+    model.model = torch.nn.Module()
+    model.model.layers = torch.nn.ModuleList([Tower()])
+    name = "model.language_model.layers.0.ngram_embedding"
+    assert mo._swap_in_fp8_tables(model, [name]) == 1
+    assert type(model.model.layers[0].ngram_embedding).__name__ == "FP8Embedding"
+    # The record is serialized with the config, so reloading the saved base swaps the table in again.
+    saved = getattr(model.config, mo.FP8_TABLES_SAVED_ATTR)
+    assert saved == ["model.layers.0.ngram_embedding"]
+    reloaded = transformers.PretrainedConfig.from_dict(model.config.to_dict())
+    assert mo.arm_saved_fp8_tables(reloaded)
+    assert reloaded.__dict__[mo._FP8_TABLES_ATTR] == saved
+
+
+def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
+    path, ref, _ = ckpt
+    model, _ = _load(path)
+    model.save_pretrained(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    again = transformers.AutoModelForCausalLM.from_pretrained(
+        str(tmp_path), config = config, dtype = torch.bfloat16
+    )
+    emb = again.model.embed_tokens
+    assert type(emb).__name__ == "FP8Embedding"
+    want = ref["model.embed_tokens"]
+    got = emb(torch.arange(V)).float()
+    assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()

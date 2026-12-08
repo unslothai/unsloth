@@ -26,6 +26,7 @@ __all__ = [
     "install_modelopt_nvfp4_loading",
     "is_modelopt_nvfp4_config",
     "modelopt_fp8_embedding_names",
+    "arm_saved_fp8_tables",
     "refuse_modelopt_nvfp4_merged_save",
     "MODELOPT_NVFP4_ATTR",
 ]
@@ -33,6 +34,10 @@ __all__ = [
 MODELOPT_NVFP4_ATTR = "_unsloth_modelopt_nvfp4"
 _PLAN_ATTR = "_unsloth_modelopt_nvfp4_plan"
 _FP8_TABLES_ATTR = "_unsloth_modelopt_fp8_tables"
+# Serialized with the config: a saved base checkpoint (compressed-tensors) has no other record of its FP8 tables.
+FP8_TABLES_SAVED_ATTR = "unsloth_fp8_embedding_tables"
+# text_only loads drop the VLM wrapper prefix from module names.
+_TEXT_ONLY_PREFIXES = (("model.language_model.", "model."), ("language_model.model.", "model."))
 _DROPPED = (r"\.input_scale$", r"\.k_scale$", r"\.v_scale$")
 
 
@@ -118,6 +123,9 @@ def _variants(name, renames) -> list:
 
     out = [str(name), _renamed(str(name), renames)]
     out += ["model." + v for v in out if not v.startswith(("*", "model."))]
+    out += [
+        tgt + v[len(src) :] for v in out for src, tgt in _TEXT_ONLY_PREFIXES if v.startswith(src)
+    ]
     return list(dict.fromkeys(out))
 
 
@@ -130,8 +138,8 @@ def _only_these_linears(names, config) -> str:
     for name in names:
         for v in _variants(name, renames):
             if any(c in v for c in "*?["):
-                # fnmatch.translate gives "(?s:...)\\Z"; keep the body so the alternation can be prefixed.
-                pattern = re.sub(r"^\(\?s:(.*)\)\\Z$", r"\1", fnmatch.translate(v), flags = re.S)
+                # fnmatch.translate gives "(?s:...)\\Z" (Python 3.14: "\\z"); keep the body so the alternation can be prefixed.
+                pattern = re.sub(r"^\(\?s:(.*)\)\\[Zz]$", r"\1", fnmatch.translate(v), flags = re.S)
             else:
                 pattern = re.escape(v)
             if pattern not in keep:
@@ -309,12 +317,14 @@ def _swap_in_fp8_tables(model, names) -> int:
         for v in _variants(name, renames):
             wanted[v] = name
     swapped = 0
+    found = {}
     for mod_name, module in list(model.named_modules()):
         hit = wanted.get(mod_name)
         if hit is None:
             hit = next((n for v, n in wanted.items() if mod_name.endswith("." + v)), None)
         if hit is None:
             continue
+        found[mod_name] = hit
         # FP8Embedding: already swapped. UnslothFrozenTableEmbedding: unsloth_zoo streams the table off the GPU
         # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself.
         if type(module).__name__ in ("FP8Embedding", "UnslothFrozenTableEmbedding"):
@@ -337,16 +347,43 @@ def _swap_in_fp8_tables(model, names) -> int:
         parent = model.get_submodule(parent_name) if parent_name else model
         setattr(parent, child, new)
         swapped += 1
+    missing = sorted(set(names) - set(found.values()))
+    if missing:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Unsloth: FP8 tables %s of the ModelOpt checkpoint match no module of this model; if their weights "
+            "still load, they load without their scale.",
+            missing,
+        )
+    if found:
+        try:
+            setattr(model.config, FP8_TABLES_SAVED_ATTR, sorted(found))
+        except Exception:
+            pass
     return swapped
+
+
+def arm_saved_fp8_tables(config) -> bool:
+    """A compressed-tensors checkpoint saved from a MIXED_PRECISION load: swap its FP8 tables in again."""
+    tables = getattr(config, FP8_TABLES_SAVED_ATTR, None)
+    if not tables or not isinstance(tables, (list, tuple)) or not install_modelopt_nvfp4_loading():
+        return False
+    try:
+        setattr(config, _FP8_TABLES_ATTR, [str(t) for t in tables])
+    except Exception:
+        return False
+    return True
 
 
 def _before_loading(model, checkpoint_files):
     config = getattr(model, "config", None)
-    if config is None or not config.__dict__.pop(MODELOPT_NVFP4_ATTR, False):
+    if config is None:
         return
     tables = config.__dict__.pop(_FP8_TABLES_ATTR, None)
     if tables:
         _swap_in_fp8_tables(model, tables)
+    if not config.__dict__.pop(MODELOPT_NVFP4_ATTR, False):
+        return
     index = _global_scale_index(checkpoint_files) if checkpoint_files else None
     if checkpoint_files and not index:
         return
