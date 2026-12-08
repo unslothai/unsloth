@@ -6782,6 +6782,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:

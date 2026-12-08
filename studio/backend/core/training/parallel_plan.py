@@ -1644,6 +1644,24 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 )
             except ParallelPlanError:
                 ep_size = None
+                optim = str(request.get("optim") or "").lower()
+                if "muon" in optim:
+                    # Blame Muon only when AdamW 8-bit passes the same check.
+                    try:
+                        _core_check(
+                            _sizes_for(EP, world, experts, min_per_rank),
+                            model,
+                            host,
+                            {**request, "parallel_mode": EP, "optim": "adamw_8bit"},
+                            gpus,
+                        )
+                    except ParallelPlanError:
+                        pass
+                    else:
+                        notes.append(
+                            f"Expert parallel is off because {optim} cannot train routed experts split across "
+                            "GPUs. AdamW 8-bit would train this model expert parallel, which is faster for a MoE."
+                        )
             if ep_size:
                 if ep_size < world:
                     notes.append(
