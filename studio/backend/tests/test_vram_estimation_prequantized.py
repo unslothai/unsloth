@@ -82,7 +82,7 @@ def estimate(monkeypatch):
         hardware, "_determine_attention_impl_for_gpu_estimate", lambda *a, **k: "sdpa"
     )
     monkeypatch.setattr(hardware, "_get_local_weight_size_bytes", lambda *a, **k: None)
-    monkeypatch.setattr(hardware, "_core_swaps_in_16bit_repo", lambda name: state["mapped"])
+    monkeypatch.setattr(hardware, "_core_loads_other_repo", lambda name, four: state["mapped"])
     state = {"fp8_cards": True, "hub_bytes": None, "hub_calls": 0, "mapped": False}
 
     def hub_bytes(*a, **k):
@@ -129,9 +129,12 @@ def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
     # Core drops load_in_4bit for a ModelOpt checkpoint: it trains LoRA on the packed NVFP4 weights either way.
     config = _config(MODELOPT_QUANT)
     table = frozen_table_params(config)  # width unverified: subtract the fp8 size
+    totals = set()
     for load_in_4bit in (False, True):
-        _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
+        required, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
+        totals.add(round(required, 6))
+    assert len(totals) == 1  # same load, same gradient reserve whatever the toggle
     # NVFP4 stays packed on every card (dequantized per use), so no fp8 gate applies.
     estimate.state["fp8_cards"] = False
     _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = False)
@@ -146,9 +149,10 @@ def test_modelopt_fp8_keeps_fp8_with_4bit_and_dequantizes_below_sm89(estimate):
         _, weights_gb, _ = estimate(config, FP8_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((FP8_BYTES - table) / GB, abs = 0.01)
     estimate.state["fp8_cards"] = False
-    _, quantized, meta = estimate(config, FP8_BYTES, load_in_4bit = False)
     _, plain, _ = estimate(_config(), None, load_in_4bit = False)
-    assert quantized == plain and "prequantized_weight_gb" not in meta
+    for load_in_4bit in (False, True):  # dequantized to 16 bit, not NF4
+        _, quantized, meta = estimate(config, FP8_BYTES, load_in_4bit = load_in_4bit)
+        assert quantized == plain and "prequantized_weight_gb" not in meta
 
 
 @pytest.mark.parametrize(
@@ -243,11 +247,16 @@ def test_table_storage_width():
 def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
     from utils.models import unsloth_mirror
 
-    monkeypatch.setattr(
-        unsloth_mirror, "_mapper_tables", lambda: ({}, {}, {"unsloth/x-fp8": "unsloth/X"})
+    tables = (
+        {},
+        {"unsloth/x-fp8": "unsloth/X-bnb-4bit"},
+        {"unsloth/x-fp8": "unsloth/X", "qwen/y-fp8": "unsloth/Y-FP8"},
     )
-    assert hardware._core_swaps_in_16bit_repo("unsloth/X-FP8")
-    assert not hardware._core_swaps_in_16bit_repo("unsloth/Y-FP8")
+    monkeypatch.setattr(unsloth_mirror, "_mapper_tables", lambda: tables)
+    assert hardware._core_loads_other_repo("unsloth/X-FP8", False)
+    assert hardware._core_loads_other_repo("unsloth/X-FP8", True)
+    assert not hardware._core_loads_other_repo("Qwen/Y-FP8", False)  # fp8 mirror: still fp8
+    assert not hardware._core_loads_other_repo("unsloth/Z-FP8", False)
 
     files = {
         "model-00001-of-00002.safetensors": 3,
@@ -256,12 +265,37 @@ def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
         "draft/model.safetensors": 1,
         "README.md": 9,
     }
-    info = SimpleNamespace(
-        siblings = [SimpleNamespace(rfilename = n, size = b) for n, b in files.items()]
-    )
     import hub.utils.hf_tokens as hf_tokens
     import utils.utils as uu
 
     monkeypatch.setattr(uu, "hf_env_offline", lambda: False)
-    monkeypatch.setattr(hf_tokens, "call_hub_with_anonymous_retry", lambda *a, **k: info)
-    assert hardware._get_hf_safetensors_file_bytes("org/repo") == 7
+
+    def hub(sizes):
+        info = SimpleNamespace(
+            siblings = [SimpleNamespace(rfilename = n, size = b) for n, b in sizes.items()]
+        )
+        monkeypatch.setattr(hf_tokens, "call_hub_with_anonymous_retry", lambda *a, **k: info)
+        return hardware._get_hf_safetensors_file_bytes("org/repo")
+
+    assert hub(files) == 7
+    assert hub({**files, "model-00002-of-00002.safetensors": None}) is None  # partial metadata
+
+
+def test_quant_config_variants():
+    nested = {**MODELOPT_QUANT, "quantization": {"exclude_modules": ["*ngram_embedding*"]}}
+    assert hardware._frozen_table_stored_bytes_per_param(_config(nested)) == 2
+    assert (
+        hardware._frozen_table_stored_bytes_per_param(
+            _config({**MODELOPT_QUANT, "ignore": "x.engram"})
+        )
+        == 2
+    )
+    text_only = _ns(
+        {
+            "model_type": "qwen4_moe",
+            "text_config": {**QWEN4_TEXT, "quantization_config": MODELOPT_QUANT},
+        }
+    )
+    assert hardware._stored_weight_quant_method(text_only) == "nvfp4"
+    packed = {**FP8_QUANT, "expert_dtype": "mxfp4"}  # Core refuses NF4 for already-packed experts
+    assert hardware._stored_weight_quant_method(_config(packed)) == "fp8"

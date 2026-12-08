@@ -6750,11 +6750,14 @@ def _get_hf_safetensors_total_params(
     return None
 
 
-# Checkpoints Core trains on as stored, mirroring its load routing: transformers' fp8 (dequantized below sm_89),
-# a ModelOpt FP8 build (loaded as per-tensor fp8) and a ModelOpt NVFP4 build (experts stay packed on any card).
-# Core cannot keep a ModelOpt MIXED_PRECISION build packed, and Inkling 2 drops its ModelOpt config and dequantizes.
+# Mirrors Core's load routing for LoRA: transformers' fp8 stays fp8 on sm_89+ (block fp8 converts to NF4 under
+# 4-bit unless turned off or its experts are already packed), a ModelOpt FP8 build loads as per-tensor fp8, a
+# ModelOpt NVFP4 build stays packed on any card. Core cannot keep a MIXED_PRECISION build packed, and Inkling 2
+# drops its ModelOpt config and dequantizes.
 _MODELOPT_FP8_ALGOS = ("FP8", "FP8_PER_TENSOR")
 _INKLING2_MODEL_TYPES = ("inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text")
+_PACKED_EXPERT_DTYPES = ("fp4", "mxfp4", "nvfp4", "int4")
+_OFF = ("0", "false", "off", "no")
 
 
 def _namespace_to_plain(value):
@@ -6767,28 +6770,30 @@ def _namespace_to_plain(value):
     return value
 
 
+def _quant_dict(config) -> Optional[dict]:
+    for holder in (config, getattr(config, "text_config", None)):
+        quant = _namespace_to_plain(getattr(holder, "quantization_config", None))
+        if isinstance(quant, dict):
+            return quant
+    return None
+
+
 def _stored_weight_quant_method(config) -> Optional[str]:
-    """``fp8_block`` (4-bit converts it to NF4), ``fp8`` or ``nvfp4`` when Core trains LoRA on the stored weights."""
-    quant = _namespace_to_plain(getattr(config, "quantization_config", None))
-    if not isinstance(quant, dict):
+    """``fp8_block`` (4-bit converts it to NF4), ``fp8`` / ``nvfp4`` (kept as stored, 4-bit dropped) or ``dense``
+    (4-bit dropped, decompressed to 16 bit); None leaves the usual sizing."""
+    quant = _quant_dict(config)
+    if quant is None or quant.get("dequantize"):
         return None
     method = str(quant.get("quant_method") or "").lower()
-    if quant.get("dequantize"):  # transformers expands it to 16-bit on load
-        return None
     if method == "fp8":
-        nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in (
-            "0",
-            "false",
-            "off",
-            "no",
-        )
-        return "fp8_block" if quant.get("weight_block_size") and not nf4_off else "fp8"
+        nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
+        packed = str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES
+        return "fp8_block" if quant.get("weight_block_size") and not (nf4_off or packed) else "fp8"
     if method != "modelopt":
         return None
-    text_config = getattr(config, "text_config", None)
     model_types = {
         str(getattr(c, "model_type", "") or "").lower()
-        for c in (config, text_config)
+        for c in (config, getattr(config, "text_config", None))
         if c is not None
     }
     if model_types & set(_INKLING2_MODEL_TYPES):
@@ -6797,11 +6802,11 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     algo = quant.get("quant_algo") or (inner.get("quant_algo") if isinstance(inner, dict) else None)
     algo = str(algo or "").upper()
     if algo == "NVFP4":
-        # Core's off switch for its packed NVFP4 linears decompresses them instead.
-        if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0" or os.environ.get(
-            "UNSLOTH_PACKED_EXPERTS", "1"
-        ).strip().lower() in ("0", "false", "off", "no"):
-            return None
+        if (
+            os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0"
+            or os.environ.get("UNSLOTH_PACKED_EXPERTS", "1").strip().lower() in _OFF
+        ):
+            return "dense"
         return "nvfp4"
     return "fp8" if algo in _MODELOPT_FP8_ALGOS else None
 
@@ -6809,12 +6814,23 @@ def _stored_weight_quant_method(config) -> Optional[str]:
 def _frozen_table_stored_bytes_per_param(config) -> int:
     """2 when the quant config leaves the n-gram / engram table unquantized, else 1: an fp8 table can be missing
     from ``modules_to_convert`` (Core recovers it from the checkpoint), and subtracting too little stays safe."""
-    quant = _namespace_to_plain(getattr(config, "quantization_config", None))
-    if not isinstance(quant, dict):
+    quant = _quant_dict(config)
+    if quant is None:
         return 2
+    inner = quant.get("quantization") if isinstance(quant.get("quantization"), dict) else {}
     names = []
-    for key in ("modules_to_not_convert", "ignore", "exclude_modules"):
-        names += list(quant.get(key) or [])
+    for holder, key in [
+        (quant, k)
+        for k in ("modules_to_not_convert", "ignore", "exclude_modules", "ignored_layers")
+    ] + [(inner, "exclude_modules")]:
+        value = holder.get(key) or []
+        names += (
+            [value]
+            if isinstance(value, str)
+            else list(value)
+            if isinstance(value, (list, tuple))
+            else []
+        )
     return 2 if any("ngram_embedding" in str(n) or "engram" in str(n) for n in names) else 1
 
 
@@ -6833,16 +6849,17 @@ def _get_hf_safetensors_file_bytes(
         info = call_hub_with_anonymous_retry(
             HfApi().model_info, hf_token, model_name, files_metadata = True
         )
-        sizes = [
-            s.size
+        # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
+        shards = [
+            s
             for s in (getattr(info, "siblings", None) or [])
-            # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
             if str(s.rfilename).endswith(".safetensors")
             and "/" not in str(s.rfilename)
             and not str(s.rfilename).startswith("consolidated")
-            and getattr(s, "size", None)
         ]
-        return int(sum(sizes)) if sizes else None
+        if not shards or any(not getattr(s, "size", None) for s in shards):
+            return None
+        return int(sum(s.size for s in shards))
     except Exception as e:
         logger.debug("Could not get safetensors file sizes for '%s': %s", model_name, e)
         return None
@@ -6857,14 +6874,18 @@ def _fp8_weights_stay_fp8() -> bool:
         return False
 
 
-def _core_swaps_in_16bit_repo(model_name: str) -> bool:
-    """Core's mapper loads a 16-bit counterpart for some fp8 repos when 4-bit is off."""
+def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
+    """Core's mapper swaps some fp8 repos for a 16-bit (4-bit off) or bitsandbytes (4-bit on) one; a target that is
+    itself fp8 (upstream name -> Unsloth fp8 mirror) keeps the fp8 load."""
     try:
         from utils.models.unsloth_mirror import _mapper_tables
         tables = _mapper_tables()
     except Exception:
         tables = None
-    return bool(tables) and str(model_name).lower() in tables[2]
+    if not tables:
+        return False
+    target = tables[1 if load_in_4bit else 2].get(str(model_name).strip().lower())
+    return bool(target) and "fp8" not in str(target).lower()
 
 
 def _prequantized_weight_bytes(
@@ -6874,7 +6895,7 @@ def _prequantized_weight_bytes(
 ) -> Optional[int]:
     """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes."""
     method = _stored_weight_quant_method(config)
-    if method is None or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
+    if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
         return None
     local = _get_local_weight_size_bytes(model_name)
     if local:
@@ -7166,29 +7187,32 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored, and Core drops 4-bit for all but block
+        # fp8 (converted to NF4, which the qlora sizing models); when they dequantize, they load as 16 bit.
+        method = None
+        if training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
+            method = _stored_weight_quant_method(config)
+        stored_bytes = None
+        if method is not None and not (method == "fp8_block" and load_in_4bit):
+            if load_in_4bit:
+                vram_config.training_method = "lora"
+                vram_config.load_in_4bit = False
+            stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
+        stored_table = 0
+        if stored_bytes:
+            stored_table = frozen_table_params(config) * _frozen_table_stored_bytes_per_param(
+                config
+            )
+            vram_config.model_weights_override = max(0, int(stored_bytes) - stored_table)
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
         # Host/disk-resident, not GPU weights.
         table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
         if table_bytes:
-            metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
+            metadata["frozen_table_gb"] = round((stored_table or table_bytes) / (1024**3), 2)
         extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
-        # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored (a block-fp8 checkpoint with 4-bit
-        # requested converts to NF4 instead, which the qlora sizing above already models).
-        method = _stored_weight_quant_method(config)
-        stored_bytes = None
-        if (
-            training_method != "full"
-            and method is not None
-            and not (method == "fp8_block" and load_in_4bit)
-            and not (not load_in_4bit and _core_swaps_in_16bit_repo(estimate_model))
-        ):
-            stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
         if stored_bytes:
-            table_params = frozen_table_params(config)
-            stored_table = table_params * _frozen_table_stored_bytes_per_param(config)
-            breakdown.model_weights = max(0, int(stored_bytes) - stored_table)
             metadata["prequantized_weight_gb"] = round(breakdown.model_weights / (1024**3), 3)
             extra_bytes = 0
         if extra_bytes > 0:
