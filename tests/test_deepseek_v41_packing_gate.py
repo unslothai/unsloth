@@ -242,3 +242,45 @@ def test_packed_row_logps_and_grads_equal_per_document_runs():
     assert got.keys() == want.keys()
     for name in want:
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = name)
+
+
+def test_relayout_groups_never_pad_past_the_input_size():
+    # One long document among many short ones: a single relayout would pad all 33 to 64 (2112 tokens for 128).
+    lengths = [64] + [2] * 32
+    groups = dsv41.relayout_groups(lengths, budget = 128)
+    assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
+    for group in groups:
+        width = max(lengths[k] for k in group)
+        assert len(group) == 1 or len(group) * width <= 128
+    assert sum(len(g) * max(lengths[k] for k in g) for g in groups) <= 2 * 128
+    # Left-padded or plain batches (one sequence per row, none longer than the row) stay one forward.
+    assert dsv41.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[2, 3, 0, 1]]
+
+
+@needs_native
+def test_packed_row_split_into_several_relayout_forwards_matches_per_document_runs():
+    model = _tiny_native().train()
+    lengths = [30, 2, 3, 1, 2, 4, 2, 3]
+    assert len(dsv41.relayout_groups(lengths, sum(lengths))) > 1
+    gen = torch.Generator().manual_seed(7)
+    docs = [torch.randint(0, 512, (n,), generator = gen) for n in lengths]
+    starts = [sum(lengths[:k]) for k in range(len(lengths))]
+    ids = torch.cat(docs).unsqueeze(0)
+    pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0)
+    calls = []
+    forward = type(model.model).forward
+
+    def counting(self, *args, **kwargs):
+        calls.append(kwargs.get("position_ids") is None)
+        return forward(self, *args, **kwargs)
+
+    type(model.model).forward = counting
+    try:
+        out = model(input_ids = ids, position_ids = pos, output_hidden_states = True)
+    finally:
+        type(model.model).forward = forward
+    assert calls.count(True) > 1  # several relayout forwards
+    assert len(out.hidden_states) == model.config.get_text_config().num_hidden_layers + 1
+    for doc, lo in zip(docs, starts):
+        alone = model(input_ids = doc.unsqueeze(0)).logits[0]
+        torch.testing.assert_close(out.logits[0, lo : lo + len(doc)], alone, rtol = 1e-5, atol = 1e-5)

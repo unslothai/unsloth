@@ -1715,6 +1715,23 @@ def pipeline_handoff_keys(config, cut):
     return sorted(keys)
 
 
+def relayout_groups(lengths, budget):
+    """Segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
+    `budget` tokens (a longer segment runs alone). Left-padded and plain batches stay one group."""
+    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
+    groups, group, width = [], [], 0
+    for k in order:
+        if group and width * (len(group) + 1) > budget:
+            groups.append(group)
+            group = []
+        if not group:
+            width = lengths[k]
+        group.append(k)
+    if group:
+        groups.append(group)
+    return groups
+
+
 def _forward_segments_call(model, *args, **kwargs):
     return model._forward_segments(*args, **kwargs)
 
@@ -2315,37 +2332,51 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             )
         bsz, seqlen, hidden = inputs_embeds.shape
         device = inputs_embeds.device
-        longest = max(length for _, _, length in segments)
-        idx = torch.full((len(segments), longest), -1, dtype = torch.long)
-        for k, (row, start, length) in enumerate(segments):
-            idx[k, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
-        idx = idx.to(device)
-        valid = idx >= 0
-        safe = idx.clamp(min = 0)
-        embeds = inputs_embeds.reshape(bsz * seqlen, hidden)[safe]
-        ids = None
-        if input_ids is not None:
-            ids = input_ids.reshape(-1)[safe].masked_fill(~valid, 0)
-        out = self.forward(
-            input_ids = ids,
-            attention_mask = valid.long(),
-            position_ids = None,
-            inputs_embeds = embeds,
-            output_hidden_states = output_hidden_states,
-            **kwargs,
-        )
-        dst = idx[valid]
+        flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
+        flat_ids = input_ids.reshape(-1) if input_ids is not None else None
+        dsts, lasts, layers = [], [], None
+        # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
+        # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
+        for group in relayout_groups([length for _, _, length in segments], bsz * seqlen):
+            longest = max(segments[k][2] for k in group)
+            idx = torch.full((len(group), longest), -1, dtype = torch.long)
+            for j, k in enumerate(group):
+                row, start, length = segments[k]
+                idx[j, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
+            idx = idx.to(device)
+            valid = idx >= 0
+            safe = idx.clamp(min = 0)
+            ids = flat_ids[safe].masked_fill(~valid, 0) if flat_ids is not None else None
+            out = self.forward(
+                input_ids = ids,
+                attention_mask = valid.long(),
+                position_ids = None,
+                inputs_embeds = flat_embeds[safe],
+                output_hidden_states = output_hidden_states,
+                **kwargs,
+            )
+            dsts.append(idx[valid])
+            lasts.append(out.last_hidden_state[valid])
+            if out.hidden_states is not None:
+                states = [h[valid] for h in out.hidden_states]
+                layers = (
+                    [[h] for h in states]
+                    if layers is None
+                    else [a + [h] for a, h in zip(layers, states)]
+                )
+        dst = torch.cat(dsts) if len(dsts) > 1 else dsts[0]
 
-        def back(h):
+        def back(parts):
+            h = torch.cat(parts) if len(parts) > 1 else parts[0]
             full = h.new_zeros(bsz * seqlen, h.shape[-1])
-            full = full.index_put((dst,), h[valid])
+            full = full.index_put((dst,), h)
             return full.view(bsz, seqlen, h.shape[-1])
 
         hidden_states = None
-        if out.hidden_states is not None:
-            hidden_states = tuple(back(h) for h in out.hidden_states)
+        if layers is not None:
+            hidden_states = tuple(back(parts) for parts in layers)
         return BaseModelOutputWithPast(
-            last_hidden_state = back(out.last_hidden_state),
+            last_hidden_state = back(lasts),
             past_key_values = None,
             hidden_states = hidden_states,
         )
