@@ -249,7 +249,8 @@ export function UpdateBanner({
                   </Button>
                 </>
               ) : (
-                <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
+                // ml-auto: a longer label wraps this group onto its own line; keep it right-aligned there.
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
                   <Button
                     size="sm"
                     variant="ghost"
