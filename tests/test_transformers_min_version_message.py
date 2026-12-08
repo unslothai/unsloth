@@ -13,7 +13,7 @@ _NAMES = {
     "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
     "_transformers_model_types",
     "_raise_if_transformers_too_old",
-    "TransformersTooOldError",
+    "raise_if_transformers_too_old_in_chain",
     "_MODEL_TYPE_IN_ERROR",
 }
 
@@ -24,7 +24,7 @@ def _load_helper(registered = ()):
     nodes = [
         n
         for n in tree.body
-        if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in _NAMES)
+        if (isinstance(n, ast.FunctionDef) and n.name in _NAMES)
         or (
             isinstance(n, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id in _NAMES for t in n.targets)
@@ -35,6 +35,10 @@ def _load_helper(registered = ()):
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(MINIMUM), "exec"), ns)
     ns["_transformers_model_types"] = lambda: frozenset(registered)
     return ns["_raise_if_transformers_too_old"]
+
+
+def _load_chain_helper():
+    return _load_helper().__globals__["raise_if_transformers_too_old_in_chain"]
 
 
 def _unrecognized(model_type):
@@ -99,6 +103,32 @@ def test_gguf_refusal_names_the_minimum(model_type):
 )
 def test_type_outside_the_refusal_falls_through(message):
     _load_helper()(message)
+
+
+def test_error_is_a_picklable_marked_import_error():
+    import pickle
+
+    with pytest.raises(ImportError) as info:
+        _load_helper()(_unrecognized("inkling2_loop"))
+    # A process pool unpickles it in the parent: a builtin type, the marker kept.
+    assert type(info.value) is ImportError
+    again = pickle.loads(pickle.dumps(info.value))
+    assert again._unsloth_transformers_minimum and str(again) == str(info.value)
+
+
+def test_chain_names_the_minimum_once():
+    check = _load_chain_helper()
+    # A wrapper (e.g. a saved adapter's base probe) re-raises transformers' refusal under its own message.
+    try:
+        try:
+            raise ValueError(_unrecognized("inkling2_loop"))
+        except ValueError as refusal:
+            raise ValueError("Unsloth: the adapter's base could not be loaded.") from refusal
+    except ValueError as error:
+        with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"') as info:
+            check(error)
+    check(info.value)  # already named: nothing new
+    check(ValueError("unrelated"))
 
 
 def test_registry_probe_reads_transformers():

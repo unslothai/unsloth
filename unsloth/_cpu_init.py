@@ -257,7 +257,7 @@ def _attach_cpu_lora_gguf(model):
 def _raise_if_transformers_too_old(error):
     # As the GPU loaders: name the transformers release a model type needs.
     minimum = _load_by_file("_cpu_transformers_minimum", "models", "_transformers_minimum.py")
-    minimum._raise_if_transformers_too_old(str(error))
+    minimum.raise_if_transformers_too_old_in_chain(error)
 
 
 class FastLanguageModel(FastCPUModel):

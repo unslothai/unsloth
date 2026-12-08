@@ -43,6 +43,7 @@ from .._gguf_load import (
     recorded_gguf_retry_kwargs,
 )
 from ..kernels import dequant_cache as _dequant_cache
+from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -2534,6 +2535,8 @@ def gguf_packed_config_scope(fn):
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
+                    # A saved adapter's base config is probed in here too: name the minimum before any retry.
+                    raise_if_transformers_too_old_in_chain(error)
                     packed = gguf_packed_retry_kwargs(error, kwargs)
                     if packed is None:
                         flush_gguf_dense_notes()
@@ -2549,6 +2552,9 @@ def gguf_packed_config_scope(fn):
                 finally:
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
+        except Exception as error:
+            raise_if_transformers_too_old_in_chain(error)
+            raise
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded

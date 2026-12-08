@@ -408,8 +408,6 @@ def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
 @pytest.mark.parametrize("gguf_packed", [None, False])
 def test_named_minimum_is_not_retried_packed(gguf_packed):
     # The loaders' minimum check raises from the GGUF refusal: retrying packed would replace it.
-    from unsloth.models._transformers_minimum import TransformersTooOldError
-
     kwargs = {"gguf_file": "m.gguf"}
     if gguf_packed is not None:
         kwargs["gguf_packed"] = gguf_packed
@@ -417,9 +415,37 @@ def test_named_minimum_is_not_retried_packed(gguf_packed):
         try:
             raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
         except ValueError:
-            raise TransformersTooOldError("Unsloth: ... does not support Inkling 2.")
+            named = ImportError("Unsloth: ... does not support Inkling 2.")
+            named._unsloth_transformers_minimum = True
+            raise named
     except ImportError as error:
         assert gp.gguf_packed_retry_kwargs(error, dict(kwargs)) is None
+
+
+@pytest.mark.parametrize("packed", [None, True])
+def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_path, packed):
+    # A saved adapter's base config is probed inside the loader, after its own minimum check.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from transformers.models.auto import configuration_auto
+
+    monkeypatch.delitem(configuration_auto.CONFIG_MAPPING_NAMES, "inkling2_loop", raising = False)
+    calls = []
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        calls.append(kwargs.get("gguf_packed"))
+        try:
+            raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+        except ValueError as refusal:
+            raise ValueError("Unsloth: could not load the adapter's base.") from refusal
+
+    kwargs = {"gguf_file": "m.gguf", "local_files_only": True}
+    if packed:
+        kwargs["gguf_packed"] = True
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        load(str(tmp_path), **kwargs)
+    assert len(calls) == 1  # named before any packed retry
 
 
 def test_config_builder_stays_usable_for_the_tokenizer():
