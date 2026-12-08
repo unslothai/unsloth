@@ -334,25 +334,7 @@ def _apple_performance_cores() -> Optional[int]:
     return total or _sysctl("hw.perflevel0.physicalcpu") or _sysctl("hw.physicalcpu")
 
 
-def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
-    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
-    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
-    mask or the topology is unreadable."""
-    try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
-        return None
-    cores: set[str] = set()
-    for cpu in allowed:
-        try:
-            with open(f"{sysfs}/cpu{cpu}/topology/thread_siblings_list", encoding = "utf-8") as f:
-                siblings = f.read().strip()
-        except OSError:
-            return None
-        if not siblings:
-            return None
-        cores.add(siblings)
-    return len(cores) or None
+from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
 # 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
@@ -4764,7 +4746,10 @@ class SdCppDiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             if self._load_token != _load_token:
                 return
-            logger.error("sd_cpp.load_failed: %s", exc)
+            try:
+                logger.error("sd_cpp.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 # Displaced pipeline: give its account back GPU residency, drop its records.
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account

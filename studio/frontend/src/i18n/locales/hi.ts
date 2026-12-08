@@ -3978,6 +3978,10 @@ export const hi = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "टोकन उपयोग रिपोर्ट करें",
+        description: "एंडपॉइंट से सटीक टोकन गिनती मांगता है ताकि कॉन्टेक्स्ट बार असली उपयोग दिखाए। अगर एंडपॉइंट अनुरोध अस्वीकार करे तो इसे बंद करें।",
+      },
       title: "API",
       description: "OpenAI-संगत API के माध्यम से Unsloth तक पहुंचें।",
       readDocs: "API दस्तावेज़ पढ़ें",
@@ -5710,6 +5714,7 @@ export const hi = {
       filter: "फ़िल्टर",
       source: "स्रोत",
       fileType: "फ़ाइल का प्रकार",
+      unfiledOnly: "केवल फ़ोल्डर से बाहर के आइटम",
       clearFilters: "फ़िल्टर हटाएँ",
       workflow: "इससे बनाया गया",
       uploaded: "अपलोड की गई",
@@ -6032,6 +6037,14 @@ export const hi = {
     },
   },
   projectsPage: {
+    newFolder: "नया फ़ोल्डर",
+    newSubfolder: "नया सबफ़ोल्डर",
+    renameFolder: "फ़ोल्डर का नाम बदलें",
+    deleteFolder: "फ़ोल्डर हटाएं",
+    folderName: "फ़ोल्डर का नाम",
+    folderOptions: "फ़ोल्डर विकल्प",
+    moveToFolder: "फ़ोल्डर में ले जाएं",
+    removeFromFolder: "फ़ोल्डर से हटाएं",
     title: "प्रोजेक्ट",
     search: "प्रोजेक्ट खोजें",
     importExport: "प्रोजेक्ट इंपोर्ट / एक्सपोर्ट करें",

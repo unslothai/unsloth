@@ -3983,6 +3983,10 @@ export const ru = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Сообщать об использовании токенов",
+        description: "Запрашивает у эндпоинта точное число токенов, чтобы панель контекста показывала реальное использование. Отключите, если эндпоинт отклоняет запросы.",
+      },
       title: "API",
       description: "Доступ к Unsloth через OpenAI-совместимый API.",
       readDocs: "Читать документацию API",
@@ -5729,6 +5733,7 @@ export const ru = {
       filter: "Фильтр",
       source: "Источник",
       fileType: "Тип файла",
+      unfiledOnly: "Только элементы вне папок",
       clearFilters: "Сбросить фильтры",
       workflow: "Создано в",
       uploaded: "Загруженные",
@@ -6051,6 +6056,14 @@ export const ru = {
     },
   },
   projectsPage: {
+    newFolder: "Новая папка",
+    newSubfolder: "Новая подпапка",
+    renameFolder: "Переименовать папку",
+    deleteFolder: "Удалить папку",
+    folderName: "Название папки",
+    folderOptions: "Параметры папки",
+    moveToFolder: "Переместить в папку",
+    removeFromFolder: "Убрать из папки",
     title: "Проекты",
     search: "Поиск проектов",
     importExport: "Импорт / экспорт проектов",

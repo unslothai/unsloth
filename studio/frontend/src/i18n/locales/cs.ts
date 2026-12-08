@@ -4177,6 +4177,10 @@ export const cs = {
         "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo dočasnou veřejnou adresu URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Hlásit využití tokenů",
+        description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
       title: "API",
       description:
         "Přistupujte k Unsloth přes API kompatibilní s OpenAI a Anthropic.",
@@ -6095,6 +6099,7 @@ export const cs = {
       filter: "Filtr",
       source: "Zdroj",
       fileType: "Typ souboru",
+      unfiledOnly: "Pouze položky mimo složky",
       clearFilters: "Vymazat filtry",
       workflow: "Vytvořeno pomocí",
       uploaded: "Nahrané",
@@ -6438,6 +6443,14 @@ export const cs = {
     },
   },
   projectsPage: {
+    newFolder: "Nová složka",
+    newSubfolder: "Nová podsložka",
+    renameFolder: "Přejmenovat složku",
+    deleteFolder: "Smazat složku",
+    folderName: "Název složky",
+    folderOptions: "Možnosti složky",
+    moveToFolder: "Přesunout do složky",
+    removeFromFolder: "Odebrat ze složky",
     title: "Projekty",
     search: "Hledat projekty",
     importExport: "Import / export projektů",
