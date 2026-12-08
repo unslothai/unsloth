@@ -52,13 +52,9 @@ select_cuda_jit_tools() {
 }
 select_cuda_jit_tools || true
 
-# The CUDA 12.8 base ships a forward-compat libcuda (/usr/local/cuda-12.8/compat, driver 570). When the host driver is
-# older (535, 550, ...) the NVIDIA Container Toolkit loads it instead of the host's: bind-mounted into the library dir
-# (libnvidia-container's default cuda-compat-mode=mount) or put first in the loader cache (ldconfig mode). Forward
-# compat only works on data center GPUs: on GeForce and most RTX cards every CUDA call then fails with error 804, so
-# torch and llama.cpp see no GPU. CUDA 12 minor version compatibility already runs this image's 12.8 stack on the host's
-# own CUDA 12 driver, so when the compat libcuda fails and the host's works, load the host's.
-# UNSLOTH_CUDA_COMPAT: auto (default), 1 keeps the compat libcuda as is, 0 always uses the host driver.
+# On a pre-570 host the toolkit loads the base's 12.8 forward-compat libcuda, which fails with error 804 off data
+# center GPUs (GeForce / most RTX). CUDA 12 minor version compatibility runs the image on the host driver, so switch to it.
+# UNSLOTH_CUDA_COMPAT: auto (default), 1 keeps the compat libcuda, 0 always uses the host one.
 select_cuda_driver() {
     local mode="${UNSLOTH_CUDA_COMPAT:-auto}" rm_ver="" first="" probe f conf shim
     local host_lib="" host_ver="" host_rc="" compat_ver="" compat_rc=""
@@ -135,8 +131,7 @@ PY
         # host_ver >= 12000: a pre-12 driver cannot run this image's CUDA 12 stack either way
         [[ "${host_rc}" == "0" && "${host_ver}" -ge 12000 ]] || return 0
     fi
-    # A directory holding only the host libcuda, searched first: LD_LIBRARY_PATH for everything started from here, and,
-    # as root, the loader cache too (the compat dir dropped), so `docker exec` shells get it as well.
+    # As root also the loader cache, so `docker exec` shells get the host libcuda too.
     if [[ -w /etc/ld.so.conf.d ]] && command -v ldconfig >/dev/null 2>&1; then
         shim=/usr/local/lib/unsloth-host-libcuda
     else
