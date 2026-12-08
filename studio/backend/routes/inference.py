@@ -1590,7 +1590,7 @@ def _wants_stream_usage(payload) -> bool:
 
 
 def _is_openai_usage_only_sse(line: str) -> bool:
-    """Matches only standalone empty-choices usage chunks; content chunks with inline usage must relay."""
+    """Match standalone usage chunks so mixed content and error frames reach the caller."""
     if not isinstance(line, str) or not line.startswith("data:"):
         return False
     # Hot path: skip the parse unless the line literally contains the usage key.
@@ -1608,6 +1608,7 @@ def _is_openai_usage_only_sse(line: str) -> bool:
         and obj.get("usage") is not None
         and isinstance(obj.get("choices"), list)
         and not obj["choices"]
+        and not is_sse_error(obj.get("error"))
     )
 
 
@@ -4065,6 +4066,7 @@ from core.inference.external_provider import (
 )
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
+    is_sse_error,
     is_ui_control_sse_line,
     ServerToolCallStripper,
 )
@@ -8444,14 +8446,14 @@ def _monitor_openai_chunk(
 
 def _monitor_openai_error_message(data: dict) -> Optional[str]:
     error = data.get("error")
+    if not is_sse_error(error):
+        return None
     if isinstance(error, dict):
         message = error.get("message")
         if isinstance(message, str) and message:
             return message
         return json.dumps(error)
-    if isinstance(error, str) and error:
-        return error
-    return None
+    return str(error)
 
 
 def _is_openai_sse_done(raw_line: str) -> bool:
@@ -8510,11 +8512,7 @@ def _monitor_openai_sse_event(
     # Returns error if any line is an upstream error payload (HTTP 200 SSE data with an error key), so relays mark it failed, not kept warm.
     status = None
     for line in SSE_LINE_END.split(event.decode("utf-8", errors = "ignore")):
-        stripped = line.strip()
-        result = _monitor_openai_sse_line(monitor_id, stripped, context_length)
-        if result is None and not monitor_id:
-            # Relay still needs the error/done verdict when monitoring is off, or a failed stream claims the preview slot.
-            result = _sse_line_stream_status(stripped)
+        result = _openai_sse_status(monitor_id, line.strip(), context_length)
         if result == "error":
             status = "error"
         elif result == "done" and status is None:
@@ -8532,9 +8530,19 @@ def _sse_line_stream_status(raw_line: str) -> Optional[str]:
         data = json.loads(data_str)
     except json.JSONDecodeError:
         return None
-    if isinstance(data, dict) and _monitor_openai_error_message(data):
+    if isinstance(data, dict) and is_sse_error(data.get("error")):
         return "error"
     return None
+
+
+def _openai_sse_status(
+    monitor_id: Optional[str],
+    raw_line: str,
+    context_length = None,
+) -> Optional[str]:
+    if monitor_id:
+        return _monitor_openai_sse_line(monitor_id, raw_line, context_length)
+    return _sse_line_stream_status(raw_line)
 
 
 def _monitor_anthropic_usage(
@@ -33993,7 +34001,7 @@ async def _proxy_to_external_provider(
                     stream_failed = True
                 if managed is not None:
                     managed_finish.see(line)
-                monitor_event = _monitor_openai_sse_line(monitor_id, line)
+                monitor_event = _openai_sse_status(monitor_id, line)
                 if monitor_event is None:
                     try:
                         # stamp TTFT only for delta streams; stream:false reports total latency.
@@ -35332,7 +35340,7 @@ async def _collect_chat_completion(lines, model: str):
         if not isinstance(chunk, dict):
             continue
         error = chunk.get("error")
-        if error:
+        if is_sse_error(error):
             message = error.get("message") if isinstance(error, dict) else str(error)
             try:
                 status_code = int(error.get("code"))

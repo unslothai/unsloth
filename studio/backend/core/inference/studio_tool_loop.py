@@ -57,7 +57,7 @@ from core.inference.context_window import (
     tool_result_budget,
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
-from core.inference.sse_control_frames import sanitize_provider_sse_line
+from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     is_reprompt_repeat,
@@ -143,6 +143,11 @@ _TOOL_CANCELLED = (
 _TOOL_TRUNCATED = (
     "Unsloth did not execute this tool call because the provider stopped mid-call at its "
     "output limit."
+)
+
+_TOOL_PROVIDER_FAILED = (
+    "Unsloth did not execute this tool call because the provider failed before finishing "
+    "its response."
 )
 
 _TOOL_CHOICE_NONE = (
@@ -1663,6 +1668,7 @@ async def _stream_with_studio_tools(
         healer = None
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
+        provider_error_line: str | None = None
 
         # External APIs cannot separate decoding schemas from the prompt's tools.
         active_tools = controller.active_tools(include_deferred = True)
@@ -1707,6 +1713,14 @@ async def _stream_with_studio_tools(
                         _update_usage_snapshot(turn.usage, payload["usage"])
                     if isinstance(payload.get("timings"), dict):
                         last_timings = payload["timings"]
+                error = payload.get("error")
+                if is_sse_error(error):
+                    # Choice and usage filtering can swallow a mixed error chunk.
+                    if "choices" in payload or "usage" in payload:
+                        line = _sse({"error": error})
+                    provider_error_line = line
+                    break
+                if "usage" in payload:
                     if _is_usage_only(payload):
                         # Usage is withheld and sent as one sum at loop end, so multi-turn answers avoid partial counts.
                         continue
@@ -1815,25 +1829,26 @@ async def _stream_with_studio_tools(
                     else:
                         yield _rewrite_content(payload, choice, visible)
 
-            if healer is not None:
-                for kind, value in healer.finalize():
-                    if kind == "text":
-                        if value:
-                            turn.text.append(value)
-                            yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
-                    elif kind == "tool_call":
-                        turn.healed.append(value)
+            else:
+                if healer is not None:
+                    for kind, value in healer.finalize():
+                        if kind == "text":
+                            if value:
+                                turn.text.append(value)
+                                yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                        elif kind == "tool_call":
+                            turn.healed.append(value)
 
-            # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
-            if (
-                turn.healed
-                and turn.finish_reason not in ("length", "content_filter")
-                and policy.on_withheld_tool_call is not None
-            ):
-                policy.on_withheld_tool_call()
-            if held_final is not None:
-                yield held_final
-                held_final = None
+                # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
+                if (
+                    turn.healed
+                    and turn.finish_reason not in ("length", "content_filter")
+                    and policy.on_withheld_tool_call is not None
+                ):
+                    policy.on_withheld_tool_call()
+                if held_final is not None:
+                    yield held_final
+                    held_final = None
 
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
@@ -1859,7 +1874,8 @@ async def _stream_with_studio_tools(
         if policy.on_provider_turn_end is not None:
             policy.on_provider_turn_end()
 
-        if turn.provider_compaction is not None:
+        provider_failed = provider_error_line is not None
+        if not provider_failed and turn.provider_compaction is not None:
             compaction_message = turn.compaction_replay_message()
             assert compaction_message is not None
             system_messages = [
@@ -1875,7 +1891,7 @@ async def _stream_with_studio_tools(
             resumes_partial = False
 
         # stop is exempt: llama.cpp, vLLM finish valid calls with it; refusing disables them.
-        truncated = turn.finish_reason in ("length", "content_filter")
+        truncated = not provider_failed and turn.finish_reason in ("length", "content_filter")
         if truncated and healer is not None and turn.healed:
             # Truncated calls must not run; give back the exact healed span so the text survives, released at turn end since length is only known then.
             for healed_call in turn.healed:
@@ -1884,9 +1900,12 @@ async def _stream_with_studio_tools(
                     continue
                 turn.text.append(span)
                 yield _sse({"choices": [{"index": 0, "delta": {"content": span}}]})
-        # Truncation wins: half-written arguments are never shown.
         unrun_reason = None
-        if truncated:
+        if provider_failed:
+            # Healed calls have not been relayed.
+            turn.healed.clear()
+            unrun_reason = _TOOL_PROVIDER_FAILED
+        elif truncated:
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
@@ -1898,7 +1917,7 @@ async def _stream_with_studio_tools(
                 for card_line in _unrun_call_card(
                     tool_name = name,
                     tool_call_id = unrun_id,
-                    arguments = {} if truncated else raw_call.get("arguments"),
+                    arguments = {} if truncated or provider_failed else raw_call.get("arguments"),
                     result = unrun_reason,
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
@@ -1909,6 +1928,9 @@ async def _stream_with_studio_tools(
             # Clear the badge only when a call was streamed, so the client closes the card of a refused call; [DONE]-only streams have no other boundary.
             if turn.by_index:
                 yield _status_sse("")
+            if provider_error_line is not None:
+                yield provider_error_line
+                break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.

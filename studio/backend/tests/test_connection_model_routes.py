@@ -637,6 +637,21 @@ def test_chat_completions_without_stream_returns_one_completion_object(v1):
     assert FakeExternalClient.calls[-1]["stream"]["stream"] is True
 
 
+def test_chat_completions_without_stream_rejects_empty_provider_error(v1, monkeypatch):
+    async def failed_stream(self, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", failed_stream)
+    resp = v1.post(
+        "/v1/chat/completions",
+        json = {"model": CONNECTION_MODEL, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["error"]["message"] == "The connection failed."
+
+
 def test_messages_forwards_an_output_format_to_the_connection(v1):
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     resp = v1.post(

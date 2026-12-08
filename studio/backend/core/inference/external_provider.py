@@ -33,7 +33,7 @@ from core.inference.openai_responses_shared import (
     responses_usage_to_chat,
     response_event_type,
 )
-from core.inference.sse_control_frames import sanitize_provider_sse_line
+from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.openai_realtime_speech import (
     create_openai_realtime_speech,
@@ -2216,13 +2216,15 @@ class ExternalProviderClient:
                         }
                     )
 
-                def _build_web_search_tool_end() -> str:
+                def _build_web_search_tool_end(*, interrupted: bool = False) -> str:
                     blocks: list[str] = []
                     for cit in web_search_citations:
                         line = f"Title: {cit['title']}\nURL: {cit['url']}"
                         if cit.get("snippet"):
                             line += f"\nSnippet: {cit['snippet']}"
                         blocks.append(line)
+                    if interrupted:
+                        blocks.append("(search interrupted by provider error)")
                     return _emit_synthetic_tool_event(
                         {
                             "type": "tool_end",
@@ -2269,13 +2271,17 @@ class ExternalProviderClient:
                                     parsed = None
                                 if isinstance(parsed, dict):
                                     # Mid-stream error event: OpenRouter returns 200 then surfaces the failure as an SSE error event.
-                                    if "error" in parsed:
+                                    error = parsed.get("error")
+                                    if is_sse_error(error):
                                         event_counts["error"] = event_counts.get("error", 0) + 1
                                         logger.warning(
                                             "%s SSE error event: %s",
                                             self.provider_type,
-                                            parsed.get("error"),
+                                            error,
                                         )
+                                        if web_search_tool_started and not web_search_tool_ended:
+                                            web_search_tool_ended = True
+                                            yield _build_web_search_tool_end(interrupted = True)
                                     else:
                                         event_counts["delta"] = event_counts.get("delta", 0) + 1
                                     # Latch the first non-empty chunk `model` (the router-picked model) so logs and proxy callers see it.
