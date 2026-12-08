@@ -315,8 +315,9 @@ def _bare_helper(monkeypatch):
 
 @pytest.mark.parametrize("eager_first", [True, False])
 def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first, monkeypatch):
-    """An eager TP-2 load installs both: this step at the load site, the Q/K-RoPE shard fusion after placement. In
-    either wrapping order an attention the fusion claims runs only its kernel; an unclaimed one keeps this one."""
+    """A deferred load installs this step, its background compile then the Q/K-RoPE fusion; a later eager load in the
+    same process installs this step over it. In either wrapping order an attention the fusion claims runs only its
+    kernel; an unclaimed one keeps this one."""
     from core.inference import diffusion_qwenimage21_fused as q21f
     from core.inference import diffusion_qwenimage21_qkrope as qk
 
@@ -368,7 +369,7 @@ def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first,
 
 
 def test_a_later_load_does_not_rewrap_under_the_fused_qkv_helper(monkeypatch):
-    """The fused-QKV helper wrapped ours (shard fusion after placement): the next load's install finds ours in the
+    """The fused-QKV helper wrapped ours (a background compile): the next load's install finds ours in the
     chain and wraps nothing; uninstall from under the other wrapper leaves both in place."""
     from core.inference import diffusion_qwenimage21_fused as q21f
 
@@ -389,9 +390,36 @@ def test_a_later_load_does_not_rewrap_under_the_fused_qkv_helper(monkeypatch):
     assert qmod._qwenimage21_prepare_qkv is stock
 
 
+def test_ours_over_the_fused_qkv_helper_never_poses_as_it_and_unwinds_after_its_teardown(
+    monkeypatch,
+):
+    """Ours wrapping the fused-QKV helper copies none of its markers (else the helper would take ours for itself),
+    and a helper torn down while ours sat on it is dropped with ours, back to the stock helper."""
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    stock = _bare_helper(monkeypatch)
+    try:
+        assert q21f._patch_prepare(None, "qkrope")
+        fused = qmod._qwenimage21_prepare_qkv
+        assert e.install()
+        ours = qmod._qwenimage21_prepare_qkv
+        assert ours is not fused and ours.__wrapped__ is fused
+        assert not getattr(ours, "__unsloth_q21_fused__", False)
+        q21f.release_prepare("qkrope")  # torn down under ours: it cannot remove itself
+        assert qmod._qwenimage21_prepare_qkv is ours
+        e.uninstall()
+        assert qmod._qwenimage21_prepare_qkv is stock
+    finally:
+        e.uninstall()
+        q21f.release_prepare("qkrope")
+        with q21f._LOCK:
+            q21f._restore_prepare()
+    assert qmod._qwenimage21_prepare_qkv is stock
+
+
 def test_the_load_site_installs_before_tp2_placement():
-    """Studio's order on an eager TP-2 load: this step at the load site, then TP-2 placement (and any shard fusion
-    after it), so the fused-QKV helper wraps ours. Either order is safe (the test above), this pins the usual one."""
+    """Studio's order on an eager TP-2 load: this step at the load site, then TP-2 placement, whose shard copies
+    carry the per-attention state set here (shard_attentions covers a later set_state / demote)."""
     import inspect
 
     from core.inference import diffusion

@@ -283,13 +283,13 @@ def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
     return out
 
 
-# diffusion_qwenimage21_qkrope's per-attention mark (TP-2 shards, compiled loads); read here without importing it.
+# diffusion_qwenimage21_qkrope's per-attention mark (set by the pre-compile stage); read here without importing it.
 _QKROPE_MARK = "_unsloth_q21_qkrope"
 
 
 def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
     """The Q/K-RoPE fusion claims this attention: it runs its own q/k prologue, so this one steps aside whichever
-    of the two wrapped the QKV helper first (never both on one attention)."""
+    of the two wrapped the QKV helper first (a later load on a process whose compile installed it; never both)."""
     if not attn.__dict__.get(_QKROPE_MARK, False):
         return False
     try:
@@ -300,7 +300,6 @@ def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
 
 
 def _make_prepare(mod: Any, stock: Any) -> Any:
-    @functools.wraps(stock)
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
@@ -337,8 +336,24 @@ def _make_prepare(mod: Any, stock: Any) -> Any:
                 value = torch.cat([cached_v, value], dim = 1)
         return query, key, value, query.shape[1]
 
+    # updated=(): never copy the wrapped helper's markers (the fused-QKV helper's would make ours pass as it)
+    functools.update_wrapper(
+        _qwenimage21_prepare_qkv,
+        stock,
+        assigned = ("__module__", "__name__", "__qualname__", "__doc__"),
+        updated = (),
+    )
     _qwenimage21_prepare_qkv.__unsloth_q21_eager__ = True
     return _qwenimage21_prepare_qkv
+
+
+def _wraps(fn: Any, target: Any) -> bool:
+    seen = 0
+    while fn is not None and seen < 16:
+        if fn is target:
+            return True
+        fn, seen = getattr(fn, "__wrapped__", None), seen + 1
+    return False
 
 
 def _unpatched_rmsnorm_forward(forward: Any) -> Any:
@@ -385,8 +400,8 @@ def install(logger: Any = None) -> bool:
         if getattr(current, "__unsloth_q21_eager__", False):
             return True
         installed = _STOCK.get("installed")
-        if installed is not None and getattr(current, "__unsloth_q21_fused__", False):
-            # the fused-QKV helper wrapped ours after it installed (TP-2 shard fusion): still in the chain
+        if installed is not None and _wraps(current, installed):
+            # the fused-QKV helper wrapped ours after it installed (a background compile): still in the chain
             return True
         why = why_unsupported(mod)
         if why is not None:
@@ -412,6 +427,18 @@ def uninstall() -> None:
             return
         stock = _STOCK.pop("prepare", None)
         _STOCK.pop("installed", None)
+        try:
+            from . import diffusion_qwenimage21_fused as q21f
+
+            # a fused-QKV helper torn down while ours sat on it: drop it too, it can no longer remove itself
+            while (
+                getattr(stock, "__unsloth_q21_fused__", False)
+                and q21f._STATE.get("installed") is not stock
+                and getattr(stock, "__wrapped__", None) is not None
+            ):
+                stock = stock.__wrapped__
+        except Exception:  # noqa: BLE001
+            pass
         if stock is not None:
             mod._qwenimage21_prepare_qkv = stock
 
