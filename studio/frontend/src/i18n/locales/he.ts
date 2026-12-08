@@ -2430,6 +2430,11 @@ export const he = {
         timeFormatSystem: "ברירת המחדל של המערכת",
         timeFormat12: "12 שעות",
         timeFormat24: "24 שעות",
+        timeZone: "אזור זמן",
+        timeZoneDescription: "הצגת שעות באזור הזמן שתבחרו.",
+        timeZoneSystem: "ברירת המחדל של המערכת",
+        timeZoneSearch: "חיפוש אזורי זמן",
+        timeZoneNoResults: "לא נמצאו אזורי זמן תואמים",
       },
       notifications: {
         sectionTitle: "התראות",

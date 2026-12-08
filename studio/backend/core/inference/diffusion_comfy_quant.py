@@ -2234,6 +2234,10 @@ def load_comfy_quant_transformer(
         schemes[v[0]] for v in block_native.values()
     }
     on_torchao = {s for s, count in built.items() if count and s not in native_schemes}
+    if TQ_FP8 in on_torchao:
+        # Bypasses _make_quant_config: cards without row-wise fp8 _scaled_mm (Windows) fail at step 1 without it.
+        from .diffusion_transformer_quant import _install_fp8_unit_scale, _resolve_fast_accum
+        _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
     if finalize:
         from .diffusion_transformer_quant import apply_small_m_padding, apply_zero_row_guard
         for scheme in sorted(on_torchao):

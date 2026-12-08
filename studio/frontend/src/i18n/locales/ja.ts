@@ -2343,6 +2343,11 @@ export const ja = {
         timeFormatSystem: "システムのデフォルト",
         timeFormat12: "12時間制",
         timeFormat24: "24時間制",
+        timeZone: "タイムゾーン",
+        timeZoneDescription: "選択したタイムゾーンで時刻を表示します。",
+        timeZoneSystem: "システムのデフォルト",
+        timeZoneSearch: "タイムゾーンを検索",
+        timeZoneNoResults: "一致するタイムゾーンがありません",
       },
       notifications: {
         sectionTitle: "通知",

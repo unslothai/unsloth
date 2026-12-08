@@ -2350,6 +2350,11 @@ export const ko = {
         timeFormatSystem: "시스템 기본값",
         timeFormat12: "12시간제",
         timeFormat24: "24시간제",
+        timeZone: "시간대",
+        timeZoneDescription: "선택한 시간대로 시간을 표시합니다.",
+        timeZoneSystem: "시스템 기본값",
+        timeZoneSearch: "시간대 검색",
+        timeZoneNoResults: "일치하는 시간대가 없습니다",
       },
       notifications: {
         sectionTitle: "알림",
