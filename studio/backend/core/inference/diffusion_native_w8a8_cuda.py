@@ -126,6 +126,15 @@ def _persisted(
     return value
 
 
+def _routes(index: int) -> Any:
+    """Every tile ``_gemm_tile`` can pick on card ``index``: a probe's verdict covers only the kernels it launched, and
+    the per-shape rules move without the default (a shape tile dropped after an out-of-memory probe is not stored)."""
+    from . import diffusion_int8_gemm as g8
+    return _jsonable(
+        [_STATE["gemm_cfg"].get(index), g8._DEVICE_CFG.get(index), g8._DEVICE_TILES.get(index, ())]
+    )
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [_jsonable(v) for v in value]
@@ -958,7 +967,7 @@ def _gemm_probe(index: int) -> Optional[str]:
     # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
     _STATE.setdefault("gemm_probing", set()).add(index)
     _STATE["gemm"][index] = True
-    why = _persisted(index, f"gemm|{_jsonable(cfg)}", lambda: _gemm_cases_probe(index))
+    why = _persisted(index, f"gemm|{_routes(index)}", lambda: _gemm_cases_probe(index))
     if why is not None:
         return why
     _tma_verdict(index, "tma", lambda: _stored_tma(index))
@@ -991,7 +1000,7 @@ def _stored_tma(index: int) -> Optional[tuple]:
     want = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
     if want is None:
         return None
-    slot = f"tma|{_jsonable(want)}|{_jsonable(_STATE['gemm_cfg'].get(index))}"
+    slot = f"tma|{_jsonable(want)}|{_routes(index)}"
     return _persisted(index, slot, lambda: _tma_probe(index), _tile_or_none)
 
 
@@ -1083,7 +1092,7 @@ def _tma_folds(index: int) -> None:
 
 
 def _stored_fold(index: int, kind: str) -> bool:
-    tiles = (_STATE["tma"].get(index), _STATE["gemm_cfg"].get(index))
+    tiles = (_STATE["tma"].get(index), _routes(index))
     return bool(
         _persisted(
             index, f"tma_{kind}|{_jsonable(tiles)}", lambda: _tma_fold_probe(index, kind), bool
@@ -1265,7 +1274,7 @@ def prepare_gemm(index: int) -> bool:
         _STATE.get("gemm_probing", set()).discard(index)
         if why is None:
             _STATE["gemm_op"] = _gemm_op()
-            cfg = _jsonable(_STATE["gemm_cfg"].get(index))
+            cfg = _routes(index)
             if (
                 fold_enabled("residual")
                 and _gemm_res_op() is not None

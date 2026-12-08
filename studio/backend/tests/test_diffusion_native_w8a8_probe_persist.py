@@ -279,3 +279,14 @@ def test_real_res_probe_counts_its_own_out_of_memory_as_a_fault(monkeypatch):
     assert mod._res_probe(0) is False
     assert mod._act_probe(0) is False
     assert mod._FAULTS[0] == before + 2
+
+
+def test_shape_tile_change_reprobes_the_native_gemm(monkeypatch, card):
+    # a shape tile dropped after an out-of-memory probe is not stored, so the next load can route it back in
+    monkeypatch.setattr(g8, "_DEVICE_CFG", {0: _GEMM_CFG})
+    monkeypatch.setattr(g8, "_DEVICE_TILES", {0: ()})
+    _load(monkeypatch, card)
+    g8._DEVICE_TILES[0] = ((1, 4096, 1, 4096, tuple(v + 1 for v in _GEMM_CFG)),)
+    runs, _ = _load(monkeypatch, card)
+    assert {"gemm", "res", "act"} <= set(runs)
+    assert _load(monkeypatch, card)[0] == []
