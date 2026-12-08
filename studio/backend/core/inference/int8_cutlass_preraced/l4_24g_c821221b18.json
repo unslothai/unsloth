@@ -2,12 +2,13 @@
  "card": {
   "capability": "8.9",
   "driver": "cuda13000,nvrm580.82.07",
-  "mem_gib": 22,
+  "mem_gib": 24,
   "name": "NVIDIA L4",
   "power_w": "72"
  },
  "format": 1,
- "key": "NVIDIA L4|8.9|mem_gib=22|2.13.0+cu130|13.0|3.7.1|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=False|c2859fc761dfdb11cd00",
+ "key": "NVIDIA L4|8.9|mem_gib=24|2.13.0+cu130|13.0|3.7.1|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=False|c2859fc761dfdb11cd00",
+ "key_code": "ec4c944e598dcdb84b6e",
  "race": {
   "(18432, 3072, 'torch.float32', 'torch.float32', False)": {
    "16384": "unseen",

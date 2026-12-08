@@ -1810,9 +1810,6 @@ def _plan_or_defer(
     from . import diffusion_int8_cutlass_defer as defer
     from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
-    if recs:
-        # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before)
-        _preraced_seed(index, logger)
     ready: list = []
     missed: list = []
     try:
@@ -1828,6 +1825,8 @@ def _plan_or_defer(
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         ):
+            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before)
+            _preraced_seed(index, logger)
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []

@@ -6,18 +6,21 @@
 A fresh install has no stored race verdict, so its int8 weight shapes run the Triton kernel until the deferred race
 has run between renders (priced since #21954; on an RTX 3090 FLUX.3 Klein first session that costs about 4% end to
 end). A table raced on the same card model and build seeds this card's race cache with the shapes it has no verdict
-for, so the first load serves those winners as a returning session does. The card still confirms them itself: the
-sustained whole-step check runs after the first image, as for any stored plan, and its veto persists as before.
+for, so the first load serves those winners as a returning session does. Only image loads that arm the sustained
+whole-step check are seeded: the card still confirms the winners itself after the first image, and its veto persists
+as before. Video loads, ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``, the sm75 family and ``STEP_CHECK=0`` race as before.
 
-A table is used only on an exact match: card name, compute capability, memory (GiB) and every other field of the race
-cache key (torch, CUDA, Triton, the CUTLASS library and race code digest, today's Triton tiles, the race switches),
-except the card's power limit and driver. It never replaces a shape the card has an entry for (raced, partial or
-skipped), and never writes the step / render-check tables, so a local verdict and a stored veto always win.
-``UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED=0`` seeds nothing, and drops seeded shapes the card has not re-raced."""
+A table is used only on an exact match: card name, compute capability, memory (even GiB) and every other field of the
+race cache key (torch, CUDA, Triton, the CUTLASS library and race code digest, today's Triton tiles, the race
+switches), except the driver; the card's power limit must be within 10% of the one the table was raced at. It never
+replaces a shape the card has an entry for (raced, partial or skipped), and never writes the step / render-check
+tables, so a local verdict and a stored veto always win. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED=0`` seeds nothing,
+and drops the seeded shapes whose seeded points the card has not re-raced."""
 
 from __future__ import annotations
 
 import json
+import math
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -29,6 +32,8 @@ _DIR = Path(__file__).resolve().parent / "int8_cutlass_preraced"
 # race cache key fields that differ between two units of one card model without moving its race winners
 _LOCAL_FIELDS = ("power_w=", "driver=")
 _MARKERS = ("skipped", "unseen")
+# a power cap (or raised limit) past this share of the table's raced limit races on the card instead
+_POWER_TOLERANCE = 0.10
 
 
 def enabled() -> bool:
@@ -47,9 +52,9 @@ def seed_key(ckey: str, mem_gib: int) -> str:
 
 
 def mem_gib(total_bytes: int) -> int:
-    """A card's memory as the even GiB count it is sold by: CUDA reports 0.4-1 GiB under the label (an RTX 4090's
-    24 GiB reads ~23.6, an L4's ~22.0), so plain rounding would split one model across driver versions."""
-    return int(round(int(total_bytes) / 2**31)) * 2
+    """A card's memory as the even GiB count it is sold by. CUDA always reports under the label (an RTX 4090's 24 GiB
+    reads ~23.6, an L4's 24 GB ~22.0, a T4's 16 GB ~14.7), so rounding up to even GiB keeps one model on one key."""
+    return int(math.ceil(int(total_bytes) / 2**31 - 1e-9)) * 2
 
 
 def _mem_gib(index: int) -> int:
@@ -80,8 +85,11 @@ def _valid(doc: Any) -> bool:
         return False
     if not all(isinstance(s, str) and s.startswith("(") and _valid_hit(h) for s, h in race.items()):
         return False
+    # a row bucket the table has no verdict for would make every seeded load race that shape
     return all(
-        s in race and isinstance(b, list) and all(type(x) is int and x > 0 for x in b)
+        s in race
+        and isinstance(b, list)
+        and all(type(x) is int and x > 0 and str(x) in race[s] for x in b)
         for s, b in rows.items()
     )
 
@@ -110,22 +118,48 @@ def tables() -> dict:
     return out
 
 
+def _never_reraced(cur: Any, seeded: Any) -> bool:
+    """Every point the table seeded still holds the seeded tile: buckets a serving point lent its tile to, or a new
+    row bucket raced live, may sit beside them."""
+    return (
+        isinstance(cur, dict)
+        and isinstance(seeded, dict)
+        and all(m in cur and cur[m] == v for m, v in seeded.items())
+    )
+
+
 def _unseed(table: dict, ckey: str) -> bool:
-    """Drop the shapes and row records a table seeded that still read exactly as seeded."""
+    """Drop the shapes a table seeded whose seeded points the card never re-raced (with the buckets lent from them),
+    and the row records it seeded that hold no other bucket."""
     prov = table.get(provenance_key(ckey))
     if not isinstance(prov, dict):
         return False
-    from .diffusion_int8_gemm import _rows_cache_key
+    from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key
 
-    for name, src in ((ckey, prov.get("race")), (_rows_cache_key(ckey), prov.get("rows"))):
-        cur = table.get(name)
-        if not isinstance(src, dict) or not isinstance(cur, dict):
-            continue
-        for skey, val in src.items():
-            if cur.get(skey) == val:
-                cur.pop(skey)
+    cached, lent = table.get(ckey), table.get(_inherit_cache_key(ckey))
+    for skey, val in (prov.get("race") or {}).items():
+        if isinstance(cached, dict) and _never_reraced(cached.get(skey), val):
+            cached.pop(skey)
+            if isinstance(lent, dict):
+                lent.pop(skey, None)
+    rows = table.get(_rows_cache_key(ckey))
+    for skey, val in (prov.get("rows") or {}).items():
+        cur = rows.get(skey) if isinstance(rows, dict) else None
+        if isinstance(cur, list) and isinstance(val, list) and set(cur) <= set(val):
+            rows.pop(skey)
     table.pop(provenance_key(ckey), None)
     return True
+
+
+def _power_ok(ckey: str, doc: dict) -> bool:
+    """This card's power limit is within ``_POWER_TOLERANCE`` of the table's (unknown on either side: no)."""
+    mine = next((f.split("=", 1)[1] for f in ckey.split("|") if f.startswith("power_w=")), "")
+    theirs = str((doc.get("card") or {}).get("power_w") or "")
+    try:
+        a, b = float(mine), float(theirs)
+    except ValueError:
+        return False
+    return b > 0 and abs(a - b) <= _POWER_TOLERANCE * b
 
 
 def seed(index: int, logger: Any = None) -> int:
@@ -134,21 +168,35 @@ def seed(index: int, logger: Any = None) -> int:
     try:
         import torch
 
+        from . import diffusion_int8_cutlass as cut
         from . import diffusion_int8_gemm as g8
 
         if not g8.cutlass_wanted(torch.cuda.get_device_capability(index)):
             return 0
         ckey = g8._cut_cache_key(index)
-        if not ckey or g8._CUT_PRERACED.get(index) == ckey:
+        on = enabled() and cut.step_check_enabled()
+        if not ckey or g8._CUT_PRERACED.get(index) == (ckey, on):
             return 0
-        g8._CUT_PRERACED[index] = ckey
-        if not enabled():
-            table = g8._cut_cache_read()
-            if _unseed(table, ckey):
-                g8._cut_cache_write(table)
+        g8._CUT_PRERACED[index] = (ckey, on)
+        if not on:
+            # the kill switch, or no whole-step check to confirm the shipped winners here
+            if not enabled():
+                table = g8._cut_cache_read()
+                if _unseed(table, ckey):
+                    g8._cut_cache_write(table)
             return 0
         mem = _mem_gib(index)
         found = tables().get(seed_key(ckey, mem))
+        if found is not None and not _power_ok(ckey, found[1]):
+            if logger is not None:
+                logger.info(
+                    "diffusion.int8_gemm: the pre-raced CUTLASS verdicts for this card model were raced at %s W; "
+                    "cuda:%d runs at %s W, so it races them itself",
+                    found[1]["card"].get("power_w"),
+                    index,
+                    next((f[8:] for f in ckey.split("|") if f.startswith("power_w=")), "?"),
+                )
+            return 0
         if found is None:
             if logger is not None:
                 logger.info(
@@ -179,7 +227,12 @@ def seed(index: int, logger: Any = None) -> int:
             if got and skey not in rows:
                 rows[skey] = list(got)
                 seeded_rows[skey] = list(got)
+        pkey = provenance_key(ckey)
         if not added:
+            if pkey in table and list(table)[-1] != pkey:
+                # keep the provenance record clear of the cache's oldest-first trim (it rescues only inheritance)
+                table[pkey] = table.pop(pkey)
+                g8._cut_cache_write(table)
             return 0
         for name_, val in ((ckey, cached), (rkey, rows)):
             table.pop(name_, None)
@@ -226,8 +279,8 @@ def export(
         rows = rows if isinstance(rows, dict) else {}
         race: dict = {}
         for skey, hit in entry.items():
-            if never_raced.get(skey) == hit or not isinstance(hit, dict):
-                continue
+            if not isinstance(hit, dict) or _never_reraced(hit, never_raced.get(skey)):
+                continue  # seeded here and never re-raced: not this card's verdict
             hit = {m: v for m, v in hit.items() if m not in (lent.get(skey) or {})}
             if _valid_hit(hit):
                 race[skey] = hit
@@ -245,8 +298,14 @@ def export(
                 "source": dict(source or {}),
                 # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
                 "race_code": _sources_digest(None),
+                "key_code": key_code(),
                 "race": race,
-                "rows": {s: list(b) for s, b in rows.items() if s in race and isinstance(b, list)},
+                # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
+                "rows": {
+                    s: [x for x in b if type(x) is int and str(x) in race[s]]
+                    for s, b in rows.items()
+                    if s in race and isinstance(b, list)
+                },
             }
         )
     return out
@@ -260,24 +319,48 @@ def file_name(doc: dict) -> str:
     return f"{name}_{doc['card']['mem_gib']}g_{hashlib.sha256(doc['key'].encode()).hexdigest()[:10]}.json"
 
 
+def key_code() -> str:
+    """The code that builds a table's key (the race cache key, today's tiles, the power read, ``seed_key``,
+    ``mem_gib``): an edit there can orphan every shipped table without moving the race code digest."""
+    import hashlib
+    import sys
+
+    from . import diffusion_int8_gemm as g8
+
+    h = hashlib.sha256(b"key-format=1\n")
+    h.update(
+        g8._code(g8.__file__, ("_cut_cache_key", "_today_tiles", "_card_power_limit_w")).encode()
+    )
+    h.update(
+        g8._code(sys.modules[__name__].__file__, ("seed_key", "mem_gib", "_LOCAL_FIELDS")).encode()
+    )
+    return h.hexdigest()[:20]
+
+
 def stale_reasons(doc: dict) -> list:
-    """Why a shipped table can no longer match this code (CPU only): its race code digest, or the Triton tiles its key
-    names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked only at run time."""
+    """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, or the Triton
+    tiles its key names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked only at
+    run time, by the exact key match."""
     from . import diffusion_int8_gemm as g8
 
     out = []
     if doc.get("race_code") != g8._sources_digest(None):
         out.append(f"race code {doc.get('race_code')} != {g8._sources_digest(None)}")
-    fields = doc["key"].split("|")
+    if doc.get("key_code") != key_code():
+        out.append(f"key code {doc.get('key_code')} != {key_code()}")
+    fields = str(doc.get("key") or "").split("|")
     try:
         cap = tuple(int(x) for x in fields[1].split("."))
-    except ValueError:
-        return out + [f"capability {fields[1]!r}"]
-    want = g8.arch_config(cap)
+    except (IndexError, ValueError):
+        return out + [f"capability field of {doc.get('key')!r}"]
+    # the arch tables themselves, not ``arch_config``: an env switch or a Triton version on the checking host must
+    # not hide an edit
+    want = g8._ARCH_CONFIG.get(cap)
     if want is not None:
+        rules = tuple(g8._SHAPE_TILES.get(cap, ()))
         today = next((f for f in fields if f.startswith("today=")), "")
-        if not today.startswith(f"today={want}+{g8.shape_tiles(cap)}+fix="):
-            out.append(f"{today} != today={want}+{g8.shape_tiles(cap)}+fix=...")
+        if not today.startswith(f"today={want}+{rules}+fix="):
+            out.append(f"{today} != today={want}+{rules}+fix=...")
     return out
 
 
@@ -293,14 +376,21 @@ def _main(argv: Optional[list] = None) -> int:
     ap.add_argument(
         "--source", default = "", help = "free text provenance (where and how it was raced)"
     )
+    ap.add_argument(
+        "--force",
+        action = "store_true",
+        help = "write tables this tree calls stale (run the exporter on the build that raced instead)",
+    )
     a = ap.parse_args(argv)
     table = json.loads(Path(a.cache).read_text(encoding = "utf-8"))
     os.makedirs(a.out, exist_ok = True)
     docs = export(table, a.mem_gib, {"note": a.source} if a.source else None)
     for doc in docs:
         path = Path(a.out) / file_name(doc)
-        for why in stale_reasons(doc):
-            print(f"warning: {path.name}: {why} (export with the build that raced)")
+        why = stale_reasons(doc)
+        if why and not a.force:
+            print(f"refused {path.name}: {'; '.join(why)} (export with the build that raced)")
+            return 2
         path.write_text(json.dumps(doc, indent = 1, sort_keys = True) + "\n", encoding = "utf-8")
         print(path, len(doc["race"]), "shape(s)")
     return 0 if docs else 1

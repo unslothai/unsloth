@@ -16,6 +16,7 @@ import sys
 
 import pytest
 
+from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_cutlass_defer as defer
 from core.inference import diffusion_int8_cutlass_preraced as pre
 from core.inference import diffusion_int8_gemm as g8
@@ -24,6 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_diffusion_int8_cutlass_defer import (  # noqa: F401 - the shared fixture resets the race state
     _call,
     _clean,
+    _cut_dicts,
     _env,
     _key,
     _rec,
@@ -50,7 +52,7 @@ def _doc(
     return {
         "format": 1,
         "key": key,
-        "card": {"name": "NVIDIA GeForce RTX 3090"},
+        "card": {"name": "NVIDIA GeForce RTX 3090", "power_w": "350"},
         "race": race,
         "rows": rows if rows is not None else {s: [4224] for s in race},
     }
@@ -108,7 +110,8 @@ def test_seed_key_drops_the_per_unit_fields_and_adds_memory():
     [
         (24217, 24),
         (23767, 24),
-        (22563, 22),
+        (22563, 24),
+        (15095, 16),
         (24576, 24),
         (16380, 16),
         (15360, 16),
@@ -118,7 +121,7 @@ def test_seed_key_drops_the_per_unit_fields_and_adds_memory():
     ],
 )
 def test_memory_reads_as_the_even_gib_label(mib, gib):
-    """CUDA reports a little under the label: one card model keeps one key across drivers."""
+    """CUDA reports under the label (an L4 sold as 24 GB reads ~22 GiB, a T4 ~14.7): one model keeps one key."""
     assert pre.mem_gib(mib * 2**20) == gib
 
 
@@ -137,13 +140,38 @@ def test_an_exact_match_serves_the_shipped_winners_from_the_first_image(monkeypa
     assert "pre-raced" in caplog.text
 
 
-def test_a_shipped_table_also_spares_a_load_time_race(monkeypatch, card):
-    """Loads that race at load (opt-out, video, sm75) read the seeded entry the same way."""
-    monkeypatch.setenv(defer.DEFER_ENV, "0")
+@pytest.mark.parametrize("off", ["defer", "step_check", "video"])
+def test_loads_without_the_whole_step_check_are_not_seeded(monkeypatch, card, off):
+    """Only image loads that confirm the shipped winners on the card are seeded: a load-time race (DEFER=0, a video
+    load) or a load with the whole-step check off races as before."""
     _ship(card, _doc(pre.seed_key(CKEY, 24)))
-    raced = _load(monkeypatch, {})
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    if off == "defer":
+        monkeypatch.setenv(defer.DEFER_ENV, "0")
+    if off == "step_check":
+        monkeypatch.setenv(cut.STEP_CHECK_ENV, "0")
+    if off == "video":
+        g8._plan_or_defer(0, [_rec()], True, False)  # no defer.allow(): no render hooks
+    else:
+        _image_load(0, [_rec()])
+    assert pre.provenance_key(CKEY) not in table
+    assert raced or defer.status()["state"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "power, seeded", [("350", True), ("330", True), ("300", False), ("", False)]
+)
+def test_a_power_capped_card_races_itself(monkeypatch, card, power, seeded):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    monkeypatch.setattr(
+        g8, "_cut_cache_key", lambda index: CKEY.replace("power_w=350", f"power_w={power}")
+    )
     plan = _image_load(0, [_rec()])
-    assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: 2}
+    assert (raced == [] and plan.get(_key()) == {512: None, 4224: 8, 16384: 2}) is seeded
+    assert (defer.status()["state"] == "pending") is not seeded
 
 
 @pytest.mark.parametrize(
@@ -237,6 +265,74 @@ def test_the_kill_switch_races_and_drops_unchanged_seeds(monkeypatch, card):
     assert SKEY not in table[CKEY + "|rows"] and pre.provenance_key(CKEY) not in table
 
 
+def _restart(monkeypatch, kill = False):
+    """A new process on the same card and cache file."""
+    for d in _cut_dicts():
+        d.clear()
+    defer._reset_for_tests()
+    if kill:
+        monkeypatch.setenv(pre.PRERACED_ENV, "0")
+
+
+def test_the_kill_switch_drops_seeds_after_a_lent_bucket_and_a_row_reorder(monkeypatch, card):
+    """Serving a nearby row bucket from a seeded point, a live race of a new bucket and the rows record reordering
+    do not make a seeded shape the card's own."""
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    table[CKEY][SKEY]["4160"] = 8  # lent by the 4224-row point
+    table[CKEY + "|inherited"] = {SKEY: {"4160": 4224}}
+    table[CKEY][SKEY]["4608"] = 1  # a live race of a new bucket
+    table[CKEY + "|rows"][SKEY] = [4224]
+    _restart(monkeypatch, kill = True)
+    plan = _image_load(0, [_rec()])
+    assert plan == {} and defer.status()["state"] == "pending"
+    assert SKEY not in table[CKEY] and SKEY not in table[CKEY + "|inherited"]
+    assert SKEY not in table[CKEY + "|rows"] and pre.provenance_key(CKEY) not in table
+
+
+def test_the_kill_switch_takes_effect_in_process(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    assert SKEY in table[CKEY]
+    monkeypatch.setenv(pre.PRERACED_ENV, "0")
+    g8._CUT_PLAN.clear()
+    g8._CUT_DONE.clear()
+    defer._reset_for_tests()
+    assert _image_load(0, [_rec()]) == {} and SKEY not in table[CKEY]
+
+
+def test_the_provenance_record_stays_clear_of_the_cache_trim(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    table.update({f"other|{i}": {} for i in range(5)})
+    _restart(monkeypatch)
+    _image_load(0, [_rec()])
+    # moved past every key written since, as the race entry itself is on each write
+    order = list(table)
+    assert order.index(pre.provenance_key(CKEY)) > order.index("other|4")
+
+
+def test_export_skips_a_seeded_shape_after_a_lent_bucket(monkeypatch):
+    table = {
+        CKEY: {SKEY: dict(SEED_HIT, **{"4160": 8})},
+        CKEY + "|rows": {SKEY: [4224, 4160]},
+        CKEY + "|inherited": {SKEY: {"4160": 4224}},
+        pre.provenance_key(CKEY): {"race": {SKEY: dict(SEED_HIT)}, "rows": {SKEY: [4224]}},
+    }
+    assert pre.export(table, 24) == []
+
+
+def test_a_row_bucket_without_a_verdict_is_not_shippable():
+    doc = _doc(pre.seed_key(CKEY, 24), rows = {SKEY: [4224, 4608]})
+    assert not pre._valid(doc)
+
+
 def test_export_ships_raced_points_only(monkeypatch):
     table = {
         CKEY: {SKEY: {"512": None, "4224": 8, "4608": 8, "16384": "unseen"}, SKEY2: dict(SEED_HIT)},
@@ -257,8 +353,10 @@ def test_export_ships_raced_points_only(monkeypatch):
     }
     # a lent bucket and a shape the card was seeded with (never raced here) stay out
     assert doc["race"] == {SKEY: {"512": None, "4224": 8, "16384": "unseen"}}
-    assert doc["rows"] == {SKEY: [4224, 4608]}
-    assert pre._valid(doc)
+    # the lent bucket's row goes too: a fresh card would race the shape for it
+    assert doc["rows"] == {SKEY: [4224]}
+    assert doc["race_code"] == g8._sources_digest(None) and doc["key_code"] == pre.key_code()
+    assert pre._valid(doc) and pre.stale_reasons(doc) == []
 
 
 def _shipped():
@@ -282,10 +380,9 @@ def test_shipped_tables_load_and_are_packaged():
         assert not any(f.startswith(pre._LOCAL_FIELDS) for f in fields), path.name
     assert len(pre.tables()) == len(files)
     root = pathlib.Path(pre.__file__).resolve().parents[4]
-    assert (
-        '"backend/core/inference/int8_cutlass_preraced/*.json"'
-        in (root / "pyproject.toml").read_text()
-    )
+    assert '"backend/core/inference/int8_cutlass_preraced/*.json"' in (
+        root / "pyproject.toml"
+    ).read_text(encoding = "utf-8")
 
 
 def test_the_seed_module_stays_out_of_the_race_key():
@@ -302,20 +399,26 @@ def test_shipped_tables_match_this_race_code_and_tiles():
         assert pre.stale_reasons(doc) == [], f"{path.name}: re-export or drop it"
 
 
-@pytest.mark.parametrize("edit", ["race_code", "tiles"])
+@pytest.mark.parametrize("edit", ["race_code", "tiles", "key_code", "env"])
 def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
     key = pre.seed_key(
         CKEY.replace("|8.6|", "|8.9|").replace("today=(64, 128)+()", "today=X+()"), 24
     )
-    doc = dict(_doc(key), race_code = g8._sources_digest(None))
-    want = g8.arch_config((8, 9))
+    doc = dict(_doc(key), race_code = g8._sources_digest(None), key_code = pre.key_code())
+    want = g8._ARCH_CONFIG[(8, 9)]
     doc["key"] = doc["key"].replace("today=X", f"today={want}")
     assert pre.stale_reasons(doc) == []
     if edit == "race_code":
         monkeypatch.setattr(g8, "_RACE_FORMAT", g8._RACE_FORMAT + 1)
         g8._sources_digest.cache_clear()
+    elif edit == "tiles":
+        monkeypatch.setitem(g8._ARCH_CONFIG, (8, 9), (128, 64, 64, 4, 4, 2))
+    elif edit == "key_code":
+        monkeypatch.setattr(pre, "key_code", lambda: "edited")
     else:
-        monkeypatch.setattr(g8, "arch_config", lambda cap: (128, 64, 64, 4, 4, 2))
+        # an env switch on the checking host must not hide a tile edit
+        monkeypatch.setenv(g8.INT8_GEMM_ENV, "0")
+        monkeypatch.setitem(g8._ARCH_CONFIG, (8, 9), (128, 64, 64, 4, 4, 2))
     try:
         assert pre.stale_reasons(doc)
     finally:
