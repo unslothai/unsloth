@@ -7837,8 +7837,16 @@ _NEW_SHARD1 = "1" * 64
     [
         pytest.param(
             # Shard 1 changed at the same path; shard 2 and the mmproj did not.
-            ((_SHARD1, "oldshard1", 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
-            ((_SHARD1, _NEW_SHARD1, 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
             600,
             400,
             None,
@@ -7846,8 +7854,16 @@ _NEW_SHARD1 = "1" * 64
         ),
         pytest.param(
             # An empty partial of the new shard, left before the job was claimed, is no sign this job's transfer has started.
-            ((_SHARD1, "oldshard1", 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
-            ((_SHARD1, _NEW_SHARD1, 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
             600,
             400,
             _NEW_SHARD1,
