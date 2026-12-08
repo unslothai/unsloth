@@ -261,6 +261,7 @@ def test_not_cached_during_cuda_graph_capture():
 def test_no_weakref_on_parameter_and_entries_die_with_it():
     import copy
     import gc
+    import io
     import pickle
 
     amax = fused.nvfp4_expert_amax
@@ -272,8 +273,41 @@ def test_no_weakref_on_parameter_and_entries_die_with_it():
         model.load_state_dict({"weight": torch.ones(16, 32), "bias": torch.zeros(16)})
     assert torch.equal(cache.cached_weight_amax(model.weight, amax), torch.ones(()))
     clone = pickle.loads(pickle.dumps(copy.deepcopy(model)))
+    buf = io.BytesIO()
+    torch.save(model.state_dict(keep_vars = True), buf)
+    buf.seek(0)
+    assert torch.equal(torch.load(buf, weights_only = True)["weight"], model.weight)
     assert torch.equal(cache.cached_weight_amax(clone.weight, amax), torch.ones(()))
     assert cache.nvfp4_amax_cache_stats()["entries"] > 0
     del model, clone
     gc.collect()
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+
+
+@torch.no_grad()
+def test_not_cached_inside_optimizer_step():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    seen = []
+
+    class RawWrite(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            p.data.mul_(2)  # no version bump on p
+
+    opt = RawWrite([p])
+    cache.cached_weight_amax(p, amax)
+    opt.register_step_post_hook(lambda *a: seen.append(cache.cached_weight_amax(p, amax)))
+    opt.step()  # per-optimizer post hooks run before the global one that clears the cache
+    assert torch.equal(seen[0], amax(p))
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
+def test_fake_cuda_weight_needs_no_gpu():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    with FakeTensorMode():
+        p = torch.nn.Parameter(torch.empty(E, 16, 32, device = "cuda"))
+        out = cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
+    assert out.shape == (E, 1, 1) and out.device.type == "cuda"

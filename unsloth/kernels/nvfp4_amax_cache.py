@@ -17,6 +17,7 @@ tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference t
 CUDA graph captures / cudagraph tree warmups, weights off the current device and fake / functorch tensors are
 computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
 
+import collections
 import os
 import weakref
 
@@ -37,6 +38,9 @@ _CACHE = {}
 _TOKEN_ATTR = "_unsloth_nvfp4_amax_token"
 _STATS = {"hits": 0, "misses": 0, "clears": 0}
 _HOOK = []
+_STEPPING = [
+    0
+]  # inside an optimizer step (its own post-step hooks included): weights may be half updated
 
 
 def nvfp4_amax_cache_enabled() -> bool:
@@ -58,7 +62,13 @@ def nvfp4_amax_cache_stats():
     return dict(_STATS, entries = len(_CACHE))
 
 
+def _on_optimizer_step_pre(optimizer, args, kwargs):
+    _STEPPING[0] += 1
+    clear_nvfp4_amax_cache()
+
+
 def _on_optimizer_step(optimizer, args, kwargs):
+    _STEPPING[0] = max(0, _STEPPING[0] - 1)
     clear_nvfp4_amax_cache()
 
 
@@ -66,7 +76,12 @@ def _install_hook():
     if _HOOK:
         return True
     try:
-        from torch.optim.optimizer import register_optimizer_step_post_hook
+        from torch.optim.optimizer import (
+            register_optimizer_step_post_hook,
+            register_optimizer_step_pre_hook,
+        )
+
+        _HOOK.append(register_optimizer_step_pre_hook(_on_optimizer_step_pre))
         _HOOK.append(register_optimizer_step_post_hook(_on_optimizer_step))
         return True
     except Exception:
@@ -92,10 +107,9 @@ class _Token:
 
     __slots__ = ("__weakref__",)
 
-    def __reduce__(
-        self,
-    ):  # pickled / deep-copied parameters carry a plain object, replaced on next use
-        return (object, ())
+    def __reduce__(self):
+        # Pickled / copied parameters carry an empty OrderedDict (weights_only allowlisted), replaced on next use.
+        return (collections.OrderedDict, ())
 
 
 def _evict(ref):
@@ -123,8 +137,6 @@ def _on_graph_stream(w):
 def _declined(w):
     if torch.compiler.is_compiling() or torch.jit.is_tracing():
         return True
-    if w.is_cuda and _on_graph_stream(w):
-        return True
     stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack is not None and stack() != 0:
         return True
@@ -142,7 +154,7 @@ def cached_weight_amax(w, amax_fn):
     if not nvfp4_amax_cache_enabled() or _declined(w):
         return amax_fn(w)
     root = _cacheable_root(w)
-    if root is None or not _install_hook():
+    if root is None or not _install_hook() or _STEPPING[0] or (w.is_cuda and _on_graph_stream(w)):
         return amax_fn(w)
     stream = torch.cuda.current_stream(w.device).cuda_stream if w.is_cuda else 0
     key = (
