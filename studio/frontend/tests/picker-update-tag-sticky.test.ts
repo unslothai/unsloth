@@ -17,10 +17,20 @@ const src = readFileSync(
 
 test("Hub-found updates are remembered per row and reapplied to the disk read", () => {
   assert.match(src, /knownUpdates\.current \?\?= readKnownUpdates\(\)/);
-  assert.match(src, /knownUpdates\.current\.set\(key, updated\)/);
+  assert.match(src, /map\.set\(key, updated\);\s*knownUpdatesAt\.set\(key, Date\.now\(\)\)/);
   assert.match(src, /const known = knownUpdates\.current\?\.get\(key\)/);
   // Kept for a day in storage, and a Hub read the picker already makes is the only thing that replaces it.
   assert.match(src, /KNOWN_UPDATES_TTL_MS = 24 \* 60 \* 60 \* 1000/);
   assert.match(src, /forgetKnownUpdate\(knownUpdates\.current, repoId, variant\.quant\)/);
   assert.doesNotMatch(src, /knownUpdates\.current\.clear\(\)/);
+});
+
+test("a background scan fills the cache one repo at a time, when idle, without re-asking fresh rows", () => {
+  assert.match(src, /KNOWN_UPDATES_RECHECK_MS = 6 \* 60 \* 60 \* 1000/);
+  assert.match(src, /!knownUpdatesFresh\(row\.key\) &&\s*!scanFailed\.current\.has\(row\.key\)/);
+  assert.match(src, /await idle\(\);/);
+  assert.match(src, /if \(document\.hidden\)/);
+  assert.match(src, /for \(const row of due\)/);
+  // The expanded-row read leaves a row alone while its answer is fresh.
+  assert.match(src, /!knownUpdatesFresh\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/);
 });

@@ -336,7 +336,12 @@ function writeExpanded(expanded: boolean): void {
 }
 
 const KNOWN_UPDATES_KEY = "unsloth_composer_picker_known_updates";
+// A remembered answer shows for a day; the background scan asks again once it is six hours old.
 const KNOWN_UPDATES_TTL_MS = 24 * 60 * 60 * 1000;
+const KNOWN_UPDATES_RECHECK_MS = 6 * 60 * 60 * 1000;
+// The scan starts after the picker has settled, one repo at a time, with a pause between.
+const BACKGROUND_SCAN_START_MS = 4000;
+const BACKGROUND_SCAN_GAP_MS = 1500;
 const KNOWN_UPDATES_MAX = 100;
 // When the Hub last answered for each row, so a write never renews another row's day.
 const knownUpdatesAt = new Map<string, number>();
@@ -384,6 +389,22 @@ function writeKnownUpdates(map: ReadonlyMap<string, Set<string>>): void {
   } catch {
     // Storage blocked.
   }
+}
+
+function knownUpdatesFresh(key: string): boolean {
+  const at = knownUpdatesAt.get(key);
+  return at !== undefined && Date.now() - at < KNOWN_UPDATES_RECHECK_MS;
+}
+
+function recordKnownUpdates(
+  map: Map<string, Set<string>>,
+  key: string,
+  updated: Set<string>,
+): void {
+  // An empty set is kept too: it records that the Hub was asked and had nothing newer.
+  map.set(key, updated);
+  knownUpdatesAt.set(key, Date.now());
+  writeKnownUpdates(map);
 }
 
 function forgetKnownUpdate(
@@ -2582,6 +2603,102 @@ export function ComposerModelPicker({
   // Hub read of the row replaces it, and starting the update drops it. Nothing here asks the Hub again.
   const knownUpdates = useRef<Map<string, Set<string>> | null>(null);
   knownUpdates.current ??= readKnownUpdates();
+  // A fresh Hub answer is the whole answer: a quant it no longer lists loses an old tag.
+  const applyKnownUpdates = useCallback(
+    (key: string, updated: ReadonlySet<string>) => {
+      setDeviceQuants((prev) => {
+        const onDisk = prev.get(key);
+        if (!onDisk) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(
+          key,
+          onDisk.map((v) => ({
+            ...v,
+            update_available: updated.has(v.quant.toLowerCase()),
+          })),
+        );
+        return next;
+      });
+    },
+    [],
+  );
+  // Background scan: every downloaded GGUF repo whose answer is missing or old, so the tag is ready before the
+  // picker opens. One request at a time, only while the page is visible and the browser idle, and a repo the Hub
+  // could not answer is not retried until the page reloads.
+  const scanFailed = useRef(new Set<string>());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the rows are the trigger; the refs hold the rest.
+  useEffect(() => {
+    const known = knownUpdates.current;
+    if (!known) {
+      return;
+    }
+    const due = rows.filter(
+      (row) =>
+        row.kind === "gguf" &&
+        row.gguf &&
+        !row.partial &&
+        !knownUpdatesFresh(row.key) &&
+        !scanFailed.current.has(row.key) &&
+        quantTarget(row),
+    );
+    if (due.length === 0) {
+      return;
+    }
+    let live = true;
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const idle = () =>
+      new Promise<void>((resolve) => {
+        const ric = window.requestIdleCallback;
+        if (typeof ric === "function") {
+          ric(() => resolve(), { timeout: 5000 });
+        } else {
+          setTimeout(resolve, 250);
+        }
+      });
+    void (async () => {
+      await wait(BACKGROUND_SCAN_START_MS);
+      for (const row of due) {
+        if (!live) {
+          return;
+        }
+        if (document.hidden) {
+          // Resume on a later rows change or focus; do not poll a hidden tab.
+          return;
+        }
+        await idle();
+        const target = quantTarget(row);
+        if (!live || !target) {
+          return;
+        }
+        try {
+          const { quants } = await rowQuants({
+            ...target,
+            remote: true,
+            everyQuant: true,
+          });
+          if (!live) {
+            return;
+          }
+          const updated = new Set(
+            quants
+              .filter((v) => v.downloaded && v.update_available)
+              .map((v) => v.quant.toLowerCase()),
+          );
+          recordKnownUpdates(known, row.key, updated);
+          applyKnownUpdates(row.key, updated);
+        } catch {
+          scanFailed.current.add(row.key);
+        }
+        await wait(BACKGROUND_SCAN_GAP_MS);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [rows]);
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -3573,6 +3690,7 @@ export function ComposerModelPicker({
         !row.favoriteQuant &&
         variantCount(row) > 1 &&
         quantsOpenFor(row.key) &&
+        !knownUpdatesFresh(row.key) &&
         updatesReadAt.current.get(row.key) !== quantsEpoch,
     );
     if (queue.length === 0) {
@@ -3612,35 +3730,10 @@ export function ComposerModelPicker({
             .filter((v) => v.update_available)
             .map((v) => v.quant.toLowerCase()),
         );
-        const had = knownUpdates.current?.has(key) === true;
-        if (updated.size === 0 && !had) {
-          return;
-        }
         if (knownUpdates.current) {
-          if (updated.size > 0) {
-            knownUpdates.current.set(key, updated);
-            knownUpdatesAt.set(key, Date.now());
-          } else {
-            knownUpdates.current.delete(key);
-          }
-          writeKnownUpdates(knownUpdates.current);
+          recordKnownUpdates(knownUpdates.current, key, updated);
         }
-        setDeviceQuants((prev) => {
-          const onDisk = prev.get(key);
-          if (!onDisk) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(
-            key,
-            onDisk.map((v) => ({
-              ...v,
-              // A fresh read is the whole answer: a quant it no longer lists loses an old tag.
-              update_available: updated.has(v.quant.toLowerCase()),
-            })),
-          );
-          return next;
-        });
+        applyKnownUpdates(key, updated);
       },
       () => live,
     );
