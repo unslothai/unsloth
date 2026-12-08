@@ -190,6 +190,8 @@ import {
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { usePromptEnhanceRun } from "@/features/chat/prompt-enhance";
+import { PromptEnhanceSubmenu } from "./prompt-enhance-menu";
 import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
@@ -5804,6 +5806,11 @@ const Composer: FC<{
   // Keep the mic clickable: if the engine cannot run, explain and point to the local model.
   const startDictation = useCallback(() => {
     if (audioUpload.busy || dictationEntryDisabled) return;
+    // Rewrite chunks would overwrite the transcript.
+    if (usePromptEnhanceRun.getState().running) {
+      toast.error("Wait for the prompt rewrite to finish");
+      return;
+    }
     if (currentDictationEntryMode() === "recording-file") {
       if (micRecordsForModel()) {
         pickAudioForModel((file) => aui.composer().addAttachment(file));
@@ -5988,6 +5995,12 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
+      // Later rewrite chunks would refill the cleared composer.
+      if (usePromptEnhanceRun.getState().running) {
+        event.preventDefault();
+        toast.error("Wait for the prompt rewrite to finish");
+        return;
+      }
       if (isResearchActive) {
         event.preventDefault();
         return;
@@ -6363,8 +6376,13 @@ const Composer: FC<{
     () => rightControlHandlersRef.current.startDictation(),
     [],
   );
+  const enhanceRunning = usePromptEnhanceRun((s) => s.running);
   const rightControlsDisabled =
-    disabled || !hasSendableContent || isComposing || hasPendingAttachments;
+    disabled ||
+    !hasSendableContent ||
+    isComposing ||
+    hasPendingAttachments ||
+    enhanceRunning;
   // disableQueue makes running threads show Stop instead of Queue.
   const rightControlsQueueDisabled =
     disableQueue ||
@@ -7282,6 +7300,9 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
+  const composerHasText = useAuiState(
+    ({ composer }) => composer.text.trim().length > 0,
+  );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
@@ -7579,6 +7600,13 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuSub>
     ),
   };
+  const enhancePromptNode = (
+    <PromptEnhanceSubmenu
+      inputRef={inputRef}
+      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      onClose={() => setPlusMenuOpen(false)}
+    />
+  );
   const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
     splitPlusMenuItems(plusOrder, plusPins);
   const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
@@ -7727,10 +7755,14 @@ const ComposerToolsMenu: FC<{
               Attach from Library
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            {overflowPlusItems.includes("savedPrompts") ? null : enhancePromptNode}
             {overflowPlusItems.map((id) => (
-              <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+              <Fragment key={id}>
+                {id === "savedPrompts" ? enhancePromptNode : null}
+                {plusMenuNodes[id]}
+              </Fragment>
             ))}
-            {overflowPlusItems.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
                 scrollTarget: "chat-composer",

@@ -412,14 +412,37 @@ class _LatestMarkdown:
         self._built = None
 
     def __rich_console__(self, console, options):
-        from rich.markdown import Markdown
         from rich.text import Text
 
         state = self.state
         if self._built is None or self._built[0] is not state:
             text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, Markdown(text) if text.strip() else Text(""))
+            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
         yield self._built[1]
+
+
+def _literal_html_markdown(text):
+    from rich.markdown import Markdown
+
+    markdown = Markdown("")
+    # Rich < 13.2 uses CommonMark, which produces a tree instead of tokens.
+    if not isinstance(markdown.parsed, list):
+        return Markdown(text)
+
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt().enable("strikethrough").disable("html_block")
+    # Rich added Markdown tables in 13.4.
+    if "table_open" in markdown.elements:
+        parser.enable("table")
+    tokens = parser.parse(text)
+    for token in tokens:
+        for child in token.children or ():
+            if child.type == "html_inline":
+                child.type = "text"
+    markdown.markup = text
+    markdown.parsed = tokens
+    return markdown
 
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
@@ -468,11 +491,12 @@ def render_columns(
     from rich import box
     from rich.console import Console
     from rich.table import Table
+    from rich.text import Text
 
     table = Table(box = box.MINIMAL, expand = True, padding = (0, 1), pad_edge = False)
     table.add_column(left_label, header_style = "bold yellow", ratio = 1, overflow = "fold")
     table.add_column(right_label, header_style = "bold magenta", ratio = 1, overflow = "fold")
-    table.add_row(left_text or "", right_text or "")
+    table.add_row(Text(left_text or ""), Text(right_text or ""))
     (console or Console()).print(table)
 
 

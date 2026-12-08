@@ -2010,8 +2010,8 @@ export function AudioPage({
             )}
             <LibraryPageLink
               tab="audio"
-              labelClassName="hidden @[50rem]:inline [[data-media-header-tight]_&]:hidden"
-              arrowClassName="hidden @[50rem]:block [[data-media-header-tight]_&]:hidden"
+              labelClassName="hidden @[50rem]:inline [[data-media-header-icons]_&]:hidden"
+              arrowClassName="hidden @[50rem]:block [[data-media-header-icons]_&]:hidden"
             />
           </MediaHeaderActions>
         </div>

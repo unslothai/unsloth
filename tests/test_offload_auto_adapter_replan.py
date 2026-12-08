@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""from_pretrained(offload_layers = "auto") plans before the adapters exist, pricing LoRA on every linear and
+expert stack. get_peft_model re-plans once the real targets are known: attention-only adapters on a MoE bring
+layers back to the GPU, adapters on the experts keep the load-time plan. A tiny Qwen3-MoE with real PEFT
+adapters on CPU; the planner's GPU side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
+
+import ast, contextlib, os, types
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+peft = pytest.importorskip("peft")
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
+SRC = open(UTILS, encoding = "utf-8").read()
+NAMES = (
+    "_training_reserve_bytes",
+    "_optimizer_state_bytes_per_param",
+    "_auto_block_swap_indices",
+    "_auto_offload_host_bytes",
+    "_auto_offload_too_big_message",
+    "_reserve_is_measured",
+    "AutoOffloadDoesNotFit",
+    "auto_plan_depth",
+    "_offload_restore_bytes",
+    "install_block_swap",
+    "finish_block_swap_load",
+    "_wrapper_chain",
+    "_replan_load_auto_offload_for_adapters",
+)
+N_LAYERS = 8
+LOAD_SWAPPED = 6
+
+
+def _tiny_moe(targets_experts):
+    torch.manual_seed(0)
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        moe_intermediate_size = 32,
+        num_hidden_layers = N_LAYERS,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        num_experts = 32,
+        num_experts_per_tok = 2,
+        decoder_sparse_step = 1,
+        max_position_embeddings = 128,
+    )
+    model = transformers.Qwen3MoeForCausalLM(config)
+    kwargs = dict(r = 8, lora_alpha = 8, target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"])
+    if targets_experts:
+        fused = [n for n, p in model.named_parameters() if p.dim() == 3 and ".experts." in n]
+        if fused:
+            # transformers 5 fuses each layer's experts into 3D parameters.
+            kwargs["target_parameters"] = sorted(
+                {n.split("layers.")[1].split(".", 1)[1] for n in fused}
+            )
+        else:
+            kwargs["target_modules"] = kwargs["target_modules"] + [
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ]
+    model = peft.get_peft_model(model, peft.LoraConfig(**kwargs))
+    model.max_seq_length = 64
+    return model
+
+
+def _layers(model):
+    return model.base_model.model.model.layers
+
+
+def _trainable_bytes(model, state_bytes):
+    # The weight plus the optimizer state per trainable parameter.
+    return sum(
+        p.numel() * (p.element_size() + state_bytes) for p in model.parameters() if p.requires_grad
+    )
+
+
+def _harness(layer_bytes, free_after_load):
+    """A card with `free_after_load` bytes free once the load-time swap moved its layers out; every swapped layer
+    frees `layer_bytes`. The reserve is the trainable bytes: what the LoRA targets change."""
+    mod = ast.parse(SRC)
+    nodes = {
+        n.name: n
+        for n in mod.body
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
+    }
+    # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
+    ns_names = [name for name in NAMES if name in nodes]
+    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [])
+
+    def estimate(
+        config,
+        seq_len,
+        batch_size = 1,
+        extra_bytes = 0,
+        flash_attention = None,
+    ):
+        return int(extra_bytes)
+
+    def auto(layers, reserve, depth):
+        need = reserve - state.free
+        n = 0 if need <= 0 else min(len(layers) - 1, -(-need // layer_bytes))
+        return list(range(len(layers) - n, len(layers))), 0
+
+    class FakeSwap:
+        device = "cuda:0"
+
+        def __init__(
+            self,
+            layers,
+            n,
+            depth,
+            placement = "spread",
+            device = None,
+        ):
+            self.indices = list(range(n)) if isinstance(n, int) else list(n)
+            self.depth = depth
+            self.free = {}
+            state.swaps.append(self)
+            state.free += len(self.indices) * layer_bytes
+
+        @property
+        def blocks(self):
+            return [
+                types.SimpleNamespace(home = "cuda:0", nbytes = lambda: layer_bytes, resident = False)
+                for _ in self.indices
+            ]
+
+        def host_bytes(self):
+            return len(self.indices) * layer_bytes
+
+        def remove(self):
+            state.removed.append(self)
+            state.free -= self.host_bytes()
+            self.indices = []
+
+    def attach(model, indices, depth):
+        swapper = FakeSwap(None, indices, depth)
+        _layers(model)._unsloth_block_swap = swapper
+        model._unsloth_block_swap = swapper
+        return swapper
+
+    ns = {
+        "__name__": "unsloth.models._utils",
+        "__package__": "unsloth.models",
+        "BlockSwap": FakeSwap,
+        "is_integrated_unified_memory_gpu": lambda: False,
+        "find_decoder_layers": _layers,
+        "auto_swap_indices": auto,
+        "estimate_training_reserve_bytes": estimate,
+        "_gguf_planner_view": lambda model: contextlib.nullcontext(),
+        "_offload_embedding_for_room": lambda model: False,
+        "_check_block_swap": lambda model: None,
+        "_new_block_swap": lambda layers, n, depth, placement = "spread", device = None: FakeSwap(
+            layers, n, depth, placement, device
+        ),
+        "_attach_block_swap": attach,
+        "_layer_devices": lambda layers: {"cuda:0"},
+        "usable_cuda_bytes": lambda device: state.free,
+        "host_offload_budget_bytes": None,
+        "_block_swap_swappable": None,
+        "disk_tier_reason": None,
+        "inspect": __import__("inspect"),
+        "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "torch": types.SimpleNamespace(
+            cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
+            device = torch.device,
+        ),
+    }
+    for name in ns_names:
+        exec(ast.get_source_segment(SRC, nodes[name]), ns)
+    return ns, state
+
+
+def _load_time_plan(ns, model):
+    """What from_pretrained(offload_layers = "auto") leaves: LOAD_SWAPPED layers in host RAM, marked as an auto plan."""
+    swapper = ns["_new_block_swap"](_layers(model), LOAD_SWAPPED, 2)
+    _layers(model)._unsloth_block_swap = swapper
+    # The load marks the HF model; get_peft_model sees it through the PEFT wrapper.
+    hf_model = model.base_model.model
+    hf_model._unsloth_block_swap = swapper
+    hf_model._unsloth_offload_layers_load_auto = 2
+    return swapper
+
+
+def _sizes():
+    # The load-time plan priced adapters on every expert: with that reserve LOAD_SWAPPED layers had to move out.
+    # The load-time planner assumes adamw_8bit (2 bytes of state); get_peft_model, not knowing the optimizer, 12.
+    expert_reserve = _trainable_bytes(_tiny_moe(True), 2)
+    dense_reserve = _trainable_bytes(_tiny_moe(False), 12)
+    assert dense_reserve * 3 < expert_reserve
+    layer_bytes = expert_reserve // (LOAD_SWAPPED + 1)
+    free_before_swap = expert_reserve - LOAD_SWAPPED * layer_bytes
+    return layer_bytes, free_before_swap, dense_reserve
+
+
+def test_attention_only_adapters_bring_layers_back():
+    layer_bytes, free_before_swap, dense_reserve = _sizes()
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = False)
+    _load_time_plan(ns, model)
+    # get_peft_model passes 0 when the caller named no count.
+    swapper = ns["install_block_swap"](model, 0)
+    kept = len(getattr(swapper, "indices", None) or ())
+    expected = max(0, -(-(dense_reserve - free_before_swap) // layer_bytes))
+    assert kept == expected < LOAD_SWAPPED
+    # The card still keeps the attention-only reserve free.
+    assert state.free >= dense_reserve
+    # The re-planned count is an auto plan the trainer may grow for its real batch.
+    assert model._unsloth_offload_layers_auto == 2
+    hf_model = model.base_model.model
+    assert "_unsloth_offload_layers_load_auto" not in hf_model.__dict__
+    # No wrapper level still names the removed load-time swap.
+    assert hf_model._unsloth_block_swap is swapper and _layers(model)._unsloth_block_swap is swapper
+
+
+def test_expert_adapters_keep_the_load_time_plan():
+    layer_bytes, free_before_swap, _ = _sizes()
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = True)
+    loaded = _load_time_plan(ns, model)
+    assert ns["install_block_swap"](model, 0) is loaded
+    assert loaded.indices == list(range(LOAD_SWAPPED)) and not state.removed
+    assert getattr(model, "_unsloth_offload_layers_auto", None) is None
+
+
+def test_explicit_count_or_unmarked_load_is_untouched():
+    layer_bytes, free_before_swap, _ = _sizes()
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = False)
+    loaded = _load_time_plan(ns, model)
+    assert ns["install_block_swap"](model, 3) is loaded and not state.removed
+    # A load with an explicit offload_layers = N carries no auto mark.
+    model.base_model.model.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    assert ns["install_block_swap"](model, None) is loaded and not state.removed
+
+
+def test_restore_that_does_not_fit_keeps_the_plan():
+    layer_bytes, free_before_swap, _ = _sizes()
+    # Less free than the swapped layers need to come back first.
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = False)
+    loaded = _load_time_plan(ns, model)
+    state.free = LOAD_SWAPPED * layer_bytes - 1
+    assert ns["install_block_swap"](model, None) is loaded and not state.removed
+
+
+def test_only_auto_loads_are_marked():
+    ns, _ = _harness(1, 0)
+    for auto in (True, False):
+        model = _tiny_moe(targets_experts = False)
+        state = types.SimpleNamespace(layers = _layers(model), indices = [0, 1])
+        ns["finish_block_swap_load"](model, state, 2, auto = auto)
+        assert (model.__dict__.get("_unsloth_offload_layers_load_auto") == 2) is auto

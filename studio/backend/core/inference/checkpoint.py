@@ -37,6 +37,8 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     _IMAGE_PART_TYPES,
     _OMITTED_TOOL_EXCHANGE,
+    _calibrated_total,
+    _counted_overflow,
     clamp_compaction_headroom_ratio,
     compact_completed_tool_arguments,
     estimate_message_tokens,
@@ -600,7 +602,18 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
-    initial_tokens = count_tokens(list(messages))
+    proof = _counted_overflow(
+        messages, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    if proof is None:
+        initial_tokens = count_tokens(list(messages))
+    else:
+        initial_tokens = max(
+            prompt_target + 1,
+            _calibrated_total(
+                sum(estimate_message(m) for m in messages), proof[0], proof[2], estimate_message
+            ),
+        )
     if initial_tokens <= prompt_target and sticky_dropped <= 0 and not force_reset:
         return messages, None
 
@@ -712,7 +725,11 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = replayed
     restate = bool(dropped) and not sticky_manual
-    if replay_only and not dropped:
+    # Nothing replayed: the reset below measures what it keeps, so the whole history is never rendered.
+    skip_settle = (
+        replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
+    ) and not dropped
+    if skip_settle:
         projected, block, current_tokens, turns = messages, "", initial_tokens, 0
     else:
         projected, block, current_tokens, turns = _settle(fitted, prompt_target, restate = restate)
@@ -768,6 +785,10 @@ def fit_checkpoint_context(
             measured = projected
             if current_tokens <= hold_target:
                 break
+
+    if dropped == 0 and skip_settle and proof is not None:
+        initial_tokens = current_tokens = count_tokens(list(messages))
+        measured = list(messages)
 
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None

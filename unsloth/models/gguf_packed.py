@@ -145,6 +145,7 @@ def _resolve_ops(eager = False):
         return reference
     zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
     zoo_types = None if zoo_types is None else frozenset(int(t) for t in zoo_types)
+    traced = bool(getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False))
 
     forced = choice == "zoo"
 
@@ -206,6 +207,8 @@ def _resolve_ops(eager = False):
         linear_backward_input = linear_backward_input,
         grouped_mm = grouped_mm,
         supports = lambda t: zoo_types is None or int(t) in zoo_types or _ref.is_supported(t),
+        # Compiled, `linear` never puts the decoded weight in the graph, so autograd cannot save it.
+        fused_linear = lambda t, packed: traced and _zoo_has(t, packed),
     )
 
 
@@ -323,6 +326,36 @@ def _reuse_recompute_weight():
     return _RECOMPUTE_REUSE and _IN_CHECKPOINT_RECOMPUTE[0]
 
 
+# Decoded-weight bytes that recomputes have saved for their backward, per CUDA device, ever. A device tensor added to
+# in place: a Python int is a constant to dynamo, so a compiled layer would recompile for each new value.
+_RECOMPUTE_KEPT_BYTES = {}
+
+
+def _make_kept_byte_counter():
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        index = torch.cuda.current_device()
+        if index not in _RECOMPUTE_KEPT_BYTES:
+            _RECOMPUTE_KEPT_BYTES[index] = torch.zeros(
+                (), dtype = torch.int64, device = torch.device("cuda", index)
+            )
+
+
+def _count_kept_weight(device, nbytes):
+    """A recompute keeps a decoded weight for its backward. Not counted while the dequant cache holds anything: the
+    weight may then be a cache entry, allocated before the planner measured (undercounting is the safe side)."""
+    counter = _RECOMPUTE_KEPT_BYTES.get(device.index) if device.type == "cuda" else None
+    if counter is not None and (torch.compiler.is_compiling() or not _dequant_cache.cached_count()):
+        counter.add_(nbytes)
+
+
+def recompute_kept_bytes(device):
+    if not _RECOMPUTE_KEPT_BYTES:
+        return 0
+    index = torch.device(device).index
+    counter = _RECOMPUTE_KEPT_BYTES.get(torch.cuda.current_device() if index is None else index)
+    return 0 if counter is None else int(counter.item())
+
+
 # CPU backend: torch's non-reentrant checkpoint drops the forward's saved tensors and runs backward on the
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
@@ -400,6 +433,7 @@ def _mirror_checkpoint_recompute():
 
     @contextlib.contextmanager
     def marker(*args, **kwargs):
+        _make_kept_byte_counter()
         with _RECOMPUTE_LOCK:
             _RECOMPUTE_DEPTH[0] += 1
             _IN_CHECKPOINT_RECOMPUTE[0] = True
@@ -780,13 +814,26 @@ class UnslothGGUFLinear(nn.Linear):
                     and (x.requires_grad or (bias is not None and bias.requires_grad))
                     and _reuse_recompute_weight()
                 ):
-                    # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does.
+                    # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does. A kept
+                    # layer's `_shared_matmul` is one opaque op that saves only the blocks.
                     weight = _shared_weight(shared, dtype, _rows(x))
+                    _count_kept_weight(x.device, weight.numel() * weight.element_size())
                     return torch.nn.functional.linear(x, weight, bias)
                 return _shared_matmul(shared, x, bias, False)
         if torch.is_grad_enabled() and (
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
+            keep_weight = _reuse_recompute_weight()
+            # Saved in x's dtype. Compiled, a decode inside the graph (reference ops, a permuted weight, a type or tracing
+            # the zoo lacks) is saved for the backward whether recomputed or not, so a kept layer holds it too.
+            fused = getattr(gguf_ops(), "fused_linear", None)
+            if keep_weight and (
+                not torch.compiler.is_compiling()
+                or (inverse is None and fused is not None and fused(self.ggml_type, packed))
+            ):
+                _count_kept_weight(
+                    x.device, self.out_features * self.in_features * x.element_size()
+                )
             return _GGUFLinearFunction.apply(
                 x,
                 packed,
@@ -794,7 +841,7 @@ class UnslothGGUFLinear(nn.Linear):
                 self.ggml_type,
                 self.shape,
                 inverse,
-                _reuse_recompute_weight(),
+                keep_weight,
             )
         return _cached_matmul(x, packed, self.ggml_type, self.shape, inverse, bias, False)
 
@@ -971,6 +1018,7 @@ class GgufPackedState:
                 self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
             )
             self.__dict__["_unsloth_recompute_weight"] = weight
+            _count_kept_weight(X.device, weight.numel() * weight.element_size())
             y = torch.matmul(X, weight.t())
         else:
             y = _cached_matmul(

@@ -2349,12 +2349,19 @@ export const ko = {
         timeFormatDescription: "시간을 12시간제 또는 24시간제로 표시합니다.",
         timeFormatSystem: "시스템 기본값",
         timeFormat12: "12시간제",
-        timeFormat24: "24시간제",
+        timeFormat24: "24시간제 시간",
+        timeZone: "시간대",
+        timeZoneDescription: "선택한 시간대로 시간을 표시합니다.",
+        time: "시간",
+        timeDescription: "Unsloth에 표시되는 모든 시간의 시계 형식과 시간대입니다.",
+        timeZoneSystem: "시스템 기본값",
+        timeZoneSearch: "시간대 검색",
+        timeZoneNoResults: "일치하는 시간대가 없습니다",
       },
       notifications: {
         sectionTitle: "알림",
-        showLoadedModels: "로드된 모델 카드",
-        showLoadedModelsDescription: "로드된 모든 모델을 보여 주는 모서리 카드로, 클릭 한 번에 내릴 수 있습니다.",
+        showLoadedModels: "로드된 모델 카드 표시",
+        showLoadedModelsDescription: "메모리에 있는 모델을 보여주는 작은 카드를 모서리에 띄워 한 번의 클릭으로 언로드할 수 있습니다.",
         updateReminders: "업데이트 알림",
         updateRemindersDescription: "새 버전이 준비되면 얼마나 자주 안내할지 정합니다.",
         llamaHint: "채팅 및 GGUF 모델",
@@ -2385,6 +2392,12 @@ export const ko = {
         menuBarIconSaveError: "메뉴 막대 아이콘 설정을 업데이트하지 못했습니다.",
         loadError: "로그인 시 실행 설정을 불러오지 못했습니다.",
         saveError: "로그인 시 실행 설정을 업데이트하지 못했습니다.",
+      },
+      desktopApp: {
+        sectionTitle: "데스크톱 앱",
+      },
+      transfers: {
+        sectionTitle: "다운로드 및 업로드",
       },
       power: {
         sectionTitle: "전원",
@@ -4783,6 +4796,8 @@ export const ko = {
       lrSchedulerOptions: {
         linear: "Linear",
         cosine: "Cosine",
+        constantWithWarmup: "Constant + 워밍업",
+        constant: "Constant",
       },
       batchSize: "배치 크기",
       batchSizeTooltip:
@@ -4847,6 +4862,8 @@ export const ko = {
       offloadPanelDepth: "프리페치 깊이",
       offloadPanelPinned: "고정됨",
       offloadPanelSweepNote: "움직이는 창은 레이어를 가져오는 순서를 보이도록 느리게 보여 줍니다. 숫자는 마지막 스텝에서 측정한 값입니다.",
+      offloadPanelRunning: "실행 중",
+      offloadPanelLayer: "레이어 {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "알 수 없는 카드",
       gradCheckpoint: "그래디언트 체크포인팅",
@@ -6225,6 +6242,7 @@ export const ko = {
   },
   desktopUpdate: {
     updatingBackend: "백엔드 업데이트 중...",
+    updatingUnslothAndBackend: "Unsloth 및 백엔드 업데이트 중...",
     downloadingApp: "앱 업데이트 다운로드 중...",
     installing: "업데이트 설치 중...",
     failed: "업데이트 실패",
