@@ -576,13 +576,18 @@ def _native_deepseek_v41_loads() -> bool:
         return False
 
 
+# A relayout forward always holds this many documents at full width: a padding-free batch of a usual per-device
+# batch size stays one forward (every forward reads the touched expert weights again), like its padded batch would.
+RELAYOUT_MIN_ROWS = 8
+
+
 def relayout_groups(lengths, budget):
     """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
-    `budget` tokens (a longer segment runs alone). Left-padded and plain batches stay one group."""
+    max(budget, RELAYOUT_MIN_ROWS * its longest) tokens. Left-padded and plain batches stay one group."""
     order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
     groups, group, width = [], [], 0
     for k in order:
-        if group and width * (len(group) + 1) > budget:
+        if group and width * (len(group) + 1) > max(budget, RELAYOUT_MIN_ROWS * width):
             groups.append(group)
             group = []
         if not group:

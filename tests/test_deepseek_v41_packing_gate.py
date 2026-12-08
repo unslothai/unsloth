@@ -244,23 +244,29 @@ def test_packed_row_logps_and_grads_equal_per_document_runs():
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = name)
 
 
-def test_relayout_groups_never_pad_past_the_input_size():
+def test_relayout_groups_bound_the_padding_of_many_packed_documents():
     # One long document among many short ones: a single relayout would pad all 33 to 64 (2112 tokens for 128).
     lengths = [64] + [2] * 32
     groups = packing.relayout_groups(lengths, budget = 128)
     assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
     for group in groups:
         width = max(lengths[k] for k in group)
-        assert len(group) == 1 or len(group) * width <= 128
-    assert sum(len(g) * max(lengths[k] for k in g) for g in groups) <= 2 * 128
-    # Left-padded or plain batches (one sequence per row, none longer than the row) stay one forward.
+        assert len(group) * width <= max(128, packing.RELAYOUT_MIN_ROWS * width)
+    assert (
+        sum(len(g) * max(lengths[k] for k in g) for g in groups)
+        <= 128 + packing.RELAYOUT_MIN_ROWS * 64
+    )
+    # A padding-free batch (a few documents in one row) and left-padded or plain batches stay one forward.
+    assert packing.relayout_groups([300, 20, 45, 7, 120, 9, 64, 3], budget = 568) == [
+        [0, 4, 6, 2, 1, 5, 3, 7]
+    ]
     assert packing.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[2, 3, 0, 1]]
 
 
 @needs_native
 def test_packed_row_split_into_several_relayout_forwards_matches_per_document_runs():
     model = _tiny_native().train()
-    lengths = [30, 2, 3, 1, 2, 4, 2, 3]
+    lengths = [30, 2, 3, 1, 2, 4, 2, 3, 1, 2, 5, 2, 3]
     assert len(packing.relayout_groups(lengths, sum(lengths))) > 1
     gen = torch.Generator().manual_seed(7)
     docs = [torch.randint(0, 512, (n,), generator = gen) for n in lengths]
