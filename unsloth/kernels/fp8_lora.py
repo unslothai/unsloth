@@ -78,7 +78,9 @@ FP8_LORA_STATS = {
 
 
 def _count_dgrad_16bit(grad):
-    FP8_LORA_STATS["dgrad_16bit"] += 1
+    _count(
+        "dgrad_16bit"
+    )  # compiled autograd traces hooks: a raw increment would recompile every step
 
 
 def reset_fp8_lora_stats():
