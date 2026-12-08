@@ -58,3 +58,11 @@ test("dictation waits for a running rewrite", () => {
     guard > 0 && guard < start.indexOf("aui.composer().startDictation()"),
   );
 });
+
+test("Undo from another chat also rewrites that chat's saved draft", () => {
+  const undo = RUN.slice(RUN.indexOf('label: "Undo"'));
+  assert.match(
+    undo,
+    /target\(\)\?\.setText\(before\);\n\s+if \(!sameChat\(\)\) saveDraft\?\.\(before\);/,
+  );
+});

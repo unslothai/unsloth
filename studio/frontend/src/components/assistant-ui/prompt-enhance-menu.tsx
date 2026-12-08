@@ -123,6 +123,7 @@ async function runEnhance(
         onClick: () => {
           try {
             target()?.setText(before);
+            if (!sameChat()) saveDraft?.(before);
           } catch {
             // The chat is gone.
           }
