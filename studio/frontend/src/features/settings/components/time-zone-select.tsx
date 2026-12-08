@@ -33,11 +33,10 @@ import { useState } from "react";
 
 const SYSTEM = "system";
 
-/** Time zone picker with the 24-hour clock switch at its foot, so one control sets both. */
 export function TimeZoneSelect() {
   const t = useT();
   const zone = useTimeZone();
-  // Subscribes: the switch reads the stored clock through withTimeFormat.
+  // Re-renders on clock changes; withTimeFormat reads the store.
   useTimeFormat();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -46,7 +45,7 @@ export function TimeZoneSelect() {
   const checked = zone ?? SYSTEM;
   const systemLabel = t("settings.general.display.timeZoneSystem");
   const label = t("settings.general.display.time");
-  // The clock in force, so "System default" on a 24-hour locale reads as on.
+  // Effective clock, so a 24-hour system locale reads as on.
   const locale = getLocale();
   const hourCycle = new Intl.DateTimeFormat(
     locale,

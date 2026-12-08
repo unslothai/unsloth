@@ -105,7 +105,6 @@ export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
             />
           </SettingsRow>
         );
-        // Rows passed in (Helper LLM pre-cache) sit with the main toggles, above Advanced.
         return feature === "quantization" ? (
           <div key={feature}>
             {children}

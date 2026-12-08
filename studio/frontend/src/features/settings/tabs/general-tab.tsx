@@ -549,8 +549,6 @@ export function GeneralTab() {
         </p>
       </header>
 
-      {/* The update and install-type rows are desktop-only and self-gating; the
-          web build shows the version, token and password rows here. */}
       <StudioVersionSection>
         {isTauri ? (
           <div data-settings-label={t("settings.about.updates")}>
@@ -770,7 +768,7 @@ export function GeneralTab() {
         </SettingsSection>
       ) : null}
 
-      {/* Owner-only like the installation-wide block below: its routes are. */}
+      {/* Owner-only: its routes are. */}
       {isOwner ? <DocumentsRagSection /> : null}
 
       <SettingsSection title={t("settings.general.notifications.sectionTitle")}>
@@ -805,7 +803,6 @@ export function GeneralTab() {
         </div>
       </SettingsSection>
 
-      {/* Installation-wide settings below: owner-only, like their routes. */}
       {isOwner ? (
         <>
           <HubSettingsSection>
