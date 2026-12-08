@@ -414,3 +414,34 @@ def test_not_cached_with_a_process_group(monkeypatch):
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
     cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+
+
+def test_fullgraph_compiled_optimizer_step_still_invalidates():
+    import torch._dynamo.utils as dynamo_utils
+
+    torch._dynamo.reset()
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    with torch.no_grad():
+        cache.cached_weight_amax(p, amax)  # installs the global step hooks
+
+    class Plain(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            with torch.no_grad():
+                for group in self.param_groups:
+                    for q in group["params"]:
+                        q.sub_(0.1 * q.grad)
+
+    step = torch.compile(Plain([p]).step, fullgraph = True)
+    graphs0 = dynamo_utils.counters["stats"]["unique_graphs"]
+    for _ in range(4):
+        p.grad = torch.ones_like(p)
+        with torch.no_grad():
+            before = cache.cached_weight_amax(p, amax)
+        step()
+        with torch.no_grad():
+            assert not torch.equal(cache.cached_weight_amax(p, amax), before)
+    assert dynamo_utils.counters["stats"]["unique_graphs"] - graphs0 == 1

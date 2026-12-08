@@ -64,17 +64,17 @@ def nvfp4_amax_cache_stats():
     return dict(_STATS, entries = len(_CACHE))
 
 
-@torch.compiler.disable  # a traced hook would guard on the cache and recompile a compiled step every step
+# Write-only (no reads of the cache or counters): a compiled optimizer.step() (fullgraph included) traces them
+# without guards that would recompile every step.
 def _on_optimizer_step_pre(optimizer, args, kwargs):
-    _STEPPING[0] += 1
-    clear_nvfp4_amax_cache()
+    _STEPPING[0] = 1
+    _CACHE.clear()
 
 
-@torch.compiler.disable
 def _on_optimizer_step(optimizer, args, kwargs):
-    # Reset, not decrement: a step that raised never ran its post hook and must not keep the cache off.
+    # Reset: a step that raised never ran its post hook and must not keep the cache off.
     _STEPPING[0] = 0
-    clear_nvfp4_amax_cache()
+    _CACHE.clear()
 
 
 def _on_graph_replay(*args, **kwargs):
