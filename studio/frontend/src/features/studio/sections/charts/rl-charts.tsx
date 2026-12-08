@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { type RlMetricPoint, rlChartKeys } from "@/features/training";
+import { REWARD_ISOLATION_KEY } from "@/features/training/lib/rl-chart-keys";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useMemo } from "react";
@@ -305,23 +306,35 @@ export function RlChartsGrid({
     [history, t],
   );
 
+  const noOsSandbox =
+    history[history.length - 1]?.values[REWARD_ISOLATION_KEY] === 0;
+
   if (cards.length === 0) {
     return null;
   }
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      {cards.map((spec, i) => (
-        <div
-          key={spec.id}
-          // An odd last card spans the row rather than leaving half of it empty.
-          className={cn(
-            "min-w-0",
-            cards.length % 2 === 1 && i === cards.length - 1 && "lg:col-span-2",
-          )}
-        >
-          <RlChartCard spec={spec} data={data} />
-        </div>
-      ))}
-    </div>
+    <>
+      {noOsSandbox && (
+        <p className="text-ui-11p5 text-amber-700 dark:text-amber-300">
+          {t("rl.rewards.isolationSoftware")}
+        </p>
+      )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {cards.map((spec, i) => (
+          <div
+            key={spec.id}
+            // An odd last card spans the row rather than leaving half of it empty.
+            className={cn(
+              "min-w-0",
+              cards.length % 2 === 1 &&
+                i === cards.length - 1 &&
+                "lg:col-span-2",
+            )}
+          >
+            <RlChartCard spec={spec} data={data} />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

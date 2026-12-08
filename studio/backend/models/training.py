@@ -156,6 +156,7 @@ _STORED_RL_SETTINGS = (
     ("system_prompt", "rl_system_prompt"),
     ("mask_truncated_completions", "grpo_mask_truncated_completions"),
     ("epsilon_high", "grpo_epsilon_high"),
+    ("python_reward_isolation", "grpo_python_reward_isolation"),
 )
 
 
@@ -822,6 +823,11 @@ class TrainingStartRequest(BaseModel):
         allow_inf_nan = False,
         description = "Upper clip bound (DAPO clip-higher). Null uses epsilon.",
     )
+    grpo_python_reward_isolation: Literal["required", "auto"] = Field(
+        "required",
+        description = "Python rewards: 'required' refuses to start without the OS sandbox; 'auto' "
+        "falls back to software safeguards, which do not isolate files, network or processes.",
+    )
     grpo_rewards: List[RewardSelection] = Field(
         default_factory = list, max_length = 16, description = "Library rewards for GRPO"
     )
@@ -942,12 +948,18 @@ class TrainingStartRequest(BaseModel):
             return self
         if getattr(self, "training_type", None) == "Continued Pretraining":
             raise ValueError(f"{objective.upper()} cannot be combined with Continued Pretraining.")
+        if self.is_decision:
+            raise ValueError(f"{objective.upper()} cannot train a decision model.")
         if self.is_dataset_image or self.is_dataset_audio or self.is_embedding:
             raise ValueError(f"{objective.upper()} supports text datasets only for now.")
         if getattr(self, "is_decision", False):
             raise ValueError(f"{objective.upper()} cannot be combined with decision training.")
         if self.dataset_streaming:
             raise ValueError(f"{objective.upper()} does not support dataset streaming yet.")
+        # The raw-text path returns before role formatting, so the rows would have no prompt.
+        if self.format_type == "raw":
+            raise ValueError(f"{objective.upper()} needs column roles, not the Raw text format.")
+
         if self.s3_config is not None:
             # Column roles are picked from inspected columns, which S3 data can't offer yet.
             raise ValueError(
@@ -1276,7 +1288,7 @@ class TrainingProgress(BaseModel):
     memory_peaks: Optional[TrainingMemoryPeaks] = Field(
         None, description = "Memory peaks of the training process so far"
     )
-    rl_metrics: Optional[Dict[str, float]] = Field(
+    rl_metrics: Optional[Dict[str, Optional[float]]] = Field(
         None, description = "DPO/ORPO/GRPO metrics from the latest log, keyed as TRL logs them"
     )
 
@@ -1343,7 +1355,7 @@ class TrainingRunMetrics(BaseModel):
     eval_loss_history: List[float] = Field(default_factory = list)
     eval_step_history: List[int] = Field(default_factory = list)
     # DPO/ORPO/GRPO only: [{"step": n, "<TRL log key>": value, ...}], as /status metric_history.rl.
-    rl_history: List[Dict[str, float]] = Field(default_factory = list)
+    rl_history: List[Dict[str, Optional[float]]] = Field(default_factory = list)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
 

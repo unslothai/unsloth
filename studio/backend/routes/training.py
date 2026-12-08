@@ -1738,8 +1738,14 @@ def _stored_reward_specs(stored: dict) -> dict[str, dict]:
     return {
         spec["name"]: spec
         for spec in specs
-        if isinstance(spec, dict) and isinstance(spec.get("name"), str) and spec.get("rule")
+        if isinstance(spec, dict) and isinstance(spec.get("name"), str) and _is_complete_spec(spec)
     }
+
+
+def _is_complete_spec(spec: dict) -> bool:
+    if spec.get("kind") == "python":
+        return isinstance(spec.get("code"), str) and isinstance(spec.get("entry"), str)
+    return bool(spec.get("rule"))
 
 
 def _resume_reward_mismatch(stored_specs: dict[str, dict], selections) -> bool:
@@ -2579,6 +2585,15 @@ async def _admit_training_request(
             raise HTTPException(status_code = 404, detail = str(exc)) from exc
         except RewardError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        if any(spec.get("kind") == "python" for spec in reward_specs):
+            from core.training.python_rewards import python_isolation_refusal
+
+            # Refused here, not minutes later once the model has loaded.
+            refusal = await asyncio.to_thread(
+                python_isolation_refusal, request.grpo_python_reward_isolation
+            )
+            if refusal:
+                raise HTTPException(status_code = 400, detail = refusal)
 
     device_backend = getattr(_hw.DEVICE, "value", "") or ""
     training_optimizer = normalize_training_optimizer_for_device(
@@ -2680,6 +2695,7 @@ async def _admit_training_request(
             "system_prompt": _rl_system_prompt(request.rl_system_prompt),
             "mask_truncated_completions": request.grpo_mask_truncated_completions,
             "epsilon_high": request.grpo_epsilon_high,
+            "python_reward_isolation": request.grpo_python_reward_isolation,
         },
         "reward_specs": reward_specs,
         "finetune_vision_layers": request.finetune_vision_layers,

@@ -95,6 +95,19 @@ test("GRPO sends the loss variant and its clip/mask options; DPO drops them", ()
   assert.equal(dpo.grpo_epsilon_high, null);
 });
 
+test("GRPO sends the Python reward isolation; other objectives keep the default", () => {
+  const grpo = buildTrainingStartPayload(
+    { ...BASE, trainingObjective: "grpo", grpoPythonRewardIsolation: "auto" },
+    null,
+  );
+  assert.equal(grpo.grpo_python_reward_isolation, "auto");
+  const dpo = buildTrainingStartPayload(
+    { ...BASE, trainingObjective: "dpo", grpoPythonRewardIsolation: "auto" },
+    null,
+  );
+  assert.equal(dpo.grpo_python_reward_isolation, "required");
+});
+
 test("GRPO sends the system prompt with its whitespace; a blank one is none", () => {
   const prompt = "Think first.\nAnswer in <answer> tags.\n";
   const sent = buildTrainingStartPayload(

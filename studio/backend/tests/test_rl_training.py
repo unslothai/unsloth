@@ -42,6 +42,17 @@ def test_grpo_mapping_system_prompt_and_kept_reward_columns():
     assert out[0]["unit"] == "kg"
 
 
+def test_kept_columns_never_shadow_the_reward_call_arguments():
+    # TRL calls reward_func(prompts=..., completions=..., completion_ids=..., **columns), so a
+    # column with one of those names raised TypeError on the first scored batch.
+    ds = Dataset.from_list(
+        [{"question": "q", "answer": "a", "prompts": "x", "completions": "y", "unit": "kg"}]
+    )
+    out, _ = format_rl_dataset(ds, "grpo", keep_columns = ("*",))
+    assert "prompts" not in out.column_names and "completions" not in out.column_names
+    assert out[0]["unit"] == "kg"
+
+
 def test_preference_rows_strip_the_user_turn_from_full_conversations():
     convo = lambda reply: [
         {"role": "user", "content": "q"},
@@ -146,12 +157,19 @@ def test_request_defaults_to_sft_so_saved_configs_load_unchanged():
     assert TrainingStartRequest(**BASE).objective == "sft"
 
 
+def test_python_rewards_require_the_os_sandbox_unless_the_run_opts_out():
+    assert TrainingStartRequest(**BASE).grpo_python_reward_isolation == "required"
+    with pytest.raises(ValidationError):
+        TrainingStartRequest(**BASE, grpo_python_reward_isolation = "full")
+
+
 @pytest.mark.parametrize(
     "extra, message",
     [
         ({"objective": "grpo"}, "at least one reward"),
         ({"objective": "dpo", "training_type": "Continued Pretraining"}, "Continued Pretraining"),
         ({"objective": "orpo", "is_dataset_image": True}, "text datasets"),
+        ({"objective": "dpo", "format_type": "raw"}, "Raw text format"),
         (
             {"objective": "grpo", "grpo_rewards": [{"name": "a"}, {"name": "a"}]},
             "only be selected once",
@@ -469,6 +487,18 @@ def test_resume_payload_from_stored_config_keeps_rl_settings():
     assert req.grpo_epsilon_high == 0.28
     assert [(r.name, r.weight) for r in req.grpo_rewards] == [("exact-answer", 2.0)]
     assert TrainingStartRequest.model_validate({**stored, "rl_beta": 0.5}).rl_beta == 0.5
+
+
+def test_resume_payload_keeps_python_reward_isolation():
+    stored = {
+        **BASE,
+        "objective": "grpo",
+        "rl_settings": {"python_reward_isolation": "auto"},
+        "reward_specs": [{"name": "exact-answer", "weight": 1.0}],
+    }
+    assert TrainingStartRequest.model_validate(stored).grpo_python_reward_isolation == "auto"
+    explicit = {**stored, "grpo_python_reward_isolation": "required"}
+    assert TrainingStartRequest.model_validate(explicit).grpo_python_reward_isolation == "required"
 
 
 def test_grpo_reward_column_kept_when_it_also_fills_a_role():
@@ -2140,6 +2170,16 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
     assert fold_system_into_user(rows)[0]["prompt"] == [
         {"role": "user", "content": "Think first.\n\n\n1+1?"}
     ]
+
+
+def test_an_unscored_step_warns_once_from_the_log_callback():
+    import inspect
+
+    from core.training import trainer
+
+    source = inspect.getsource(trainer)
+    assert "if rl_unscored_step(logs):" in source
+    assert "trainer_ref._record_warning(UNSCORED_STEP_WARNING)" in source
 
 
 @pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])

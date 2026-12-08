@@ -47,7 +47,11 @@ export function parseRewardWeight(raw: string): number | null {
   return Number.isFinite(n) ? Math.max(-10, Math.min(10, n)) : null;
 }
 
-export function formatScore(n: number): string {
+/** A Python reward that returned None has no score: shown as a dash. */
+export function formatScore(n: number | null): string {
+  if (n === null) {
+    return "–";
+  }
   if (n === 0) {
     return "0";
   }

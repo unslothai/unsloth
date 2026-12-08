@@ -65,7 +65,12 @@ from core.training.low_precision import (
     fp8_lora_gemm_summary,
     low_precision_module_counts,
 )
-from core.training.rl import rl_log_metrics
+from core.training.rl import (
+    UNSCORED_STEP_WARNING,
+    rl_log_metrics,
+    rl_unscored_step,
+    with_reward_isolation,
+)
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
@@ -1487,6 +1492,8 @@ class UnslothTrainer:
                 )
 
                 num_tokens = getattr(state, "num_input_tokens_seen", None)
+                if rl_unscored_step(logs):
+                    trainer_ref._record_warning(UNSCORED_STEP_WARNING)
 
                 trainer_ref._update_progress(
                     step = current_step,
@@ -1501,7 +1508,10 @@ class UnslothTrainer:
                     grad_norm = grad_norm,
                     num_tokens = num_tokens,
                     eval_loss = logs.get("eval_loss", None),
-                    rl_metrics = rl_log_metrics(logs),
+                    rl_metrics = with_reward_isolation(
+                        rl_log_metrics(logs),
+                        getattr(trainer_ref.trainer, "_unsloth_reward_isolation", None),
+                    ),
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
                     status_message = (

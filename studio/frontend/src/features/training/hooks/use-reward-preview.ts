@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useState } from "react";
+import type { GrpoPythonRewardIsolation } from "@/types/training";
 import {
   type RewardPreviewItem,
   type RewardPreviewResponse,
@@ -15,6 +16,8 @@ export interface RewardPreviewRequest {
   reference: string | null;
   row?: Record<string, unknown> | null;
   mapping?: Record<string, string> | null;
+  systemPrompt?: string | null;
+  pythonRewardIsolation?: GrpoPythonRewardIsolation;
 }
 
 /** Debounced preview scoring; `revision` covers other inputs, e.g. a library rule edited in place. */
@@ -44,6 +47,8 @@ export function useRewardPreview(
           request.row ?? null,
           request.mapping ?? null,
           true,
+          request.systemPrompt ?? null,
+          request.pythonRewardIsolation ?? "required",
         );
         if (!cancelled) setState({ result, error: null });
       } catch (err) {

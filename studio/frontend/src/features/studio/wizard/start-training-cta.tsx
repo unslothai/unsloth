@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import {
   type StartValidationResult,
   isRlRole,
+  usePythonRewardRefusal,
   useTrainingActions,
   useTrainingConfigStore,
   useTrainingReadiness,
@@ -31,6 +32,7 @@ function resolveStartTrainingError(input: {
   datasetSource: DatasetSource;
   configValidation: StartValidationResult;
   rlMissing: readonly string[];
+  pythonRewardRefusal: string | null;
 }): string | null {
   const {
     t,
@@ -45,6 +47,7 @@ function resolveStartTrainingError(input: {
     datasetSource,
     configValidation,
     rlMissing,
+    pythonRewardRefusal,
   } = input;
   if (isIncompatible) {
     return !isAudioModel && isDatasetAudio === true
@@ -69,6 +72,9 @@ function resolveStartTrainingError(input: {
         .map((name) => (isRlRole(name) ? t(`rl.dataset.role.${name}`) : name))
         .join(", "),
     });
+  }
+  if (pythonRewardRefusal) {
+    return pythonRewardRefusal;
   }
   if (startError) {
     return startError;
@@ -108,8 +114,9 @@ export function StartTrainingCta() {
   } = useTrainingReadiness();
   const { startError, startBlocked, stopRequested, startTrainingRun } =
     useTrainingActions();
+  const pythonRewardRefusal = usePythonRewardRefusal();
 
-  const disabled = startBlocked || !isReady;
+  const disabled = startBlocked || !isReady || pythonRewardRefusal !== null;
   const buttonLabel = t(
     resolveStartTrainingButtonLabelKey({
       stopRequested,
@@ -133,6 +140,7 @@ export function StartTrainingCta() {
     datasetSource,
     configValidation,
     rlMissing,
+    pythonRewardRefusal,
   });
   const isWarning =
     !(

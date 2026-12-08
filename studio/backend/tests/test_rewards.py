@@ -103,8 +103,9 @@ def test_rule_types(body, text, reference, expected):
         ("type: regex\npattern: x", "frontmatter"),
         (_md("t", "type: shell\ncmd: rm"), "type must be one of"),
         (_md("t", "type: regex\npattern: '('"), "Invalid regex"),
-        (_md("t", "type: regex\npattern: x", kind = "python"), "Python rewards are not supported"),
-        (_md("t", "import os\nimport sys", kind = "python"), "Python rewards are not supported"),
+        (_md("t", "type: regex\npattern: x", kind = "python"), "named 'reward'"),
+        (_md("t", "import os\nimport sys", kind = "python"), "named 'reward'"),
+        (_md("t", "type: regex\npattern: x", kind = "shell"), "kind must be"),
         (_md("Bad Name", "type: regex\npattern: x"), "lowercase"),
         (_md("t", "type: numeric\nbands: []"), "bands"),
         (_md("t", "type: numeric\nbands: [1, 2]"), "band"),
@@ -124,7 +125,7 @@ def test_rule_types(body, text, reference, expected):
             "schema.type",
         ),
         (
-            _md("t", "type: json_schema\nextract: {regex: '(.*)'}\nschema: {type: integer}"),
+            _md("t", "type: json_schema\nextract: {regex: '(.*)'}\nschema: {type: objcet}"),
             "schema.type",
         ),
         (
@@ -253,8 +254,13 @@ def test_try_it_gives_rewards_the_inputs_training_does(column, cell):
     completion = str(cell)
     reward = rewards.make_reward_func(specs[0])
     completions = [[{"role": "assistant", "content": completion}]]
-    assert rewards.preview_scores(specs, completion, preview_row, mapping) == [
-        {"name": "same", "score": reward(training_args[0], completions, **training_args[1])[0]}
+    results, _ = rewards.preview_scores(specs, completion, preview_row, mapping)
+    assert results == [
+        {
+            "name": "same",
+            "score": reward(training_args[0], completions, **training_args[1])[0],
+            "error": None,
+        }
     ]
 
 
@@ -264,13 +270,105 @@ def test_try_it_scores_the_prefill_of_an_assistant_ended_prompt():
     spec["rule"]["score"] = {"match": 1.0, "miss": -1.0}
     turns = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "It is "}]
     row = {"messages": turns, "answer": "It is 72"}
-    [result] = rewards.preview_scores([spec], "72", row, {"messages": "prompt"})
+    [result], _ = rewards.preview_scores([spec], "72", row, {"messages": "prompt"})
     assert result["score"] == 1.0
 
 
 def test_bundled_root_is_packaged():
     pyproject = Path(rewards.__file__).parents[4] / "pyproject.toml"
     assert "backend/core/training/bundled_rewards/**/*.md" in pyproject.read_text("utf-8")
+
+
+def test_a_backtracking_regex_rule_gives_up_instead_of_pinning_the_thread(monkeypatch):
+    # (a+)+$ against a long near-match backtracks for minutes; a Try it request would hold a worker.
+    import time
+
+    monkeypatch.setattr(rewards, "MATCH_TIMEOUT_S", 0.2)
+    rule = rewards.validate_rule(
+        {"type": "regex", "pattern": "(a+)+$", "mode": "search", "score": {"match": 1, "miss": 0}}
+    )
+    started = time.monotonic()
+    assert rewards.score_rule(rule, "a" * 40 + "!") == 0
+    assert time.monotonic() - started < 5
+    assert rewards.score_rule(rule, "aaa") == 1
+
+
+def test_preview_reads_each_rules_compare_to_column_like_training():
+    rule = {
+        "type": "exact_match",
+        "extract": None,
+        "compare_to": "gold",
+        "score": {"match": 1, "miss": 0},
+    }
+    spec = {"name": "gold-match", "kind": "rule", "rule": rewards.validate_rule(rule)}
+    row = {"question": "q", "answer": "72", "gold": "yes"}
+    trained = rewards.make_reward_func(spec)(
+        completions = ["yes"], **{k: [v] for k, v in row.items()}
+    )
+    scores, _ = rewards.preview_scores([spec], "yes", reference = "72", row = row)
+    assert scores[0]["score"] == trained[0] == 1
+
+
+@pytest.mark.parametrize("bands", [[None], ["x"], [None, {"within": 1, "score": 1}]])
+def test_numeric_bands_must_all_be_mappings(bands):
+    with pytest.raises(rewards.RewardError, match = "band"):
+        rewards.validate_rule({"type": "numeric", "extract": None, "bands": bands})
+
+
+def test_a_backtracking_extract_regex_gives_up_too(monkeypatch):
+    import time
+
+    monkeypatch.setattr(rewards, "MATCH_TIMEOUT_S", 0.2)
+    rule = rewards.validate_rule(
+        {
+            "type": "exact_match",
+            "extract": {"regex": "((a+)+)$"},
+            "score": {"match": 1, "miss": 0},
+        }
+    )
+    started = time.monotonic()
+    assert rewards.score_rule(rule, "a" * 40 + "!", "aaa") == rule["missing"]
+    assert time.monotonic() - started < 5
+    assert rewards.score_rule(rule, "aaa", "aaa") == 1
+
+
+def test_json_schema_types_are_checked_or_refused():
+    def rule(kind):
+        return rewards.validate_rule(
+            {"type": "json_schema", "schema": {"type": kind}, "score": {"match": 1, "miss": 0}}
+        )
+
+    assert rewards.score_rule(rule("integer"), "3") == 1
+    assert rewards.score_rule(rule("integer"), '"three"') == 0
+    assert rewards.score_rule(rule("integer"), "3.5") == 0
+    assert rewards.score_rule(rule("boolean"), "true") == 1
+    assert rewards.score_rule(rule("boolean"), "1") == 0
+    assert rewards.score_rule(rule("number"), "true") == 0
+    assert rewards.score_rule(rule("null"), "null") == 1
+    with pytest.raises(rewards.RewardError, match = "schema.type"):
+        rule("objcet")
+
+
+def test_json_schema_refuses_nan_huge_ints_and_a_scalar_required():
+    def rule(kind, **schema):
+        return rewards.validate_rule(
+            {
+                "type": "json_schema",
+                "schema": {"type": kind, **schema},
+                "score": {"match": 1, "miss": 0},
+            }
+        )
+
+    # Python's json.loads takes NaN / Infinity, which are not JSON.
+    assert rewards.score_rule(rule("number"), "NaN") == 0
+    assert rewards.score_rule(rule("number"), "-Infinity") == 0
+    assert rewards.score_rule(rule("number"), "1e999") == 0
+    assert rewards.score_rule(rule("number"), "2.5") == 1
+    # A whole number past float range is still an integer, and must not raise.
+    assert rewards.score_rule(rule("integer"), "9" * 400) == 1
+    for bad in ("id", False, None, 0, ""):
+        with pytest.raises(rewards.RewardError, match = "required"):
+            rule("object", required = bad)
 
 
 def test_bundled_strict_format_scores_whitespace_runs_quickly(user_root):

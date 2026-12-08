@@ -419,6 +419,14 @@
       "reason": "Loads Unsloth's own installed parallel_env.py and parallel_capabilities.py (fixed file names, located via find_spec('unsloth')) to read the parallel layout parser and capability table without importing unsloth in the server."
     },
     {
+      "file": "studio/backend/core/training/reward_worker_main.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "9797fb74d8918a19",
+      "count": 1,
+      "reason": "Path is the installed unsloth_zoo's rl_environments.py, found by python_rewards._unsloth_helpers_path via find_spec on the host, never a request value."
+    },
+    {
       "file": "studio/backend/core/training/rewards.py",
       "rule": "unsafe-deserialize",
       "sink": "yaml.load",

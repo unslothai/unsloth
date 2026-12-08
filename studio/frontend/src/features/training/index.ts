@@ -82,11 +82,13 @@ export {
 } from "./api/rewards-api";
 export type {
   RewardExplanation,
+  RewardPreviewResponse,
   RewardPreviewScore,
   RewardRecord,
 } from "./api/rewards-api";
 export { useRewardPreview } from "./hooks/use-reward-preview";
 export type { RewardPreviewRequest } from "./hooks/use-reward-preview";
+export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
 export { effectiveSystemPrompt } from "./lib/rl-system-prompt";
 export { previewCell, useRlWorkspaceStore } from "./stores/rl-workspace-store";
 export { rlChartKeys } from "./lib/rl-chart-keys";

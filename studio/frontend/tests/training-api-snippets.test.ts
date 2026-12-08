@@ -191,6 +191,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     grpo_variant: "dr_grpo",
     grpo_mask_truncated_completions: true,
     grpo_epsilon_high: 0.28,
+    grpo_python_reward_isolation: "auto",
     grpo_rewards: [{ name: "exact-answer", weight: 2 }],
   };
   const full = payload({

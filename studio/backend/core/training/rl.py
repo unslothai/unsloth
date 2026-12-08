@@ -9,9 +9,13 @@ No vLLM: Unsloth uses it only when the model has a ``vllm_engine``, which Studio
 from __future__ import annotations
 
 import dataclasses
+import json
+import logging
 import math
 import os
 from typing import Any, Callable, Optional
+
+logger = logging.getLogger(__name__)
 
 OBJECTIVES = ("sft", "dpo", "orpo", "grpo")
 PREFERENCE_OBJECTIVES = ("dpo", "orpo")
@@ -41,6 +45,23 @@ _AUTO_ROLE_NAMES = {
     "rejected": ("rejected", "dispreferred"),
     "system": ("system", "system_prompt"),
 }
+_RL_ROW_KEYS = ("prompt", "answer", "chosen", "rejected")
+_TRL_SCHEMA_KEYS = ("messages", "completion", "label")
+# GRPOTrainer feeds a column with one of these names to the processor as images; RL here is
+# text-only (image datasets are refused), so such a column is not real image data.
+_TRL_IMAGE_KEYS = ("image", "images")
+# Names TRL's GRPOTrainer passes to every reward itself (grpo_trainer.py, the reward_func call and
+# the reward_kwargs it adds), so a dataset column with one of them collides or is overwritten.
+_REWARD_CALL_KEYS = (
+    "prompts",
+    "completions",
+    "completion_ids",
+    "trainer_state",
+    "log_extra",
+    "log_metric",
+    "environments",
+)
+REWARD_ISOLATION_METRIC = "sandbox/python_rewards_os_isolation"
 DEFAULT_BETA = {"dpo": 0.1, "orpo": 0.1, "grpo": 0.0}
 # variant -> (loss_type, importance_sampling_level); gspo = sequence-level dr_grpo.
 GRPO_VARIANTS = {
@@ -92,8 +113,13 @@ def install_fsdp_import_stub() -> bool:
     return True
 
 
+def _is_reward_mean(key: Any) -> bool:
+    return isinstance(key, str) and key.startswith("rewards/") and key.endswith("/mean")
+
+
 def rl_log_metrics(logs: dict) -> Optional[dict]:
-    """RL log keys the fixed progress fields have no slot for."""
+    """RL log keys the fixed progress fields have no slot for. A reward that scored nothing (TRL
+    logs NaN) stays as None, so its chart series shows the gap instead of disappearing."""
     out = {}
     for key, value in logs.items():
         if not isinstance(key, str) or not key.startswith(_RL_LOG_PREFIXES):
@@ -103,9 +129,24 @@ def rl_log_metrics(logs: dict) -> Optional[dict]:
             or not isinstance(value, (int, float))
             or not math.isfinite(value)
         ):
+            if _is_reward_mean(key) and isinstance(value, float) and math.isnan(value):
+                out[key] = None
             continue
         out[key] = float(value)
     return out or None
+
+
+UNSCORED_STEP_WARNING = (
+    "Every reward returned no score (None) for a whole step, so that step had no learning "
+    "signal. Check that each reward returns a number for every completion."
+)
+
+
+def rl_unscored_step(logs: dict) -> bool:
+    """True when the step logged per-reward means and every one is NaN: TRL's "All reward
+    functions returned None", which otherwise only reaches the server log."""
+    means = [v for k, v in logs.items() if _is_reward_mean(k)]
+    return bool(means) and all(v is None or (isinstance(v, float) and math.isnan(v)) for v in means)
 
 
 _TRL_ROW_COLUMNS = ("tools", "chat_template_kwargs")
@@ -207,6 +248,14 @@ def _as_messages(value: Any, role: str) -> list[dict]:
     return [{"role": role, "content": "" if value is None else str(value)}]
 
 
+def prompt_turns(value: Any, system_prompt: Optional[str] = None) -> list[dict]:
+    """A row's prompt as the reward sees it in training: its turns, the system prompt first."""
+    prompt = _as_messages(value, "user")
+    if system_prompt and not any(m["role"] == "system" for m in prompt):
+        prompt = [{"role": "system", "content": str(system_prompt)}] + prompt
+    return prompt
+
+
 def _split_conversation(value: Any) -> tuple[list[dict], list[dict]]:
     """(context, reply): preference datasets often store chosen/rejected as the whole conversation."""
     messages = _as_messages(value, "assistant")
@@ -218,10 +267,11 @@ def _split_conversation(value: Any) -> tuple[list[dict], list[dict]]:
 
 def reward_keep_columns(reward_specs) -> tuple[str, ...]:
     """Columns the selected rewards read by name, which format_rl_dataset must keep."""
+    # "*": a Python reward can read any column.
     return tuple(
-        spec["rule"].get("compare_to")
+        "*" if spec.get("kind") == "python" else spec["rule"]["compare_to"]
         for spec in reward_specs or []
-        if (spec.get("rule") or {}).get("compare_to")
+        if spec.get("kind") == "python" or (spec.get("rule") or {}).get("compare_to")
     )
 
 
@@ -249,6 +299,11 @@ def grpo_reward_inputs(
         system_prompt = system_prompt,
     )
     out = formatted[0]
+    # render_grpo_prompts drops the schemas; Python rewards get them, and the prompt's turns,
+    # as it stores them.
+    if any(spec.get("kind") == "python" for spec in reward_specs or []):
+        out.update(python_reward_columns(out, keep_tools = "tools" in out))
+    out.pop("tools", None)
     prompt = out["prompt"]
     if isinstance(prompt, list) and prompt and prompt[-1].get("role") == "assistant":
         from core.training.rewards import PREFILL_COLUMN
@@ -272,12 +327,25 @@ def format_rl_dataset(
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
     roles = resolve_role_columns(columns, objective, mapping)
     # Rewards read their compare_to column by name, so keep it even when it also fills a role.
-    extra = [c for c in keep_columns if c in columns and c not in _RL_OUTPUT_COLUMNS[objective]]
+    # "*": Python rewards can read any column, so keep them all. TRL passes its own reward
+    # arguments by name, so a column called one of them would collide.
+    # TRL reads these as dataset schema keys and refuses them beside a prompt, and an image-named
+    # column as images.
+    wanted = (
+        [c for c in columns if c not in _RL_ROW_KEYS + _TRL_SCHEMA_KEYS + _TRL_IMAGE_KEYS]
+        if "*" in keep_columns
+        else keep_columns
+    )
+    extra = [
+        c
+        for c in wanted
+        if c in columns and c not in _RL_OUTPUT_COLUMNS[objective] and c not in _REWARD_CALL_KEYS
+    ]
     used = set(roles.values())
     extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
     if objective == "grpo":
         present = set(extra) | {"prompt"} | ({"answer"} if "answer" in roles else set())
-        absent = sorted({c for c in keep_columns if c not in present})
+        absent = sorted({c for c in keep_columns if c != "*" and c not in present})
         if absent:
             raise ValueError(
                 f"A selected reward compares against {', '.join(absent)}, which this dataset does "
@@ -297,13 +365,10 @@ def format_rl_dataset(
             and extra_input.strip()
         ):
             value = f"{value}\n\n{extra_input}"
-        prompt = _as_messages(value, "user") if "prompt" in roles else []
-        mapped = list(prompt)
+        mapped = _as_messages(value, "user") if "prompt" in roles else []
         system = row.get(roles["system"]) if "system" in roles else None
         system = system or system_prompt
-        if system and not any(m["role"] == "system" for m in prompt):
-            prompt = [{"role": "system", "content": str(system)}] + prompt
-        out: dict[str, Any] = {"prompt": prompt}
+        out: dict[str, Any] = {"prompt": prompt_turns(value, system)}
         if objective == "grpo":
             if "answer" in roles:
                 answer = row[roles["answer"]]
@@ -401,11 +466,27 @@ def _has_null_fields(dataset) -> bool:
     )
 
 
+def python_reward_columns(row: dict, keep_tools: bool) -> dict:
+    """The prompt turns (and tool schemas) Python rewards read, as JSON since Arrow would pad
+    them again. The turns are already set when the system turn was folded."""
+    from core.training.rewards import PROMPT_TURNS_COLUMN, TOOLS_COLUMN
+
+    row_tools = _row_tools(row)
+    out = {}
+    if PROMPT_TURNS_COLUMN not in row:
+        messages = _without_padded_arguments(_without_nulls(row["prompt"]), row_tools)
+        out[PROMPT_TURNS_COLUMN] = json.dumps(messages, default = str)
+    if keep_tools:
+        out[TOOLS_COLUMN] = json.dumps(row_tools)
+    return out
+
+
 def render_grpo_prompts(
     dataset,
     tokenizer,
     enable_thinking: Optional[bool],
     num_proc: Optional[int] = None,
+    keep_turns: bool = False,
 ):
     """Render GRPO prompts to text: TRL templates with no kwargs, and Arrow pads messages with None keys."""
     template = getattr(tokenizer, "chat_template", None) or ""
@@ -422,7 +503,13 @@ def render_grpo_prompts(
         _row_template_kwargs({"chat_template_kwargs": k}) for k in dataset["chat_template_kwargs"]
     )
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
+    from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
+
+    # Python rewards may read the schemas; JSON, as Arrow would pad them.
+    keep_tools = keep_turns and "tools" in drop
     if not (thinking or nulls or tools or row_kwargs or _has_tool_ended_prompts(dataset)):
+        if keep_tools:
+            dataset = dataset.map(lambda row: {TOOLS_COLUMN: json.dumps(_row_tools(row))})
         return (dataset.remove_columns(drop) if drop else dataset), False
     kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
     # A text prompt loses TRL's assistant prefill, so keep it for the rewards (make_reward_func).
@@ -456,8 +543,9 @@ def render_grpo_prompts(
             )
         }
         if prefills:
-            from core.training.rewards import PREFILL_COLUMN
             out[PREFILL_COLUMN] = (prompt[-1].get("content") or "") if prefill else ""
+        if keep_turns:
+            out.update(python_reward_columns(row, keep_tools))
         return out
 
     map_kwargs = {"num_proc": num_proc} if num_proc and num_proc > 1 else {}
@@ -725,19 +813,25 @@ def _template_takes_system(tokenizer) -> bool:
         return False
 
 
-def fold_system_into_user(dataset):
-    """Fold the system text into the first user message for templates rejecting it (Gemma 2)."""
+def fold_system_into_user(dataset, keep_turns: bool = False):
+    """Fold the system text into the first user message for templates rejecting it (Gemma 2).
+    ``keep_turns``: Python rewards still get the unfolded turns, as Try it gives them."""
 
     def fold(row: dict) -> dict:
         prompt = row["prompt"]
+        out = {}
+        if keep_turns and isinstance(prompt, list):
+            from core.training.rewards import PROMPT_TURNS_COLUMN
+            turns = _without_padded_arguments(_without_nulls(prompt), _row_tools(row))
+            out[PROMPT_TURNS_COLUMN] = json.dumps(turns, default = str)
         if not isinstance(prompt, list) or not prompt or prompt[0].get("role") != "system":
-            return {}
+            return out
         system, rest = prompt[0], list(prompt[1:])
         for i, message in enumerate(rest):
             if message.get("role") == "user":
                 rest[i] = {**message, "content": f"{system['content']}\n\n{message['content']}"}
-                return {"prompt": rest}
-        return {"prompt": [{"role": "user", "content": system["content"]}] + rest}
+                return {**out, "prompt": rest}
+        return {**out, "prompt": [{"role": "user", "content": system["content"]}] + rest}
 
     return dataset.map(fold)
 
@@ -782,6 +876,48 @@ def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int
     return prompt, max(16, min(completion, max_seq_length - prompt))
 
 
+def _reward_funcs(
+    reward_specs,
+    worker_cls,
+    make_python,
+    make_rule,
+    *,
+    mode = "required",
+    isolation = None,
+) -> list:
+    """In ``reward_specs`` order, since TRL pairs ``reward_weights`` with them by position.
+    ``mode`` is the os_sandbox mode: ``required`` refuses a host without OS isolation, ``auto``
+    is the user's opt-in to software safeguards. The worker's isolation is copied into ``isolation``."""
+    from core.inference.os_sandbox import SandboxUnavailableError
+    from core.training.python_rewards import PythonRewardError, sandbox_refusal
+
+    python = [s for s in reward_specs if s.get("kind") == "python"]
+    python_funcs = {}
+    if python:
+        try:
+            worker = worker_cls(python, mode = mode).start()
+        except SandboxUnavailableError as exc:
+            raise PythonRewardError(sandbox_refusal(str(exc), exc.remediation)) from exc
+        if worker.isolation.get("os_isolation"):
+            logger.info("Python rewards run with %s", worker.isolation)
+        else:
+            logger.warning("Python rewards run WITHOUT OS isolation (%s)", worker.isolation)
+        if isolation is not None:
+            isolation.update(worker.isolation)
+        python_funcs = dict(zip((s["name"] for s in python), make_python(python, worker)))
+    return [
+        python_funcs[s["name"]] if s.get("kind") == "python" else make_rule(s) for s in reward_specs
+    ]
+
+
+def with_reward_isolation(metrics: Optional[dict], isolation: Optional[dict]) -> Optional[dict]:
+    """Add the Python reward worker's isolation (1 = OS sandbox, 0 = software safeguards only)
+    to a step's RL metrics, so /status and the stored history say which one the run had."""
+    if not metrics or not isolation:
+        return metrics
+    return {**metrics, REWARD_ISOLATION_METRIC: 1.0 if isolation.get("os_isolation") else 0.0}
+
+
 def build_rl_trainer(
     objective: str,
     *,
@@ -802,6 +938,7 @@ def build_rl_trainer(
     max_prompt_length, max_completion_length = rl_lengths(objective, max_seq_length, settings)
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
+    reward_isolation: dict = {}
 
     base = {
         k: v
@@ -809,14 +946,17 @@ def build_rl_trainer(
         if k not in ("dataset_text_field", "packing", "max_seq_length", "dataset_kwargs")
     }
 
+    python_turns = objective == "grpo" and any(
+        s.get("kind") == "python" for s in reward_specs or []
+    )
     if (
         tokenizer is not None
         and train_dataset is not None
         and not _template_takes_system(tokenizer)
     ):
-        train_dataset = fold_system_into_user(train_dataset)
+        train_dataset = fold_system_into_user(train_dataset, keep_turns = python_turns)
         if eval_dataset is not None:
-            eval_dataset = fold_system_into_user(eval_dataset)
+            eval_dataset = fold_system_into_user(eval_dataset, keep_turns = python_turns)
 
     if objective in PREFERENCE_OBJECTIVES:
         try:
@@ -865,17 +1005,19 @@ def build_rl_trainer(
                     "continues from."
                 )
     elif objective == "grpo":
+        from core.training.python_rewards import RewardWorker, make_python_reward_funcs
         from core.training.rewards import make_reward_func
 
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
         if tokenizer is not None:
+            thinking = settings.get("enable_thinking")
             train_dataset, _ = render_grpo_prompts(
-                train_dataset, tokenizer, settings.get("enable_thinking")
+                train_dataset, tokenizer, thinking, keep_turns = python_turns
             )
             if eval_dataset is not None:
                 eval_dataset, _ = render_grpo_prompts(
-                    eval_dataset, tokenizer, settings.get("enable_thinking")
+                    eval_dataset, tokenizer, thinking, keep_turns = python_turns
                 )
         loss_type, sampling_level = GRPO_VARIANTS.get(
             settings.get("variant") or "dapo", GRPO_VARIANTS["dapo"]
@@ -971,7 +1113,14 @@ def build_rl_trainer(
             "args": args,
             "train_dataset": train_dataset,
             "processing_class": tokenizer,
-            "reward_funcs": [make_reward_func(s) for s in reward_specs],
+            "reward_funcs": _reward_funcs(
+                reward_specs,
+                RewardWorker,
+                make_python_reward_funcs,
+                make_reward_func,
+                mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required",
+                isolation = reward_isolation,
+            ),
         }
         trainer_cls = trl.GRPOTrainer
     else:
@@ -979,4 +1128,7 @@ def build_rl_trainer(
 
     if eval_dataset is not None:
         kwargs["eval_dataset"] = eval_dataset
-    return trainer_cls(**kwargs)
+    trainer = trainer_cls(**kwargs)
+    if reward_isolation:
+        trainer._unsloth_reward_isolation = reward_isolation
+    return trainer

@@ -3,11 +3,13 @@
 
 """GRPO reward library: ``rewards/<name>/REWARD.md`` folders and the rule-reward evaluator.
 
-Rule rewards are pure data, so an imported one runs no user code; ``kind: python`` is refused.
+Rule rewards are pure data, so an imported one runs no user code. ``kind: python`` rewards are a
+Python function in the body, run by ``python_rewards`` in a sandboxed worker, never in this process.
 """
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import math
@@ -86,6 +88,7 @@ def _user_root() -> Path:
 def _split_markdown(raw: str) -> tuple[dict, dict]:
     if len(raw.encode("utf-8")) > MAX_REWARD_MD_BYTES:
         raise RewardError("REWARD.md exceeds the 64 KB limit.")
+    raw = raw.replace("\r\n", "\n")
     if not raw.startswith("---"):
         raise RewardError("REWARD.md must start with YAML frontmatter.")
     parts = raw.split("\n---", 1)
@@ -94,8 +97,9 @@ def _split_markdown(raw: str) -> tuple[dict, dict]:
     head, body = parts[0][3:], parts[1]
     try:
         meta = yaml.load(head, Loader = _NoAliasLoader) or {}
+        # A Python body is code, not YAML.
         if isinstance(meta, dict) and meta.get("kind") == "python":
-            raise RewardError("Python rewards are not supported yet; only rule rewards can run.")
+            return meta, {"code": body.lstrip("-").strip("\n")}
         rule = yaml.load(body.lstrip("-\n"), Loader = _NoAliasLoader) or {}
     except (yaml.YAMLError, RecursionError) as exc:  # deep [[[ nesting overflows the composer
         raise RewardError("REWARD.md contains invalid YAML.") from exc
@@ -279,7 +283,7 @@ def validate_rule(rule: dict) -> dict:
                 "the answer role and compare to 'answer' instead."
             )
         # GRPO prompt rendering drops tools and writes the prefill column before rewards run.
-        if column in ("tools", PREFILL_COLUMN):
+        if column in ("tools", PREFILL_COLUMN, PROMPT_TURNS_COLUMN, TOOLS_COLUMN):
             raise RewardError(f"compare_to cannot be '{column}': Studio uses that column itself.")
         out["compare_to"] = column
         out["reference_extract"] = _validate_extract(rule.get("reference_extract"))
@@ -324,7 +328,8 @@ def validate_rule(rule: dict) -> dict:
         schema_type = schema.get("type", "object")
         if not isinstance(schema_type, str) or schema_type not in _JSON_TYPES:
             raise RewardError(f"schema.type must be one of {', '.join(_JSON_TYPES)}.")
-        required = schema.get("required", []) or []
+        # Strings only: str() of a nested YAML alias expands it exponentially.
+        required = schema.get("required", [])
         if (
             not isinstance(required, list)
             or len(required) > 64
@@ -359,13 +364,21 @@ def parse_reward_markdown(raw: str, folder_name: Optional[str] = None) -> dict:
     if folder_name and name != folder_name:
         raise RewardError(f"Frontmatter name '{name}' does not match folder '{folder_name}'.")
     kind = meta.get("kind", "rule")
-    if kind == "python":
-        raise RewardError("Python rewards are not supported yet; only rule rewards can run.")
-    if kind != "rule":
-        raise RewardError("kind must be 'rule'.")
+    if kind not in ("rule", "python"):
+        raise RewardError("kind must be 'rule' or 'python'.")
     description = meta.get("description", "")
     if not isinstance(description, str):
         raise RewardError("description must be a string.")
+    if kind == "python":
+        entry = meta.get("entry", "reward")
+        return {
+            "name": name,
+            "kind": kind,
+            "description": description.strip(),
+            "entry": entry,
+            "code": validate_python(rule["code"], entry),
+            "rule": None,
+        }
     return {
         "name": name,
         "kind": kind,
@@ -374,16 +387,41 @@ def parse_reward_markdown(raw: str, folder_name: Optional[str] = None) -> dict:
     }
 
 
+_FENCE_RE = re.compile(r"^```(?:python|py)?[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL)
+
+
+def validate_python(code: Any, entry: Any) -> str:
+    """Syntax and shape only; the code itself never runs in this process."""
+    if not isinstance(entry, str) or not entry.isidentifier():
+        raise RewardError("entry must be the name of a Python function.")
+    if not isinstance(code, str):
+        raise RewardError("A Python reward needs code in the body.")
+    fenced = _FENCE_RE.match(code.strip())
+    code = (fenced.group(1) if fenced else code).strip("\n")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        raise RewardError(f"Python syntax error on line {exc.lineno}: {exc.msg}") from exc
+    defs = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entry
+    ]
+    if not defs:
+        raise RewardError(f"The code does not define a top-level function named '{entry}'.")
+    if isinstance(defs[-1], ast.AsyncFunctionDef):
+        raise RewardError(f"'{entry}' is async; rewards are called directly, so use a plain def.")
+    return code + "\n"
+
+
 def render_reward_markdown(spec: dict) -> str:
-    head = yaml.safe_dump(
-        {
-            "name": spec["name"],
-            "kind": spec.get("kind", "rule"),
-            "description": spec.get("description", ""),
-        },
-        sort_keys = False,
-        allow_unicode = True,
-    )
+    kind = spec.get("kind", "rule")
+    meta = {"name": spec["name"], "kind": kind, "description": spec.get("description", "")}
+    if kind == "python":
+        meta["entry"] = spec["entry"]
+    head = yaml.safe_dump(meta, sort_keys = False, allow_unicode = True)
+    if kind == "python":
+        return f"---\n{head}---\n```python\n{spec['code']}```\n"
     body = yaml.safe_dump(spec["rule"], sort_keys = False, allow_unicode = True)
     return f"---\n{head}---\n{body}"
 
@@ -659,7 +697,7 @@ def _to_float(value: Any) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-_JSON_TYPES = {"object": dict, "array": list, "string": str, "number": (int, float)}
+_JSON_TYPES = ("object", "array", "string", "number", "integer", "boolean", "null")
 
 
 def _json_matches(
@@ -677,8 +715,21 @@ def _json_matches(
     except (ValueError, TypeError, RecursionError):
         _explain(explanation, reason = "invalid_json")
         return False
-    expected = _JSON_TYPES[schema["type"]]
-    if not isinstance(value, expected) or (schema["type"] == "number" and isinstance(value, bool)):
+    kind = schema["type"]
+    # bool is an int subclass, so it is excluded from number and integer by hand.
+    if kind == "null":
+        ok = value is None
+    elif kind in ("number", "integer"):
+        ok = isinstance(value, int) and not isinstance(value, bool)
+        # 1e999 parses to inf without passing through parse_constant.
+        ok = ok or (isinstance(value, float) and math.isfinite(value))
+        # An int may be past float range, so only a float is asked whether it is whole.
+        ok = ok and (kind == "number" or isinstance(value, int) or value.is_integer())
+    else:
+        ok = isinstance(
+            value, {"object": dict, "array": list, "string": str, "boolean": bool}[kind]
+        )
+    if not ok:
         _explain(explanation, reason = "wrong_json_type")
         return False
     missing = [key for key in schema["required"] if not isinstance(value, dict) or key not in value]
@@ -787,6 +838,10 @@ def score_rule(
 
 # A rendered prompt's assistant prefill, under a name no dataset column (reward reference) takes.
 PREFILL_COLUMN = "_studio_prefill"
+# The structured turns of a prompt rendered to text, for Python rewards (make_python_reward_funcs).
+PROMPT_TURNS_COLUMN = "_studio_prompt_turns"
+# The row's tool schemas, which GRPO rendering drops, for Python rewards.
+TOOLS_COLUMN = "_studio_tools"
 
 
 def _reward_text_and_reference(rule: dict, completion: Any, i: int, kwargs: dict) -> tuple:
@@ -832,31 +887,60 @@ def preview_scores(
     system_prompt: Optional[str] = None,
     *,
     explain: bool = False,
-) -> list[dict]:
+    owner: Optional[str] = None,
+    python_isolation: str = "required",
+) -> tuple[list[dict], Optional[dict]]:
     """Scores ``text`` as training would for ``row`` (one raw dataset row): the same row
     conversion and the same reward functions. ``reference`` overrides the answer cell.
-    With ``explain``, each result also says why the rule scored what it did."""
+    With ``explain``, each rule result also says why the rule scored what it did. Also returns
+    the isolation the Python rewards ran under (None if none did); a Python reward that fails
+    carries its own ``error`` and the rest still score."""
     from core.training.rl import grpo_reward_inputs, reward_keep_columns
 
     if row is None:
-        # No dataset yet: the reference (None is a missing one) stands in for every compare_to column.
-        row = {**_SAMPLE_ROW, **dict.fromkeys(reward_keep_columns(specs), reference)}
+        # No dataset yet: the reference (None is a missing one) stands in for every compare_to
+        # column. "*" (a Python reward reads the whole row) is not a column.
+        keep = [c for c in reward_keep_columns(specs) if c != "*"]
+        row = {**_SAMPLE_ROW, **dict.fromkeys(keep, reference)}
         mapping = None
     try:
-        _, kwargs = grpo_reward_inputs(row, specs, mapping, system_prompt, reference)
+        prompts, kwargs = grpo_reward_inputs(row, specs, mapping, system_prompt, reference)
     except ValueError as exc:
         raise RewardError(str(exc)) from exc
     completion = [{"role": "assistant", "content": text}]
+    python = [s for s in specs if s.get("kind") == "python"]
+    python_scores: dict = {}
+    python_errors: dict = {}
+    isolation = None
+    if python:
+        from core.training.python_rewards import PythonRewardError, preview_python_scores
+        try:
+            python_scores, isolation, python_errors = preview_python_scores(
+                python, prompts, [completion], kwargs, owner = owner, mode = python_isolation
+            )
+        except PythonRewardError as exc:
+            # No worker (no sandbox, a busy preview): every Python reward shares the reason.
+            python_errors = {s["name"]: str(exc) for s in python}
     results = []
     for spec in specs:
+        if spec.get("kind") == "python":
+            results.append(
+                {
+                    "name": spec["name"],
+                    "score": python_scores.get(spec["name"]),
+                    "error": python_errors.get(spec["name"]),
+                }
+            )
+            continue
         # The text and reference make_reward_func would score for this one completion.
         scored, ref = _reward_text_and_reference(spec["rule"], completion, 0, kwargs)
         explanation = {} if explain else None
         result = {
             "name": spec["name"],
             "score": float(score_rule(spec["rule"], scored, ref, explanation = explanation)),
+            "error": None,
         }
         if explain:
             result["explanation"] = explanation
         results.append(result)
-    return results
+    return results, isolation

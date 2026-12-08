@@ -722,7 +722,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
               ...lateAdapterLearningRate,
-              ...(isDecision ? { datasetStreaming: false } : {}),
+              ...(isDecision
+                ? { datasetStreaming: false, trainingObjective: "sft" as const }
+                : {}),
               ...(restoreStreaming
                 ? {
                     ...streamingCompatiblePatch(nextStreamingState),
@@ -1920,6 +1922,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGrpoVariant: (grpoVariant) => setUserEdit({ grpoVariant }),
         setGrpoMaskTruncatedCompletions: (grpoMaskTruncatedCompletions) =>
           setUserEdit({ grpoMaskTruncatedCompletions }),
+        setGrpoPythonRewardIsolation: (grpoPythonRewardIsolation) =>
+          setUserEdit({ grpoPythonRewardIsolation }),
         setGrpoEpsilonHigh: (grpoEpsilonHigh) =>
           setUserEdit({ grpoEpsilonHigh }),
         setGrpoRewards: (grpoRewards) => setUserEdit({ grpoRewards }),

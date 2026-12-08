@@ -50,6 +50,7 @@ import {
 import { type TranslationKey, useT } from "@/i18n";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
+import type { GrpoPythonRewardIsolation } from "@/types/training";
 import {
   Add01Icon,
   Calculator01Icon,
@@ -61,10 +62,12 @@ import {
   Edit02Icon,
   EqualSignIcon,
   FileImportIcon,
-  InformationCircleIcon,
   MoreVerticalIcon,
+  PythonIcon,
   RegexIcon,
   RulerIcon,
+  Shield01Icon,
+  SourceCodeIcon,
   TestTube01Icon,
   TextIcon,
   Upload01Icon,
@@ -95,6 +98,12 @@ const RewardEditorDialog = lazy(() =>
 const SAMPLE_COMPLETION =
   "<reasoning>\n48 + 24 = 72\n</reasoning>\n<answer>\n72\n</answer>";
 
+const SANDBOX_NAME: Record<string, string> = {
+  "mxc-processcontainer": "Windows MXC",
+  bubblewrap: "bubblewrap",
+  "macos-seatbelt": "macOS Seatbelt",
+};
+
 const RULE_ICON: Record<RuleType, IconSvgElement> = {
   regex: RegexIcon,
   exact_match: EqualSignIcon,
@@ -116,6 +125,21 @@ function RewardSummaryLine({
       <span className="text-destructive">{t("rl.rewards.invalid")}</span>
     ) : null;
   }
+  if (record.kind === "python") {
+    return (
+      <span title={record.description}>
+        <span className="font-mono">
+          {t("rl.rewards.summary.python", { entry: record.entry ?? "reward" })}
+        </span>
+        {record.description && (
+          <span className="text-muted-foreground/70">
+            {" · "}
+            {record.description}
+          </span>
+        )}
+      </span>
+    );
+  }
   const summary = summarizeRule(record.rule);
   if (!summary.type) {
     return <span>{record.description}</span>;
@@ -135,15 +159,46 @@ function RewardSummaryLine({
   );
 }
 
-function ScoreChip({ value }: { value: number | undefined }): ReactElement {
+const SCORE_CHIP_CLASS =
+  "inline-flex h-5 w-14 items-center justify-center rounded-md px-1.5 text-ui-11";
+
+function ScoreChip({
+  value,
+  error,
+}: {
+  value: number | null | undefined;
+  error?: string | null;
+}): ReactElement {
+  const t = useT();
+  if (error) {
+    return (
+      <span
+        title={error}
+        className={cn(
+          SCORE_CHIP_CLASS,
+          "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300",
+        )}
+      >
+        {t("rl.rewards.scoreError")}
+      </span>
+    );
+  }
   if (value === undefined) {
     return <span className="w-14" />;
+  }
+  if (value === null) {
+    return (
+      <span className={cn(SCORE_CHIP_CLASS, "bg-muted text-muted-foreground")}>
+        {t("rl.rewards.scoreNone")}
+      </span>
+    );
   }
   return (
     <span
       dir="ltr"
       className={cn(
-        "w-14 rounded-md px-1.5 py-0.5 text-center font-mono text-ui-11",
+        SCORE_CHIP_CLASS,
+        "font-mono",
         value > 0
           ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
           : value < 0
@@ -188,6 +243,7 @@ function ImportRewardDialog({
       );
       setMarkdown("");
       setZip(null);
+      setOverwrite(false);
       setError(null);
       onOpenChange(false);
     } catch (err) {
@@ -236,7 +292,7 @@ function ImportRewardDialog({
         </div>
         <Textarea
           rows={9}
-          className="font-mono text-xs"
+          className="max-h-[40vh] font-mono text-xs"
           value={zip ? zip.name : markdown}
           readOnly={zip !== null}
           placeholder={
@@ -247,10 +303,10 @@ function ImportRewardDialog({
             setError(null);
           }}
         />
-        {head?.name && !isPython && (
+        {head?.name && (
           <div className="flex items-start gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs">
             <HugeiconsIcon
-              icon={TextIcon}
+              icon={isPython ? PythonIcon : TextIcon}
               className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
             />
             <div className="min-w-0">
@@ -276,7 +332,7 @@ function ImportRewardDialog({
         {isPython && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
             <HugeiconsIcon
-              icon={InformationCircleIcon}
+              icon={Shield01Icon}
               className="mt-0.5 size-3.5 shrink-0"
             />
             <p>{t("rl.rewards.importPython")}</p>
@@ -295,9 +351,7 @@ function ImportRewardDialog({
             {t("rl.rewards.overwrite")}
           </Label>
         </div>
-        {error && !isPython && (
-          <p className="text-ui-11p5 text-destructive">{error}</p>
-        )}
+        {error && <p className="text-ui-11p5 text-destructive">{error}</p>}
         <DialogFooter>
           <Button type="button" onClick={submit}>
             {t("rl.rewards.importAction")}
@@ -308,13 +362,50 @@ function ImportRewardDialog({
   );
 }
 
+function CodeDialog({
+  record,
+  onOpenChange,
+}: {
+  record: RewardRecord | null;
+  onOpenChange: (open: boolean) => void;
+}): ReactElement {
+  const t = useT();
+  return (
+    <Dialog open={record !== null} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {t("rl.rewards.codeTitle", { name: record?.name ?? "" })}
+          </DialogTitle>
+          <DialogDescription>
+            {t("rl.rewards.codeDescription")}
+          </DialogDescription>
+        </DialogHeader>
+        <pre className="max-h-[60vh] overflow-auto rounded-xl border border-border/70 bg-muted/20 p-4 font-mono text-ui-11p5 leading-ui-17">
+          {record?.code}
+        </pre>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function RewardsSection(): ReactElement {
   const t = useT();
-  const { rewards, setRewards, mapping } = useTrainingConfigStore(
+  const {
+    rewards,
+    setRewards,
+    mapping,
+    grpoSystemPrompt,
+    isolationMode,
+    setIsolationMode,
+  } = useTrainingConfigStore(
     useShallow((s) => ({
       rewards: s.grpoRewards,
       setRewards: s.setGrpoRewards,
       mapping: s.rlRoleMapping,
+      grpoSystemPrompt: s.grpoSystemPrompt,
+      isolationMode: s.grpoPythonRewardIsolation,
+      setIsolationMode: s.setGrpoPythonRewardIsolation,
     })),
   );
   const { library, libraryLoaded, libraryError, refreshLibrary, previewRow } =
@@ -334,6 +425,7 @@ export function RewardsSection(): ReactElement {
   const [copied, setCopied] = useState<string | null>(null);
   const [completion, setCompletion] = useState(SAMPLE_COMPLETION);
   const [referenceEdit, setReferenceEdit] = useState<string | null>(null);
+  const [codeFor, setCodeFor] = useState<RewardRecord | null>(null);
 
   useEffect(() => {
     refreshLibrary();
@@ -352,9 +444,7 @@ export function RewardsSection(): ReactElement {
   const active = library.filter((r) => !r.shadowed);
   const byName = new Map(active.map((r) => [r.name, r]));
   const selectedNames = new Set(rewards.map((r) => r.name));
-  const addable = active.filter(
-    (r) => r.valid && r.kind === "rule" && !selectedNames.has(r.name),
-  );
+  const addable = active.filter((r) => r.valid && !selectedNames.has(r.name));
 
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
@@ -362,19 +452,28 @@ export function RewardsSection(): ReactElement {
   // Each reward compares against its own compare_to column, as in training.
   const referenceFor = (column: string) =>
     column === "answer" ? reference : previewCell(previewRow?.[column]);
-  // The raw row and the run's role mapping: the backend builds each reward's inputs with
-  // training's own row conversion. An edited answer replaces the row's answer cell; with no
-  // row, the reference shown is what every reward compares against.
-  // An edit or overwrite keeps the selection but changes the rule, so the scores must rerun.
+  // The raw row, the run's role mapping and system prompt: the backend builds each reward's
+  // inputs with training's own row conversion. An edited answer replaces the row's answer
+  // cell; with no row, the reference shown is what every reward compares against.
+  // An edit or overwrite keeps the selection but changes the rule or code, so the scores rerun.
   const preview = useRewardPreview(
     {
       rewards,
       reference: previewRow ? referenceEdit : reference || null,
       row: previewRow,
       mapping,
+      systemPrompt: grpoSystemPrompt,
+      pythonRewardIsolation: isolationMode,
     },
     completion,
-    JSON.stringify(rewards.map((r) => byName.get(r.name)?.rule ?? null)),
+    JSON.stringify(
+      rewards.map((r) => {
+        const entry = byName.get(r.name);
+        return entry
+          ? [entry.rule ?? null, entry.entry ?? null, entry.code ?? null]
+          : null;
+      }),
+    ),
   );
   const scoreOf = new Map<string, RewardPreviewScore>(
     preview.result?.scores.map((score) => [score.name, score]),
@@ -438,6 +537,23 @@ export function RewardsSection(): ReactElement {
   };
 
   const loadError = actionError ?? libraryError;
+  const usesPython = rewards.some((r) => byName.get(r.name)?.kind === "python");
+  // The sandbox refusal is the same for every Python reward: say it once.
+  const isolation = preview.result?.isolation ?? null;
+  // A Python reward that could not score; the others keep theirs.
+  const previewErrors: Record<string, string> = Object.fromEntries(
+    (preview.result?.scores ?? []).flatMap((s) =>
+      s.error ? [[s.name, s.error]] : [],
+    ),
+  );
+  const errorTexts = Object.entries(previewErrors).reduce<string[]>(
+    (out, [name, text]) => {
+      const shared = Object.values(previewErrors).filter((e) => e === text);
+      const line = shared.length > 1 ? text : `${name}: ${text}`;
+      return out.includes(line) ? out : [...out, line];
+    },
+    [],
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -457,6 +573,7 @@ export function RewardsSection(): ReactElement {
           const record = byName.get(selection.name);
           const type = summarizeRule(record?.rule).type;
           const scored = scoreOf.get(selection.name);
+          const isPython = record?.kind === "python";
           return (
             <div
               key={selection.name}
@@ -464,7 +581,9 @@ export function RewardsSection(): ReactElement {
             >
               <span className="flex size-8 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
                 <HugeiconsIcon
-                  icon={type ? RULE_ICON[type] : TextIcon}
+                  icon={
+                    isPython ? PythonIcon : type ? RULE_ICON[type] : TextIcon
+                  }
                   className="size-4"
                 />
               </span>
@@ -479,6 +598,11 @@ export function RewardsSection(): ReactElement {
                       ? t("rl.rewards.user")
                       : t("rl.rewards.bundled")}
                   </Badge>
+                  {isPython && (
+                    <Badge variant="outline" className={REWARD_TAG_CLASS}>
+                      {t("rl.rewards.python")}
+                    </Badge>
+                  )}
                 </p>
                 <p className="truncate text-ui-11p5 text-muted-foreground/85">
                   <RewardSummaryLine record={record} loaded={libraryLoaded} />
@@ -504,7 +628,7 @@ export function RewardsSection(): ReactElement {
                 />
               </div>
               <span className="flex items-center gap-1">
-                <ScoreChip value={scored?.weighted} />
+                <ScoreChip value={scored?.weighted} error={scored?.error} />
                 {scored?.explanation ? (
                   <RewardExplanationHint explanation={scored.explanation} />
                 ) : (
@@ -532,6 +656,15 @@ export function RewardsSection(): ReactElement {
                       {record?.source === "user"
                         ? t("rl.rewards.edit")
                         : t("rl.rewardEditor.copyTitle")}
+                    </DropdownMenuItem>
+                  )}
+                  {isPython && record && (
+                    <DropdownMenuItem onSelect={() => setCodeFor(record)}>
+                      <HugeiconsIcon
+                        icon={SourceCodeIcon}
+                        className="size-3.5"
+                      />
+                      {t("rl.rewards.viewCode")}
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem onSelect={() => copyReward(selection.name)}>
@@ -627,10 +760,50 @@ export function RewardsSection(): ReactElement {
           <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
           {t("rl.rewards.exportSelected")}
         </Button>
-        <span className="text-ui-11p5 text-muted-foreground/85">
-          {t("rl.rewards.pythonLocked")}
-        </span>
       </div>
+
+      {usesPython && (
+        <div className="flex flex-col gap-2">
+          <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
+            <Label className="text-xs font-medium text-muted-foreground">
+              {t("rl.rewards.isolationLabel")}
+            </Label>
+            <Select
+              value={isolationMode}
+              onValueChange={(value) =>
+                setIsolationMode(value as GrpoPythonRewardIsolation)
+              }
+            >
+              <SelectTrigger
+                aria-label={t("rl.rewards.isolationLabel")}
+                className="w-48"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="required">
+                  {t("rl.rewards.isolationRequired")}
+                </SelectItem>
+                <SelectItem value="auto">
+                  {t("rl.rewards.isolationAuto")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <p
+            className={cn(
+              "text-ui-11p5",
+              isolationMode === "auto"
+                ? "text-amber-700 dark:text-amber-300"
+                : "text-muted-foreground/85",
+            )}
+          >
+            {isolationMode === "auto"
+              ? t("rl.rewards.isolationAutoWarning")
+              : t("rl.rewards.isolationRequiredHint")}
+          </p>
+        </div>
+      )}
 
       <div className={RL_PANEL_CLASS}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -679,7 +852,11 @@ export function RewardsSection(): ReactElement {
             <caption className="sr-only">{t("rl.rewards.breakdown")}</caption>
             <tbody className="font-mono">
               {[...preview.result.scores]
-                .sort((a, b) => b.weighted - a.weighted)
+                .sort(
+                  (a, b) =>
+                    (b.weighted ?? Number.NEGATIVE_INFINITY) -
+                    (a.weighted ?? Number.NEGATIVE_INFINITY),
+                )
                 .map((s) => (
                   <tr key={s.name}>
                     <th
@@ -700,11 +877,37 @@ export function RewardsSection(): ReactElement {
             </tbody>
           </table>
         )}
-        {preview.error && (
-          <p className="text-ui-11p5 text-destructive">{preview.error}</p>
+        {isolation && !preview.error && (
+          <p
+            className={cn(
+              "flex items-center gap-1.5 text-ui-11p5",
+              isolation.os_isolation
+                ? "text-emerald-700 dark:text-emerald-300"
+                : "text-amber-700 dark:text-amber-300",
+            )}
+          >
+            <HugeiconsIcon icon={Shield01Icon} className="size-3.5 shrink-0" />
+            {isolation.os_isolation
+              ? t("rl.rewards.isolationOs", {
+                  backend: SANDBOX_NAME[isolation.backend] ?? isolation.backend,
+                })
+              : t("rl.rewards.isolationSoftware")}
+          </p>
         )}
+        {(preview.error ? [preview.error] : errorTexts).map((text) => (
+          <p
+            key={text}
+            className="whitespace-pre-wrap break-words text-ui-11p5 text-destructive"
+          >
+            {text}
+          </p>
+        ))}
       </div>
 
+      <CodeDialog
+        record={codeFor}
+        onOpenChange={(open) => !open && setCodeFor(null)}
+      />
       <ImportRewardDialog
         open={importOpen}
         onOpenChange={setImportOpen}

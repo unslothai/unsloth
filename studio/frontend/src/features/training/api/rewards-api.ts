@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import type { GrpoPythonRewardIsolation } from "@/types/training";
 
 export interface RewardRecord {
   name: string;
@@ -12,6 +13,8 @@ export interface RewardRecord {
   shadowed: boolean;
   error: string | null;
   rule: Record<string, unknown> | null;
+  entry?: string | null;
+  code?: string | null;
 }
 
 /** The values the backend evaluator used for one score (score_rule in rewards.py). */
@@ -38,14 +41,17 @@ export interface RewardExplanation {
 
 export interface RewardPreviewScore {
   name: string;
-  score: number;
-  weighted: number;
+  score: number | null;
+  weighted: number | null;
   explanation?: RewardExplanation;
+  /** Why this reward did not score; the others still did. */
+  error?: string | null;
 }
 
 export interface RewardPreviewResponse {
   scores: RewardPreviewScore[];
   total: number;
+  isolation: { backend: string; os_isolation: boolean } | null;
 }
 
 export type RewardPreviewItem =
@@ -121,6 +127,8 @@ export async function previewRewards(
   row: Record<string, unknown> | null = null,
   mapping: Record<string, string> | null = null,
   explain = false,
+  systemPrompt: string | null = null,
+  pythonRewardIsolation: GrpoPythonRewardIsolation = "required",
 ): Promise<RewardPreviewResponse> {
   return readJson(
     await authFetch("/api/rewards/preview", {
@@ -133,7 +141,19 @@ export async function previewRewards(
         row,
         mapping,
         explain,
+        system_prompt: systemPrompt,
+        python_reward_isolation: pythonRewardIsolation,
       }),
     }),
   );
+}
+
+/** What Start would be refused with for Python rewards on this host, or null. */
+export async function pythonRewardIsolationRefusal(
+  mode: GrpoPythonRewardIsolation,
+): Promise<string | null> {
+  const body = await readJson<{ refusal: string | null }>(
+    await authFetch(`/api/rewards/python-isolation?mode=${mode}`),
+  );
+  return body.refusal;
 }

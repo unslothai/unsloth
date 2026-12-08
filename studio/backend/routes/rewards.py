@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 from starlette.concurrency import run_in_threadpool
 
 from auth.authentication import get_current_subject
+from utils.account_context import current_account_id
 from core.training.rewards import (
     MAX_REWARD_MD_BYTES,
     MAX_REWARD_ZIP_BYTES,
@@ -38,6 +39,8 @@ class RewardRecord(BaseModel):
     shadowed: bool = False
     error: Optional[str] = None
     rule: Optional[dict[str, Any]] = None
+    entry: Optional[str] = None
+    code: Optional[str] = None
 
 
 class RewardImportRequest(BaseModel):
@@ -73,18 +76,28 @@ class RewardPreviewRequest(BaseModel):
     reference: Optional[StrictStr] = Field(None, max_length = 16 * 1024)
     system_prompt: Optional[StrictStr] = Field(None, max_length = 16 * 1024)
     explain: StrictBool = False
+    # Same choice as a run's grpo_python_reward_isolation: no OS sandbox, no Python preview.
+    python_reward_isolation: Literal["required", "auto"] = "required"
 
 
 class RewardPreviewScore(BaseModel):
     name: str
-    score: float
-    weighted: float
+    score: Optional[float]
+    weighted: Optional[float]
     explanation: Optional[dict[str, Any]] = None
+    # Set when this reward could not score; the others still did.
+    error: Optional[str] = None
+
+
+class RewardPreviewIsolation(BaseModel):
+    backend: str
+    os_isolation: bool
 
 
 class RewardPreviewResponse(BaseModel):
     scores: list[RewardPreviewScore]
     total: float
+    isolation: Optional[RewardPreviewIsolation] = None
 
 
 def _http_error(exc: RewardError) -> HTTPException:
@@ -135,7 +148,6 @@ async def import_reward_zip_route(
 def preview_rewards(
     payload: RewardPreviewRequest, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, Any]:
-    scores = []
     try:
         specs = []
         for item in payload.rewards:
@@ -145,7 +157,7 @@ def preview_rewards(
                 specs.append(get_reward(item.name))
             else:
                 raise RewardError("Each preview item needs a name or markdown.")
-        results = preview_scores(
+        results, isolation = preview_scores(
             specs,
             payload.completion,
             payload.row,
@@ -153,12 +165,34 @@ def preview_rewards(
             payload.reference,
             payload.system_prompt,
             explain = payload.explain,
+            owner = current_account_id(),
+            python_isolation = payload.python_reward_isolation,
         )
-        for result, item in zip(results, payload.rewards):
-            scores.append({**result, "weighted": result["score"] * item.weight})
     except RewardError as exc:
         raise _http_error(exc) from exc
-    return {"scores": scores, "total": sum(s["weighted"] for s in scores)}
+    scores = [
+        {**r, "weighted": None if r["score"] is None else r["score"] * item.weight}
+        for r, item in zip(results, payload.rewards)
+    ]
+    return {
+        "scores": scores,
+        "total": sum(s["weighted"] for s in scores if s["weighted"] is not None),
+        "isolation": isolation,
+    }
+
+
+class PythonIsolationStatus(BaseModel):
+    # What Start would be refused with under this isolation setting; None when it can run.
+    refusal: Optional[str] = None
+
+
+@router.get("/python-isolation", response_model = PythonIsolationStatus)
+def python_isolation_status(
+    mode: Literal["required", "auto"] = "required",
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, Any]:
+    from core.training.python_rewards import python_isolation_refusal
+    return {"refusal": python_isolation_refusal(mode)}
 
 
 @router.get("/{name}/export", response_model = RewardExport)

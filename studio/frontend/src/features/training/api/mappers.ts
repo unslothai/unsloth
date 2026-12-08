@@ -330,7 +330,8 @@ export function buildTrainingStartPayload(
     system,
     cpuTrainingHost,
   );
-  const objective = isCpt ? "sft" : effectiveTrainingObjective(config);
+  const objective =
+    isCpt || isDecision ? "sft" : effectiveTrainingObjective(config);
   const isRl = objective !== "sft";
   // SFT-only toggles keep their stored value while RL is selected; the payload drops them.
   const datasetStreaming = !isRl && config.datasetStreaming;
@@ -464,6 +465,8 @@ export function buildTrainingStartPayload(
     grpo_mask_truncated_completions:
       objective === "grpo" && config.grpoMaskTruncatedCompletions,
     grpo_epsilon_high: objective === "grpo" ? config.grpoEpsilonHigh : null,
+    grpo_python_reward_isolation:
+      objective === "grpo" ? config.grpoPythonRewardIsolation : "required",
     grpo_rewards: objective === "grpo" ? config.grpoRewards : [],
     finetune_vision_layers: config.finetuneVisionLayers,
     finetune_language_layers: config.finetuneLanguageLayers,
