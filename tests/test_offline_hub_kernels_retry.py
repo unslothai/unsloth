@@ -296,3 +296,16 @@ def test_message_unencodable_on_stdout_still_returns_the_model(patched, monkeypa
     assert model.resets == 1
     stream.flush()
     assert b"Permission denied" in stream.buffer.getvalue()
+
+
+def test_closed_stdout_still_returns_the_model(patched, monkeypatch):
+    class Closed:
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1
