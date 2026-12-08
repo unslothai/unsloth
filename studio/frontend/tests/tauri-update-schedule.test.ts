@@ -38,6 +38,7 @@ interface HookHarnessOptions {
   // What start_backend_update reports about the attached server before it settles.
   attachedOutcome?: "stopped" | "gone" | null;
   failListen?: string;
+  shellInstallFails?: boolean;
 }
 
 function createEventTarget() {
@@ -251,6 +252,7 @@ function hookHarness(
     externalServerPort = null,
     attachedOutcome = null,
     failListen,
+    shellInstallFails = false,
   }: HookHarnessOptions = {},
 ) {
   const browser = installBrowserClock();
@@ -290,6 +292,7 @@ function hookHarness(
         pause: () => void;
         resume: (port: number) => void;
         release: () => void;
+        recover: () => void;
       },
     ) => UpdateController;
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
@@ -319,7 +322,10 @@ function hookHarness(
         download.started += 1;
         return Promise.resolve();
       },
-      installDesktopUpdate: () => Promise.resolve(),
+      installDesktopUpdate: () =>
+        shellInstallFails
+          ? Promise.reject(new Error("bundle install failed"))
+          : Promise.resolve(),
       listenDesktopUpdateDownload: (
         version: string,
         onProgress: (percent: number) => void,
@@ -365,6 +371,7 @@ function hookHarness(
         }
         if (command === "set_renderer_activity") return undefined;
         if (command === "mark_in_app_relaunch") return undefined;
+        if (command === "resume_desktop_update_cleanup") return undefined;
         throw new Error(`unexpected invoke: ${command}`);
       },
     },
@@ -393,6 +400,7 @@ function hookHarness(
     pause: () => attachment.push("pause"),
     resume: (port) => attachment.push(`resume:${port}`),
     release: () => attachment.push("release"),
+    recover: () => attachment.push("recover"),
   });
   host.mount();
   return {
@@ -555,6 +563,7 @@ test("without the native word that the server stopped, a failed update stays att
 });
 
 test("a failed update after the attached server stopped forgets its port", async (t) => {
+  // Stopped, then the update failed (a supervisor may have restarted the server meanwhile).
   const hook = hookHarness(t, { externalServerPort: 8888, attachedOutcome: "stopped" });
   await hook.controller.checkForUpdate();
   await hook.controller.installUpdate();
@@ -566,8 +575,45 @@ test("a failed update after the attached server stopped forgets its port", async
     { stopAttachedPort: 8888 },
     { stopAttachedPort: null },
   ]);
+  // Skip reruns preflight, which reattaches to a restarted server, instead of starting a backend.
   await hook.controller.skipAndRestart();
+  assert.equal(hook.serverStarts(), 0);
+  assert.deepEqual(hook.attachment, ["pause", "release", "recover"]);
+});
+
+test("a failed app install after an attached update lets preflight restart the backend", async (t) => {
+  const hook = hookHarness(t, {
+    externalServerPort: 8888,
+    backendUpdate: "completes",
+    attachedOutcome: "stopped",
+    shellInstallFails: true,
+  });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  assert.equal(hook.serverStarts(), 0);
+  assert.deepEqual(hook.attachment, ["pause", "release", "recover"]);
+  assert.equal(hook.statusUpdates.at(-1), "idle");
+});
+
+test("a failed app install after an owned update restarts the backend directly", async (t) => {
+  const hook = hookHarness(t, { backendUpdate: "completes", shellInstallFails: true });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
   assert.equal(hook.serverStarts(), 1);
+  assert.deepEqual(hook.attachment, []);
+});
+
+test("the command's own result ends the backend phase, whatever the events do", async (t) => {
+  const hook = hookHarness(t, {
+    externalServerPort: 8888,
+    backendUpdate: "completes",
+    attachedOutcome: "stopped",
+    failListen: "update-complete",
+  });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  assert.deepEqual(hook.attachment, ["pause", "release"]);
+  assert.equal(hook.relaunches(), 1);
 });
 
 for (const failListen of ["update-progress", "update-attached-server"]) {

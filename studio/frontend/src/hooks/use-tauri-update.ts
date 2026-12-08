@@ -118,12 +118,15 @@ export interface AttachedServerControl {
   resume: (port: number) => void;
   /** The server is gone: leave attached mode. */
   release: () => void;
+  /** Rerun desktop preflight: reattach to whatever serves the install now, or start our own. */
+  recover: () => void;
 }
 
 const NO_ATTACHED_SERVER: AttachedServerControl = {
   pause: () => {},
   resume: () => {},
   release: () => {},
+  recover: () => {},
 };
 
 export function useTauriUpdate(
@@ -136,6 +139,8 @@ export function useTauriUpdate(
   // Read at click time, so a retry after the server went away does not target its old port.
   const attachedPortRef = useRef(externalServerPort);
   attachedPortRef.current = externalServerPort;
+  // The update in progress (or its retries) began attached, so a skip must not assume the port is free.
+  const attachedUpdateRef = useRef(false);
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const statusRef = useRef<UpdateStatus>("idle");
   const [info, setInfo] = useState<UpdateInfo | null>(null);
@@ -190,6 +195,18 @@ export function useTauriUpdate(
     } else {
       attachedServerRef.current.resume(port);
     }
+  }
+
+  async function restartBackend() {
+    // Still attached: the server never stopped, so there is nothing to restart.
+    if (attachedPortRef.current !== null) return;
+    if (attachedUpdateRef.current) {
+      // A supervisor may have brought the stopped server back: let preflight reattach or start one.
+      attachedServerRef.current.recover();
+      return;
+    }
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("start_server", { port: 8888 });
   }
 
   function replaceInfo(nextInfo: UpdateInfo | null) {
@@ -454,6 +471,8 @@ export function useTauriUpdate(
       // A retry keeps the first attempt's answer: its engine install died with the backend.
       if (!retry) setWithEngines(engineUpdateInFlight());
       const stopAttachedPort = attachedPortRef.current;
+      attachedUpdateRef.current =
+        stopAttachedPort !== null || (retry && attachedUpdateRef.current);
       setUpdatePhase("backend");
       updateStatus("updating-backend");
       replaceLogs([]);
@@ -483,20 +502,14 @@ export function useTauriUpdate(
         attachedServerRef.current.pause();
       }
 
-      const backendResult = await new Promise<"complete" | string>(
-        (resolve) => {
-          listen<void>("update-complete", () => resolve("complete")).then(
-            (u) => cleanups.push(u),
-          );
-          listen<string>("update-failed", (e) =>
-            resolve(e.payload),
-          ).then((u) => cleanups.push(u));
-
-          invoke("start_backend_update", { stopAttachedPort }).catch((e) =>
-            resolve(String(e)),
-          );
-        },
-      );
+      // The command's own result, not an event: a listener that failed to register would wait forever.
+      let backendResult: "complete" | string;
+      try {
+        await invoke("start_backend_update", { stopAttachedPort });
+        backendResult = "complete";
+      } catch (e) {
+        backendResult = String(e);
+      }
       if (attached) {
         settleAttachedServer(attached.port, attached.gone);
         attached = null;
@@ -549,8 +562,7 @@ export function useTauriUpdate(
           return;
         }
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          await invoke("start_server", { port: 8888 });
+          await restartBackend();
           retainFailure(msg, "recovered_after_shell_failure");
           toast.error("App update failed", {
             description:
@@ -611,11 +623,7 @@ export function useTauriUpdate(
     const skippedError = error;
     if (!(await crashCleanupReady())) return;
     try {
-      // Still attached: the server never stopped, so there is nothing to restart.
-      if (attachedPortRef.current === null) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("start_server", { port: 8888 });
-      }
+      await restartBackend();
       if (skippedError) {
         retainFailure(skippedError, phaseRef.current ?? "recovered_after_shell_failure");
         setDismissed(false);

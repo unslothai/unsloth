@@ -832,6 +832,9 @@ export function useTauriBackend() {
       stopExternalServerPoll();
       setExternalServerPort(null);
     },
+    recover: () => {
+      void checkInstallAndStart();
+    },
   };
 
   return {

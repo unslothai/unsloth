@@ -886,19 +886,14 @@ pub async fn start_backend_update(
                     .await
                     .map_err(|e| format!("stop attached server task failed: {e}"))??;
                 "stopped"
-            } else if !tauri::async_runtime::spawn_blocking(move || {
-                crate::desktop_backend_owner::port_is_listening_blocking(
-                    port,
-                    std::time::Duration::from_millis(150),
-                )
-            })
-            .await
-            .unwrap_or(true)
-            {
+            } else if matches!(
+                connect_outcome(port, crate::desktop_backend_owner::PORT_REFUSAL_BUDGET).await,
+                ConnectOutcome::Refused
+            ) {
                 info!("The attached server on port {port} is already gone");
                 "gone"
             } else {
-                // A slow backend fails the probe too, and the update must not run beneath it.
+                // A slow backend fails both probes, and the update must not run beneath it.
                 return Err(format!(
                     "The server on port {port} did not answer as this install's Unsloth server, so it was not stopped. Try again in a moment."
                 ));

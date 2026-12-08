@@ -4318,8 +4318,26 @@ fn stop_adopted_backend(
 // An accepted shutdown first lets a training run save, within the backend's 120 s default budget.
 const ATTACHED_SHUTDOWN_WAIT: Duration = Duration::from_secs(130);
 
+/// Only a refusal counts as stopped: a busy backend can let a connect time out.
+fn wait_for_attached_port_refusal(port: u16, timeout: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if crate::desktop_backend_owner::port_refuses_connections_blocking(
+            port,
+            crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+        ) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 pub fn stop_attached_backend(port: u16) -> Result<(), String> {
-    if !crate::desktop_backend_owner::port_is_listening_blocking(port, Duration::from_millis(150)) {
+    if crate::desktop_backend_owner::port_refuses_connections_blocking(
+        port,
+        crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+    ) {
         return Ok(());
     }
     // Not ours, so it may have been replaced since it was probed: verify on the connection itself.
@@ -4333,7 +4351,7 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
             false
         }
     };
-    if requested && wait_for_port_disconnect(port, ATTACHED_SHUTDOWN_WAIT) {
+    if requested && wait_for_attached_port_refusal(port, ATTACHED_SHUTDOWN_WAIT) {
         return Ok(());
     }
     Err(format!(

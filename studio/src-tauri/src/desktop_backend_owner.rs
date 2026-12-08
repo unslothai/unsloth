@@ -1294,7 +1294,8 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
 }
 
 /// For a backend the app did not start: the port can change hands between two connections, so the
-/// secret goes only over the connection whose peer first named this install's root id.
+/// secret goes only over the connection whose peer first named this install's root id and no
+/// desktop owner (a desktop-owned backend is its own app's to stop).
 pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let expected = read_expected_studio_root_id()
         .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
@@ -1313,12 +1314,15 @@ fn verified_port_http_shutdown_with(
     let liveness: Option<DesktopLiveness> = ((200..300).contains(&liveness.status))
         .then(|| serde_json::from_slice(&liveness.body).ok())
         .flatten();
-    let same_install = liveness.is_some_and(|liveness| {
+    let same_install = liveness.as_ref().is_some_and(|liveness| {
         liveness.service.as_deref() == Some("Unsloth UI Backend")
             && liveness.studio_root_id.as_deref() == Some(expected_studio_root_id)
     });
     if !same_install {
         return Err(format!("port {port} does not serve this install's backend"));
+    }
+    if liveness.is_some_and(|liveness| liveness.desktop_owner.is_some()) {
+        return Err(format!("port {port} serves a desktop-owned backend"));
     }
     desktop_shutdown_via(secret, |method, path, headers, body| {
         http_exchange_on(&mut stream, port, method, path, headers, body)
@@ -1361,6 +1365,18 @@ fn desktop_shutdown_via(
     } else {
         Err(format!("shutdown returned HTTP {}", shutdown.status))
     }
+}
+
+/// Long enough for a Windows refusal (~2s); a timeout or any other error is not proof of a free port.
+pub(crate) const PORT_REFUSAL_BUDGET: Duration = Duration::from_secs(3);
+
+/// True only for an explicit refusal: the one answer that proves nothing listens on `port`.
+pub(crate) fn port_refuses_connections_blocking(port: u16, budget: Duration) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    matches!(
+        TcpStream::connect_timeout(&addr, budget),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+    )
 }
 
 pub(crate) fn port_is_listening_blocking(port: u16, timeout: Duration) -> bool {
@@ -2699,5 +2715,35 @@ mod tests {
         assert!(verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret").is_err());
         let (seen, _) = server.join().unwrap();
         assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
+    }
+
+    #[test]
+    fn verified_shutdown_sends_no_login_to_a_desktop_owned_backend() {
+        let liveness = Box::leak(
+            format!(
+                r#"{{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"{ROOT_ID}","desktop_owner":{{"kind":"tauri","token_sha256":"abc"}}}}"#
+            )
+            .into_boxed_str(),
+        );
+        let (port, server) =
+            keep_alive_server(vec![liveness, r#"{"access_token":"session-token"}"#]);
+
+        assert!(verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret").is_err());
+        let (seen, _) = server.join().unwrap();
+        assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
+    }
+
+    #[test]
+    fn only_a_refusal_proves_a_port_free() {
+        let closed = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let budget = PORT_REFUSAL_BUDGET;
+        assert!(port_refuses_connections_blocking(closed, budget));
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let open = listener.local_addr().unwrap().port();
+        assert!(!port_refuses_connections_blocking(open, budget));
     }
 }
