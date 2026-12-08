@@ -8,7 +8,16 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CSSProperties, type FC, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FC,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type ContextUsageBarInput,
   deriveContextUsageBar,
@@ -193,7 +202,16 @@ export const ContextUsageBar: FC<
   ...input
 }) => {
   const t = useT();
-  const [panelOpen, setPanelOpen] = useState(false);
+  // With a panel, hovering the ring opens that same panel and a click pins it, so hover and click show one thing.
+  const [panelPinned, setPanelPinned] = useState(false);
+  const [panelHovered, setPanelHovered] = useState(false);
+  const panelOpen = panelPinned || panelHovered;
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hoverIntent = (open: boolean) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setPanelHovered(open), open ? 120 : 160);
+  };
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
   const pin = useClickPin(pinOnClick && !renderPanel);
   const state = deriveContextUsageBar(input);
   if (!state) return null;
@@ -222,6 +240,28 @@ export const ContextUsageBar: FC<
     <button
       type="button"
       {...pin?.trigger}
+      {...(renderPanel
+        ? {
+            onClick: (event: MouseEvent<HTMLButtonElement>) => {
+              // The panel is open from hover already: a click pins it instead of toggling it shut.
+              event.preventDefault();
+              clearTimeout(hoverTimer.current);
+              if (panelPinned) {
+                setPanelPinned(false);
+                setPanelHovered(false);
+              } else {
+                setPanelPinned(true);
+                setPanelHovered(true);
+              }
+            },
+            onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(true);
+            },
+            onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(false);
+            },
+          }
+        : {})}
       aria-label={state.label}
       style={
         fitContent
@@ -422,15 +462,15 @@ export const ContextUsageBar: FC<
   const control = (
     <Tooltip
       {...pin?.root}
-      open={panelOpen ? false : pin?.root.open}
+      open={renderPanel ? false : pin?.root.open}
       onOpenChange={(open) => {
         pin?.root.onOpenChange(open);
-        if (open && !panelOpen) onOpen?.();
+        if (open && !renderPanel) onOpen?.();
         if (!open) onClose?.();
       }}
     >
       {trigger}
-      {!panelOpen && (
+      {!renderPanel && (
         <TooltipContent
           side="bottom"
           sideOffset={8}
@@ -449,8 +489,11 @@ export const ContextUsageBar: FC<
     <Popover
       open={panelOpen}
       onOpenChange={(open) => {
-        if (open) onClose?.();
-        setPanelOpen(open);
+        // Radix asks to close on an outside press or Escape; opening is ours (hover or click).
+        if (open) return;
+        clearTimeout(hoverTimer.current);
+        setPanelPinned(false);
+        setPanelHovered(false);
       }}
     >
       {control}
@@ -460,6 +503,12 @@ export const ContextUsageBar: FC<
         sideOffset={8}
         aria-label={t("context.title")}
         className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+        onPointerEnter={() => clearTimeout(hoverTimer.current)}
+        onPointerLeave={() => hoverIntent(false)}
+        // A hover-opened panel must not take focus from the chat box.
+        onOpenAutoFocus={(event) => {
+          if (!panelPinned) event.preventDefault();
+        }}
       >
         {renderPanel(usage)}
       </PopoverContent>

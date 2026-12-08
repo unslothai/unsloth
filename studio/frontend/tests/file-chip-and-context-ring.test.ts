@@ -30,10 +30,12 @@ test("the header ring shows the /context split while it still matches the ring's
   assert.match(page, /contextBreakdown\.window ===/);
 });
 
-test("clicking the header ring opens the panel and hides the hover preview", () => {
+test("hovering the header ring opens the same panel a click pins", () => {
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
   assert.match(bar, /<TooltipTrigger asChild disableClickToggle=\{!!renderPanel\}>[\s\S]*?<PopoverTrigger asChild>/);
-  assert.match(bar, /\{!panelOpen && \(\s*<TooltipContent/);
+  assert.match(bar, /\{!renderPanel && \(\s*<TooltipContent/);
+  assert.match(bar, /onPointerEnter: \(event: PointerEvent<HTMLButtonElement>\) =>/);
+  assert.match(bar, /setPanelPinned\(true\)/);
 });
 
 test("opening the ring counts the split on demand, so /context need not be typed", () => {
@@ -44,7 +46,7 @@ test("opening the ring counts the split on demand, so /context need not be typed
   assert.match(api, /export function refreshContextBreakdown/);
   assert.match(api, /setBreakdown\(view, key\)/);
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(bar, /if \(open && !panelOpen\) onOpen\?\.\(\)/);
+  assert.match(bar, /if \(open && !renderPanel\) onOpen\?\.\(\)/);
 });
 
 test("the memory estimate for the loaded model prices its real context and slots, not the native window", () => {
