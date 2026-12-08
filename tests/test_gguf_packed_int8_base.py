@@ -507,6 +507,12 @@ def test_traced_forward_runs_int8_only_in_training(monkeypatch, fake):
     m.train()
     torch.testing.assert_close(m(X), X @ w.t())
     assert fake.calls[-1] == "fwd"
+    # Blocks in host RAM: the codes, not a traced copy of the blocks.
+    m.eval()
+    fake.calls.clear()
+    _offloaded(m)
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls == ["fwd"]
 
 
 def test_forward_of_a_wrong_width_never_reaches_the_kernels(fake):
@@ -873,6 +879,20 @@ def test_declining_fused_lora_for_fsdp_frees_the_codes(fake):
     model = nn.ModuleList([attn])
     model.__dict__[gp._GGUF_INT8_MARKED] = True  # as prepare_gguf_int8 marks the model
     assert llama._decline_fused_lora_for_fsdp(model, reason = "test") == 1
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
+def test_fsdp_decline_frees_codes_on_a_model_without_fused_layers(fake):
+    # FastModel under UNSLOTH_GGUF_LORA_INT8=1: its bases run int8 through forward, none fused.
+    from unsloth.models import llama
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    assert llama._decline_fused_lora_for_fsdp(model, reason = "test") == 0
     assert (
         "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
     )

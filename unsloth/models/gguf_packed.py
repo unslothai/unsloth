@@ -797,8 +797,11 @@ class UnslothGGUFLinear(nn.Linear):
         dtype = _compute_dtype(x)
         if x.dtype != dtype:
             x = x.to(dtype)
-        # Traced code has no row floor, so a compiled eval / rollout decode (codes kept, blocks restored) stays packed.
-        if _gguf_int8_wanted(self) and (self.training or not _compiling()):
+        # Traced code has no row floor, so a compiled eval / rollout decode (codes kept, blocks restored) stays packed;
+        # blocks still in host RAM keep the codes.
+        if _gguf_int8_wanted(self) and (
+            self.training or not _compiling() or "_unsloth_gguf_packed_home" in self.__dict__
+        ):
             # A LoRA base outside Unsloth's fused kernels (FastModel's PEFT forward, bias = "all", dropout): the
             # same int8 GEMMs, called here.
             y = self._int8_forward(x, bias)
