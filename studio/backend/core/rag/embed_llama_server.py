@@ -327,11 +327,20 @@ class LlamaServerBackend:
         return None
 
     @classmethod
-    def _pick_complete_gguf(cls, names):
+    def _pick_complete_gguf(cls, names, *, repo_id: str | None = None):
         """Skips a torn GGUF family, so the loop tries the next repo instead of one it cannot finish."""
+        variant = config.EMBED_GGUF_VARIANT
+        # EmbeddingGemma 2 can produce non-finite vectors in FP16. Do not change
+        # other repositories' defaults, explicit overrides or pinned cached families.
+        if (
+            repo_id
+            and repo_id.casefold() == "unsloth/embeddinggemma-2-gguf"
+            and "RAG_EMBED_GGUF_VARIANT" not in os.environ
+        ):
+            variant = "BF16"
         remaining = list(names)
         while remaining:
-            picked = cls._pick_gguf(remaining)
+            picked = cls._pick_gguf(remaining, variant = variant)
             if picked is None:
                 return None, []
             family = cls._split_family(names, picked)
@@ -377,6 +386,7 @@ class LlamaServerBackend:
         *,
         key = None,
         require_variant = False,
+        variant: str | None = None,
     ):
         """Refuses a variant fallback: on a hub listing it means unpublished, in cache it may be stale."""
         from utils.models.model_config import _is_mtp_drafter
@@ -392,7 +402,7 @@ class LlamaServerBackend:
         ]
         if not usable:
             return None
-        variant = config.EMBED_GGUF_VARIANT.lower()
+        variant = (config.EMBED_GGUF_VARIANT if variant is None else variant).lower()
         match = [n for n in usable if variant in name_of(n).lower()]
         if not match:
             if require_variant:
@@ -617,7 +627,7 @@ class LlamaServerBackend:
                         self._LIST_DEADLINE_S,
                         name = "embed-gguf-listing",
                     )
-                    filename, family = self._pick_complete_gguf(names)
+                    filename, family = self._pick_complete_gguf(names, repo_id = candidate)
                 except Exception as e:  # noqa: BLE001 - missing/gated/stalled -> next candidate
                     errors.append(f"{candidate!r}: {e}")
                     continue

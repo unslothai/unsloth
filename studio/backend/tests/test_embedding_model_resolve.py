@@ -329,6 +329,37 @@ def test_the_search_requires_an_exact_conversion_name(monkeypatch):
     assert settings._search_hub_for_gguf("acme/foo", None) == ("acme/foo-GGUF", ["foo-F16.gguf"])
 
 
+@pytest.mark.parametrize(
+    "repo, override, expected",
+    [
+        ("unsloth/embeddinggemma-2-GGUF", None, "BF16"),
+        ("Unsloth/EmbeddingGemma-2-GGUF", None, "BF16"),
+        ("unsloth/embeddinggemma-2-GGUF", "F16", "F16"),
+        ("other/embeddinggemma-2-GGUF", None, "F16"),
+    ],
+)
+def test_remote_plan_prefers_bf16_for_official_embeddinggemma_2(
+    monkeypatch, repo, override, expected
+):
+    from core.rag import config as rag_config
+
+    if override is None:
+        monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    else:
+        monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", override)
+    monkeypatch.setattr(rag_config, "EMBED_GGUF_VARIANT", override or "F16")
+    monkeypatch.setattr(
+        settings,
+        "_list_repo_files_bounded",
+        lambda repo, token: ["embeddinggemma-2-F16.gguf", "embeddinggemma-2-BF16.gguf"],
+    )
+
+    assert settings._remote_embedding_gguf_plan([repo], None) == (
+        repo,
+        [f"embeddinggemma-2-{expected}.gguf"],
+    )
+
+
 def test_split_gguf_plan_contains_every_shard():
     names = [
         "F16/embed-00002-of-00002.gguf",

@@ -3667,11 +3667,13 @@ def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
 
 
-def _pick_downloadable_gguf(names: list[str]) -> Optional[list[str]]:
+def _pick_downloadable_gguf(
+    names: list[str], *, repo_id: Optional[str] = None
+) -> Optional[list[str]]:
     """Pick the loader's preferred GGUF, skipping torn split families."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
-    _picked, files = LlamaServerBackend._pick_complete_gguf(names)
+    _picked, files = LlamaServerBackend._pick_complete_gguf(names, repo_id = repo_id)
     return files or None
 
 
@@ -3715,7 +3717,7 @@ def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[
         ):
             continue
         try:
-            files = _pick_downloadable_gguf(_list_repo_files_bounded(hit.id, hf_token))
+            files = _pick_downloadable_gguf(_list_repo_files_bounded(hit.id, hf_token), repo_id = hit.id)
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             continue
         if files:
@@ -3768,7 +3770,7 @@ def _remote_embedding_gguf_plan(
         except Exception:  # noqa: BLE001 - missing/gated repo: try the next
             continue
         try:
-            files = _pick_downloadable_gguf(names)
+            files = _pick_downloadable_gguf(names, repo_id = candidate)
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             files = None
         if files:
