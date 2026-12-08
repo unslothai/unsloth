@@ -20850,8 +20850,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     if full_precision_layers(getattr(pipe, "transformer", None)):
         return (
             "LoRA is not available on this load: the file declares full-precision matmuls for its quantized "
-            "layers, so they are kept compact and widened per layer, which cannot carry adapters. Set "
-            f"{FULL_PRECISION_MM_ENV}=0, or name the LoRA in the API load request (Unsloth then keeps those layers "
+            "layers and they are kept compact and widened per layer, which cannot carry adapters. Unset "
+            f"{FULL_PRECISION_MM_ENV}, or name the LoRA in the API load request (Unsloth then keeps those layers "
             "on the quantized runtime)."
         )
 

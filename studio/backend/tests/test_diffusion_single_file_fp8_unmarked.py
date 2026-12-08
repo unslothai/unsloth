@@ -487,7 +487,8 @@ def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["torchao", "native"])
-def test_a_two_element_marker_runs_every_layer_at_full_precision(tmp_path, backend):
+def test_a_two_element_marker_runs_every_layer_at_full_precision(tmp_path, backend, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
     if backend == "torchao":
         pytest.importorskip("torchao")
     marked, _tensors = _scaled_file(tmp_path, "marked.safetensors", marker = True, marker_elems = 2)

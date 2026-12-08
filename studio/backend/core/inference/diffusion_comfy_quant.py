@@ -30,9 +30,8 @@ PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_FP8_STORAGE"
 # Header metadata our own converter writes (base model, scheme); ComfyUI ignores it.
 CONVERSION_RECORD_KEY = "unsloth_comfy_conversion"
-# A layer declared ``"full_precision_matrix_mult": true`` (or every layer of a legacy file whose ``scaled_fp8`` marker
-# holds 2 elements) runs its matmul at full precision: kept compact and widened per forward instead of taking an
-# activation-quantizing runtime, where it can (never above the runtime's resident size). ``0`` ignores it.
+# ``1``: declared full_precision_matrix_mult layers a runtime would take stay compact, widened per forward. Off by
+# default: compiled, the bf16 matmul loses to the fp8 runtime (L4 Qwen-Image fp8mixed 1.63 vs 1.06 s/step).
 FULL_PRECISION_MM_ENV = "UNSLOTH_DIFFUSION_COMFY_FULL_PRECISION_MM"
 FULL_PRECISION_MM_KEY = "full_precision_matrix_mult"
 FULL_PRECISION_ATTR = "_unsloth_full_precision_mm"
@@ -187,11 +186,11 @@ def unpack_int4_rows(packed: Any) -> Any:
 
 
 def full_precision_mm_honored() -> bool:
-    return (os.environ.get(FULL_PRECISION_MM_ENV) or "").strip().lower() not in (
-        "0",
-        "off",
-        "false",
-        "no",
+    return (os.environ.get(FULL_PRECISION_MM_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
     )
 
 
@@ -342,7 +341,7 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
         fmt = "float8_e5m2" if marker == "F8_E5M2" else "float8_e4m3fn"
         legacy = {"format": fmt}
         if _numel(header[marker_key]) == 2:
-            # ComfyUI's legacy convention: a 2-element marker runs every layer of the file at full precision.
+            # legacy convention: a 2-element marker declares every layer of the file full precision
             legacy[FULL_PRECISION_MM_KEY] = True
         for key in keys:
             if key.endswith(".scale_weight"):
@@ -2270,7 +2269,7 @@ def load_comfy_quant_transformer(
     if honored and logger is not None:
         logger.info(
             "diffusion.comfy_quant: %d layer(s) declared full_precision_matrix_mult kept compact, matmul in %s "
-            "(%s=0 keeps them on the quantized runtime)",
+            "(%s=1)",
             honored,
             str(dtype).replace("torch.", ""),
             FULL_PRECISION_MM_ENV,
