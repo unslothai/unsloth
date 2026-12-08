@@ -1288,10 +1288,50 @@ fn process_liveness(_pid: u32) -> PreviousAppPidStatus {
 pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let secret =
         read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
+    desktop_shutdown_via(&secret, |method, path, headers, body| {
+        http_request_blocking(port, method, path, headers, body)
+    })
+}
+
+/// For a backend the app did not start: the port can change hands between two connections, so the
+/// secret goes only over the connection whose peer first named this install's root id.
+pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
+    let expected = read_expected_studio_root_id()
+        .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
+    let secret =
+        read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
+    verified_port_http_shutdown_with(port, &expected, &secret)
+}
+
+fn verified_port_http_shutdown_with(
+    port: u16,
+    expected_studio_root_id: &str,
+    secret: &str,
+) -> Result<(), String> {
+    let mut stream = local_http_stream(port)?;
+    let liveness = http_exchange_on(&mut stream, port, "GET", "/api/liveness", &[], &[])?;
+    let liveness: Option<DesktopLiveness> = ((200..300).contains(&liveness.status))
+        .then(|| serde_json::from_slice(&liveness.body).ok())
+        .flatten();
+    let same_install = liveness.is_some_and(|liveness| {
+        liveness.service.as_deref() == Some("Unsloth UI Backend")
+            && liveness.studio_root_id.as_deref() == Some(expected_studio_root_id)
+    });
+    if !same_install {
+        return Err(format!("port {port} does not serve this install's backend"));
+    }
+    desktop_shutdown_via(secret, |method, path, headers, body| {
+        http_exchange_on(&mut stream, port, method, path, headers, body)
+    })
+}
+
+fn desktop_shutdown_via(
+    secret: &str,
+    mut send: impl FnMut(&str, &str, &[String], &[u8]) -> Result<SimpleHttpResponse, String>,
+) -> Result<(), String> {
     let login_body =
-        serde_json::to_vec(&DesktopLoginPayload { secret: &secret }).map_err(|e| e.to_string())?;
-    let login = http_request_blocking(
-        port,
+        serde_json::to_vec(&DesktopLoginPayload { secret }).map_err(|e| e.to_string())?;
+    let login = send(
         "POST",
         "/api/auth/desktop-login",
         &["Content-Type: application/json".to_string()],
@@ -1303,7 +1343,7 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
     if !(200..300).contains(&login.status) {
         return Err(format!("desktop login returned HTTP {}", login.status));
     }
-    let (path, header) = match probe_credential(&login.body, &secret)
+    let (path, header) = match probe_credential(&login.body, secret)
         .map_err(|e| format!("desktop login response invalid: {e}"))?
     {
         ProbeCredential::Bearer(token) => {
@@ -1315,7 +1355,7 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
             format!("X-Desktop-Secret: {secret}"),
         ),
     };
-    let shutdown = http_request_blocking(port, "POST", path, &[header], &[])?;
+    let shutdown = send("POST", path, &[header], &[])?;
     if (200..300).contains(&shutdown.status) {
         Ok(())
     } else {
@@ -1339,15 +1379,9 @@ fn read_desktop_secret() -> Result<Option<String>, String> {
     }
 }
 
-fn http_request_blocking(
-    port: u16,
-    method: &str,
-    path: &str,
-    extra_headers: &[String],
-    body: &[u8],
-) -> Result<SimpleHttpResponse, String> {
+fn local_http_stream(port: u16) -> Result<TcpStream, String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, LOCAL_HTTP_TIMEOUT)
+    let stream = TcpStream::connect_timeout(&addr, LOCAL_HTTP_TIMEOUT)
         .map_err(|e| format!("connect to 127.0.0.1:{port}: {e}"))?;
     stream
         .set_read_timeout(Some(LOCAL_HTTP_TIMEOUT))
@@ -1355,9 +1389,20 @@ fn http_request_blocking(
     stream
         .set_write_timeout(Some(LOCAL_HTTP_TIMEOUT))
         .map_err(|e| e.to_string())?;
+    Ok(stream)
+}
 
+fn write_http_request(
+    stream: &mut TcpStream,
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+    connection: &str,
+) -> Result<(), String> {
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: {connection}\r\n",
         body.len()
     )
     .into_bytes();
@@ -1368,10 +1413,91 @@ fn http_request_blocking(
     request.extend_from_slice(b"\r\n");
     request.extend_from_slice(body);
     stream.write_all(&request).map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())
+}
 
+fn http_request_blocking(
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+) -> Result<SimpleHttpResponse, String> {
+    let mut stream = local_http_stream(port)?;
+    write_http_request(
+        &mut stream,
+        port,
+        method,
+        path,
+        extra_headers,
+        body,
+        "close",
+    )?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    parse_http_response(&raw)
+}
+
+const MAX_LOCAL_HTTP_RESPONSE: usize = 1 << 20;
+
+/// One request on a kept-alive connection. Only Content-Length framing is accepted; anything
+/// else fails closed rather than guessing where the response ends.
+fn http_exchange_on(
+    stream: &mut TcpStream,
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+) -> Result<SimpleHttpResponse, String> {
+    write_http_request(
+        stream,
+        port,
+        method,
+        path,
+        extra_headers,
+        body,
+        "keep-alive",
+    )?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+        if raw.len() > MAX_LOCAL_HTTP_RESPONSE {
+            return Err("HTTP response headers too large".to_string());
+        }
+        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("connection closed before the HTTP response headers".to_string());
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    };
+    let headers = std::str::from_utf8(&raw[..header_end]).map_err(|e| e.to_string())?;
+    let content_length = headers
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .ok_or_else(|| "HTTP response without Content-Length".to_string())?;
+    if content_length > MAX_LOCAL_HTTP_RESPONSE {
+        return Err("HTTP response body too large".to_string());
+    }
+    let total = header_end + 4 + content_length;
+    while raw.len() < total {
+        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("connection closed before the HTTP response body".to_string());
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    }
+    raw.truncate(total);
     parse_http_response(&raw)
 }
 
@@ -2488,5 +2614,90 @@ mod tests {
             previous_app_pid_status(std::process::id()),
             PreviousAppPidStatus::AliveOrCurrent
         );
+    }
+
+    /// Serves `bodies` in order on ONE accepted connection; returns the request lines it saw and
+    /// how many connections it accepted.
+    fn keep_alive_server(
+        bodies: Vec<&'static str>,
+    ) -> (u16, std::thread::JoinHandle<(Vec<String>, usize)>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(false).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut seen = Vec::new();
+            for body in bodies {
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    if socket.read(&mut byte).unwrap_or(0) == 0 {
+                        return (seen, 1);
+                    }
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&raw).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut request_body = vec![0u8; length];
+                socket.read_exact(&mut request_body).unwrap();
+                seen.push(head.lines().next().unwrap_or_default().to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+            listener.set_nonblocking(true).unwrap();
+            let extra = usize::from(listener.accept().is_ok());
+            (seen, 1 + extra)
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn verified_shutdown_sends_the_secret_only_on_the_connection_that_proved_the_install() {
+        let liveness = Box::leak(
+            format!(r#"{{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"{ROOT_ID}"}}"#)
+                .into_boxed_str(),
+        );
+        let (port, server) = keep_alive_server(vec![
+            liveness,
+            r#"{"access_token":"session-token"}"#,
+            r#"{"status":"shutting_down"}"#,
+        ]);
+
+        assert_eq!(
+            verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret"),
+            Ok(())
+        );
+        let (seen, connections) = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/liveness HTTP/1.1",
+                "POST /api/auth/desktop-login HTTP/1.1",
+                "POST /api/shutdown HTTP/1.1",
+            ]
+        );
+        assert_eq!(connections, 1);
+    }
+
+    #[test]
+    fn verified_shutdown_sends_no_login_to_another_install() {
+        let (port, server) = keep_alive_server(vec![
+            r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+            r#"{"access_token":"session-token"}"#,
+        ]);
+
+        assert!(verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret").is_err());
+        let (seen, _) = server.join().unwrap();
+        assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
     }
 }

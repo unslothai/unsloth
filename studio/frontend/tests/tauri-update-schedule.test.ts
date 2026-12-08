@@ -35,7 +35,9 @@ interface HookHarnessOptions {
   engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
   externalServerPort?: number | null;
-  attachedServerHealthy?: boolean;
+  // What start_backend_update reports about the attached server before it settles.
+  attachedOutcome?: "stopped" | "gone" | null;
+  failListen?: string;
 }
 
 function createEventTarget() {
@@ -247,7 +249,8 @@ function hookHarness(
     engineUpdateInFlight = () => false,
     bundleStates = [{ version: null, downloaded: false, downloading: false }],
     externalServerPort = null,
-    attachedServerHealthy = false,
+    attachedOutcome = null,
+    failListen,
   }: HookHarnessOptions = {},
 ) {
   const browser = installBrowserClock();
@@ -347,10 +350,14 @@ function hookHarness(
           serverStarts += 1;
           return undefined;
         }
-        if (command === "check_health") return attachedServerHealthy;
         if (command === "start_backend_update") {
           backendUpdates += 1;
           backendUpdateArgs.push(args);
+          const stopAttachedPort = (args as { stopAttachedPort?: number | null })
+            ?.stopAttachedPort;
+          if (stopAttachedPort != null && attachedOutcome) {
+            emit("update-attached-server", attachedOutcome);
+          }
           if (backendUpdate === "fails")
             throw new Error("backend update failed");
           queueMicrotask(() => emit("update-complete"));
@@ -366,6 +373,7 @@ function hookHarness(
         name: string,
         callback: (event: { payload: unknown }) => void,
       ) => {
+        if (name === failListen) throw new Error(`listen ${name} failed`);
         const registered =
           events.get(name) ?? new Set<(event: { payload: unknown }) => void>();
         registered.add(callback);
@@ -511,6 +519,7 @@ test("an attached server that stopped is released and the update proceeds", asyn
   const hook = hookHarness(t, {
     externalServerPort: 8888,
     backendUpdate: "completes",
+    attachedOutcome: "stopped",
     updateConfirmed: () => confirmed,
   });
   await hook.controller.checkForUpdate();
@@ -526,11 +535,9 @@ test("an attached server that stopped is released and the update proceeds", asyn
   assert.deepEqual(hook.attachment, ["pause", "release"]);
 });
 
-test("a failed update whose attached server still runs stays attached to it", async (t) => {
-  const hook = hookHarness(t, {
-    externalServerPort: 8888,
-    attachedServerHealthy: true,
-  });
+test("without the native word that the server stopped, a failed update stays attached", async (t) => {
+  // The command fails over IPC (a refusal, a failed stop) and never reports the server gone.
+  const hook = hookHarness(t, { externalServerPort: 8888 });
   await hook.controller.checkForUpdate();
   await hook.controller.installUpdate();
   assert.equal(hook.statusUpdates.at(-1), "error");
@@ -548,7 +555,7 @@ test("a failed update whose attached server still runs stays attached to it", as
 });
 
 test("a failed update after the attached server stopped forgets its port", async (t) => {
-  const hook = hookHarness(t, { externalServerPort: 8888 });
+  const hook = hookHarness(t, { externalServerPort: 8888, attachedOutcome: "stopped" });
   await hook.controller.checkForUpdate();
   await hook.controller.installUpdate();
   assert.deepEqual(hook.attachment, ["pause", "release"]);
@@ -562,6 +569,20 @@ test("a failed update after the attached server stopped forgets its port", async
   await hook.controller.skipAndRestart();
   assert.equal(hook.serverStarts(), 1);
 });
+
+for (const failListen of ["update-progress", "update-attached-server"]) {
+  test(`a failed ${failListen} listener leaves no health poll paused`, async (t) => {
+    const hook = hookHarness(t, { externalServerPort: 8888, failListen });
+    await hook.controller.checkForUpdate();
+    await hook.controller.installUpdate();
+    assert.equal(hook.statusUpdates.at(-1), "error");
+    assert.equal(hook.backendUpdates(), 0);
+    // Every pause is settled, and never by leaving attached mode.
+    const paused = hook.attachment.filter((step) => step === "pause").length;
+    assert.equal(paused, hook.attachment.length - paused);
+    assert.ok(!hook.attachment.includes("release"));
+  });
+}
 
 test("updating an owned server asks to stop nothing else", async (t) => {
   const hook = hookHarness(t);

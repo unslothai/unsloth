@@ -181,23 +181,14 @@ export function useTauriUpdate(
     setStatus(next);
   }
 
-  // A failed update may have left the attached server running: stay attached to it then, so a
-  // skip does not start a second backend beside it.
-  async function settleAttachedServer(port: number, updated: boolean) {
-    let running = false;
-    if (!updated) {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        running = await invoke<boolean>("check_health", { port });
-      } catch {
-        running = false;
-      }
-    }
-    if (running) {
-      attachedServerRef.current.resume(port);
-    } else {
+  // Only the native command's word that the server is gone ends attached mode; anything else
+  // (a refusal, a failed stop, an IPC error) stays attached, so a skip starts no second backend.
+  function settleAttachedServer(port: number, gone: boolean) {
+    if (gone) {
       attachedPortRef.current = null;
       attachedServerRef.current.release();
+    } else {
+      attachedServerRef.current.resume(port);
     }
   }
 
@@ -434,6 +425,8 @@ export function useTauriUpdate(
     updatingRef.current = true;
 
     const cleanups: (() => void)[] = [];
+    // Set while the attached server's poll is paused; settled exactly once, in finally at the latest.
+    let attached: { port: number; gone: boolean } | null = null;
     try {
       // A retry re-enters here, and start_backend_update spawns a mutating child of its own.
       if (!(await crashCleanupReady())) return;
@@ -461,7 +454,6 @@ export function useTauriUpdate(
       // A retry keeps the first attempt's answer: its engine install died with the backend.
       if (!retry) setWithEngines(engineUpdateInFlight());
       const stopAttachedPort = attachedPortRef.current;
-      if (stopAttachedPort !== null) attachedServerRef.current.pause();
       setUpdatePhase("backend");
       updateStatus("updating-backend");
       replaceLogs([]);
@@ -479,6 +471,17 @@ export function useTauriUpdate(
         },
       );
       cleanups.push(unlistenProgress);
+      if (stopAttachedPort !== null) {
+        const unlistenAttached = await listen<string>(
+          "update-attached-server",
+          () => {
+            if (attached) attached.gone = true;
+          },
+        );
+        cleanups.push(unlistenAttached);
+        attached = { port: stopAttachedPort, gone: false };
+        attachedServerRef.current.pause();
+      }
 
       const backendResult = await new Promise<"complete" | string>(
         (resolve) => {
@@ -494,8 +497,9 @@ export function useTauriUpdate(
           );
         },
       );
-      if (stopAttachedPort !== null) {
-        await settleAttachedServer(stopAttachedPort, backendResult === "complete");
+      if (attached) {
+        settleAttachedServer(attached.port, attached.gone);
+        attached = null;
       }
 
       if (backendResult !== "complete") {
@@ -567,6 +571,7 @@ export function useTauriUpdate(
         updateStatus("error");
       }
     } finally {
+      if (attached) settleAttachedServer(attached.port, attached.gone);
       updatingRef.current = false;
       cleanup(cleanups);
     }

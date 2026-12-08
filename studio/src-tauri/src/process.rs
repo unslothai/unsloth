@@ -4322,9 +4322,18 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
     if !crate::desktop_backend_owner::port_is_listening_blocking(port, Duration::from_millis(150)) {
         return Ok(());
     }
-    if try_exact_port_http_shutdown(port, "Attached backend")
-        && wait_for_port_disconnect(port, ATTACHED_SHUTDOWN_WAIT)
-    {
+    // Not ours, so it may have been replaced since it was probed: verify on the connection itself.
+    let requested = match crate::desktop_backend_owner::verified_port_http_shutdown_blocking(port) {
+        Ok(()) => {
+            info!("Attached backend exact-port HTTP shutdown requested on port {port}");
+            true
+        }
+        Err(error) => {
+            warn!("Attached backend exact-port HTTP shutdown failed on port {port}: {error}");
+            false
+        }
+    };
+    if requested && wait_for_port_disconnect(port, ATTACHED_SHUTDOWN_WAIT) {
         return Ok(());
     }
     Err(format!(
