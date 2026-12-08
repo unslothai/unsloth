@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HF cache GGUF listings expose one build per quant (#13327), but deletion must preserve cached siblings."""
+"""GGUF deletion must preserve sibling checkpoints at the same quant (#13327, #21430)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from hub.utils.gguf import gguf_variant_keys_by_checkpoint, list_local_gguf_variants
 
 PREFIX = "Huihui-Qwen3.8-27B-abliterated-"
-LISTED = f"{PREFIX}GSQ-RCO-IQ3_S-mtp.gguf"
-SWIFT = f"{PREFIX}Swift-1.5-GSQ-RCO-IQ3_S-mtp.gguf"
-UD_DW = f"{PREFIX}UD-DW-IQ3_S.gguf"
-BUILDS = [LISTED, SWIFT, UD_DW]
+LISTED_MTP = f"{PREFIX}GSQ-RCO-IQ3_S-mtp.gguf"
+SWIFT_MTP = f"{PREFIX}Swift-1.5-GSQ-RCO-IQ3_S-mtp.gguf"
+STANDARD = f"{PREFIX}UD-DW-IQ3_S.gguf"
+BUILDS = [LISTED_MTP, SWIFT_MTP, STANDARD]
 
 
 def _cache_repo(tmp_path: Path, names: list[str]):
@@ -51,18 +53,21 @@ def test_only_a_different_build_leaves_the_key():
     keys = gguf_variant_keys_by_checkpoint(
         [*BUILDS, "QwQ-32B-BF16.gguf", "QwQ-32B.BF16.gguf", "model-Q6_K-00001-of-00002.gguf"]
     )
-    assert keys[LISTED] == "IQ3_S"
-    assert keys[SWIFT] == SWIFT[: -len(".gguf")]
-    assert keys[UD_DW] == UD_DW[: -len(".gguf")]
+    assert keys[LISTED_MTP] == "IQ3_S-MTP"
+    assert keys[SWIFT_MTP] == SWIFT_MTP[: -len(".gguf")]
+    assert keys[STANDARD] == "IQ3_S"
     # alternate spellings and split shards belong to the same checkpoint.
     assert keys["QwQ-32B-BF16.gguf"] == keys["QwQ-32B.BF16.gguf"] == "BF16"
     assert keys["model-Q6_K-00001-of-00002.gguf"] == "Q6_K"
 
 
-def test_the_listing_still_offers_one_build_per_quant(tmp_path):
+def test_the_cache_lists_the_standard_build_and_one_mtp_build(tmp_path):
     _repo, snapshot = _cache_repo(tmp_path, BUILDS)
     variants, _ = list_local_gguf_variants(str(snapshot))
-    assert [(v.quant, v.filename) for v in variants] == [("IQ3_S", LISTED)]
+    assert sorted((v.quant, v.filename) for v in variants) == [
+        ("IQ3_S", STANDARD),
+        ("IQ3_S-MTP", LISTED_MTP),
+    ]
 
 
 def test_a_custom_folder_lists_every_build_at_one_quant(tmp_path):
@@ -379,15 +384,29 @@ def test_quant_key_case_exposes_and_deletes_the_same_build(tmp_path):
     assert (cache_snapshot / beta).is_symlink()
 
 
-def test_deleting_the_row_keeps_the_other_builds(tmp_path):
+@pytest.mark.parametrize("variant, deleted", [("IQ3_S", STANDARD), ("IQ3_S-MTP", LISTED_MTP)])
+def test_deleting_the_row_keeps_the_other_builds(tmp_path, variant, deleted):
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(tmp_path, BUILDS)
-    _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S", [repo], None, root = tmp_path)
-    assert not (snap / LISTED).is_symlink()
-    assert (snap / SWIFT).is_symlink()
-    assert (snap / UD_DW).is_symlink()
-    assert (repo.repo_path / "blobs" / "sha1").exists()
+    _delete_gguf_variant_from_repos(repo.repo_id, variant, [repo], None, root = tmp_path)
+    for index, name in enumerate(BUILDS):
+        kept = name != deleted
+        assert (snap / name).is_symlink() == kept
+        assert (repo.repo_path / "blobs" / f"sha{index}").is_file() == kept
+
+
+def test_deleting_an_absent_standard_build_keeps_the_mtp_files(tmp_path):
+    from fastapi import HTTPException
+
+    from hub.services.models.deletion import _delete_gguf_variant_from_repos
+
+    repo, snap = _cache_repo(tmp_path, [LISTED_MTP, SWIFT_MTP])
+    with pytest.raises(HTTPException) as exc:
+        _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S", [repo], None, root = tmp_path)
+    assert exc.value.status_code == 404
+    assert (snap / LISTED_MTP).is_file()
+    assert (snap / SWIFT_MTP).is_file()
 
 
 def test_copies_of_the_listed_build_still_go_with_it(tmp_path):
@@ -610,10 +629,10 @@ def test_the_newest_snapshot_names_the_rows_build(tmp_path):
 def test_a_build_alone_in_an_older_snapshot_is_not_the_rows(tmp_path):
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
-    repo, snapshots = _revisioned_repo(tmp_path, (("old", [SWIFT]), ("new", [LISTED])))
-    _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S", [repo], None, root = tmp_path)
-    assert not (snapshots / "new" / LISTED).is_symlink()
-    assert (snapshots / "old" / SWIFT).is_symlink()
+    repo, snapshots = _revisioned_repo(tmp_path, (("old", [SWIFT_MTP]), ("new", [LISTED_MTP])))
+    _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S-MTP", [repo], None, root = tmp_path)
+    assert not (snapshots / "new" / LISTED_MTP).is_symlink()
+    assert (snapshots / "old" / SWIFT_MTP).is_symlink()
 
 
 def test_an_incomplete_newer_build_does_not_replace_the_complete_rows_build(tmp_path):
@@ -909,18 +928,19 @@ def test_delete_preview_counts_the_whole_audio_package(tmp_path):
     assert _remaining_main_gguf_variants(repo, excluding = "Q8_0") == set()
 
 
-def test_the_delete_preview_counts_only_the_listed_build(tmp_path):
+@pytest.mark.parametrize("variant, other", [("IQ3_S", "iq3_s-mtp"), ("IQ3_S-MTP", "iq3_s")])
+def test_the_delete_preview_counts_only_the_listed_build(tmp_path, variant, other):
     from hub.services.models.companion_cleanup import (
         _remaining_main_gguf_variants,
         _variant_bytes,
     )
 
     repo, _snap = _cache_repo(tmp_path, BUILDS)
-    assert _variant_bytes(repo, "IQ3_S") == 64
+    assert _variant_bytes(repo, variant) == 64
     # surviving builds retain their companions, so those bytes are not reclaimable.
-    assert _remaining_main_gguf_variants(repo, excluding = "IQ3_S") == {
-        SWIFT[: -len(".gguf")].lower(),
-        UD_DW[: -len(".gguf")].lower(),
+    assert _remaining_main_gguf_variants(repo, excluding = variant) == {
+        other,
+        SWIFT_MTP[: -len(".gguf")].lower(),
     }
 
 
@@ -928,26 +948,27 @@ def test_the_delete_preview_excludes_a_blob_retained_by_a_sibling_build(tmp_path
     from hub.services.models.companion_cleanup import _variant_bytes
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
-    repo, snap = _cache_repo(tmp_path, [LISTED, SWIFT])
+    repo, snap = _cache_repo(tmp_path, [LISTED_MTP, SWIFT_MTP])
     shared_blob = repo.repo_path / "blobs" / "sha0"
-    (snap / SWIFT).unlink()
-    (snap / SWIFT).symlink_to(shared_blob)
+    (snap / SWIFT_MTP).unlink()
+    (snap / SWIFT_MTP).symlink_to(shared_blob)
     repo.revisions[0].files[1].blob_path = str(shared_blob)
 
-    assert _variant_bytes(repo, "IQ3_S") == 0
-    _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S", [repo], None, root = tmp_path)
+    assert _variant_bytes(repo, "IQ3_S-MTP") == 0
+    _delete_gguf_variant_from_repos(repo.repo_id, "IQ3_S-MTP", [repo], None, root = tmp_path)
+    assert not (snap / LISTED_MTP).is_symlink()
+    assert (snap / SWIFT_MTP).is_file()
     assert shared_blob.exists()
 
 
-def test_deleting_from_a_local_folder_keeps_the_other_builds(tmp_path):
+@pytest.mark.parametrize("variant, deleted", [("IQ3_S", STANDARD), ("IQ3_S-MTP", LISTED_MTP)])
+def test_deleting_from_a_local_folder_keeps_the_other_builds(tmp_path, variant, deleted):
     from routes.models import _delete_gguf_variant_files
 
     for name in BUILDS:
         (tmp_path / name).write_bytes(b"x" * 64)
-    assert _delete_gguf_variant_files(tmp_path, "IQ3_S")[0] == 1
-    assert not (tmp_path / LISTED).exists()
-    assert (tmp_path / SWIFT).exists()
-    assert (tmp_path / UD_DW).exists()
+    assert _delete_gguf_variant_files(tmp_path, variant) == (1, 64)
+    assert {name for name in BUILDS if (tmp_path / name).is_file()} == set(BUILDS) - {deleted}
 
 
 def test_reclaiming_an_update_leaves_the_other_builds(monkeypatch, tmp_path):
@@ -957,7 +978,7 @@ def test_reclaiming_an_update_leaves_the_other_builds(monkeypatch, tmp_path):
     repo_path = tmp_path / "models--huihui-ai--Model-GGUF"
     snap = repo_path / "snapshots" / ("b" * 40)
     entries = []
-    for name, sha in ((LISTED, "NEWsha"), (SWIFT, "SWIFTsha")):
+    for name, sha in ((LISTED_MTP, "NEWsha"), (SWIFT_MTP, "SWIFTsha")):
         link = snap / name
         blob = repo_path / "blobs" / sha
         for path in (link, blob):
@@ -974,9 +995,9 @@ def test_reclaiming_an_update_leaves_the_other_builds(monkeypatch, tmp_path):
     monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
 
     D.reclaim_replaced_gguf_variant(
-        repo_info.repo_id, "IQ3_S", frozenset({"NEWsha"}), hub_cache = tmp_path
+        repo_info.repo_id, "IQ3_S-MTP", frozenset({"NEWsha"}), hub_cache = tmp_path
     )
-    assert (snap / SWIFT).exists()
+    assert (snap / SWIFT_MTP).exists()
     assert (repo_path / "blobs" / "SWIFTsha").exists()
 
 
@@ -989,9 +1010,9 @@ def test_reclaiming_an_update_keeps_a_build_alone_in_an_older_snapshot(monkeypat
     repo_path = tmp_path / "models--huihui-ai--Model-GGUF"
     revisions = []
     layout = (
-        ("a" * 40, LISTED, "OLDsha"),
-        ("c" * 40, SWIFT, "SWIFTsha"),
-        ("b" * 40, LISTED, "NEWsha"),
+        ("a" * 40, LISTED_MTP, "OLDsha"),
+        ("c" * 40, SWIFT_MTP, "SWIFTsha"),
+        ("b" * 40, LISTED_MTP, "NEWsha"),
     )
     for age, (rev, name, sha) in enumerate(layout):
         snap = repo_path / "snapshots" / rev
@@ -1017,10 +1038,10 @@ def test_reclaiming_an_update_keeps_a_build_alone_in_an_older_snapshot(monkeypat
     monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
 
     D.reclaim_replaced_gguf_variant(
-        repo_info.repo_id, "IQ3_S", frozenset({"NEWsha"}), hub_cache = tmp_path
+        repo_info.repo_id, "IQ3_S-MTP", frozenset({"NEWsha"}), hub_cache = tmp_path
     )
     assert not (repo_path / "blobs" / "OLDsha").exists()
-    assert (repo_path / "snapshots" / ("c" * 40) / SWIFT).exists()
+    assert (repo_path / "snapshots" / ("c" * 40) / SWIFT_MTP).exists()
     assert (repo_path / "blobs" / "SWIFTsha").exists()
     assert (repo_path / "blobs" / "NEWsha").exists()
 
