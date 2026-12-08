@@ -773,3 +773,12 @@ test("a nearly empty card that the model fills says so, not that VRAM is in use"
     "Will auto resize to fit.",
   );
 });
+
+test("a nearly empty card whose shortest context still exceeds free memory keeps the warning", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(7.1 * GB), floorCanOffload: false },
+    { ...EIGHT_GB_CARD, gpuCapacityGb: 7.2, freeGpuCapacityGb: 6.8, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(result.advisory?.text, "Little VRAM is free right now. Free memory first.");
+});

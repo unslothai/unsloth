@@ -274,6 +274,9 @@ export function resolveMemoryFit(
     capacity.freeGpuCapacityKnown === true &&
     capacity.gpuCapacityGb > 0 &&
     capacity.freeGpuCapacityGb >= 0.85 * capacity.gpuCapacityGb;
+  const floorFitsFree =
+    estimate.floorCanOffload === true ||
+    (estimate.gpuFloorBytes ?? Infinity) <= capacity.freeGpuCapacityGb * 1024 ** 3;
   // Guarded: a non-finite figure gives NaN, which Math.max propagates.
   const hostShareBytes =
     Number.isFinite(totalBytes) && Number.isFinite(gpuBytes)
@@ -327,6 +330,7 @@ export function resolveMemoryFit(
       rawGpuFit,
       gpuPressured,
       gpuMostlyFree,
+      floorFitsFree,
       hostPressured,
       contextShrinks,
     }),
@@ -344,6 +348,7 @@ interface AdvisoryVerdicts {
   gpuPressured: boolean;
   /** The card is nearly empty, so a tight fit means the model itself needs most of it, not that others use it. */
   gpuMostlyFree?: boolean;
+  floorFitsFree?: boolean;
   hostPressured: boolean;
   contextShrinks: boolean;
 }
@@ -496,7 +501,7 @@ export function resolveMemoryAdvisory(
     };
   }
   if ((verdicts.rawGpuFit === "fits" || verdicts.rawGpuFit === "tight") && verdicts.gpuPressured) {
-    if (verdicts.gpuMostlyFree) {
+    if (verdicts.gpuMostlyFree && !(hasContextFloor(estimate) && !verdicts.floorFitsFree)) {
       // Nothing else is using the card; the model just needs nearly all of it.
       return {
         tone: "muted",
