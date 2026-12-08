@@ -111,3 +111,17 @@ def test_a_blank_or_oversized_id_is_refused(client, calls, model):
 
 def test_it_is_a_studio_route_not_part_of_the_openai_api(client, calls):
     assert client.get("/v1/audio/model-options", params = {"model": KOKORO}).status_code == 404
+
+
+def test_a_managed_account_is_refused_a_model_it_cannot_see(client, calls, monkeypatch):
+    from fastapi import HTTPException
+
+    from hub.services.models import account_access
+
+    def deny(reference, *_args, **_kwargs):
+        raise HTTPException(status_code = 404, detail = "Model not found.")
+
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(account_access, "require_model_access", deny)
+    assert client.get(URL, params = {"model": KOKORO}).status_code == 404
+    assert calls == []

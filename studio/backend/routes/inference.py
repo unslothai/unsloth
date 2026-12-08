@@ -57750,6 +57750,7 @@ async def get_audio_model_options(
     model = model.strip()
     if not model or len(model) > _AUDIO_MODEL_ID_MAX:
         raise HTTPException(status_code = 400, detail = "Name a speech model.")
+    await _require_hub_audio_model_access(model)
     hf_token = _auto_download_hf_token(request)
 
     def _read():
