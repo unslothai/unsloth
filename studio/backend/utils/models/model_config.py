@@ -2886,7 +2886,10 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
         if whole:
             gguf_files = whole
         if gguf_files:
-            return str(_local_gguf_load_path(gguf_files[0]))
+            from hub.utils.gguf import prefer_standard_gguf
+
+            best = prefer_standard_gguf(gguf_files[0].name, (f.name for f in gguf_files))
+            return str(_local_gguf_load_path(p / best))
 
     return None
 
@@ -2916,7 +2919,7 @@ def _extract_quant_label(filename: str) -> str:
         r"(UD-)?"  # Optional UD- prefix (Ultra Discrete)
         r"(MXFP[0-9]+(?:_[A-Z0-9]+)*"  # MXFP variants: MXFP4, MXFP4_MOE
         r"|NVFP[0-9]+(?:_[A-Z0-9]+)*"  # NVFP4, last in the name only
-        r"(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)"
+        r"(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-mtp)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)"
         r"|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?"  # IQ variants: IQ4_XS, IQ4_NL, IQ1_S
         r"|P?TQ[0-9]+_[0-9]+"  # Ternary quant: TQ1_0, TQ2_0
         r"|Q[0-9]+_K_[A-Z]+"  # K-quant: Q4_K_M, Q3_K_S
@@ -3044,7 +3047,7 @@ def _gguf_variant_key(filename: str) -> str:
         # A directory naming something other than a quant is a different checkpoint and qualifies.
         if segment and _select_known_quant_match(segment) is None:
             return _gguf_variant_family(path)
-    return quant
+    return _gguf_names.with_mtp_suffix(path, quant)
 
 
 def _qualified_variant_name(filename: str, label: str) -> str:
@@ -3421,7 +3424,9 @@ def _direct_gguf_for_variant(
         f"{m.group(1) or ''}{m.group(2)}"
         for m in _GGUF_KNOWN_QUANT_RE.finditer(fallback_variant.rsplit("/", 1)[-1])
     ]
-    if not _variant_matches(variant, f.name, quant, fallback_variant, stripped, *stem_tokens):
+    if not _variant_matches(
+        variant, f.name, _gguf_variant_key(f.name), quant, fallback_variant, stripped, *stem_tokens
+    ):
         return None
     return detect_gguf_model(str(f), model_root)
 
@@ -3466,7 +3471,8 @@ def _find_local_gguf_by_variant(
         stem_tokens = [
             f"{m.group(1) or ''}{m.group(2)}" for m in _GGUF_KNOWN_QUANT_RE.finditer(basename_stem)
         ]
-        labels = (rel, quant, fallback_variant, stripped, *stem_tokens)
+        key = _gguf_variant_key(rel)
+        labels = (rel, key, quant, fallback_variant, stripped, *stem_tokens)
         if not any(
             _variant_matches(selector, *labels) for selector in selectors
         ) or _is_big_endian_gguf_path(rel, quant):
@@ -3479,7 +3485,7 @@ def _find_local_gguf_by_variant(
             literal_casefold.append(f)
         elif path_selector == rel:
             path_exact.append(f)
-        elif _variant_matches(path_selector, rel, _gguf_variant_key(rel)):
+        elif _variant_matches(path_selector, rel, key):
             owned.append(f)
     matches.sort()
     literal_exact.sort()

@@ -20,6 +20,7 @@ from hub.utils.gguf import (
     group_gguf_variant_files,
     is_qualified_gguf_variant_key,
     list_local_gguf_variants,
+    pick_best_gguf,
 )
 from hub.utils.gguf_plan import build_gguf_variant_plans, is_main_gguf_variant_path
 from hub.utils.inventory_scan import complete_snapshot_variants
@@ -63,6 +64,9 @@ class _Sibling:
         ("gemma-3-4b-it-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
         ("BF16/DeepSeek-R1-BF16-00001-of-00003.gguf", "BF16"),
         ("MXFP4_MOE/model-MXFP4_MOE-00001-of-00003.gguf", "MXFP4_MOE"),
+        ("Model-NVFP4-mtp.gguf", "NVFP4-MTP"),
+        ("Model-IQ4_XS-3.53bpw-mtp.gguf", "IQ4_XS-3.53bpw-MTP"),
+        ("Q4_K_M/weights-mtp.gguf", "Q4_K_M-MTP"),
         ("DeepSeek-R1-Q4_K_M/DeepSeek-R1-Q4_K_M-00001-of-00009.gguf", "Q4_K_M"),
         ("Llama-3.3-70B-Instruct-F16/Llama-3.3-70B-Instruct-F16-00001-of-00004.gguf", "F16"),
         ("ltx-2.3-22b-dev-Q6_K.gguf", "Q6_K"),
@@ -75,7 +79,7 @@ class _Sibling:
             "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q6_K",
         ),
         ("Q8_0/model-Q4_K_M.gguf", "Q4_K_M"),
-        ("BF16/gemma-4-12b-it-Q8_0-MTP-001-of-002.gguf", "Q8_0"),
+        ("BF16/gemma-4-12b-it-Q8_0-MTP-001-of-002.gguf", "Q8_0-MTP"),
         ("weights/model.gguf", "weights/model"),
     ],
 )
@@ -142,6 +146,60 @@ def test_each_checkpoint_gets_its_own_row_at_its_own_size():
     assert len(rows) == 3
     assert {size for _, size in rows.values()} == {17_770_000_000}
     assert sorted(filename for filename, _ in rows.values()) == sorted(p for p, _ in LTX_FILES)
+
+
+def test_bonsai_standard_and_mtp_builds_list_download_and_load_separately(tmp_path):
+    from core.inference.openai_auto_download import _match_variant
+    from utils.models.model_config import detect_gguf_model
+    from utils.openai_auto_switch_settings import split_quant_suffix
+
+    standard = "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf"
+    mtp = "Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+    files = [(mtp, 6_232_818_944), (standard, 5_993_834_848)]
+    assert group_gguf_variant_files(files) == {"PTQ1_0": files[1], "PTQ1_0-MTP": files[0]}
+    assert pick_best_gguf([mtp, standard]) == pick_best_gguf([standard, mtp]) == standard
+    assert pick_best_gguf([mtp]) == mtp
+
+    plans = build_gguf_variant_plans([_Sibling(name, size) for name, size in files])
+    (tmp_path / mtp).write_bytes(b"x" * 1024)
+    assert complete_snapshot_variants(str(tmp_path)) == {"PTQ1_0-MTP"}
+    (tmp_path / standard).write_bytes(b"x" * 512)
+    assert detect_gguf_model(str(tmp_path)) == str(tmp_path / standard)
+    assert split_quant_suffix("org/Bonsai:PTQ1_0-MTP") == ("org/Bonsai", "PTQ1_0-MTP")
+    assert _match_variant("PTQ1_0-MTP", {"PTQ1_0": 1}) is None
+    assert _match_variant("PTQ1_0", {"PTQ1_0-MTP": 1}) == "PTQ1_0-MTP"
+    for name, size in files:
+        key = gguf_variant_key(name)
+        assert _gguf_variant_key(name) == key
+        assert plans[key.lower()].main_filenames == {name}
+        assert plans[key.lower()].main_size_bytes == size
+        assert _gguf_files_for_variant([mtp, standard], key) == [name]
+        assert _find_local_gguf_by_variant(str(tmp_path), key) == str(tmp_path / name)
+
+
+def test_split_mtp_stays_one_build_and_only_yields_to_its_standard_sibling():
+    shards = [f"Model-Q4_K_M-MtP-{i:05}-of-00002.gguf" for i in (1, 2)]
+    standard = "Model-Q4_K_M.gguf"
+    other = "Other-Q4_K_M.gguf"
+    assert group_gguf_variant_files([(shards[1], 30), (standard, 64), (shards[0], 40)]) == {
+        "Q4_K_M": (standard, 64),
+        "Q4_K_M-MTP": (shards[0], 70),
+    }
+    assert pick_best_gguf([shards[0], other]) == shards[0]
+    assert pick_best_gguf([shards[0], other, standard]) == standard
+
+
+@pytest.mark.parametrize("key", ["PTQ1_0", "PTQ1_0-MTP"])
+def test_deleting_one_bonsai_build_keeps_its_sibling(tmp_path, key):
+    from hub.services.models.deletion import _delete_gguf_variant_from_repos
+
+    files = ["Bonsai-PTQ1_0.gguf", "Bonsai-PTQ1_0-mtp.gguf"]
+    repo_id = "org/Bonsai-GGUF"
+    repo, snapshot = _cache_repo(tmp_path, repo_id, files)
+    _delete_gguf_variant_from_repos(repo_id, key, [repo], None, root = tmp_path)
+    assert [name for name in files if (snapshot / name).is_symlink()] == [
+        name for name in files if gguf_variant_key(name) != key
+    ]
 
 
 def test_shards_stay_one_row_summing_to_the_whole_file():

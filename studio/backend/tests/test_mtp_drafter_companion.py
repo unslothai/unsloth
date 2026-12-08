@@ -21,6 +21,7 @@ from hub.utils.gguf import (
 )
 from hub.utils.gguf_plan import (
     build_gguf_variant_plans,
+    plan_for_variant,
     plan_from_expected_files,
     preferred_mtp_sibling,
 )
@@ -185,7 +186,9 @@ def test_variant_plan_keeps_root_mtp_sidecar_until_metadata_is_available():
         _sib("mmproj-F16.gguf", 500, "mmproj"),
     ]
 
-    plan = build_gguf_variant_plans(siblings)["q6_k"]
+    plans = build_gguf_variant_plans(siblings)
+    plan = plans["q6_k-mtp"]
+    assert plan_for_variant(plans, "Q6_K") is plan
 
     assert plan.target_filenames == ("RVN-Q6_K-mtp.gguf", "mmproj-F16.gguf", "mtp-RVN.gguf")
     assert plan.companion_hashes == frozenset({"drafter", "mmproj"})
@@ -676,12 +679,12 @@ def test_registered_mtp_root_keeps_descendant_models_and_excludes_companions(tmp
     assert detect_gguf_model(str(nested_model)) == str(nested_model.resolve())
     assert [(v.quant, v.filename) for v in list_local_gguf_variants(str(root))[0]] == [
         ("MTP", main.name),
-        ("Q8_0", f"BF16/{nested_model.name}"),
+        ("Q8_0-MTP", f"BF16/{nested_model.name}"),
     ]
     hub_variants = list_hub_local_gguf_variants(str(root))[0]
     assert (hub_variants[0].quant, hub_variants[0].filename) == ("Qwen3.6-27B-MTP", main.name)
     assert (hub_variants[-1].quant, hub_variants[-1].filename) == (
-        "Q8_0",
+        "Q8_0-MTP",
         f"BF16/{nested_model.name}",
     )
     config = ModelConfig.from_identifier(str(root), gguf_variant = hub_variants[0].quant)

@@ -129,7 +129,8 @@ def looks_like_quant(variant: Optional[str]) -> bool:
     if not variant:
         return False
     # _extract_quant_label can append a bpw modifier (IQ4_XS-3.53bpw); still a quant.
-    label = re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", variant.strip(), flags = re.IGNORECASE)
+    label = variant.strip().lower().removesuffix("-mtp")
+    label = re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", label, flags = re.IGNORECASE)
     # A qualified key must MISS when absent; falling through serves a different checkpoint.
     normalized = label.replace("\\", "/")
     if "/" in normalized or is_h3_denoiser_variant_key(normalized):
@@ -778,41 +779,27 @@ def preferred_quant(labels) -> Optional[str]:
     return synthetic.get(best) if best else None
 
 
-def _bare_quant_alias(wanted: str, lowered: dict[str, str]) -> Optional[str]:
-    """Returns the one qualified variant with that quant; a shared container matches several, so None."""
-    from hub.utils.gguf import bare_quant_alias
-
-    target = (wanted or "").strip().lower()
-    if not target:
-        return None
-    # Path-qualified keys only, not is_qualified_gguf_variant_key: an H3 root stem with a bare quant is ambiguous and must miss
-    matches = [
-        name
-        for key, name in lowered.items()
-        if "/" in key and bare_quant_alias(key).lower() == target
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
 def _match_variant(
     wanted: Optional[str],
     variants: dict[str, int],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
     """Explicit quant matches case-insensitively, never substituted; bare repo ids use manual-load order."""
+    from hub.utils.gguf import default_gguf_scope, resolve_gguf_variant_alias
+
     if wanted:
         # Exact match first: generic names like llama-13b are valid keys but not quant-shaped, and defaulting past one fetches the wrong model
         lowered = {name.lower(): name for name in variants}
-        exact = lowered.get(wanted.strip().lower())
+        key = wanted.strip().lower()
+        exact = lowered.get(key)
         if exact is None:
             # Same bare-quant fallback as the plan lookup, made here too since admission rejects against this map first; unambiguous only
-            exact = _bare_quant_alias(wanted, lowered)
+            alias = resolve_gguf_variant_alias(key, lowered)
+            exact = lowered.get(alias) if alias else None
         if exact is not None or looks_like_quant(wanted):
             # A quant-shaped suffix that matches nothing is a miss, never a swap.
             return exact
     # A bare id means default_gguf_scope, the same scope every resolver applies (preferred_quant is order-sensitive).
-    from hub.utils.gguf import default_gguf_scope
-
     return preferred_quant(default_gguf_scope(variants, repo_id))
 
 

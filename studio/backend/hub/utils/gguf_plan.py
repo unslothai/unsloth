@@ -9,7 +9,6 @@ from typing import Optional, Sequence
 
 from hub.utils.download_manifest import ExpectedFile
 from hub.utils.gguf import (
-    bare_quant_alias,
     drop_shadowed_appledouble_siblings,
     extract_quant_label,
     gguf_shard_set,
@@ -20,6 +19,7 @@ from hub.utils.gguf import (
     is_imatrix_filename,
     is_mmproj_filename,
     is_mtp_drafter_path,
+    resolve_gguf_variant_alias,
 )
 
 
@@ -538,9 +538,8 @@ def plan_for_variant(plans: dict[str, GgufVariantPlan], variant: str) -> Optiona
     exact = plans.get(wanted)
     if exact is not None:
         return exact
-    # PATH-qualified keys only, not is_qualified_gguf_variant_key: an H3 root stem's bare quant names both partitions, and picking either would load a different task.
-    matches = [key for key in plans if "/" in key and bare_quant_alias(key).lower() == wanted]
-    return plans[matches[0]] if len(matches) == 1 else None
+    alias = resolve_gguf_variant_alias(wanted, plans)
+    return plans.get(alias) if alias else None
 
 
 def precision_folder_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:

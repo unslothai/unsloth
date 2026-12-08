@@ -862,7 +862,7 @@ def split_quant_suffix(value: str) -> Optional[tuple[str, str]]:
     if "/" in tail or "\\" in tail:
         return None
     if len(tail) <= _MAX_QUANT_SUFFIX_LEN and _GGUF_KNOWN_QUANT_RE.fullmatch(
-        _BPW_SUFFIX.sub("", tail)
+        _BPW_SUFFIX.sub("", tail.lower().removesuffix("-mtp"))
     ):
         return head, tail
     # A .gguf with no quant token is labelled by its stem, lowercased in storage while the scanner keeps filename casing. Requiring exactly that label keeps an ordinary colon out.

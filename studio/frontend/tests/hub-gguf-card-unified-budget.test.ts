@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { GgufVariantDetail } from "../src/features/hub/inventory/api.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 import {
   type StubElement,
@@ -35,6 +36,7 @@ type Card = {
 
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
+  variants: GgufVariantDetail[] = VARIANTS,
 ): Card {
   const noop = () => undefined;
   const anyExport = new Proxy({}, { get: () => noop });
@@ -64,7 +66,7 @@ function loadCard(
       "../lib/format": format,
       "./use-gguf-variant-fetch-state": {
         useGgufVariantFetchState: () => ({
-          variants: VARIANTS,
+          variants,
           loading: false,
           error: null,
           refreshError: null,
@@ -197,6 +199,50 @@ test("without a Metal budget the Hub GGUF card keeps ranking by memory", () => {
   const card = renderOnMac(null);
   assert.equal(card.recommended, "BF16");
   assert.deepEqual(card.fits, { BF16: "fits", Q8_0: "fits", Q4_K_M: "fits" });
+});
+
+test("the Hub defaults to standard weights and honors an explicit MTP file", () => {
+  const variants = [
+    {
+      quant: "PTQ1_0-MTP",
+      filename: "Bonsai-PTQ1_0-mtp.gguf",
+      size_bytes: 6_232_818_944,
+      download_size_bytes: 7_163_964_800,
+    },
+    {
+      quant: "PTQ1_0",
+      filename: "Bonsai-PTQ1_0.gguf",
+      size_bytes: 5_993_834_848,
+      download_size_bytes: 6_924_980_704,
+    },
+  ];
+  const { GgufDownloadCard } = loadCard(undefined, variants);
+  for (const [preferredFile, label, size] of [
+    [null, "PTQ1_0 · Standard", "5.99 GB"],
+    [variants[0].filename, "PTQ1_0-MTP", "6.23 GB"],
+  ]) {
+    const nodes = elements(
+      GgufDownloadCard({
+        repoId: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+        isActive: false,
+        activeQuant: null,
+        isLoadingThisModel: false,
+        gpuGb: 24,
+        preferredFile,
+      }),
+    );
+    assert.equal(nodes.find((node) => "fit" in node.props)?.props.quant, label);
+    const bytes = nodes.find((node) => "buildBytes" in node.props);
+    assert.ok(bytes);
+    const rendered = (bytes.type as (props: unknown) => StubElement)(bytes.props);
+    assert.ok([rendered.props.children].flat().includes(size));
+    const items = nodes.flatMap((node) => node.props.item ? [node.props.item] : []) as
+      { quant: string; buildBytes: number }[];
+    assert.deepEqual(
+      Object.fromEntries(items.map((item) => [item.quant, item.buildBytes])),
+      { PTQ1_0: variants[1].size_bytes, "PTQ1_0-MTP": variants[0].size_bytes },
+    );
+  }
 });
 
 test("an over-budget quant on a Mac points at the Metal budget, not the VRAM Budget", () => {
