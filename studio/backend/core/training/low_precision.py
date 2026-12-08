@@ -199,8 +199,7 @@ def _run_probe() -> dict[str, dict[str, Any]]:
             encoding = "utf-8",
             errors = "replace",
             timeout = _PROBE_TIMEOUT_S,
-            # Decoded as UTF-8, so the child must write UTF-8 on every locale. utf8_child_env() with no
-            # argument also drops a stale Xet-shim GPU-init override, which would make the probe read stubs.
+            # No argument on purpose: it also drops a stale Xet-shim GPU-init override (probe would read stubs).
             env = {**utf8_child_env(), "UNSLOTH_DISABLE_STATISTICS": "1"},
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
