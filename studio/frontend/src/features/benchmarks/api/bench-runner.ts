@@ -36,6 +36,8 @@ import {
   type RunResult,
   type VariantLoad,
   type VariantOutcome,
+  generationStop,
+  lanePromptIndex,
   looksOutOfMemory,
   offloadDemand,
   canonicalSpec,
@@ -617,8 +619,8 @@ export async function runBenchmark(
       let rowFailure: string | null = null;
       // Only a genuine memory/limit/floor failure should skip the hungrier rows after it.
       let rowFailureLimited = false;
-      // A soft speed-floor stop, not a real OOM: an offload row with experts in RAM runs
-      // slow by design, so it must not skip the hungrier placements that would fit and run fast.
+      // A slow row (under the speed floor or past the generation limit), not a real OOM: an offload
+      // row with experts in RAM runs slow by design, so it must not skip the hungrier placements.
       let rowFloorStop = false;
       for (let rep = 0; rep < total; rep++) {
         if (signal.aborted) throw abortError();
@@ -630,7 +632,6 @@ export async function runBenchmark(
         );
         // Rotate within a variant, but start every variant on the same prompt so a
         // throughput gap reflects the setting, not a different prompt subset.
-        const promptIndex = config.rotatePrompts ? rep % prompts.length : 0;
         // One lane failing stops its siblings, and the row waits for them, so no stray generation
         // is still on the server when the next row loads.
         const lanes = new AbortController();
@@ -640,7 +641,7 @@ export async function runBenchmark(
           withLimit(genLimitMs(config.maxTokens), lanes.signal, what, fn);
         // One lane is one user: a single prompt, or a whole chat session turn by turn.
         const lane = async (k: number): Promise<Turn[]> => {
-          const first = (promptIndex + k) % prompts.length;
+          const first = lanePromptIndex(config.rotatePrompts, rep, k, prompts.length);
           if (!session)
             return [
               {
@@ -691,8 +692,9 @@ export async function runBenchmark(
           if (signal.aborted) throw abortError();
           const err: unknown = lanes.signal.reason ?? failed.reason;
           rowFailure = err instanceof Error ? err.message : String(err);
-          rowFailureLimited =
-            err instanceof RowLimitError || looksOutOfMemory(rowFailure);
+          const stop = generationStop(err instanceof RowLimitError, rowFailure);
+          rowFailureLimited = stop.limited;
+          rowFloorStop = stop.slow;
           break;
         }
         batch = settled.map((x) => (x as PromiseFulfilledResult<Turn[]>).value);

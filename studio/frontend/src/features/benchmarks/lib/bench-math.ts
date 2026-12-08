@@ -757,6 +757,23 @@ export function looksOutOfMemory(message: string): boolean {
   );
 }
 
+/**
+ * How a generation failure counts: over its time limit it ran slow (an offload row can, by
+ * design), which must not skip the GPU-heavier rows; only a memory error does.
+ */
+export function generationStop(
+  timedOut: boolean,
+  message: string,
+): { limited: boolean; slow: boolean } {
+  const oom = looksOutOfMemory(message);
+  return { limited: timedOut || oom, slow: timedOut && !oom };
+}
+
+/** The prompt a lane runs: lanes spread over the set only when prompts rotate. */
+export function lanePromptIndex(rotate: boolean, rep: number, lane: number, count: number): number {
+  return rotate ? (rep + lane) % count : 0;
+}
+
 /** The row with the pin underneath: a field the row sets itself always wins. */
 export function withPin(variant: Variant, pin: VariantLoad | null): Variant {
   return pin ? { ...variant, load: { ...pin, ...variant.load } } : variant;

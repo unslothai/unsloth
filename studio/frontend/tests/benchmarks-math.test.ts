@@ -16,6 +16,8 @@ import {
   acceptText,
   chatFeaturesText,
   completionTokens,
+  generationStop,
+  lanePromptIndex,
   heldFromChat,
   runSeries,
   sessionTurns,
@@ -895,4 +897,19 @@ test("chat's fixed seed is named with the prompt cache it turns off", () => {
   assert.equal(chatFeaturesText({ ...base, seed: null }), "tools off · no system prompt");
   // 4294967295 is llama.cpp's "draw one", which keeps the cache on.
   assert.equal(chatFeaturesText({ ...base, seed: 4294967295 }), "tools off · no system prompt");
+});
+
+test("a generation timeout is a slow stop, a memory error is not", () => {
+  assert.deepEqual(generationStop(true, "A generation took over 2 min, so it was stopped"), {
+    limited: true,
+    slow: true,
+  });
+  assert.deepEqual(generationStop(false, "CUDA error: out of memory"), { limited: true, slow: false });
+  assert.deepEqual(generationStop(true, "hipMalloc failed"), { limited: true, slow: false });
+  assert.deepEqual(generationStop(false, "connection reset"), { limited: false, slow: false });
+});
+
+test("lanes stay on the first prompt unless prompts rotate", () => {
+  assert.deepEqual([0, 1, 2, 3].map((k) => lanePromptIndex(false, 2, k, 4)), [0, 0, 0, 0]);
+  assert.deepEqual([0, 1, 2, 3].map((k) => lanePromptIndex(true, 1, k, 4)), [1, 2, 3, 0]);
 });
