@@ -700,8 +700,10 @@ def _datacenter_entry(index, capability):
         name = torch.cuda.get_device_name(index).upper()
     except Exception:
         return None
-    # Word match: "L4" must not match "L40S".
-    return entry if re.search(rf"\b{entry[0]}\b", name) else None
+    # Word match: "L4" must not match "L40S"; a MIG slice has a fraction of the measured card's compute.
+    if " MIG " in f" {name} " or not re.search(rf"\b{entry[0]}\b", name):
+        return None
+    return entry
 
 
 def _single_cuda_device(model):
@@ -743,7 +745,15 @@ def _cuda_free_bytes(index):
     from ._utils import usable_cuda_bytes
 
     # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
-    return usable_cuda_bytes(index)
+    usable = usable_cuda_bytes(index)
+    if not hasattr(torch.cuda, "get_per_process_memory_fraction"):
+        # torch < 2.6 has no getter: use the fraction recorded when it was set.
+        from ..kernels.dequant_cache import _fraction
+        fraction = _fraction(index)
+        if fraction < 1.0:
+            total = torch.cuda.mem_get_info(index)[1]
+            usable = min(usable, max(0, int(total * fraction) - torch.cuda.memory_allocated(index)))
+    return usable
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):

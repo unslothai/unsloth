@@ -83,6 +83,7 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
         (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA RTX 6000 Ada Generation", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA A30", cap = (8, 0)), "sm_80"),
+        (dict(name = "NVIDIA A100-SXM4-40GB MIG 3g.20gb", cap = (8, 0)), "sm_80"),
         (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
@@ -447,3 +448,14 @@ def test_auto_rechecks_free_vram_after_the_adapters(monkeypatch, capsys):
     model = _lora(False)
     model.base_model.model._unsloth_int8_lora_auto = True
     assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True)
+
+
+def test_free_vram_reads_the_recorded_fraction_without_a_getter(monkeypatch):
+    from unsloth.kernels import dequant_cache
+
+    monkeypatch.delattr(torch.cuda, "get_per_process_memory_fraction", raising = False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (40 * GIB, 80 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 1 * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 1 * GIB)
+    monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 2 / 80)
+    assert f8t._cuda_free_bytes(0) == 1 * GIB
