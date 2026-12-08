@@ -350,3 +350,9 @@ def test_inkling_gguf_header_pass_keeps_labels_an_eval_split_brought():
     eval_row = _inkling_gguf_labels.trainer.eval_dataset["labels"][0]
     assert eval_row[prompt_len] == -100
     assert eval_row[prompt_len + 1] == ids[prompt_len + 1]
+
+
+def test_inkling_gguf_header_notice_only_when_a_labels_column_was_edited():
+    """Collate-time maskers keep no labels column, so nothing claims the header is trained."""
+    _, notes, _ = _run(_inkling_gguf_tokenizer(), INKLING, detect_fn = lambda p: _AUTO_PAIR)
+    assert not any("no generation prompt" in message for _, message in notes)

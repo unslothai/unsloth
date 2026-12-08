@@ -540,7 +540,13 @@ def apply_completion_masking(
             **kwargs,
         )
         header_ids = _emitted_header_ids(probe, inner, response)
-        if header_ids and type(masked).__name__ != "MLXTrainer":
+        # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
+        targets = [
+            name
+            for name in ("train_dataset", "eval_dataset")
+            if name not in labelled and "labels" in _split_columns(getattr(masked, name, None))
+        ]
+        if header_ids and targets and type(masked).__name__ != "MLXTrainer":
             masked = _train_role_headers(masked, header_ids, labelled)
             notify(
                 "info",
