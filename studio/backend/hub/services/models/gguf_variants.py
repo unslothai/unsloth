@@ -3019,17 +3019,24 @@ async def get_gguf_variants_answer(
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
             requirement = requirements_by_quant.get(v.quant.lower())
-            has_update = not is_partial and _variant_update_available_from_requirement(
-                local_blobs_by_quant.get(v.quant.lower(), {}),
-                requirement
+            local_blobs = local_blobs_by_quant.get(v.quant.lower(), {})
+            source_update = not is_partial and _variant_update_available_from_requirement(
+                local_blobs, requirement, v.quant, alternates
+            )
+            has_update = (
+                source_update
                 if hf_update_requirements is None
-                else hf_update_requirements.get(v.quant.lower()),
-                v.quant,
-                alternates,
+                else not is_partial
+                and _variant_update_available_from_requirement(
+                    local_blobs, hf_update_requirements.get(v.quant.lower()), v.quant, alternates
+                )
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)
-                or (has_update and _has_previous_download(v.quant, requirement))
+                or (
+                    (has_update or source_update)
+                    and _has_previous_download(v.quant, requirement)
+                )
             )
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
