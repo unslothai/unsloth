@@ -33,7 +33,7 @@ def _bucket_bytes():
         return 256 << 20
 
 
-def _plan(t):
+def _plan(t, orders):
     """(group, world, coordinate, shard dim or None), or None if not coalescible."""
     from torch.distributed.tensor import Replicate, Shard
 
@@ -55,6 +55,17 @@ def _plan(t):
         return None
     dim = dim % t.dim()
     group = mesh.get_group(mesh_dim) if mesh.ndim > 1 else mesh.get_group()
+    key = (id(mesh), mesh_dim)
+    if key not in orders:
+        # all_gather fills rows in process-group rank order; a mesh axis listing ranks in another order
+        # would swap shards. Every member of the axis sees the same answer.
+        import torch.distributed as dist
+
+        index = list(mesh.get_coordinate())
+        index[mesh_dim] = slice(None)
+        orders[key] = mesh.mesh[tuple(index)].tolist() == dist.get_process_group_ranks(group)
+    if not orders[key]:
+        return None
     return group, mesh.size(mesh_dim), mesh.get_local_rank(mesh_dim), dim
 
 
@@ -75,17 +86,21 @@ def coalesced_full_tensors(tensors, fallback = None):
     buckets = {}  # (group, device) -> list of open buckets
     limit = _bucket_bytes()
     enabled = _enabled()
+    orders = {}
     for i, t in enumerate(tensors):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        plan = _plan(t) if enabled else None
+        plan = _plan(t, orders) if enabled else None
         if plan is None:
             slow.append(i)
             continue
         group, world, coord, dim = plan
         if dim is None:  # replicated
             out[i] = t.to_local()
+            continue
+        if t.numel() == 0:
+            out[i] = torch.empty(t.shape, dtype = t.dtype, device = t.to_local().device)
             continue
         shape = list(t.shape)
         chunk = _chunk(shape[dim], world)

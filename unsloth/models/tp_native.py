@@ -5265,10 +5265,11 @@ def _full_many(entries):
 
     entries = list(entries)
     gathered = coalesced_full_tensors((t for t, _, _ in entries), fallback = _full)
-    return [
-        _full_layout(full, t, p, l) if _is_dtensor(t) else t
-        for full, (t, p, l) in zip(gathered, entries)
-    ]
+    # In place, so each raw gathered tensor is freed as soon as its reordered copy exists.
+    for i, (t, p, l) in enumerate(entries):
+        if _is_dtensor(t):
+            gathered[i] = _full_layout(gathered[i], t, p, l)
+    return gathered
 
 
 def tp_full_state_dict(model, adapters_only = False):
