@@ -1484,6 +1484,22 @@ def _storage_mib(tensors: Any) -> int:
     return -(-total // 2**20)
 
 
+def _cast_delta_bytes(blocks: Any) -> int:
+    """Bytes the small-host route's mapped Linears in ``blocks`` gain (or lose) once cast to their compute dtype."""
+    delta = 0
+    for b in blocks:
+        for sub in b.modules():
+            cast = _mapped_cast(sub)
+            if cast is None:
+                continue
+            storage, compute = cast
+            step = compute.itemsize - storage.itemsize
+            for t in (*sub.parameters(recurse = False), *sub.buffers(recurse = False)):
+                if t.dtype == storage:
+                    delta += t.numel() * step
+    return delta
+
+
 def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
     """Per-card render headroom: each card holds half the blocks plus Studio's denoiser working set (twice on the
     first card, which also runs the embedders, encode and decode) and the reserve a CFG replica keeps; the first card
@@ -1496,6 +1512,8 @@ def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001
         return f"denoiser size unreadable ({exc})"
     prologue = max(0, all_mib - block_mib)
+    # the shards hold mapped Linears at their compute dtype (_cast_shard_), not their stored one
+    block_mib = max(0, block_mib + _cast_delta_bytes(blocks) // 2**20)
     shard = -(-block_mib // len(devices))
     try:
         from .diffusion_multigpu import _replica_reserve_mib, replica_working_mib

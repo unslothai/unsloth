@@ -260,3 +260,49 @@ def test_one_card_keeps_the_small_host_plan(monkeypatch):
     plan = _plan()
     assert tp2.engage_for_plan(pipe(), plan) is plan
     assert seen == []
+
+
+@pytest.mark.parametrize("compute,ratio", [(torch.float16, 0), (torch.float32, 1)])
+def test_fit_prices_mapped_shards_at_their_compute_dtype(monkeypatch, compute, ratio):
+    # bf16 storage cast to fp32 doubles each shard on its card; to fp16 it keeps the stored size
+    m = _small_host(compute, layers = 4)
+    mapped = sum(
+        t.nbytes
+        for b in m.transformer_blocks
+        for s in b.modules()
+        if s.__dict__.get("_unsloth_mmap_streamed")
+        for t in s.parameters(recurse = False)
+        if t.dtype == torch.bfloat16
+    )
+    assert tp2._cast_delta_bytes(m.transformer_blocks) == mapped * ratio
+    raw_mib = tp2._storage_mib(
+        t for b in m.transformer_blocks for t in (*b.parameters(), *b.buffers())
+    )
+    raw_shard = -(-raw_mib // 2)
+    monkeypatch.setattr(mg, "replica_working_mib", lambda tr: 0)
+    monkeypatch.setattr(mg, "_replica_reserve_mib", lambda free, total: 0)
+    # card 1 holds only its shard: free memory for the stored-size shard fits only when no cast grows it
+    monkeypatch.setattr(
+        tp2, "_card_free_total_mib", lambda d: (10**6, 10**6) if d == "c0" else (raw_shard, 10**6)
+    )
+    why = tp2.fit_refusal(m, ["c0", "c1"])
+    assert (why is None) == (ratio == 0), why
+
+
+def test_lora_stays_blocked_on_a_tensor_parallel_mapped_denoiser(monkeypatch):
+    # its prologue / epilogue Linears stay mapped and hooked on the first card: adapters there would run in bf16
+    from core.inference import diffusion
+
+    m = _small_host(torch.float16)
+    tp2.install(m, CPU2)
+    assert tp2.carries_loras(m)
+    pipe = SimpleNamespace(
+        transformer = m,
+        _unsloth_small_host = {
+            "components": {
+                "transformer": "memory-mapped bfloat16, layerwise cast to float16 (1 MiB)"
+            }
+        },
+    )
+    why = diffusion._lora_load_block_reason(pipe)
+    assert why is not None and "small-host route" in why

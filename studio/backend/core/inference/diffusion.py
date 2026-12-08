@@ -20919,6 +20919,13 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
+    # before the TP-2 pass: a sharded mapped denoiser still keeps its prologue / epilogue Linears mapped and hooked
+    if small_host_mapped_denoiser(pipe):
+        return (
+            "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth reads "
+            "the transformer's weights from the file and casts them per layer (small-host route), which cannot "
+            "carry adapters. Use a host with more RAM, or name the LoRA in the API load request."
+        )
     if _tp2_carries_loras_on(pipe):
         return None
     if _small_host_int8(pipe):
@@ -20926,12 +20933,6 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth "
             "stored the transformer as int8 weights (small-host route), which cannot carry adapters. Use a host "
             "with more RAM, or name the LoRA in the API load request (Unsloth then keeps the dense transformer)."
-        )
-    if small_host_mapped_denoiser(pipe):
-        return (
-            "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth reads "
-            "the transformer's weights from the file and casts them per layer (small-host route), which cannot "
-            "carry adapters. Use a host with more RAM, or name the LoRA in the API load request."
         )
     if comfy_block_runtime_layers(getattr(pipe, "transformer", None)):
         return (
