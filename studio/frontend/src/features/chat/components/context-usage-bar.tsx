@@ -334,7 +334,8 @@ export const ContextUsageBar: FC<
       "grid min-w-48",
       renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
     )}>
-      {percent !== null ? (
+      {/* The panel states usage, prompt, completion and total in its own rows above; only the hover card repeats them. */}
+      {percent !== null && !renderPanel ? (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">
             {input.estimated ? "Estimated context usage" : "Context usage"}
@@ -345,7 +346,7 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       ) : null}
-      {promptTokens !== undefined && (
+      {promptTokens !== undefined && !renderPanel && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Prompt tokens</span>
           <span className={detailValueClass}>
@@ -353,7 +354,7 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       )}
-      {completionTokens !== undefined && (
+      {completionTokens !== undefined && !renderPanel && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Completion</span>
           <span className={detailValueClass}>
@@ -396,18 +397,18 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between gap-4",
-          (percent !== null || state.hasUsageDetails) && [
-            "mt-0.5 border-t border-border/40",
-            renderPanel ? "pt-3" : "pt-2.5",
-          ],
-        )}
-      >
-        <span className="text-muted-foreground">{state.totalRowName}</span>
-        <span className={detailValueClass}>{state.totalRowValue}</span>
-      </div>
+      {renderPanel ? null : (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-4",
+            (percent !== null || state.hasUsageDetails) &&
+              "mt-0.5 border-t border-border/40 pt-2.5",
+          )}
+        >
+          <span className="text-muted-foreground">{state.totalRowName}</span>
+          <span className={detailValueClass}>{state.totalRowValue}</span>
+        </div>
+      )}
       {input.estimated ? (
         <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
           Estimated from the chat&apos;s text, without attachments. A
