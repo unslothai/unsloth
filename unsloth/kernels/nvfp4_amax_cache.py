@@ -12,10 +12,10 @@ The cached value is the one the same call would compute, so losses and gradients
 An entry is served only while all of these still hold: the weight is the same live nn.Parameter (or a view of
 one) that requires grad, with the same storage pointer, offset, shape, strides, dtype, device, version counter
 (any in-place write bumps it) and CUDA stream. Every optimizer step (any torch.optim.Optimizer, also ones that
-write weights through raw pointers without bumping the version) drops the whole cache. Frozen weights, plain
-tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference tensors, torch.compile traces,
-CUDA graph captures / cudagraph tree warmups, weights off the current device and fake / functorch tensors are
-computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
+write weights through raw pointers without bumping the version) and every CUDA graph replay drop the whole
+cache. Frozen weights, plain tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference
+tensors, torch.compile traces, CUDA graph captures / cudagraph tree warmups, weights off the current device and
+fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
 
 import collections
 import os
@@ -68,7 +68,13 @@ def _on_optimizer_step_pre(optimizer, args, kwargs):
 
 
 def _on_optimizer_step(optimizer, args, kwargs):
-    _STEPPING[0] = max(0, _STEPPING[0] - 1)
+    # Reset, not decrement: a step that raised never ran its post hook and must not keep the cache off.
+    _STEPPING[0] = 0
+    clear_nvfp4_amax_cache()
+
+
+def _on_graph_replay(*args, **kwargs):
+    # A replayed CUDA graph (a captured optimizer step) writes weights without hooks or version bumps.
     clear_nvfp4_amax_cache()
 
 
@@ -83,6 +89,9 @@ def _install_hook():
 
         _HOOK.append(register_optimizer_step_pre_hook(_on_optimizer_step_pre))
         _HOOK.append(register_optimizer_step_post_hook(_on_optimizer_step))
+        replay = getattr(torch.cuda.graphs, "register_graph_replay_start_hook", None)
+        if replay is not None:
+            _HOOK.append(replay(_on_graph_replay))
         return True
     except Exception:
         # No global optimizer hook: caching could outlive a weight update, so never cache.

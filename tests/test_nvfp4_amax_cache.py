@@ -311,3 +311,46 @@ def test_fake_cuda_weight_needs_no_gpu():
         p = torch.nn.Parameter(torch.empty(E, 16, 32, device = "cuda"))
         out = cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
     assert out.shape == (E, 1, 1) and out.device.type == "cuda"
+
+
+def test_failed_step_does_not_disable_cache():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+
+    class Boom(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            raise RuntimeError("boom")
+
+    cache.cached_weight_amax(p, amax)
+    with pytest.raises(RuntimeError):
+        Boom([p]).step()
+    torch.optim.SGD([p], lr = 0.0).step()
+    with torch.no_grad():
+        assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph replay needs a GPU")
+@pytest.mark.skipif(
+    not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
+    reason = "torch without CUDA graph replay hooks",
+)
+@torch.no_grad()
+def test_graph_replay_clears_cache():
+    p = torch.nn.Parameter(torch.randn(E, 16, 32, device = "cuda"))
+    amax = fused.nvfp4_expert_amax
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        p.data.mul_(1)
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        p.data.mul_(
+            2
+        )  # a captured optimizer-like write: no version bump, no optimizer hook on replay
+    stale = cache.cached_weight_amax(p, amax).clone()
+    graph.replay()
+    assert torch.equal(cache.cached_weight_amax(p, amax), stale * 2)
