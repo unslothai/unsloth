@@ -2324,9 +2324,14 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         packed = kwargs.pop("packed_seq_lengths", None)
         if packed is not None and bsz == 1:
             total = int(torch.as_tensor(packed).reshape(-1).sum())
-            if 0 < total < seqlen and all(
-                length == 1 if start >= total else start + length <= total
-                for _, start, length in segments
+            # The lengths must tile the row's head too: a left-padded row's live tokens sit past `total`.
+            if (
+                0 < total < seqlen
+                and sum(length for _, start, length in segments if start < total) == total
+                and all(
+                    length == 1 if start >= total else start + length <= total
+                    for _, start, length in segments
+                )
             ):
                 segments = [segment for segment in segments if segment[1] < total]
         dsts, lasts, layers = [], [], None

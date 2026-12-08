@@ -455,6 +455,15 @@ def test_lengths_that_miss_a_document_keep_every_segment():
     sliced = model(input_ids = ids, position_ids = pos, packed_seq_lengths = torch.tensor([4])).logits
     torch.testing.assert_close(sliced, full)
     assert sliced[0, 4:].abs().sum() > 0
+    # A left-padded row's live token sits past the lengths' sum: not an alignment tail.
+    mask = torch.tensor([[0, 0, 0, 0, 1]])
+    left = model(
+        input_ids = ids[:, :5],
+        attention_mask = mask,
+        position_ids = torch.zeros(1, 5, dtype = torch.long),
+        packed_seq_lengths = torch.tensor([1]),
+    ).logits
+    assert left[0, 4].abs().sum() > 0
 
 
 @needs_native
