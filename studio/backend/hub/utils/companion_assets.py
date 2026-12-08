@@ -731,7 +731,6 @@ def _retired_copy_is_self_contained(repo_id: str) -> bool:
             retired_copy_loads_from_disk,
             retired_full_copy_base,
         )
-
         return retired_full_copy_base(repo_id) is not None and retired_copy_loads_from_disk(repo_id)
     except Exception:  # noqa: BLE001 -- unknown means keep the dependency
         return False
