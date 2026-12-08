@@ -82,7 +82,8 @@ def estimate(monkeypatch):
         hardware, "_determine_attention_impl_for_gpu_estimate", lambda *a, **k: "sdpa"
     )
     monkeypatch.setattr(hardware, "_get_local_weight_size_bytes", lambda *a, **k: None)
-    state = {"fp8_cards": True, "hub_bytes": None, "hub_calls": 0}
+    monkeypatch.setattr(hardware, "_core_swaps_in_16bit_repo", lambda name: state["mapped"])
+    state = {"fp8_cards": True, "hub_bytes": None, "hub_calls": 0, "mapped": False}
 
     def hub_bytes(*a, **k):
         state["hub_calls"] += 1
@@ -188,6 +189,13 @@ def test_fp8_with_4bit_and_nf4_conversion_off_sizes_the_stored_fp8(estimate, mon
     assert weights_gb == pytest.approx((FP8_BYTES - frozen_table_params(config)) / GB, abs = 0.01)
 
 
+def test_fp8_repo_core_maps_to_16bit_stays_16bit(estimate):
+    estimate.state["mapped"] = True
+    _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = False)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
 def test_fp8_below_sm89_stays_16bit(estimate):
     # Core dequantizes an fp8 checkpoint to 16 bit on cards without fp8 support.
     estimate.state["fp8_cards"] = False
@@ -230,3 +238,30 @@ def test_table_storage_width():
     assert hardware._stored_weight_quant_method(_config({"quant_method": "bitsandbytes"})) is None
     assert hardware._stored_weight_quant_method(_config({"quant_method": "fp8"})) == "fp8"
     assert hardware._stored_weight_quant_method(_config(FP8_QUANT)) == "fp8_block"
+
+
+def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
+    from utils.models import unsloth_mirror
+
+    monkeypatch.setattr(
+        unsloth_mirror, "_mapper_tables", lambda: ({}, {}, {"unsloth/x-fp8": "unsloth/X"})
+    )
+    assert hardware._core_swaps_in_16bit_repo("unsloth/X-FP8")
+    assert not hardware._core_swaps_in_16bit_repo("unsloth/Y-FP8")
+
+    files = {
+        "model-00001-of-00002.safetensors": 3,
+        "model-00002-of-00002.safetensors": 4,
+        "consolidated.safetensors": 7,
+        "draft/model.safetensors": 1,
+        "README.md": 9,
+    }
+    info = SimpleNamespace(
+        siblings = [SimpleNamespace(rfilename = n, size = b) for n, b in files.items()]
+    )
+    import hub.utils.hf_tokens as hf_tokens
+    import utils.utils as uu
+
+    monkeypatch.setattr(uu, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(hf_tokens, "call_hub_with_anonymous_retry", lambda *a, **k: info)
+    assert hardware._get_hf_safetensors_file_bytes("org/repo") == 7

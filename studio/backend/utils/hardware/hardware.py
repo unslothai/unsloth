@@ -6836,7 +6836,11 @@ def _get_hf_safetensors_file_bytes(
         sizes = [
             s.size
             for s in (getattr(info, "siblings", None) or [])
-            if str(s.rfilename).endswith(".safetensors") and getattr(s, "size", None)
+            # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
+            if str(s.rfilename).endswith(".safetensors")
+            and "/" not in str(s.rfilename)
+            and not str(s.rfilename).startswith("consolidated")
+            and getattr(s, "size", None)
         ]
         return int(sum(sizes)) if sizes else None
     except Exception as e:
@@ -6851,6 +6855,16 @@ def _fp8_weights_stay_fp8() -> bool:
         return "fp8" in get_checkpoint_quant_formats()
     except Exception:
         return False
+
+
+def _core_swaps_in_16bit_repo(model_name: str) -> bool:
+    """Core's mapper loads a 16-bit counterpart for some fp8 repos when 4-bit is off."""
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    return bool(tables) and str(model_name).lower() in tables[2]
 
 
 def _prequantized_weight_bytes(
@@ -7168,6 +7182,7 @@ def estimate_required_model_memory_gb(
             training_method != "full"
             and method is not None
             and not (method == "fp8_block" and load_in_4bit)
+            and not (not load_in_4bit and _core_swaps_in_16bit_repo(estimate_model))
         ):
             stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
         if stored_bytes:
