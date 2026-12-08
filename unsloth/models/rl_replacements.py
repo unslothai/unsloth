@@ -11103,10 +11103,13 @@ def _unsloth_dpo_chunked_head(
     concatenated_batch,
     method = "concatenated_forward",
     weighting_ok = False,
+    vocab_parallel_ok = False,
 ):
     """``(unwrapped_model, head, (multiply, divide, softcap))`` when concatenated_forward can score from hidden
     states, else ``None``. Decided before the forward, which then skips the logits.
-    ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel."""
+    ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel.
+    ``vocab_parallel_ok``: the caller scores through ``_unsloth_dpo_loss_stats`` / ``_unsloth_dpo_hidden_logps``,
+    which handle a vocab-parallel (tensor parallel) lm_head."""
     reason = None
     if _unsloth_masked_logprobs is None:
         reason = "unsloth_zoo has no chunked_logprob"
@@ -11150,7 +11153,46 @@ def _unsloth_dpo_chunked_head(
             reason = "unwrap_model"
     if reason is None:
         head = _unsloth_gkd_dense_head(unwrapped)
-        if head is None:
+        # Inlined, not a helper call: every generated trainer embedding this function has it whole.
+        # A vocab-parallel lm_head (tensor parallel): DPO scores each rank's vocab slice, never whole logits.
+        _vocab_tp = __import__("sys").modules.get("unsloth.models.tp_native")
+        _vocab_head = None
+        if head is None and _vocab_tp is not None and vocab_parallel_ok:
+            try:
+                _vocab_head = unwrapped.get_output_embeddings()
+                if not (
+                    _vocab_tp.vocab_parallel_active(_vocab_head)
+                    and _vocab_tp._vocab_logprobs_enabled()
+                ):
+                    _vocab_head = None
+            except Exception:
+                _vocab_head = None
+        if _vocab_head is not None:
+            head = _vocab_head
+            _fsdp2 = getattr(
+                __import__("sys").modules.get("unsloth.models.fsdp2_native"),
+                "is_native_fsdp2",
+                None,
+            )
+            _config = getattr(unwrapped, "config", None)
+            if (
+                head._forward_hooks
+                or head._forward_pre_hooks
+                or head._backward_hooks
+                or getattr(head, "_backward_pre_hooks", None)
+                or _unsloth_global_module_hooks()
+            ):
+                reason = "output head has hooks or a patched forward"
+            elif callable(_fsdp2) and _fsdp2(unwrapped):
+                # FSDP2 swaps the head's parameter during unshard: a weight read before the forward goes stale.
+                reason = "vocab-parallel head under FSDP2"
+            elif any(
+                type(getattr(_holder, "unpadded_vocab_size", None)) is int
+                and 0 < _holder.unpadded_vocab_size < head.weight.shape[0]
+                for _holder in (_config, getattr(_config, "text_config", None))
+            ):
+                reason = "vocab-parallel head padded past unpadded_vocab_size"
+        elif head is None:
             reason = "output head is not a dense nn.Linear"
         # The kernel reads weight/bias directly; a hooked head (accelerate, forward/backward,
         # torch's global hooks) is not F.linear(h, W, b), so its backward hooks miss the gradient.
@@ -11235,7 +11277,30 @@ def _unsloth_dpo_hidden_logps(
     a masked row's vocab equals TRL's element mean, so the stand-in keeps the ``logits/*`` metrics exact."""
     _, head, (multiply, divide, softcap) = chunked
     log_sum_sq_probs = None
-    if want_lssp:
+    _vocab_tp = (
+        __import__("sys").modules.get("unsloth.models.tp_native")
+        if head.__dict__.get("_unsloth_vocab_parallel")
+        else None
+    )
+    if _vocab_tp is not None:
+        # Vocab-parallel lm_head: each rank scores its vocab slice; ranks combine per-row statistics only.
+        out = _vocab_tp.vocab_parallel_masked_logprobs(
+            hidden_states,
+            head.weight,
+            labels,
+            bias = head.bias,
+            mask = loss_mask,
+            logit_scale_multiply = multiply or 0.0,
+            logit_scale_divide = divide or 0.0,
+            logit_softcapping = softcap or 0.0,
+            return_mean_logits = True,
+            return_log_sum_sq_probs = want_lssp,
+            head = head,
+        )
+        per_token_logps, mean_logits = out[0], out[1].detach()
+        if want_lssp:
+            log_sum_sq_probs = out[2].detach().to(labels.device)
+    elif want_lssp:
         mask = loss_mask.to(device = head.weight.device, dtype = torch.bool)
         per_token_logps, mean_logits, log_sum_sq_probs = _unsloth_fused_linear_logprobs(
             hidden_states.to(head.weight.device),
@@ -11326,7 +11391,7 @@ def dpo_trainer_chunked_logprobs(function_name, function):
     new = new.replace(
         _DPO_CF_FORWARD,
         "            _unsloth_dpo_chunked = _unsloth_dpo_chunked_head(\n"
-        f'                self, model, concatenated_batch, "concatenated_forward", {wpo}\n'
+        f'                self, model, concatenated_batch, "concatenated_forward", {wpo}, True\n'
         "            )\n"
         "            outputs = _unsloth_dpo_model_forward(\n"
         "                model, input_ids, model_kwargs, _unsloth_dpo_chunked is not None\n"
@@ -11451,7 +11516,7 @@ def _unsloth_dpo_loss_head(
         except Exception:
             pass
         return None
-    return _unsloth_dpo_chunked_head(self, model, inputs, "_compute_loss", weighting_ok)
+    return _unsloth_dpo_chunked_head(self, model, inputs, "_compute_loss", weighting_ok, True)
 
 
 def _unsloth_top1_half_kwargs(fn, _cache = {}):
@@ -11479,28 +11544,53 @@ def _unsloth_dpo_loss_stats(
     ``mean_logits`` stands in for the logits: ``x[mask].mean(-1)`` on it is TRL's vocab mean.
     No temperature: TRL's DPO scores at 1.0."""
     _, head, (multiply, divide, softcap) = chunked
+    _vocab_tp = (
+        __import__("sys").modules.get("unsloth.models.tp_native")
+        if head.__dict__.get("_unsloth_vocab_parallel")
+        else None
+    )
     # TRL projects the reference logits inside its no_grad forward: a trainable (or shared) head gets no gradient.
     with torch.set_grad_enabled(torch.is_grad_enabled() and not ref):
-        out = _unsloth_fused_linear_logprobs(
-            hidden_states,
-            head.weight,
-            labels,
-            bias = head.bias,
-            mask = mask,
-            logit_scale_multiply = multiply,
-            logit_scale_divide = divide,
-            logit_softcapping = softcap,
-            return_entropy = not ref,
-            return_mean_logits = not ref,
-            return_is_top1 = not ref,
-            entropy_requires_grad = False,
-            **({} if ref else _unsloth_top1_half_kwargs(_unsloth_fused_linear_logprobs)),
-            **(
-                _unsloth_dpo_lssp_kwargs(_unsloth_fused_linear_logprobs)
-                if want_lssp and not ref
-                else {}
-            ),
-        )
+        if _vocab_tp is not None:
+            # Vocab-parallel lm_head: each rank scores its vocab slice; ranks combine per-row statistics only.
+            out = _vocab_tp.vocab_parallel_masked_logprobs(
+                hidden_states,
+                head.weight,
+                labels,
+                bias = head.bias,
+                mask = mask,
+                logit_scale_multiply = multiply,
+                logit_scale_divide = divide,
+                logit_softcapping = softcap,
+                return_entropy = not ref,
+                return_mean_logits = not ref,
+                return_is_top1 = not ref,
+                return_log_sum_sq_probs = want_lssp and not ref,
+                entropy_requires_grad = False,
+                is_top1_half_logits = not ref,
+                head = head,
+            )
+        else:
+            out = _unsloth_fused_linear_logprobs(
+                hidden_states,
+                head.weight,
+                labels,
+                bias = head.bias,
+                mask = mask,
+                logit_scale_multiply = multiply,
+                logit_scale_divide = divide,
+                logit_softcapping = softcap,
+                return_entropy = not ref,
+                return_mean_logits = not ref,
+                return_is_top1 = not ref,
+                entropy_requires_grad = False,
+                **({} if ref else _unsloth_top1_half_kwargs(_unsloth_fused_linear_logprobs)),
+                **(
+                    _unsloth_dpo_lssp_kwargs(_unsloth_fused_linear_logprobs)
+                    if want_lssp and not ref
+                    else {}
+                ),
+            )
     if not torch.compiler.is_compiling():
         try:
             self._unsloth_dpo_chunked_calls = getattr(self, "_unsloth_dpo_chunked_calls", 0) + 1
@@ -11649,7 +11739,7 @@ def dpo_trainer_compute_loss_chunked(function_name, function):
         i, model, kw = m.group("i"), m.group("model"), m.group("kw")
         return (
             f"{i}_unsloth_dpo_ref = (\n"
-            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}) if _unsloth_dpo_hidden else None\n'
+            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}, True) if _unsloth_dpo_hidden else None\n'
             f"{i})\n"
             f"{i}ref_outputs = _unsloth_dpo_forward({model}, {kw}, _unsloth_dpo_ref is not None)\n"
             f"{i}_unsloth_dpo_ref_hidden = _unsloth_dpo_returns_hidden_states(self, _unsloth_dpo_ref, ref_outputs.logits)\n"
