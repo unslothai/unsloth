@@ -2933,6 +2933,9 @@ class InferenceOrchestrator:
                     "supports_tools": bool((options or {}).get("tool_parser")),
                     "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
+                    # The GGUF build a server engine serves, so a request naming its quant is matched.
+                    "gguf_variant": getattr(config, "gguf_variant", None),
+                    "gguf_hf_repo": getattr(config, "gguf_hf_repo", None),
                 }
                 self.active_model_name = model
                 self.load_generation += 1
