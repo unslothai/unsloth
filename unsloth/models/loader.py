@@ -50,6 +50,7 @@ from .float8_training import (
     refuse_int8_training_in_float32,
     resolve_float8_training,
     resolve_fp8_lora,
+    _target_cuda_index,
     int8_lora_from_env,
     fp8_checkpoint_kept_for_int8,
 )
@@ -1629,6 +1630,7 @@ class FastLanguageModel(FastLlamaModel):
                 load_in_8bit = load_in_8bit,
                 load_in_fp8 = load_in_fp8,
                 qat_scheme = qat_scheme,
+                device = _target_cuda_index(device_map),
             )
         if kwargs.get("float8_training", None) not in (None, False) and qat_scheme is not None:
             raise ValueError(
@@ -2709,6 +2711,7 @@ class FastModel(FastBaseModel):
                 load_in_8bit = load_in_8bit,
                 load_in_fp8 = load_in_fp8,
                 qat_scheme = qat_scheme,
+                device = _target_cuda_index(device_map),
             )
         float8_training = resolve_float8_training(kwargs.pop("float8_training", None), dtype = dtype)
         if float8_training is not None and qat_scheme is not None:

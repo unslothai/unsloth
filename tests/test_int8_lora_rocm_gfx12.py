@@ -162,3 +162,35 @@ def test_rocm_sdk_wheel_without_version_hip_reads_as_amd(monkeypatch):
     assert P.current_gpu_class() == "rocm"
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (12, 0))
     assert P.current_gpu_class() == "rocm_gfx12"
+
+
+def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
+    # cuda:0 (current) is a gfx1100, cuda:1 a gfx1201: device_map = {"": 1} resolves on cuda:1.
+    archs = {0: ("gfx1100", (11, 0)), 1: ("gfx1201", (12, 0))}
+
+    def _index(device = None):
+        if device is None:
+            return 0
+        return (
+            torch.device("cuda", device).index
+            if isinstance(device, int)
+            else (torch.device(device).index or 0)
+        )
+
+    _amd(monkeypatch, "gfx1100", (11, 0))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(
+            gcnArchName = archs[_index(device)][0], name = "AMD Radeon"
+        ),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: archs[_index(device)][1]
+    )
+    monkeypatch.setattr(torch.version, "hip", "7.13")
+    assert f8t._target_cuda_index({"": 1}) == 1
+    assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 1) == "int8_lora_rotated"
+    with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
+        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 0)
