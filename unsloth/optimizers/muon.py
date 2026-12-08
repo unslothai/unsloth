@@ -622,6 +622,23 @@ def _use_gram_gpu(
     return _use_half_gram(Y, dtype)
 
 
+def _gram_gpu_planned_rows(device):
+    """Smallest short side the memory planners price as Gram-space on this device, or None when it cannot run there
+    (switched off, not CUDA, ROCm, a card off the half-Gram table)."""
+    off = ("0", "false", "no", "off")
+    if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in off:
+        return None
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    if mode in off or device.type != "cuda" or torch.version.hip is not None:
+        return None
+    if mode == "force":
+        return 0
+    try:
+        return _half_gram_rows(device)
+    except Exception:
+        return None
+
+
 def _gram_gpu_ns(box, ns_coefficients, ns_steps):
     """None (box[0] handed back) when the kernel fails before the input is consumed, as _half_gram_ns."""
     shape = _half_gram_shape(box[0])
@@ -1755,7 +1772,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return _owner_rounds(shapes, owners, world, stack_dtype, budget)
         key = (
             tuple(shapes), world, budget, str(stack_dtype), str(dtype), gather_temp, self.batched,
-            str(self.ns_dtype), _stacking(device, self.ns_dtype),
+            str(self.ns_dtype), _stacking(device, self.ns_dtype), _gram_gpu_planned_rows(device),
         )  # fmt: skip
         ladder = _ROUND_LADDERS.get(key)
         if ladder is None:
@@ -2883,14 +2900,26 @@ def _owner_layout(mine, shapes, device, batched, ns_dtype, dtype, stack_dtype):
     return [(count, m, n) for _, count, m, n, *_ in _chunk_layout(placeholders, ns_dtype)]
 
 
-def _ns_stack_bytes(count, m, n, stack, ns):
+def _ns_stack_bytes(
+    count,
+    m,
+    n,
+    stack,
+    ns,
+    gram_rows = None,
+):
     """(peak, kept) bytes of one owner Newton-Schulz stack: the stack and the direct-form iteration (Y, Y Y^T,
     the polynomial, the next Y), and the orthogonalized result it keeps. fp16 NS keeps a float32 stack and makes a
     float16 copy; a single matrix also keeps its stack alive until the iteration returns."""
     mn, ss = m * n, min(m, n) ** 2
     # bfloat16 wide stacks may take the Gram-space path (_use_gram_gpu): its float16 copy of the input sits beside
     # R and B, and its block holds Y, R, B, T and Q. stack != ns is float16 NS, which never takes it.
-    gram = stack == ns == 2 and min(m, n) * _GRAM_GPU_MIN_ASPECT <= max(m, n)
+    gram = (
+        gram_rows is not None
+        and stack == ns == 2
+        and gram_rows <= min(m, n)
+        and min(m, n) * _GRAM_GPU_MIN_ASPECT <= max(m, n)
+    )
     if stack != ns:
         if count == 1:
             return stack * mn + max(
@@ -2903,7 +2932,17 @@ def _ns_stack_bytes(count, m, n, stack, ns):
     return count * ns * work, count * ns * mn
 
 
-def _owner_round_peak(shapes, rounds, world, rank, layout, stack, out, gather_temp):
+def _owner_round_peak(
+    shapes,
+    rounds,
+    world,
+    rank,
+    layout,
+    stack,
+    out,
+    gather_temp,
+    gram_rows = None,
+):
     """Peak bytes the owner rounds hold on one rank, in _owner_ns_mesh's order: the gathered round, the next round's
     send / receive buffers in flight, its Newton-Schulz stacks and kept results, the reply buffers, and the previous
     round's reply until it is applied. stack / out / gather_temp: element sizes (stack dtype, NS output dtype, the
@@ -2935,7 +2974,7 @@ def _owner_round_peak(shapes, rounds, world, rank, layout, stack, out, gather_te
             gather(k + 1)
         kept = 0
         for count, m, n in layout(owned[rank]):
-            transient, result = _ns_stack_bytes(count, m, n, stack, out)
+            transient, result = _ns_stack_bytes(count, m, n, stack, out, gram_rows)
             alloc(transient)
             alloc(result - transient)
             kept += result
@@ -2960,6 +2999,7 @@ def _round_ladder(
 ):
     """[(round bytes, peak over ranks, rounds)], halving the round size until each owner sends one weight a round."""
     stack, out = _itemsize(stack_dtype), _itemsize(dtype)
+    gram_rows = _gram_gpu_planned_rows(torch.device(device))
 
     def layout(mine):
         return _owner_layout(mine, shapes, device, batched, ns_dtype, dtype, stack_dtype)
@@ -2968,7 +3008,7 @@ def _round_ladder(
     while True:
         rounds = _owner_rounds(shapes, owners, world, stack_dtype, budget)
         peak = max(
-            _owner_round_peak(shapes, rounds, world, r, layout, stack, out, gather_temp)
+            _owner_round_peak(shapes, rounds, world, r, layout, stack, out, gather_temp, gram_rows)
             for r in range(world)
         )
         ladder.append((budget, peak, rounds))

@@ -48,7 +48,7 @@ def _syrk(
     scn,
     alpha,
     beta,
-    EPI: tl.constexpr,  # compile-time: adds beta * Y to alpha * X W^T when True
+    EPI: tl.constexpr,  # compile-time: alpha * X W^T + beta * Y when True, else alpha * X W^T
     BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
     BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
@@ -84,6 +84,8 @@ def _syrk(
             other = 0.0,
         )
         acc = alpha * acc + beta * y.to(tl.float32)
+    else:
+        acc = alpha * acc
     out = acc.to(C.dtype.element_ty)
     cb = C + b.to(tl.int64) * scb
     mask = (rm[:, None] < M) & (rn[None, :] < M)
@@ -114,7 +116,7 @@ def sym_gram(
     beta = 0.0,
     W = None,
 ):
-    """X: (B, M, K) CUDA -> X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
+    """X: (B, M, K) CUDA -> alpha * X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
     W (B, M, K): X @ W^T instead of X @ X^T, only for a symmetric product (X and W^T commuting symmetric matrices)."""
     nb, M, K = X.shape
     if W is None:
@@ -193,6 +195,11 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
     return Y
 
 
+# The float16 stack is held times this power of two (exact), so entries far below the largest stay out of float16's
+# subnormal range; the m x n products stay below ~50x of it (Q's gain over a block times the stack's spectral norm).
+_GRAM_SCALE = 512.0
+
+
 def gram_newton_schulz_sym(
     box,
     ns_coefficients,
@@ -211,7 +218,10 @@ def gram_newton_schulz_sym(
     try:
         # Row-major like newton_schulz_sym: a tall (transposed) input would otherwise tune and compile the first
         # Gram on a column-major layout and the later blocks on another, after the input is gone.
-        Y = X.to(inner, memory_format = torch.contiguous_format).contiguous()
+        Y = torch.empty(X.shape, dtype = inner, device = X.device)
+        torch.mul(
+            X, _GRAM_SCALE, out = Y
+        )  # scaled before the cast: X's small entries reach float16 intact
     except BaseException:
         box.append(X)
         raise
@@ -219,7 +229,7 @@ def gram_newton_schulz_sym(
         del Y
         return X
     try:
-        R = sym_gram(Y)
+        R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
         B = sym_gram(R, R, alpha = c, beta = b)
     except BaseException:
         _drop_tuner_args()
@@ -231,7 +241,7 @@ def gram_newton_schulz_sym(
         for step in range(steps):
             if index or step:
                 if step == 0:
-                    R = sym_gram(Y)
+                    R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
                 B = sym_gram(R, R, alpha = c, beta = b)
             if step + 1 < steps:
                 T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
@@ -247,4 +257,4 @@ def gram_newton_schulz_sym(
         del R
         Y = torch.bmm(Q, Y)
         del Q
-    return Y.to(dtype)
+    return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)

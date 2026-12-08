@@ -45,9 +45,12 @@ def _torch_sym_gram(
     beta = 0.0,
     W = None,
 ):
+    """The kernel's contract: float32 accumulate and epilogue (float64 stays float64), stored in X's dtype."""
     W = X if W is None else W
-    out = alpha * torch.bmm(X, W.mT)
-    return out if Y is None else out + beta * Y
+    acc = torch.float64 if X.dtype == torch.float64 else torch.float32
+    out = alpha * torch.bmm(X.to(acc), W.to(acc).mT)
+    out = out if Y is None else out + beta * Y.to(acc)
+    return out.to(X.dtype)
 
 
 def _ns64(X, steps = 5):
@@ -343,13 +346,74 @@ def test_tall_input_enters_the_gram_iteration_row_major(monkeypatch):
 def test_owner_round_planner_prices_the_gram_space_peak():
     M = _load()
     mn, ss = 2048 * 3072, 2048**2
-    peak, kept = M._ns_stack_bytes(10, 2048, 3072, 2, 2)
+    peak, kept = M._ns_stack_bytes(10, 2048, 3072, 2, 2, 2048)
     assert peak == 10 * 2 * max(2 * mn + 2 * ss, mn + 4 * ss) and kept == 10 * 2 * mn
     # Square and float32 stacks keep the direct-iteration price.
     mm = 2048 * 2048
-    assert M._ns_stack_bytes(3, 2048, 2048, 2, 2)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
-    assert M._ns_stack_bytes(10, 2048, 3072, 4, 4)[0] == 10 * 4 * max(mn + 2 * ss, 2 * mn + ss)
+    assert M._ns_stack_bytes(3, 2048, 2048, 2, 2, 2048)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
+    assert M._ns_stack_bytes(10, 2048, 3072, 4, 4, 2048)[0] == 10 * 4 * max(
+        mn + 2 * ss, 2 * mn + ss
+    )
     # float16 NS (float32 stack) never takes the Gram-space path.
-    assert M._ns_stack_bytes(4, 2048, 3072, 4, 2)[0] == 4 * max(
+    assert M._ns_stack_bytes(4, 2048, 3072, 4, 2, 2048)[0] == 4 * max(
         6 * mn, 2 * max(mn + 2 * ss, 2 * mn + ss)
     )
+
+
+def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_run(monkeypatch):
+    M = _load()
+    mn, ss = 2048 * 3072, 2048**2
+    direct = 10 * 2 * max(mn + 2 * ss, 2 * mn + ss)
+    assert M._ns_stack_bytes(10, 2048, 3072, 2, 2)[0] == direct  # no Gram-space on the device
+    assert (
+        M._ns_stack_bytes(10, 2048, 3072, 2, 2, 4096)[0] == direct
+    )  # short side below the card's rows
+    _cuda_like(monkeypatch, M)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 2048  # L4 row
+    assert M._gram_gpu_planned_rows(torch.device("cpu")) is None
+    for env in ("UNSLOTH_MUON_GRAM_NS", "UNSLOTH_MUON_HALF_GRAM"):
+        monkeypatch.setenv(env, "0")
+        assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
+        monkeypatch.delenv(env)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 0
+
+
+def test_weak_rows_survive_the_float16_iterate(monkeypatch):
+    """Rows ~1e-7 of the strongest normalize below float16's smallest subnormal: the scaled iterate keeps them."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    X = torch.full((1, 16, 40), 1e-7, dtype = torch.float64)
+    X[..., 1::2] *= -1
+    X[:, 0] = 1
+    X = X + 1e-8 * torch.randn(
+        X.shape, generator = torch.Generator().manual_seed(3), dtype = torch.float64
+    )
+    X = (X / torch.linalg.vector_norm(X)).to(torch.bfloat16)
+    assert X[:, 1:].abs().max() < 6e-8  # rounds to zero in float16
+    out = kernel.gram_newton_schulz_sym([X.clone()], CO, (3, 2)).double()
+    ref = _ns64(X)
+    weak, weak_ref = out[:, 1:].norm(), ref[:, 1:].norm()
+    assert weak_ref > 0 and abs(weak - weak_ref) / weak_ref < 0.2, (weak, weak_ref)
+
+
+@needs_cuda_triton
+def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
+    """One dominant row, the rest ~2e-6: normalized, the weak rows sit below float16's subnormals unless scaled."""
+    M = _load()
+    X = torch.full((2048, 6144), 2.25e-6, device = "cuda", dtype = torch.float64)
+    X[:, 1::2] *= -1
+    X[0] = 1
+    ref = _ns64(X)
+    X = X.to(torch.bfloat16)
+    outs = {}
+    for gram in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", gram)
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+        with torch.no_grad():
+            outs[gram] = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7).double()
+    e_direct, e_gram = (((outs[g] - ref).norm() / ref.norm()).item() for g in ("0", "1"))
+    assert e_gram <= 1.25 * e_direct + 2e-3, (e_gram, e_direct)
+    assert outs["1"][1:].norm() > 0.5 * ref[1:].norm()
