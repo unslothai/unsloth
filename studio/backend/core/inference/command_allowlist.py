@@ -57,6 +57,7 @@ _FDUP_TARGET_RE = re.compile(r"\d*>+$")
 # A continuation digit only: `&` is punctuation to shlex, so the next token can never be "&1".
 _FDUP_CONTINUATION_RE = re.compile(r"\d+")
 
+
 def _normalize_entry(entry: str) -> str:
     """Whitespace-collapsed form every comparison uses, on both the entry and the command side."""
     return " ".join(entry.split())
@@ -89,7 +90,9 @@ def normalize_entries(entries: Any) -> list[str]:
         if any(quote_char in text for quote_char in "\"'"):
             # shlex strips quotes from the command side, so a quoted entry could never equal
             # the tokenized text; refusing beats storing an entry that only ever prompts.
-            raise ValueError("Write entries without quotes; shell quoting is stripped before matching")
+            raise ValueError(
+                "Write entries without quotes; shell quoting is stripped before matching"
+            )
         split_words = text.split()
         if all(_ASSIGNMENT_RE.match(word) for word in split_words):
             # No command word: such an entry would silently act as a wildcard prefix, allowing
@@ -142,13 +145,14 @@ def _read_entries() -> Optional[list[str]]:
             return _entries_cache
         try:
             from storage.studio_db import get_app_settings
-
             stored = get_app_settings([SETTING_KEY]).get(SETTING_KEY)
         except Exception:  # noqa: BLE001 - a broken settings store must not crash the gate
             # NOT cached and reported as None: a transient failure (a locked database, say)
             # must not outlive this call, and an add right now must abort rather than read []
             # and overwrite the real row with itself.
-            logger.warning("command allowlist could not be read; every command will ask", exc_info = True)
+            logger.warning(
+                "command allowlist could not be read; every command will ask", exc_info = True
+            )
             return None
         entries: list[str] = []
         if stored is not None and not isinstance(stored, list):
@@ -311,9 +315,7 @@ def _entry_matches(segment: list[str], folded_entries: list[str]) -> bool:
         # raw segment too keeps such an entry live instead of silently dead.
         texts.add(raw_text)
     return any(
-        text == entry or text.startswith(f"{entry} ")
-        for text in texts
-        for entry in folded_entries
+        text == entry or text.startswith(f"{entry} ") for text in texts for entry in folded_entries
     )
 
 
@@ -338,5 +340,7 @@ def command_is_allowed(command: Any, *, allowlist: Optional[list[str]] = None) -
         folded = [entry.casefold() for entry in entries]
         return all(_entry_matches(segment, folded) for segment in segments)
     except Exception:  # noqa: BLE001 - the gate must never crash on a weird command
-        logger.warning("command allowlist check errored on this command; asking instead", exc_info = True)
+        logger.warning(
+            "command allowlist check errored on this command; asking instead", exc_info = True
+        )
         return False
