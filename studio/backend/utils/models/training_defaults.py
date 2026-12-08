@@ -17,8 +17,8 @@ def model_training_recommendations(
     }
 
 
-# default.yaml is a text recipe on Muon. Muon lost to AdamW 8-bit on Whisper and on image training and was not
-# measured on other non-text models, so those keep the AdamW recipe when they have no recipe of their own.
+# default.yaml carries the adapter rate measured on text models (5x the old 2e-4). That rate was not measured on
+# vision, audio or embedding models, so those keep 2e-4 when they have no recipe of their own.
 NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
 
 

@@ -17,8 +17,9 @@ installLocalStorageFake();
 
 const yaml = await import("js-yaml");
 const { usePlatformStore } = await import("@/config/env");
-const { mapBackendModelConfigToTrainingPatch, recipeDefaultsForPlatform } =
-  await import("../src/features/training/lib/model-defaults.ts");
+const { mapBackendModelConfigToTrainingPatch } = await import(
+  "../src/features/training/lib/model-defaults.ts"
+);
 const { parseYamlConfig, serializeConfigToYaml } = await import(
   "../src/features/training/lib/yaml-config.ts"
 );
@@ -107,27 +108,6 @@ test("Unsloth GC is still never selected on a Mac", () => {
     patchFor({ gradient_checkpointing: false }).gradientCheckpointing,
     "none",
   );
-});
-
-test("a Muon recipe trains with AdamW 8-bit at the AdamW rate on a Mac only", () => {
-  for (const deviceType of DEVICE_TYPES) {
-    setDeviceType(deviceType);
-    const muon = recipeDefaultsForPlatform(
-      patchFor({ optim: "muon", learning_rate: 1e-3 }),
-    );
-    assert.deepEqual(
-      { optimizerType: muon.optimizerType, learningRate: muon.learningRate },
-      deviceType === "mac"
-        ? { optimizerType: "adamw_8bit", learningRate: 2e-4 }
-        : { optimizerType: "muon", learningRate: 1e-3 },
-      deviceType,
-    );
-    const adamw = recipeDefaultsForPlatform(
-      patchFor({ optim: "adamw_torch", learning_rate: 1e-4 }),
-    );
-    assert.equal(adamw.optimizerType, "adamw_torch");
-    assert.equal(adamw.learningRate, 1e-4);
-  }
 });
 
 test("every shipped config's checkpointing survives a save and a reload", () => {

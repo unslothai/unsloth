@@ -14,7 +14,7 @@ training:
   packing: false
   train_on_completions: true
   gradient_checkpointing: "unsloth"
-  optim: "muon"
+  optim: "adamw_8bit"
   lr_scheduler_type: "linear"
 
 lora:

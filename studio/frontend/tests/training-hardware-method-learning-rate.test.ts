@@ -35,7 +35,7 @@ setAuthFetchHandler((input) => {
     is_lora: false,
     model_size_bytes: 1024 ** 3,
     bnb_4bit: bnb4Bit,
-    config: { training: { optim: "muon", learning_rate: 1e-4 } },
+    config: { training: { optim: "adamw_8bit", learning_rate: 1e-4 } },
   });
 });
 
@@ -66,7 +66,7 @@ for (const [label, fourBit, method] of [
     const state = store.getState();
     assert.equal(state.trainingMethod, method);
     const payload = buildTrainingStartPayload(state, null);
-    assert.equal(payload.optim, "muon");
+    assert.equal(payload.optim, "adamw_8bit");
     assert.equal(Number(payload.learning_rate), 1e-4);
   });
 }

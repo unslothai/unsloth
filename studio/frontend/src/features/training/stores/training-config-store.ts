@@ -35,11 +35,7 @@ import {
 import { resolveDeletedLocalDatasetSelection } from "../lib/dataset-selection";
 import { requiresExplicitCachedDatasetSplit } from "../lib/dataset-split-policy";
 import { isMissingLocalDatasetCacheError } from "../lib/local-cache-errors";
-import {
-  mapBackendModelConfigToTrainingPatch,
-  recipeAdapterRateForOptimizer,
-  recipeDefaultsForPlatform,
-} from "../lib/model-defaults";
+import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
@@ -468,8 +464,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               return;
             }
 
-            const modelDefaultsPatch = recipeDefaultsForPlatform(
-              mapBackendModelConfigToTrainingPatch(modelDetails.config),
+            const modelDefaultsPatch = mapBackendModelConfigToTrainingPatch(
+              modelDetails.config,
             );
 
             // A model-config LR is authoritative so async auto-select won't overwrite it.
@@ -636,11 +632,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             // any method transition the user made while this request was pending.
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
-                  modelAdapterLearningRate: recipeAdapterRateForOptimizer(
-                    modelDefaultsPatch.optimizerType,
-                    modelAdapterLearningRate,
-                    get().optimizerType,
-                  ),
+                  modelAdapterLearningRate,
                   ...(requestState.trainingMethod === "cpt" &&
                   _trainingMethodEditGeneration === trainingMethodEditGeneration
                     ? cptProvenanceRefresh

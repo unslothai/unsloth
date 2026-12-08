@@ -84,39 +84,6 @@ function toGradientCheckpointing(
   return resolved;
 }
 
-// Muon recipes carry a Muon rate, 5x the AdamW rate they replace. MLX's Muon scales updates differently from
-// Unsloth's CUDA Muon, so on a Mac a Muon recipe trains with AdamW 8-bit at the AdamW rate.
-const MUON_RECIPE_LR_MULTIPLIER = 5;
-
-function adamwRateForMuonRecipe(learningRate: number): number {
-  return Number((learningRate / MUON_RECIPE_LR_MULTIPLIER).toPrecision(6));
-}
-
-export function recipeDefaultsForPlatform(patch: ModelDefaultsPatch): ModelDefaultsPatch {
-  if (patch.optimizerType !== "muon" || usePlatformStore.getState().deviceType !== "mac") {
-    return patch;
-  }
-  return {
-    ...patch,
-    optimizerType: "adamw_8bit",
-    ...(patch.learningRate === undefined
-      ? {}
-      : { learningRate: adamwRateForMuonRecipe(patch.learningRate) }),
-  };
-}
-
-// A duplicated run that kept a non-Muon optimizer takes the AdamW rate of a Muon recipe.
-export function recipeAdapterRateForOptimizer(
-  recipeOptimizer: string | undefined,
-  recipeRate: number | null,
-  optimizer: string,
-): number | null {
-  if (recipeRate === null || recipeOptimizer !== "muon" || optimizer === "muon" || optimizer === "muon_8bit") {
-    return recipeRate;
-  }
-  return adamwRateForMuonRecipe(recipeRate);
-}
-
 export function mapBackendModelConfigToTrainingPatch(
   config?: BackendModelConfig | null,
 ): ModelDefaultsPatch {
