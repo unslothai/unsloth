@@ -274,3 +274,28 @@ def test_a_load_a_second_card_could_split_keeps_the_graph_envelope(pipe, monkeyp
     kept = _place(pipe)
     assert kept.estimates["measured_runtime_headroom_mib"] == 3072
     assert not _planned(pipe)
+
+
+@pytest.mark.parametrize("off_peak", [None, 1831])
+def test_a_budget_with_no_room_for_any_group_keeps_its_labels(pipe, off_peak):
+    # both reads leave nothing resident: the same placement, so nothing is planned off or relabelled
+    if off_peak:
+        _prime("off", off_peak, OFF_8G)
+    placed = _place(pipe, free = 2800, total = 4096)
+    assert not placed.resident_transformer_mib
+    assert not _planned(pipe)
+    assert not str(pipe._unsloth_peak_identity[1]).endswith("|graphs:off")
+
+
+def test_uninstalled_block_graphs_report_the_graph_free_reason(monkeypatch):
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "uninstall_all", lambda handles, logger = None: None)
+    pipe = types.SimpleNamespace(
+        _unsloth_cuda_graphs = ("handle",),
+        _unsloth_cuda_graph_reason = "armed after placement",
+        _unsloth_planned_graphs_off = True,
+    )
+    applied = {"cuda_graph": True}
+    cg.arm_block_graphs(pipe, applied, target = None, family = None, hooked = True, pinned = True)
+    assert pipe._unsloth_cuda_graph_reason == "placed from the graph-free peak"

@@ -4343,7 +4343,7 @@ def arm_block_graphs(
         pipe._unsloth_cuda_graphs = ()
         pipe._unsloth_cuda_graph_mode = None
         applied["cuda_graph"] = False
-        _set_reason(pipe, prior or "placed from the graph-free peak")
+        _set_reason(pipe, "placed from the graph-free peak" if handles or not prior else prior)
         return ()
     step = [h for h in whole if h.placement is not None or h.plan is not None]
     split = _layer_split_pipe(pipe)

@@ -4946,9 +4946,15 @@ def refine_plan_from_loaded_weights(
                 # Where it keeps more of the denoiser resident, or where the graph-free whole-render peak needs more
                 # room than the envelope read (never reserve below it). Else (no graph peak recorded, so the envelope
                 # read is the static seed) the seed placement stands, as it did before graph-free peaks were read.
-                if _denoiser_partly_streamed(off) and (
-                    _resident_dit_mib(off) > _resident_dit_mib(on)
-                    or off_headroom > _headroom_mib(on)
+                # neither keeps a group resident: the same placement, so keep the graph envelope's labels
+                kept_any = bool(_resident_dit_mib(on) or _resident_dit_mib(off))
+                if (
+                    kept_any
+                    and _denoiser_partly_streamed(off)
+                    and (
+                        _resident_dit_mib(off) > _resident_dit_mib(on)
+                        or off_headroom > _headroom_mib(on)
+                    )
                 ):
                     labels = off_labels
                     try:
@@ -4958,7 +4964,7 @@ def refine_plan_from_loaded_weights(
                     if logger is not None:
                         logger.info(
                             "diffusion.memory: placed from the graph-free peak (the denoiser stays "
-                            "streamed, so guidance pairs per streamed block and CUDA graphs stay off)"
+                            "streamed, so CUDA graphs stay off for this load)"
                         )
         except Exception as exc:  # noqa: BLE001 - keep the graph envelope
             if logger is not None:
