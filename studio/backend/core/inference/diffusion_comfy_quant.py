@@ -1092,8 +1092,7 @@ def _apply_key_map(
     """``state`` (file keys) renamed and row-split by ``key_map``; kept layers become ``(codes, scale, group, format)``.
     A packed W4A8 / W6A8 source (``grouped_src``, by index into ``kept``) also lands in ``grouped_conv`` row-split
     the same way; ``full_precision`` collects the new names of the sources indexed in ``full_precision_sources``. Row selections are views where they are one contiguous run, so no layer is copied except a
-    reordered one. A source whose codes are still undecoded (meta) lands in ``lazy_rows`` as
-    ``[(source index, first row, n rows)]`` under its new name."""
+    reordered one. Undecoded (meta) sources land in ``lazy_rows`` as ``[(source index, first row, n rows)]``."""
     import torch
 
     sources = {
@@ -1117,7 +1116,6 @@ def _apply_key_map(
             return parts[0]
         from .diffusion_single_file_converters import charge_host_ram
 
-        # a reordered selection (H3's [gate; value] fc1) is a full copy of the rows it joins (meta rows: none yet)
         charge_host_ram(_nbytes(p for p in parts if not p.is_meta))
         return torch.cat(parts)
 
@@ -1719,10 +1717,9 @@ def load_comfy_quant_transformer(
     # source index -> (packed codes, fp8 step bytes, codebook) of a W4A8 / W6A8 source a packed keep can hold
     grouped_src: dict = {}
     source_dtype: dict = {}  # source index -> the dtype ``keep_dtype`` names for its file key, if any
-    # converted weight name -> [(source index, first row, n rows)] of a kept-packed source not decoded (meta codes)
     lazy_rows: dict = {}
-    lazy_src: dict = {}  # source index -> (layer, packed codes, fp8 step bytes, codebook) while a lazy name needs it
-    lazy_refs: dict = {}  # source index -> lazy names still holding rows of it
+    lazy_src: dict = {}
+    lazy_refs: dict = {}
 
     def _decode_lazy(index: int, first: int, n: int) -> Any:
         from .diffusion_grouped_int8 import decode_host_bytes, decode_int8_torch
@@ -1747,7 +1744,6 @@ def load_comfy_quant_transformer(
         return segments
 
     def _lazy_codes(name: str) -> Any:
-        """The int8 grid of a converted weight whose packed rows did not stay packed, decoded now."""
         segments = lazy_rows[name]
         parts = [_decode_lazy(i, r, n) for i, r, n in segments]
         _release_lazy(name)
@@ -1770,8 +1766,7 @@ def load_comfy_quant_transformer(
                 codebook = codebook.to(torch.float32)
             packed_parts = (codes, s_rel.view(torch.uint8), codebook)
             if grouped_packed:
-                # Kept packed: the int8 grid is only a shape until a layer turns out not to stay packed
-                # (``_lazy_codes``), so a meta tensor stands in and nothing is decoded here.
+                # Kept packed: a meta stand-in, decoded by ``_lazy_codes`` only if the layer does not stay packed.
                 codes = torch.empty(
                     (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
                     dtype = torch.int8,
@@ -1917,7 +1912,6 @@ def load_comfy_quant_transformer(
                 if all(p.is_meta for p in parts):
                     lazy_rows[name] = [(i, r, n) for i, r, n in segments]
                 else:
-                    # rows of undecoded and decoded layers in one weight: decode the undecoded rows now
                     parts = [
                         _decode_lazy(i, r, n) if p.is_meta else p
                         for p, (i, r, n) in zip(parts, segments)
@@ -1926,7 +1920,6 @@ def load_comfy_quant_transformer(
                 sources[i][2].reshape(-1, 1).expand(sources[i][1].shape[0], 1)[r : r + n]
                 for i, r, n in segments
             ]
-            # A split or rename is a row slice (no copy); a reorder copies the kept codes (meta rows: none yet).
             charge_host_ram(
                 (_nbytes(p for p in parts if not p.is_meta) if len(parts) > 1 else 0)
                 + _nbytes(scale_parts)
@@ -1989,8 +1982,7 @@ def load_comfy_quant_transformer(
             lazy_rows.clear()
             converted = _convert_tagged(None)
     del state
-    # Converted weights now hold what they need of the sources (views); dropping the lists lets each source's codes
-    # go as its layer is built, and keeps only the packed sources an undecoded weight may still decode from.
+    # Converted weights hold slices or copies, so the sources can go; only packed ones a lazy weight decodes from stay.
     for segments in lazy_rows.values():
         for index in {i for i, _r, _n in segments}:
             lazy_refs[index] = lazy_refs.get(index, 0) + 1
@@ -2109,8 +2101,6 @@ def load_comfy_quant_transformer(
             built[scheme] += 1
             continue
         if codes.is_meta:
-            # its packed rows did not stay packed (a layer the int8 filter skips, rows one packed weight cannot
-            # hold): the int8 grid the decode-at-load route would have held, decoded only now
             codes = _lazy_codes(name)
         if keep:
             if backend == "native":

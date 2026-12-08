@@ -578,8 +578,7 @@ def guard_contiguous_activations(module: Any, *, logger: Any = None) -> int:
     hooked = 0
     for _name, sub in named():
         if callable(getattr(type(sub), "dequantized_weight", None)):
-            # Studio's packed / stored Linears rebuild a dense ``weight`` on every read (never MX / NVFP4):
-            # reading it here would decode the whole layer for nothing
+            # Packed / stored Linears rebuild ``weight`` on each read (not MX / NVFP4); reading it decodes the layer.
             continue
         weight = getattr(sub, "weight", None)
         if type(weight).__name__ not in _CONTIGUOUS_INPUT_WEIGHTS or getattr(

@@ -786,7 +786,6 @@ def test_memory_tight_images_stay_packed_only_on_a_tuned_int8_arch(monkeypatch):
 
 
 def _decode_spy(monkeypatch):
-    """Rows ``decode_int8_torch`` decodes during a load (the loader imports it at call time)."""
     rows = []
     real = gi.decode_int8_torch
 
@@ -805,7 +804,6 @@ def test_packed_keep_decodes_only_the_layers_that_do_not_stay_packed(grouped_fil
     decoded = sum(rows)
     info = model._unsloth_comfy_quant
     assert info["grouped_packed"] == 8 and info["dequantized"] == 2
-    # q / k / v / out stay packed and are never decoded; only the two adaLN layers the int8 filter skips are
     assert decoded == 2 * (2 * DIM)
     for b, block in enumerate(model.blocks):
         assert torch.equal(
@@ -832,7 +830,7 @@ def _swap_key_map(key, shape):
             (f"{stem}.{p}.{leaf}", [(i * DIM, DIM)]) for i, p in enumerate(("to_q", "to_k", "to_v"))
         ]
     if ".adaLN_modulation.0." in key:
-        return [(key, [(DIM, DIM), (0, DIM)])]  # a reorder: the halves swap (a copy)
+        return [(key, [(DIM, DIM), (0, DIM)])]
     return [(key.replace(".out.", ".to_out."), None)]
 
 
@@ -866,7 +864,6 @@ def _split_qkv_convert(
     config = None,
     **_kwargs,
 ):
-    """A family converter joining two stored halves of qkv (``qkv_a`` / ``qkv_b``) before the usual split."""
     ckpt = dict(checkpoint)
     for stem in {k.rsplit(".qkv_a.", 1)[0] for k in ckpt if ".qkv_a." in k}:
         for leaf in ("weight", "bias"):
@@ -917,7 +914,6 @@ def test_weight_mixing_packed_and_int8_rows_decodes_only_its_packed_rows(tmp_pat
     reference = _load(path, int8_backend = "native", grouped_packed = False)
     rows = _decode_spy(monkeypatch)
     model = _load(path, int8_backend = "native", grouped_packed = True)
-    # per block: to_q and out stay packed; to_k decodes only its packed half, adaLN (int8 filter skips it) whole
     assert sum(rows) == 2 * (DIM // 2 + 2 * DIM)
     assert model._unsloth_comfy_quant["grouped_packed"] == 4
     for got, want in zip(model.blocks, reference.blocks):
