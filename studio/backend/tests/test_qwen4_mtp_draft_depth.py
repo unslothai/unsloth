@@ -1009,3 +1009,12 @@ def test_manual_mode_prices_the_depth_it_launches_over_an_inherited_ngl(
     )["cmd"]
     assert _flag(cmd, "--spec-draft-n-max") == str(NEW_N), cmd
     assert f"n_max {NEW_N})" in capsys.readouterr().out
+
+
+def test_gpu_ids_price_the_depth_they_launch_over_a_stale_device(tmp_path, monkeypatch):
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    depth, charged = _launched_and_priced(
+        tmp_path / "g", Q4, gpu_ids = [0], extra_args = ["--device", "none"]
+    )
+    assert depth == NEW_N
+    assert charged == _priced_at(tmp_path, Q4, NEW_N)
