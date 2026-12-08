@@ -7836,7 +7836,6 @@ _NEW_SHARD1 = "1" * 64
     "cached, files, baseline, new_bytes, partial",
     [
         pytest.param(
-            # Shard 1 changed at the same path; shard 2 and the mmproj did not.
             (
                 (_SHARD1, "oldshard1", 400),
                 (_SHARD2, "shard2", 500),
@@ -7870,7 +7869,6 @@ _NEW_SHARD1 = "1" * 64
             id = "leftover-partial",
         ),
         pytest.param(
-            # The shards did not change; the preferred mmproj moved from BF16 to a new F16 file.
             ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-BF16.gguf", "bf16", 100)),
             ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
             900,

@@ -374,7 +374,7 @@ def compute_snapshot_progress(
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
     manifest_before_transfer: bool = False,
 ) -> dict:
-    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer`` is the caller's word that this job's worker attempts to write its manifest before transfer, so a running job without one has usually not started; if the write fails, the reading stays at the blob tally."""
+    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer``: the worker writes its manifest before transfer, so a running job without one reads the blob tally only."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty
@@ -506,7 +506,7 @@ def compute_snapshot_progress(
             else None
         )
         manifest = entry_manifest.get() if variant is not None else None
-        # Before the worker writes its manifest nothing dates the snapshots: refs/main names the old revision until an update is verified, so its same-named files would read as the whole download. The hash-filtered blob tally alone stands until the manifest lands.
+        # Without the manifest, refs/main still names the old revision during an update, so its same-named snapshot files would read as the new download.
         awaiting_manifest = (
             manifest_before_transfer and force_active and manifest is None and bool(expected_hashes)
         )
