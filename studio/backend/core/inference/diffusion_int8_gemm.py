@@ -3343,7 +3343,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                 ok = timing["fused"] <= timing["stock"]
                                 if _latency_clear(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
-                            except Exception:  # noqa: BLE001 - never stored
+                            except Exception:  # noqa: BLE001
                                 ok = False
                         if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
@@ -3653,7 +3653,6 @@ def _cfg_key(cfg: tuple) -> str:
 
 
 def _stored_probe(index: int, slot: str, probe: Any) -> bool:
-    """Persisted verdict for card ``index`` and ``slot``, else ``probe()``, stored unless an OOM or error ran during it."""
     try:
         found = _cfg_store(index).get(f"cuda:{int(index)}", slot)
     except Exception:  # noqa: BLE001
@@ -3671,7 +3670,6 @@ def _stored_probe(index: int, slot: str, probe: Any) -> bool:
 
 
 def _stored_latency(index: int, slot: str) -> Optional[tuple]:
-    """(fused not slower than stock, timings) persisted for this card and tile, or None."""
     try:
         got = _cfg_store(index).get(f"cuda:{int(index)}", slot)
         if isinstance(got, dict) and isinstance(got.get("ok"), bool):

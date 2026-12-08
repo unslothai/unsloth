@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusion_native_w8a8_cuda's probe verdicts persist per card; CPU only (card, kernels and launches faked)."""
-
 from __future__ import annotations
 
 import pytest
@@ -75,7 +73,6 @@ def card(monkeypatch, tmp_path):
     monkeypatch.setattr(g8, "tma_config", lambda cap: _TMA if g8.tma_enabled() else None)
     monkeypatch.setattr(g8, "_cfg_extra", lambda index = None: {"libdevice": "x", "ptxas": "13.0"})
     monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
-    # real env part of the key, so switch flips re-probe
     monkeypatch.setattr(
         pc, "fingerprint", lambda c: {"card": c, "uuid": "GPU-t", "env": pc._env_switches()}
     )
@@ -165,7 +162,7 @@ def test_returning_process_arms_every_route_without_probing(monkeypatch, card):
     )
     assert armed1["res"] == {0: True} and armed1["act"] == {0: True} and armed1["gemm"] == {0: True}
     runs2, armed2 = _load(monkeypatch, card)
-    assert runs2 == []  # no probe, case or launch
+    assert runs2 == []
     assert armed2 == armed1
 
 
@@ -238,10 +235,10 @@ def test_out_of_memory_tma_probe_is_not_stored_and_retries_once_per_load(monkeyp
     _new_process(monkeypatch, card)
     assert mod.prepare(torch.device("cuda", 0))
     assert card["runs"].count("tma") == 1 and 0 not in mod._STATE["tma"]
-    mod._tma_load_retry(0)  # the load's one retry
+    mod._tma_load_retry(0)
     assert card["runs"].count("tma") == 2 and 0 not in mod._STATE["tma"]
     assert mod.prepare(torch.device("cuda", 0))
-    assert card["runs"].count("tma") == 2  # once per load, not per Linear
+    assert card["runs"].count("tma") == 2
     card["oom"].clear()
     runs, armed = _load(monkeypatch, card)
     assert runs.count("tma") == 1 and armed["tma"] == {0: _TMA}
@@ -251,8 +248,6 @@ def test_out_of_memory_tma_probe_is_not_stored_and_retries_once_per_load(monkeyp
 
 
 def test_faulted_fold_probe_is_not_stored(monkeypatch, card):
-    """A probe that caught its own error (compile failure, out of memory) and said False is no verdict."""
-
     def res_probe(index):
         card["runs"].append("res")
         try:
@@ -282,7 +277,6 @@ def test_real_res_probe_counts_its_own_out_of_memory_as_a_fault(monkeypatch):
 
 
 def test_shape_tile_change_reprobes_the_native_gemm(monkeypatch, card):
-    # a shape tile dropped after an out-of-memory probe is not stored, so the next load can route it back in
     monkeypatch.setattr(g8, "_DEVICE_CFG", {0: _GEMM_CFG})
     monkeypatch.setattr(g8, "_DEVICE_TILES", {0: ()})
     _load(monkeypatch, card)

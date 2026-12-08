@@ -80,13 +80,12 @@ def _fault(exc: BaseException) -> None:
 
 
 def _persist_extra(index: int) -> dict:
-    """The int8 GEMM toolchain the probed cubins depend on."""
     from . import diffusion_int8_gemm as g8
     return {"version": _PERSIST_VERSION, "toolchain": g8._cfg_extra(index)}
 
 
 def _persist_view(index: int) -> Any:
-    """A fresh view per call (the toolchain key can move before the libdevice pin), or None."""
+    """A fresh view per call: the toolchain key can move before the libdevice pin."""
     from .diffusion_probe_cache import Namespace, enabled
 
     if not enabled():
@@ -106,7 +105,7 @@ def _persisted(
     probe: Any,
     decode: Any = None,
 ) -> Any:
-    """The stored verdict for card ``index`` and ``slot``, else ``probe()``'s, stored only if no fault ran beside it."""
+    """Stored verdict for card ``index``/``slot``, else ``probe()``'s; not stored if a fault ran during it."""
     view = None
     try:
         view = _persist_view(index)
@@ -121,14 +120,13 @@ def _persisted(
     if view is not None and _FAULTS[0] == faults:
         try:
             view.put(f"cuda:{int(index)}", slot, {"v": _jsonable(value)})
-        except Exception:  # noqa: BLE001 - a cache write never fails a load
+        except Exception:  # noqa: BLE001
             pass
     return value
 
 
 def _routes(index: int) -> Any:
-    """Every tile ``_gemm_tile`` can pick on card ``index``: a probe's verdict covers only the kernels it launched, and
-    the per-shape rules move without the default (a shape tile dropped after an out-of-memory probe is not stored)."""
+    """Every tile ``_gemm_tile`` can pick on card ``index``; a probe's verdict covers only the kernels it launched."""
     from . import diffusion_int8_gemm as g8
     return _jsonable(
         [_STATE["gemm_cfg"].get(index), g8._DEVICE_CFG.get(index), g8._DEVICE_TILES.get(index, ())]
@@ -976,7 +974,6 @@ def _gemm_probe(index: int) -> Optional[str]:
 
 
 def _gemm_cases_probe(index: int) -> Optional[str]:
-    """None when every ``_gemm_probe_cases`` case equals ``reference_gemm`` bit for bit on the native epilogue."""
     import torch
 
     from . import diffusion_int8_gemm as g8
@@ -992,7 +989,6 @@ def _gemm_cases_probe(index: int) -> Optional[str]:
 
 
 def _stored_tma(index: int) -> Optional[tuple]:
-    """``_tma_probe`` through the per-card store; out of memory raises unstored (``_tma_verdict``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted sm_120 TMA and unlisted-card probe / latency verdicts (CPU only; card and kernels faked)."""
-
 from __future__ import annotations
 
 import pytest
@@ -114,7 +112,7 @@ def test_sm120_tma_verdict_is_read_back(monkeypatch, card):
 def test_tma_switch_and_cache_switch_reprobe(monkeypatch, card):
     _load(monkeypatch, card)
     assert _load(monkeypatch, card)[2] == []
-    monkeypatch.setenv(g8.INT8_GEMM_TMA_ENV, "1")  # same answer, new key
+    monkeypatch.setenv(g8.INT8_GEMM_TMA_ENV, "1")
     assert "tma" in _load(monkeypatch, card)[2]
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     assert "tma" in _load(monkeypatch, card)[2]
