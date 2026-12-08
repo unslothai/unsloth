@@ -704,8 +704,8 @@ _add(
             "rocm_gfx12": Gate(
                 "refused",
                 "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
-                "slower than bfloat16 LoRA: 1.45x the bf16 step time at Qwen3-1.7B on a Radeon AI PRO R9700 (bs 2 x 2048, "
-                "eval loss within 0.01%); use the int8 base there",
+                "slower than bfloat16 LoRA at Qwen3-1.7B (bs 2 x 2048, eval loss within 0.01%): 1.45x the bf16 step time on "
+                "a Radeon AI PRO R9700, 1.52x on an RX 9060 XT; use the int8 base there",
             ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
@@ -753,8 +753,8 @@ _add(
             "rocm_gfx12": Gate(
                 "refused",
                 "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
-                "slower than bfloat16 LoRA: 1.45x the bf16 step time at Qwen3-1.7B on a Radeon AI PRO R9700 (bs 2 x 2048, "
-                "eval loss within 0.01%); use the int8 base there",
+                "slower than bfloat16 LoRA at Qwen3-1.7B (bs 2 x 2048, eval loss within 0.01%): 1.45x the bf16 step time on "
+                "a Radeon AI PRO R9700, 1.52x on an RX 9060 XT; use the int8 base there",
             ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
