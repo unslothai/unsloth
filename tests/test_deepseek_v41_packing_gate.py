@@ -421,6 +421,24 @@ def test_padding_free_alignment_tail_is_not_split_into_documents():
     real = sum(lengths)
     want = model(input_ids = ids[:, :real], position_ids = pos[:, :real]).logits
     torch.testing.assert_close(got[:, :real], want, rtol = 1e-5, atol = 1e-5)
+    # Batch-shaped lengths read the same.
+    shaped = model(
+        input_ids = ids, position_ids = pos, packed_seq_lengths = torch.tensor([lengths])
+    ).logits
+    torch.testing.assert_close(shaped, got)
+
+
+@needs_native
+def test_lengths_that_miss_a_document_keep_every_segment():
+    # A dispatcher slicing packed_seq_lengths ([4, 4] -> [4]) must not drop the second document.
+    model = _tiny_native()
+    lengths = [4, 4]
+    ids = torch.randint(1, 512, (1, 8), generator = torch.Generator().manual_seed(8))
+    pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0)
+    full = model(input_ids = ids, position_ids = pos).logits
+    sliced = model(input_ids = ids, position_ids = pos, packed_seq_lengths = torch.tensor([4])).logits
+    torch.testing.assert_close(sliced, full)
+    assert sliced[0, 4:].abs().sum() > 0
 
 
 @needs_native

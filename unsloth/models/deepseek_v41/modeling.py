@@ -2318,18 +2318,17 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
         # Token ids can stay on the input device while a device map runs the embeddings elsewhere.
         flat_ids = input_ids.reshape(-1).to(device) if input_ids is not None else None
-        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents.
+        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents. Drop
+        # only such a tail (every token past the lengths a one-token run); a real document there means the lengths
+        # do not cover the row (e.g. a dispatcher sliced them), so every segment stays.
         packed = kwargs.pop("packed_seq_lengths", None)
         if packed is not None and bsz == 1:
-            total = int(
-                sum(int(n) for n in (packed.tolist() if torch.is_tensor(packed) else packed))
-            )
-            if 0 < total < seqlen:
-                segments = [
-                    (row, start, min(length, total - start))
-                    for row, start, length in segments
-                    if start < total
-                ]
+            total = int(torch.as_tensor(packed).reshape(-1).sum())
+            if 0 < total < seqlen and all(
+                length == 1 if start >= total else start + length <= total
+                for _, start, length in segments
+            ):
+                segments = [segment for segment in segments if segment[1] < total]
         dsts, lasts, layers = [], [], None
         # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
