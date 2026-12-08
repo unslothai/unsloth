@@ -109,3 +109,10 @@ def test_availability_helpers_answer_from_the_loader_checks(monkeypatch):
     assert ok is False and "gfx12" in why
     ok, why = P.int8_lora_available("cuda:3")
     assert ok is False and "no GPU 3" in why
+
+
+def test_rocm_min_hidden_is_measured_wider():
+    src = open(i8.__file__, encoding = "utf-8").read()
+    # Qwen3-1.7B (2048) measured slower than bf16 on RDNA4, Qwen3-4B (2560) faster: ROCm starts at 2560.
+    assert '"2560" if is_rocm_torch(torch) else "2048"' in src
+    assert i8.MIN_HIDDEN == (2560 if i8.is_rocm_torch(torch) else 2048)

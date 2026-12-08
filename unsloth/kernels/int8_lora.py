@@ -74,7 +74,11 @@ INT8_LORA_STATS = {
 _MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
 # Models narrower than this convert nothing: at hidden size 1024 (Qwen3-0.6B) every layer measured slower than
 # bf16 even at 16k tokens, since the quantization pass is not amortized over enough output columns.
-MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
+# AMD RDNA4 (ROCm): Qwen3-1.7B (hidden 2048) ran 0.96x bf16 on an R9700 and 0.90x on an RX 9060 XT, Qwen3-4B (2560)
+# 1.46x on the R9700, so ROCm starts at 2560.
+MIN_HIDDEN = int(
+    os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2560" if is_rocm_torch(torch) else "2048")
+)
 _SHARE_XQ = os.environ.get("UNSLOTH_INT8_LORA_SHARE_XQ", "1") != "0"
 # Keep the transposed int8 weight for the input gradient (+1 byte per weight) instead of transposing per call.
 _CACHE_T = os.environ.get("UNSLOTH_INT8_LORA_CACHE_T", "0") == "1"

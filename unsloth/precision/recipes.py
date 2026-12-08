@@ -827,7 +827,11 @@ _add(
             ),
             "rocm_gfx12": Gate(
                 "explicit",
-                evidence = "GFX12_EVIDENCE_TODO",
+                evidence = "AMD RDNA4, ROCm 7.13 torch 2.11, Unsloth LoRA r=16 on all linears, bs 2 x 2048, 30 steps, "
+                "fresh process per run; GEMMs on hipBLASLt torch._int_mm. Radeon AI PRO R9700 (gfx1201): Qwen3-4B "
+                "1.46x bf16 step time (1.136 vs 1.659 s, A/A 0.1%), peak memory 21.8 -> 18.7 GB, eval loss +0.04%; "
+                "Qwen3-1.7B 0.96x (below the ROCm MIN_HIDDEN of 2560, so it stays 16 bit). RX 9060 XT (gfx1200): "
+                "Qwen3-4B 1.04x, Qwen3-1.7B 0.90x. Opt-in only; never picked automatically on AMD",
             ),
             "rocm": Gate(
                 "refused",

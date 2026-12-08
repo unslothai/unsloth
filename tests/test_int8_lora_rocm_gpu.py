@@ -156,7 +156,7 @@ def test_linear_layer_trains_like_bf16(monkeypatch):
     ), IL.INT8_LORA_STATS
 
 
-def _tiny_lora_on_gpu(hidden = 2048):
+def _tiny_lora_on_gpu(hidden = 2560):
     from peft import LoraConfig, get_peft_model
     from transformers import PretrainedConfig
 
