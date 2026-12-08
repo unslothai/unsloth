@@ -62,6 +62,92 @@ _GEMM_RES_OP = "native_cuda_i8mm_res"
 _GEMM_GELU_OP = "native_cuda_i8mm_gelu"
 # (M, K): ragged rows, the narrow per-K tile (3 / 16 / 8 groups), deep K (64 groups: two rows per tile; 128: one), the
 # arch default (36 groups between the per-K rules), an all-zero row (the 1e-12 floor) and outliers in every shape.
+# The probes' verdicts per card across processes (diffusion_probe_cache: card, driver, torch / CUDA / Triton / torchao,
+# the env switches including UNSLOTH_NATIVE_INT8_*, these sources and the int8 GEMM toolchain in the key): a returning
+# process skips their launches, compiles and allocations. Only a finished answer is stored (a pass, or a mismatch): an
+# out-of-memory or any other error is never a verdict, so the next process probes again. UNSLOTH_DIFFUSION_PROBE_CACHE=0
+# turns it off. Bump when a probe changes in a way the sources' digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = (
+    "diffusion_native_w8a8_cuda.py",
+    "diffusion_int8_gemm.py",
+    "diffusion_convrot_quant.py",
+    "diffusion_triton_prefetch.py",
+    "triton_closure_globals.py",
+)
+# Probe failures that are no verdict (out of memory, compile / launch errors): a verdict decided beside one is not stored.
+_FAULTS: list = [0]
+_SOURCE_DIGEST: list = []  # [digest], hashed once per process
+
+
+def _fault(exc: BaseException) -> None:
+    _FAULTS[0] += 1
+
+
+def _persist_extra(index: int) -> dict:
+    """The int8 GEMM toolchain the probed cubins depend on (libdevice, ptxas for this card, Triton, prefetch fix)."""
+    from . import diffusion_int8_gemm as g8
+    return {"version": _PERSIST_VERSION, "toolchain": g8._cfg_extra(index)}
+
+
+def _persist_view(index: int) -> Any:
+    """A fresh view per call (the toolchain key can move before the libdevice pin), or None."""
+    from .diffusion_probe_cache import Namespace, enabled
+
+    if not enabled():
+        return None
+    extra = _persist_extra(index)
+    ns = Namespace("native_w8a8_cuda", PERSIST_SOURCES, extra = lambda: extra)
+    if _SOURCE_DIGEST:
+        ns._digest = _SOURCE_DIGEST[0]
+    else:
+        _SOURCE_DIGEST.append(ns._source_digest())
+    return ns
+
+
+def _persisted(
+    index: int,
+    slot: str,
+    probe: Any,
+    decode: Any = None,
+) -> Any:
+    """``probe()``'s stored answer for card ``index`` and ``slot``, else ``probe()``, stored when no fault ran beside
+    it. Exceptions (an out-of-memory one included) propagate unstored."""
+    view = None
+    try:
+        view = _persist_view(index)
+        found = None if view is None else view.get(f"cuda:{int(index)}", slot)
+        if isinstance(found, dict) and "v" in found:
+            value = found["v"]
+            return decode(value) if decode is not None else value
+    except Exception:  # noqa: BLE001 - a miss
+        view = None
+    faults = _FAULTS[0]
+    value = probe()
+    if view is not None and _FAULTS[0] == faults:
+        try:
+            view.put(f"cuda:{int(index)}", slot, {"v": _jsonable(value)})
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            pass
+    return value
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    return value
+
+
+def _tuples(value: Any) -> Any:
+    return tuple(_tuples(v) for v in value) if isinstance(value, list) else value
+
+
+def _tile_or_none(value: Any) -> Optional[tuple]:
+    return None if value is None else tuple(int(v) for v in value)
+
+
 _PROBE_SHAPES = ((257, 768), (33, 4096), (130, 2048), (17, 16384), (65, 9216), (19, 32768))
 
 
@@ -434,7 +520,8 @@ def _pro_probe(index: int) -> dict:
                     rq, rs = reference(norm_reference(x, sc, sh, t, 1e-6), _GROUP)
                     ok = ok and codes_close(q, s.view(-1), rq, rs.view(-1))
             torch.cuda.synchronize(dev)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            _fault(exc)
             ok = False
         out[kind] = bool(ok)
     return out
@@ -523,7 +610,13 @@ def prepare(device: Any = None) -> bool:
                 why = "int8 rotation kernels switched off"
             else:
                 cfg = cq._ROTQ_CONFIG.get(cap, cq._ROTQ_FALLBACK)
-                cfg, rules = _probe(index, cfg, cq.rotq_k_tiles(cap))
+                rules = cq.rotq_k_tiles(cap)
+                cfg, rules = _persisted(
+                    index,
+                    f"rotq|{_jsonable(cfg)}|{_jsonable(rules)}",
+                    lambda cfg = cfg, rules = rules: _probe(index, cfg, rules),
+                    _tuples,
+                )
                 if cfg is None:
                     why = "codes differ from the stock rotation + quant"
                 else:
@@ -536,7 +629,11 @@ def prepare(device: Any = None) -> bool:
             _STATE["op"] = _op()
             _STATE["on"][index] = True
             if _norm_op() is not None:
-                _STATE["pro"][index] = _pro_probe(index)
+                tiles = _jsonable(_STATE["tiles"][index])
+                folds = {k: fold_enabled(k) for k in ("norm",)}
+                _STATE["pro"][index] = _persisted(
+                    index, f"pro|{tiles}|{folds}", lambda: _pro_probe(index), dict
+                )
     if why is None:
         prepare_gemm(index)
         _log().info(
@@ -867,6 +964,20 @@ def _gemm_probe(index: int) -> Optional[str]:
     # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
     _STATE.setdefault("gemm_probing", set()).add(index)
     _STATE["gemm"][index] = True
+    why = _persisted(index, f"gemm|{_jsonable(cfg)}", lambda: _gemm_cases_probe(index))
+    if why is not None:
+        return why
+    _tma_verdict(index, "tma", lambda: _stored_tma(index))
+    torch.cuda.synchronize(torch.device("cuda", index))
+    return None
+
+
+def _gemm_cases_probe(index: int) -> Optional[str]:
+    """None when every ``_gemm_probe_cases`` case equals ``reference_gemm`` bit for bit on the native epilogue."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
     for a, w, xs, ws, b, cfg in _gemm_probe_cases(index):
         if not torch.equal(
             g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True),
@@ -874,9 +985,21 @@ def _gemm_probe(index: int) -> Optional[str]:
         ):
             return f"native epilogue differs (tile {cfg}, {tuple(a.shape)} x {tuple(w.shape)})"
         a = w = xs = ws = b = None  # released before the next case (or the TMA probe) allocates
-    _tma_verdict(index, "tma", lambda: _tma_probe(index))
-    torch.cuda.synchronize(torch.device("cuda", index))
     return None
+
+
+def _stored_tma(index: int) -> Optional[tuple]:
+    """``_tma_probe`` through the per-card store, keyed by the TMA tile asked for (the kill switch and arch table) and the
+    pointer tile its cases run on. Out of memory raises unstored (``_tma_verdict``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    want = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
+    if want is None:
+        return None
+    slot = f"tma|{_jsonable(want)}|{_jsonable(_STATE['gemm_cfg'].get(index))}"
+    return _persisted(index, slot, lambda: _tma_probe(index), _tile_or_none)
 
 
 def _gemm_probe_cases(index: int) -> Any:
@@ -934,6 +1057,7 @@ def _tma_probe(index: int) -> Optional[tuple]:
     except Exception as exc:  # noqa: BLE001 - pointer loads stay
         if g8._is_oom(exc):
             raise
+        _fault(exc)
         return None
 
 
@@ -962,7 +1086,16 @@ def _tma_folds(index: int) -> None:
         return
     for kind, key in (("res", "tma_res"), ("act", "tma_act")):
         if _STATE[kind].get(index) and index not in _STATE[key]:
-            _tma_verdict(index, key, lambda kind = kind: _tma_fold_probe(index, kind))
+            _tma_verdict(index, key, lambda kind = kind: _stored_fold(index, kind))
+
+
+def _stored_fold(index: int, kind: str) -> bool:
+    tiles = (_STATE["tma"].get(index), _STATE["gemm_cfg"].get(index))
+    return bool(
+        _persisted(
+            index, f"tma_{kind}|{_jsonable(tiles)}", lambda: _tma_fold_probe(index, kind), bool
+        )
+    )
 
 
 def _tma_load_retry(index: int) -> None:
@@ -988,7 +1121,7 @@ def _tma_retry(index: int) -> None:
     if not _STATE["gemm"].get(index):
         return
     if index not in _STATE["tma"]:
-        _tma_verdict(index, "tma", lambda: _tma_probe(index))
+        _tma_verdict(index, "tma", lambda: _stored_tma(index))
     _tma_folds(index)
 
 
@@ -1038,6 +1171,7 @@ def _tma_fold_probe(index: int, kind: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         if g8._is_oom(exc):
             raise  # no verdict (``_tma_verdict``)
+        _fault(exc)
         return False
 
 
@@ -1073,7 +1207,8 @@ def _res_probe(index: int) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _fault(exc)
         return False
 
 
@@ -1100,7 +1235,8 @@ def _act_probe(index: int) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _fault(exc)
         return False
 
 
@@ -1136,9 +1272,18 @@ def prepare_gemm(index: int) -> bool:
         _STATE.get("gemm_probing", set()).discard(index)
         if why is None:
             _STATE["gemm_op"] = _gemm_op()
-            if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):
+            cfg = _jsonable(_STATE["gemm_cfg"].get(index))
+            if (
+                fold_enabled("residual")
+                and _gemm_res_op() is not None
+                and _persisted(index, f"res|{cfg}", lambda: _res_probe(index), bool)
+            ):
                 _STATE["res"][index] = True
-            if fold_enabled("gelu") and _gemm_gelu_op() is not None and _act_probe(index):
+            if (
+                fold_enabled("gelu")
+                and _gemm_gelu_op() is not None
+                and _persisted(index, f"act|{cfg}", lambda: _act_probe(index), bool)
+            ):
                 _STATE["act"][index] = True
             _tma_folds(index)
     if why is None:
