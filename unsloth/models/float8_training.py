@@ -1943,12 +1943,13 @@ def enable_fp8_lora(
     swapped = _block_swapped_modules(model)
     offload = fp8_kernels.offload_supported()
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
-    if auto:
-        # Rechecked after PEFT: the load-time check ran before the adapters took their memory.
+    if auto and not from_fp8:
+        # Rechecked after PEFT: the load-time check ran before the adapters took their memory. An FP8 checkpoint
+        # keeps converting layer by layer (going 16 bit whole would need far more memory).
         try:
             device = _single_cuda_device(model)
             index = device.index if device.index is not None else torch.cuda.current_device()
-            need = _int8_attach_peak_bytes(model, bool(from_fp8)) + _INT8_LORA_AUTO_VRAM_MARGIN
+            need = _int8_attach_peak_bytes(model) + _INT8_LORA_AUTO_VRAM_MARGIN
             short = _cuda_free_bytes(index) < need
         except Exception:
             short = False
@@ -1957,8 +1958,6 @@ def enable_fp8_lora(
                 "Unsloth: the automatic int8 LoRA base is off: after the adapters, free GPU memory no longer "
                 "covers converting a layer; training stays in 16 bit."
             )
-            if from_fp8:
-                _fp8_checkpoint_to_16bit(model)
             _record_engagement(model, recipe, 0, detail = {"skipped": "free GPU memory"})
             return []
     offloaded = 0
