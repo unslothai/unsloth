@@ -910,15 +910,12 @@ def test_autocast_runs_stock(engaged, monkeypatch):
     assert engaged.calls == [] and G.STATS["qk_norm_rope"] == 0
 
 
-# ---------------------------------------------------------------------------------------------------- FLUX.3
-
-
 def _flux3_pipe():
     return _Pipe(type(G._FLUX3_CLASS, (), {"__module__": G._FLUX3_MODULE})())
 
 
 def _flux3_blocks(dtype):
-    """Per-mode + joint block, cast like Flux3Transformer2DModel (q / k norms stay fp32: _keep_in_fp32_modules)."""
+    """Cast like Flux3Transformer2DModel: q / k norms stay fp32 (_keep_in_fp32_modules)."""
     torch.manual_seed(0)
     blocks = []
     for cls in (f3.Flux3ModeTransformerBlock, f3.Flux3SingleTransformerBlock):
@@ -938,7 +935,6 @@ def _flux3_inputs(
     img = 5,
     compact = False,
 ):
-    """``compact``: one modulation row per sample (diffusion_cond_blocks' default), else one per token (stock)."""
     g = torch.Generator().manual_seed(1)
     hs = torch.randn(batch, img, 64, generator = g).to(dtype)
     ehs = torch.randn(batch, txt, 64, generator = g).to(dtype)
@@ -977,14 +973,13 @@ def test_flux3_installs_on_mps_auto_and_restores(fake_metal):
     parts = {"adaln": True, "qk_norm_rope": True}
     assert G.install_for_pipe(_flux3_pipe(), "mps", "off", None, explicit_off = False) == parts
     assert sorted(G.status()["installed"]) == ["flux3.mode", "flux3.processor", "flux3.single"]
-    # idempotent: a second install keeps the same wrappers, never wraps a wrapper
     kept = f3.Flux3SingleTransformerBlock.__dict__["forward"]
     assert G.install_for_pipe(_flux3_pipe(), "mps", "default", None) == parts
     assert f3.Flux3SingleTransformerBlock.__dict__["forward"] is kept
     assert kept.__wrapped_original__ is _STOCK["f3_single"]
     G.uninstall()
     _assert_stock()
-    G.uninstall()  # idempotent
+    G.uninstall()
     _assert_stock()
 
 
@@ -1058,13 +1053,11 @@ def test_flux3_engaged_matches_stock_in_fp32(engaged, batch, compact):
     got = _run_flux3(mode, single, inputs)
     for a, b in zip(want, got):
         torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
-    # one LN + modulate in the per-mode block, two in the joint block; q and k per attention
     assert G.STATS == {"adaln": 3, "rope": 0, "qk_norm_rope": 4, "fallback": 0}
     assert [c for c in engaged.calls if c[0] == "rope"] == [("rope", 0, 2)] * 4
 
 
 def _ref_glue_bf16(mode, single, inputs):
-    """fp32 CPU reference of the glue contract: every glue site in fp32, one bf16 rounding per kernel output."""
     import copy
 
     m32, s32 = (copy.deepcopy(b).float() for b in (mode, single))
@@ -1095,7 +1088,6 @@ def test_flux3_engaged_bf16_tracks_fp32_no_worse_than_stock(engaged, compact):
 
 @needs_f3
 def test_flux3_qk_prologue_is_one_rounding_of_the_fp32_chain(engaged):
-    """bf16 q / k: stock runs norm + RoPE in fp32 and casts once, so the glue must agree to one bf16 ulp."""
     G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
     torch.manual_seed(4)
     attn = f3.Flux3Attention(query_dim = 64, heads = 2, dim_head = 32).to(torch.bfloat16).eval()
@@ -1127,7 +1119,6 @@ def test_flux3_qk_prologue_is_one_rounding_of_the_fp32_chain(engaged):
 
 @needs_f3
 def test_flux3_strided_fused_qkv_is_read_in_place(engaged):
-    """Fused projections (``to_qkv``) hand the processor chunk views; the kernel reads them through their strides."""
     mode, single = _flux3_blocks(torch.float32)
     attn = mode.attn
     with torch.no_grad():
@@ -1166,7 +1157,6 @@ def test_flux3_replaced_rope_or_hooked_norm_runs_stock(engaged, monkeypatch):
     G.reset_stats()
     mode.attn.norm_k.register_forward_hook(lambda m, a, out: out)
     _run_flux3(mode, single, inputs)
-    # the per-mode attention falls back (q fused, k hooked); the joint one engages
     assert G.STATS["fallback"] == 1 and G.STATS["qk_norm_rope"] == 3
 
 
@@ -1182,8 +1172,6 @@ def test_flux3_grad_enabled_runs_stock(engaged):
 
 @needs_f3
 def test_flux3_installs_over_the_span_forward(engaged):
-    """diffusion_cond_blocks installs its span-aware joint forward first (at load); the glue wraps it, runs its own
-    path for plain calls, hands span calls (reference images) to it, and restores it on uninstall."""
     from core.inference import diffusion_cond_blocks as cb
 
     cls = f3.Flux3SingleTransformerBlock

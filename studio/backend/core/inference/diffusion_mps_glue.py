@@ -922,20 +922,18 @@ def _make_q21_block(mod: Any, prev: Callable) -> Callable:
 
 
 def _torch_rmsnorm(norm: Any, x: Any) -> Optional[tuple]:
-    """(mode, fp32 weight or None, eps) for a plain ``torch.nn.RMSNorm`` over x's last dim, else None."""
     import torch
 
     cls = getattr(torch.nn, "RMSNorm", None)
     if cls is None or type(norm) is not cls or _hooked(norm):
         return None
     if getattr(cls.forward, "__module__", None) != cls.__module__:
-        return None  # torch's forward was replaced
+        return None
     if tuple(norm.normalized_shape) != (x.shape[-1],):
         return None
     mode, weight = _rmsnorm_weight(norm, x)
     if mode is None:
         return None
-    # Stock normalises the float32 upcast, so a None eps is float32's
     eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
     return mode, weight, float(eps)
 
@@ -957,8 +955,6 @@ def _fused_norm_real_rope(x: Any, norm: Any, cos: Any, sin: Any) -> Optional[Any
 
 
 def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
-    """Stock Flux3AttnProcessor.__call__ with the float32 q / k RMSNorm + RoPE + downcast as one kernel per tensor."""
-
     def __call__(
         self,
         attn,
@@ -1031,8 +1027,6 @@ def _make_flux3_mode(prev: Callable) -> Callable:
 
 
 def _make_flux3_single(prev: Callable) -> Callable:
-    """``prev``: stock, or diffusion_cond_blocks' span-aware forward; span calls (reference images) stay on it."""
-
     def forward(
         self,
         hidden_states,
@@ -1085,7 +1079,6 @@ def _make_flux3_single(prev: Callable) -> Callable:
 
 
 def _span_stock(cls: type, current: Any) -> Optional[Any]:
-    """The stock forward diffusion_cond_blocks recorded when ``current`` is its span-aware forward, else None."""
     try:
         from . import diffusion_cond_blocks as cond
     except Exception:  # noqa: BLE001
