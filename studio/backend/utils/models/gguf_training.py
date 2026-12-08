@@ -315,7 +315,7 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
 
 
 def gguf_training_origin(checkpoint_path: str | os.PathLike) -> Optional[dict]:
-    """``{"repo", "filename", "revision"}`` of the Hub GGUF a GGUF run's adapter (its output folder or a checkpoint-N
+    """``{"repo", "filename", "revision", "architecture"}`` of the Hub GGUF a GGUF run's adapter (its output folder or a checkpoint-N
     inside it) was trained on, from its record or the HF cache path it stored; None for a local GGUF or any other
     folder. Lets export fetch the base again once the cache it was trained from is gone."""
     try:
@@ -344,12 +344,17 @@ def gguf_training_origin(checkpoint_path: str | os.PathLike) -> Optional[dict]:
             and filename
         ):
             revision = record.get("base_revision")
-            return {
+            origin = {
                 "repo": repo,
                 "filename": filename,
                 "revision": revision if isinstance(revision, str) and revision else None,
             }
-        return hf_cache_origin(base)
+        else:
+            origin = hf_cache_origin(base)
+        if origin is not None:
+            architecture = record.get("architecture")
+            origin["architecture"] = architecture if isinstance(architecture, str) else None
+        return origin
     return None
 
 

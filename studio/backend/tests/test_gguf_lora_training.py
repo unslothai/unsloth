@@ -675,3 +675,40 @@ def test_a_picked_gguf_trains_its_gguf_beside_safetensors(tmp_path, offline):
                 result = error
         assert result == "ok", (request.model_name, result)
         assert Path(gguf_training.resolve_training_gguf(request.model_name, None, seen[0])) == gguf
+
+
+def test_reloading_a_gguf_run_whose_base_left_the_cache_activates_its_recorded_sidecar(
+    tmp_path, monkeypatch
+):
+    """Export downloads the base again, after the transformers switch: the run's record names the sidecar."""
+    from utils import transformers_version as tv
+    from utils.models.gguf_training import GGUF_LORA_RECORD
+
+    gone = tmp_path / "old_hub" / "models--unsloth--Inkling-2-Mini-GGUF" / "snapshots" / "rev1"
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "adapter_config.json").write_text(
+        json.dumps({"unsloth_gguf_file": str(gone / "Inkling-2-Mini-UD-IQ1_S.gguf")})
+    )
+    (run / GGUF_LORA_RECORD).write_text(
+        json.dumps(
+            {
+                "base_gguf": str(gone / "Inkling-2-Mini-UD-IQ1_S.gguf"),
+                "lora_gguf": "Inkling-2-Mini-UD-IQ1_S-lora-q8_0.gguf",
+                "architecture": "inkling2",
+            }
+        )
+    )
+    called = []
+    monkeypatch.setattr(
+        tv,
+        "activate_transformers_for_gguf_training",
+        lambda gguf_file = None, architecture = None: called.append((gguf_file, architecture)),
+    )
+    monkeypatch.setattr(
+        tv, "get_transformers_activation_tier", lambda *a, **k: pytest.fail("tier probed")
+    )
+    tv.activate_transformers_for_subprocess(str(run))
+    assert called == [(None, "inkling2")]
+    assert tv._gguf_sidecar(architecture = "inkling2")[0] == tv.TRANSFORMERS_GGUF_524_VERSION
+    assert tv._gguf_sidecar(architecture = "qwen3")[0] == tv.TRANSFORMERS_GGUF_VERSION
