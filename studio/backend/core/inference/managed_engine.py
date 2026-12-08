@@ -792,6 +792,8 @@ class ManagedEngine:
         self.model = None
         self.context = 0
         self.phase = "starting"
+        # (bytes done, bytes total) of a download the engine runs itself, while phase is "downloading".
+        self.download_bytes = None
         self._cancel = threading.Event()
         self._lock = threading.RLock()
         self._lease = None
@@ -1390,8 +1392,15 @@ class ManagedEngine:
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
             stage = (self.server or self.adapter).progress(line)
+            # Downloads come before the weights load: a later "x of y GB" line is the engine's own log.
+            if stage == "downloading" and self.phase not in ("starting", "downloading"):
+                stage = None
             if stage and self.phase != "ready":
                 self.phase = stage
+                if stage == "downloading" and self.server is not None:
+                    self.download_bytes = self.server.download(line) or self.download_bytes
+                else:
+                    self.download_bytes = None
             try:
                 clean = self._redact_output(line, exact_secrets)
             except Exception:

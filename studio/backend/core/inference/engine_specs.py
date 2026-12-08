@@ -91,6 +91,10 @@ class ServerEngine:
             return "loading_weights"
         return None
 
+    def download(self, line: str) -> Optional[tuple]:
+        """(bytes done, bytes total) when the line reports a download the engine runs itself."""
+        return None
+
 
 def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[str]:
     if model_path.lower().endswith(".gguf"):
