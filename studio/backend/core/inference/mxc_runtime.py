@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Select and verify Studio's pinned Microsoft WXC executable."""
+"""Select and verify Studio's pinned Microsoft MXC runtime."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class MxcPin:
     revision: str
     archive_size: int
     archive_sha256: str
-    # (architecture, "exec" | "prep") -> (archive member, size, sha256)
+    # (architecture, "exec" | "prep" | "ffi") -> (archive member, size, sha256)
     artifacts: dict
 
     @property
@@ -69,20 +69,30 @@ class MxcPin:
 
 # Native BaseContainer only (1.1.0 removed the AppContainer + DACL tier, microsoft/mxc#1558).
 PRIMARY_PIN = MxcPin(
-    version = "1.1.0",
-    revision = "c66201839d63cae2239db5e92f1f1d6076cf5181",
-    archive_size = 40_567_504,
-    archive_sha256 = "22806bcc1ff61768c47c8463905129cd479a96bcfcd54c9acf93f316e4b82e19",
+    version = "1.2.0",
+    revision = "d666552e8d88074f337ac522973341221f5f15cb",
+    archive_size = 42_477_758,
+    archive_sha256 = "558cf66934a8f0c7f20f5dfd22821ce0f1f65dba0de169cba88defb77135e40d",
     artifacts = {
         ("x86_64", "exec"): (
             "package/bin/x64/wxc-exec.exe",
-            12_700_520,
-            "6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a",
+            13_121_848,
+            "9c2b91cee2a44e11b0b34a625effdbdfc241352385f720f2b309309289425f81",
+        ),
+        ("x86_64", "ffi"): (
+            "package/bin/x64/mxc_ffi.dll",
+            8_812_896,
+            "35f0f151b90c53b5a64bf250c7449b6691bcb3c77ccf879fba828f2a9aae65c8",
         ),
         ("arm64", "exec"): (
             "package/bin/arm64/wxc-exec.exe",
-            7_278_392,
-            "afbffebc7ba0ef06c6cd24eff0a3792db3e25faca388e4aaca092745ea328fd6",
+            7_584_064,
+            "e068714a4de7d7e1a865cad18b523641e4bd11d383e9bafdd5196b0a094987ac",
+        ),
+        ("arm64", "ffi"): (
+            "package/bin/arm64/mxc_ffi.dll",
+            6_933_856,
+            "4d524a65dc756edcbada1907c634d6065af00fbb280aaf89465665ad40c855b5",
         ),
     },
 )
@@ -135,6 +145,7 @@ MIN_WINDOWS_BUILD = 26100
 
 _WXC_EXEC_NAME = "wxc-exec.exe"
 _WXC_HOST_PREP_NAME = "wxc-host-prep.exe"
+_MXC_FFI_NAME = "mxc_ffi.dll"
 _ARTIFACT_NAMES = {"exec": _WXC_EXEC_NAME, "prep": _WXC_HOST_PREP_NAME}
 logger = logging.getLogger(__name__)
 _lock = threading.RLock()
@@ -377,7 +388,7 @@ def _windows_release() -> tuple[int, int, int] | None:
 
 
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:
-    """Whether this Windows has the built-in container MXC 1.1.0 needs; None when it cannot tell."""
+    """Whether this Windows has the built-in container the primary pin needs; None when it cannot tell."""
     if release is None:
         return None
     product_type, build, ubr = release
@@ -403,7 +414,7 @@ def _release_label(release: tuple[int, int, int] | None) -> str:
 
 
 def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
-    """The installer saw MXC 1.1.0 report no built-in container on this exact Windows release."""
+    """The installer saw the primary pin report no built-in container on this exact Windows release."""
     label = _release_label(_windows_release() if release is None else release)
     try:
         recorded = json.loads(_demoted_marker_path().read_text(encoding = "utf-8"))
@@ -436,7 +447,7 @@ def forced_pin() -> MxcPin | None:
 
 
 def target_pin() -> MxcPin:
-    """The pin the installer puts on this PC: MXC 1.1.0 where Windows has the built-in container, else 1.0.1."""
+    """The primary pin where Windows has the built-in container, else the legacy pin."""
     forced = forced_pin()
     if forced is not None:
         return forced
@@ -499,7 +510,7 @@ def _artifact(
 
 
 def artifact(kind: str, pin: MxcPin | None = None) -> tuple[str, int, str]:
-    """(package member, size, sha256) of ``exec`` or ``prep`` for this PC's architecture."""
+    """(package member, size, sha256) of ``exec``, ``prep`` or ``ffi`` for this PC."""
     return _artifact(_expected_architecture(), kind, pin)
 
 
@@ -708,6 +719,41 @@ def acquire_runtime(*, package_root: Path | None = None, pin: MxcPin | None = No
 def acquire_host_prep(*, package_root: Path | None = None) -> RuntimeLease:
     """Pinned wxc-host-prep held deny-write, so the elevated launch runs the verified bytes."""
     return _acquire(selected_host_prep, package_root, _WXC_HOST_PREP_NAME)
+
+
+_ffi_libraries: dict[tuple, object] = {}
+
+
+def load_ffi_library(runtime: RuntimeInfo):
+    """Load a pinned DLL once, retaining its deny-write/delete guard for its lifetime."""
+    import ctypes
+
+    architecture = runtime.architecture
+    try:
+        _member, size, digest = runtime.pin.artifacts[(architecture, "ffi")]
+    except KeyError:
+        raise MxcRuntimeUnavailable(
+            f"Microsoft MXC {runtime.pin.version} has no approved mxc_ffi.dll; using wxc-exec.exe"
+        ) from None
+    path = runtime.path.parent / _MXC_FFI_NAME
+    key = (str(path), architecture, runtime.pin.revision, size, digest)
+    with _lock:
+        if key in _ffi_libraries:
+            return _ffi_libraries[key]
+
+        def select(*, package_root):
+            return _validate_artifact(package_root, _MXC_FFI_NAME, "ffi", runtime.pin)
+
+        lease = _acquire(select, runtime.path.parent, _MXC_FFI_NAME)
+        try:
+            # Dependencies may come only from the verified directory or System32.
+            library = ctypes.CDLL(str(lease.info.path), winmode = 0x900)
+        except OSError as exc:
+            lease.release()
+            raise MxcRuntimeUnavailable(f"could not load the approved mxc_ffi.dll: {exc}") from exc
+        library._mxc_runtime_lease = lease
+        _ffi_libraries[key] = library
+        return library
 
 
 def _run_wxc_probe(

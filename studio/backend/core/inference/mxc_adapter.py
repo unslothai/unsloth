@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Direct adapter for Microsoft's pinned ``wxc-exec.exe`` release."""
+"""Verified Microsoft MXC dispatch through the executor or opt-in C ABI."""
 
 from __future__ import annotations
 
 import base64
+from contextlib import ExitStack
+import logging
 import os
 import subprocess
 
 from . import mxc_policy, mxc_runtime
 
 MAX_CONFIG_BASE64 = 24_000
+logger = logging.getLogger(__name__)
 
 
 class MxcAdapterError(RuntimeError):
@@ -44,7 +47,7 @@ def spawn(
     cancel_event = None,
     popen_kwargs: dict | None = None,
 ):
-    """Verify the request and start the approved WXC executable directly."""
+    """Verify the request and dispatch through the approved MXC runtime."""
     if cancel_event is not None and cancel_event.is_set():
         raise MxcLaunchCancelled(
             "MXC launch cancelled before dispatch",
@@ -98,18 +101,33 @@ def spawn(
             env = _control_environment(),
             close_fds = True,
         )
-        try:
-            proc = subprocess.Popen(
-                [str(runtime_lease.info.path), "--config-base64", encoded],
-                **options,
-            )
-        except OSError as exc:
-            raise MxcAdapterError(
-                f"could not start the approved wxc-exec.exe: {exc}",
-                stage = "spawn",
-            ) from exc
+        from . import mxc_ffi_backend
 
-        # WXC may have created the workload from here: never replay the command on the host
+        # Keep the legacy journal and permission restoration in the executor process.
+        if (
+            mxc_ffi_backend.enabled()
+            and not fallback["allowDaclMutation"]
+            and mxc_ffi_backend.supports_options(options)
+        ):
+            try:
+                proc = mxc_ffi_backend.spawn(encoded_config, options, runtime_lease.info)
+            except mxc_runtime.MxcRuntimeUnavailable as exc:
+                logger.info("MXC DLL unavailable; retaining the verified CLI backend: %s", exc)
+            except mxc_ffi_backend.FfiSpawnError as exc:
+                raise MxcAdapterError(str(exc), stage = "engine", may_have_started = True) from exc
+        if proc is None:
+            try:
+                proc = subprocess.Popen(
+                    [str(runtime_lease.info.path), "--config-base64", encoded],
+                    **options,
+                )
+            except OSError as exc:
+                raise MxcAdapterError(
+                    f"could not start the approved wxc-exec.exe: {exc}",
+                    stage = "spawn",
+                ) from exc
+
+        # MXC may have created the workload from here: never replay the command on the host
         proc._mxc_dispatched = True
         proc._mxc_backend_tier = "unknown"
         proc._mxc_policy_hash = request["policyHash"]
@@ -136,24 +154,26 @@ def spawn(
 def completion_result(proc) -> dict:
     if not getattr(proc, "_mxc_dispatched", False):
         raise MxcAdapterError(
-            "the process has no WXC dispatch evidence",
+            "the process has no MXC dispatch evidence",
             stage = "completion",
             may_have_started = True,
         )
     if proc.poll() is None:
         raise MxcAdapterError(
-            "wxc-exec.exe has not completed",
+            "the MXC workload has not completed",
             stage = "completion",
             may_have_started = True,
         )
     reason = getattr(proc, "_unsloth_completion_reason", None)
     if reason not in {"finished", "timed_out", "cancelled"}:
         raise MxcAdapterError(
-            "wxc-exec.exe exited without a trusted Unsloth completion state",
+            "the MXC workload exited without a trusted Unsloth completion state",
             stage = "completion",
             may_have_started = True,
         )
-    cleanup = "complete"
+    from .mxc_ffi_backend import FfiProcess
+
+    cleanup = "deferred" if isinstance(proc, FfiProcess) else "complete"
     if reason != "finished" and getattr(proc, "_mxc_dacl", False):
         # A forced kill skips wxc-exec's own ACE restore; replay the journal now, not at the next start.
         cleanup = (
@@ -161,7 +181,7 @@ def completion_result(proc) -> dict:
         )
     return {
         "exitCode": int(proc.returncode),
-        "timedOut": reason == "timed_out",
+        "timedOut": reason == "timed_out" or bool(getattr(proc, "timed_out", False)),
         "cancelled": reason == "cancelled",
         "cleanup": cleanup,
         "backendTier": "unknown",
@@ -170,14 +190,15 @@ def completion_result(proc) -> dict:
 
 
 def release_runtime(proc) -> None:
-    runtime_lease = getattr(proc, "_mxc_runtime_lease", None)
-    if runtime_lease is not None:
-        proc._mxc_runtime_lease = None
-        runtime_lease.release()
-    drive_alias = getattr(proc, "_mxc_drive_alias", None)
-    if drive_alias is not None:
-        proc._mxc_drive_alias = None
-        drive_alias.release()
+    from .mxc_ffi_backend import FfiProcess
+    with ExitStack() as cleanup:
+        for attribute in ("_mxc_drive_alias", "_mxc_runtime_lease"):
+            lease = getattr(proc, attribute, None)
+            if lease is not None:
+                setattr(proc, attribute, None)
+                cleanup.callback(lease.release)
+        if isinstance(proc, FfiProcess):
+            proc.release()
 
 
 def abort(proc, *, grace_seconds: float = 1) -> None:

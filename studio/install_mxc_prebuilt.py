@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Install Microsoft's pinned WXC executables for Studio on Windows: MXC 1.1.0, or 1.0.1 without BaseContainer."""
+"""Install Microsoft's pinned MXC runtime for Studio on Windows: 1.2.0, or 1.0.1 without BaseContainer."""
 
 from __future__ import annotations
 
@@ -102,6 +102,9 @@ def _approved_members(pin: mxc_runtime.MxcPin) -> dict[str, tuple[str, int]]:
     if pin.has_host_prep:
         prep_member, prep_size, _ = mxc_runtime.artifact("prep", pin)
         members[prep_member] = ("wxc-host-prep.exe", prep_size)
+    if (mxc_runtime._expected_architecture(), "ffi") in pin.artifacts:
+        ffi_member, ffi_size, _ = mxc_runtime.artifact("ffi", pin)
+        members[ffi_member] = ("mxc_ffi.dll", ffi_size)
     return members
 
 
@@ -109,6 +112,8 @@ def _validate_install(install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
     mxc_runtime._validate_runtime(install_dir, pin)
     if pin.has_host_prep:
         mxc_runtime._validate_host_prep(install_dir, pin)
+    if (mxc_runtime._expected_architecture(), "ffi") in pin.artifacts:
+        mxc_runtime._validate_artifact(install_dir, "mxc_ffi.dll", "ffi", pin)
 
 
 def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
@@ -121,7 +126,7 @@ def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
 
 
 def _replay_retiring_journal(install_dir: Path, incoming: mxc_runtime.MxcPin | None = None) -> None:
-    """Let the retiring DACL runtime restore its journal's ACEs; raise (keeping it) if 1.1.0 would replace it unrestored."""
+    """Replay the retiring DACL runtime's journal before a runtime without DACL support replaces it."""
     journal = mxc_runtime.dacl_state_path()
     executable = install_dir / "wxc-exec.exe"
     last_chance = incoming is not None and not incoming.has_host_prep
@@ -250,7 +255,7 @@ def _validate_archive_entries(
 
 
 class NoBuiltinContainer(Exception):
-    """The candidate MXC 1.1.0 runtime's own probe found no built-in container on this Windows."""
+    """The candidate primary runtime's own probe found no built-in container on this Windows."""
 
     def __init__(self, tier: str | None) -> None:
         super().__init__(f"wxc-exec --probe tier: {tier}")
@@ -258,11 +263,11 @@ class NoBuiltinContainer(Exception):
 
 
 class KeptCurrentRuntime(Exception):
-    """No verdict on the MXC 1.1.0 candidate, so the working runtime already installed stays."""
+    """No verdict on the primary candidate, so the working runtime already installed stays."""
 
 
 def _require_builtin_container(root: Path, *, install_dir: Path | None = None) -> None:
-    """Raise NoBuiltinContainer when MXC 1.1.0 at ``root`` reports another tier, or none.
+    """Raise NoBuiltinContainer when the primary pin at ``root`` reports another tier, or none.
 
     No verdict never demotes; it keeps a working 1.0.1 at ``install_dir`` instead of replacing it unproven.
     """

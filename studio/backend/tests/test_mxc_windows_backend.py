@@ -863,7 +863,12 @@ def test_auto_cancellation_before_dispatch_never_replays_on_host(monkeypatch, tm
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "requires Windows MXC launch routing")
-def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("stage", "may_have_started"), [("dispatch", True), ("engine", True), ("engine", False)]
+)
+def test_auto_failure_after_possible_dispatch_never_replays_on_host(
+    monkeypatch, tmp_path, stage, may_have_started
+):
     from core.inference import mxc_adapter, sandbox_windows_mxc
 
     plan = _plan(tmp_path, "auto")
@@ -886,8 +891,8 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             mxc_adapter.MxcAdapterError(
                 "WXC process state was lost",
-                stage = "dispatch",
-                may_have_started = True,
+                stage = stage,
+                may_have_started = may_have_started,
             )
         ),
     )
@@ -899,7 +904,9 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
     prepared = os_sandbox.prepare_tool_launch(plan)
     with pytest.raises(os_sandbox.SandboxBuildError, match = "without host replay"):
         os_sandbox.spawn_prepared_launch(prepared)
-    assert prepared.execution_record.execution_status == "unknown_start"
+    assert prepared.execution_record.execution_status == (
+        "unknown_start" if may_have_started else "not_started"
+    )
 
 
 def test_uncertain_completion_is_terminal_and_invalidates_probe(monkeypatch, tmp_path):
