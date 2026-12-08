@@ -764,3 +764,22 @@ def test_tokenizer_reads_without_the_packed_load(tmp_path):
         packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
     packed = _drop_tokens_outside_the_gguf(packed)
     assert tokenizer.get_vocab() == packed.get_vocab()
+
+
+def test_tokenizer_retry_fetches_no_other_shards(tmp_path, monkeypatch):
+    """The tokenizer sits in a split GGUF's first shard: the packed scope retry must not download the rest."""
+    _skip_unless_supported()
+    import huggingface_hub
+
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    config, state, tensors = _build("e2b")
+    kv = _metadata(config, "e2b") | {"tokenizer.ggml.scores": ("af32", [0.0] * _VOCAB)}
+    snapshot = tmp_path / "models--owner--repo" / "snapshots" / "abc"
+    snapshot.mkdir(parents = True)
+    name = os.path.basename(_write(snapshot / "tiny-E2B-00001-of-00002.gguf", kv, tensors))
+    fetched = []
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: fetched.append(a))
+    tokenizer = load_gguf_tokenizer_if_missing(str(snapshot), name)
+    assert tokenizer is not None and len(tokenizer.get_vocab()) > 1
+    assert fetched == []
