@@ -31,6 +31,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     defer._reset_for_tests()
     monkeypatch.setattr(g8, "_NOTED_PLACE", {})
+    monkeypatch.setattr(g8, "_LOAD_CARDS", set())
     for d in _cut_dicts():
         d.pop(_IDX, None)
     yield
@@ -226,6 +227,38 @@ def test_the_noted_placement_splits_group_offload_by_denoiser_residency(
     from core.inference import diffusion as dif
 
     monkeypatch.setattr(dif, "denoiser_offload", lambda pipe, p: residency)
-    _load()
     dif.note_int8_placement(object(), policy)
-    assert g8._CUT_PLACE.get(_IDX) == expect
+    assert g8._NOTED_PLACE == {"place": expect}
+
+
+def test_the_next_load_in_the_process_starts_from_the_race_winners(disk):
+    """A veto sends tiles back for its load only: the plan the next load reuses in process holds them again."""
+    _veto_under("streaming")
+    g8._step_reset(_IDX)
+    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+    assert g8.note_placement("none", None, indices = [_IDX]) == 0
+    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+
+
+def test_note_placement_reaches_only_this_loads_image_cards(disk):
+    _veto_under("streaming")
+    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
+    g8._CUT_LIVE_LATER[_IDX] = {"owner": 0}
+    assert g8.install(None) == 0  # the next load: a card no swap of it touched is left alone
+    assert g8.note_placement("streaming") == 0
+    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+    g8._swap_reset(_IDX)
+    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
+    g8._CUT_DONE[_IDX] = {_KEY}
+    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
+    assert g8.note_placement("streaming") == 0  # swapped, but no image step session on it
+    g8._CUT_LIVE_LATER[_IDX] = {"owner": 0}
+    assert g8.note_placement("streaming") == 1
+    assert g8._CUT_PLAN.get(_IDX, {}) == {}
+
+
+def test_an_unload_forgets_the_loads_cards_and_placement(disk):
+    g8._swap_reset(_IDX)
+    g8.note_placement("streaming", None, indices = [])
+    g8.cancel_deferred_race()
+    assert g8._LOAD_CARDS == set() and g8._NOTED_PLACE == {}

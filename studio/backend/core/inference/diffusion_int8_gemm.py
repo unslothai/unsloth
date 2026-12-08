@@ -804,6 +804,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_PACE,
         _CUT_HUGE_VETO,
         _CUT_PLACE,
+        _CUT_VETOED,
     ):
         d.pop(index, None)
 
@@ -1895,6 +1896,11 @@ _CUT_PLACE: dict = {}
 # "place" -> the placement the current load noted; ``install`` clears it, so a first-forward ``_swap_on`` (deferred
 # install, after the load noted it) keeps this load's placement and never a previous load's
 _NOTED_PLACE: dict = {}
+# cards this load swapped INT8 Linears on (``_swap_reset``); ``install`` and an unload clear it
+_LOAD_CARDS: set = set()
+# index -> {shape key: {row bucket: tile}} a step / render veto sent back this load; the next load starts from the
+# race winners again, so only its own placement's vetoes apply
+_CUT_VETOED: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
@@ -1972,7 +1978,12 @@ def _verdict_holds(verdict: dict, index: Any = None) -> bool:
 
 
 def _step_reset(index: int) -> None:
-    """A new load on card ``index``: drop step check state."""
+    """A new load on card ``index``: drop step check state; the plan gets back the tiles last load's vetoes took."""
+    vetoed = _CUT_VETOED.pop(index, None)
+    if vetoed:
+        plan = _CUT_PLAN.setdefault(index, {})
+        for key, tiles in vetoed.items():
+            plan.setdefault(key, {}).update(tiles)
     for d in (
         _CUT_MIX,
         _CUT_STEP,
@@ -1989,6 +2000,7 @@ def _step_reset(index: int) -> None:
 def _swap_reset(index: int) -> None:
     """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
     _step_reset(index)
+    _LOAD_CARDS.add(index)
     if "place" in _NOTED_PLACE:
         _CUT_PLACE[index] = _NOTED_PLACE["place"]
 
@@ -2098,6 +2110,8 @@ def _step_back(index: int, losers: list) -> None:
     for key, b in losers:
         entry = plan.get(key)
         if entry:
+            if entry.get(int(b)) is not None:
+                _CUT_VETOED.setdefault(index, {}).setdefault(key, {})[int(b)] = entry[int(b)]
             entry[int(b)] = None  # ``slot`` reads the bucket's own entry first
     for key, b in dropped:
         entry = plan.get(key)
@@ -2221,7 +2235,10 @@ def note_placement(
     moved = 0
     place = None if placement is None else str(placement)
     _NOTED_PLACE["place"] = place
-    for index in list(indices if indices is not None else _CUT_CKEY):
+    if indices is None:
+        # this load's cards with an image step session (``_plan_or_defer``): never a card an earlier load left
+        indices = [i for i in _LOAD_CARDS if i in _CUT_LIVE_LATER]
+    for index in list(indices):
         _CUT_PLACE[index] = place
         try:
             moved += _step_apply(index, logger)
@@ -3058,6 +3075,8 @@ def cancel_deferred_race(owner: Any = None) -> None:
         pass
     if owner is None:
         _CUT_DEFER_KEYS.clear()
+        _LOAD_CARDS.clear()
+        _NOTED_PLACE.clear()
         return
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
@@ -4662,6 +4681,7 @@ def install(
     """Idempotent, returns the candidate count; must run before the first compiled forward; block-streamed denoisers need device or keep stock path.
     ``exact``: only the routes bit-identical to torchao's eager Linear (``install_eager``)."""
     _NOTED_PLACE.clear()
+    _LOAD_CARDS.clear()
     if int8_gemm_mode() == "off" or transformer is None:
         return 0
     if device is not None:
