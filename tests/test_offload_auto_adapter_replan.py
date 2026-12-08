@@ -207,7 +207,8 @@ def test_attention_only_adapters_bring_layers_back():
     ns, state = _harness(layer_bytes, free_before_swap)
     model = _tiny_moe(targets_experts = False)
     _load_time_plan(ns, model)
-    swapper = ns["install_block_swap"](model, None)
+    # get_peft_model passes 0 when the caller named no count.
+    swapper = ns["install_block_swap"](model, 0)
     kept = len(getattr(swapper, "indices", None) or ())
     expected = max(0, -(-(dense_reserve - free_before_swap) // layer_bytes))
     assert kept == expected < LOAD_SWAPPED
@@ -226,7 +227,7 @@ def test_expert_adapters_keep_the_load_time_plan():
     ns, state = _harness(layer_bytes, free_before_swap)
     model = _tiny_moe(targets_experts = True)
     loaded = _load_time_plan(ns, model)
-    assert ns["install_block_swap"](model, None) is loaded
+    assert ns["install_block_swap"](model, 0) is loaded
     assert loaded.indices == list(range(LOAD_SWAPPED)) and not state.removed
     assert getattr(model, "_unsloth_offload_layers_auto", None) is None
 

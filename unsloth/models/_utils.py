@@ -13913,7 +13913,10 @@ def install_block_swap(
             "nothing to save and the slot pool runs dry mid-forward."
         )
     if existing is not None:
-        if offload_layers in (None, "auto"):
+        # get_peft_model passes 0 when the caller named no count.
+        if offload_layers in (None, "auto") or (
+            offload_layers == 0 and not isinstance(offload_layers, bool)
+        ):
             return _replan_load_auto_offload_for_adapters(model, existing)
         return existing
     if getattr(model, "vllm_engine", None) is not None:
