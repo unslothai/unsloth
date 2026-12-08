@@ -43,7 +43,31 @@ WAN_FAMILIES = frozenset(
 LTX25_FAMILY = "ltx-2.5"
 BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
 # TI2V-5B has no image encoder: a row's only conditioning is its own first-frame latent (see per_row_first_frame).
-FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+# LTX-2.5 neither: LTX2ConditionPipeline VAE-encodes each start frame (argmax, after its CRF round trip) and overwrites
+# that clip's first latent frame, so each row gets its own condition and noise (per_row_ltx25_conditions).
+FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
+# ``0``: LTX-2.5 image-to-video clips render one at a time again (text-to-video batching is unaffected).
+LTX25_I2V_ENV = "UNSLOTH_VIDEO_BATCH_LTX25_I2V"
+
+
+def first_frame_batches(family: Optional[str]) -> bool:
+    """Whether first-frame (image-to-video) clips of ``family`` share a denoise with each other."""
+    if family not in FIRST_FRAME_FAMILIES:
+        return False
+    if family == LTX25_FAMILY:
+        return (os.environ.get(LTX25_I2V_ENV) or "").strip().lower() not in _OFF
+    return True
+
+
+def first_frame_load_decline(state: Any) -> Optional[str]:
+    """Why this load renders a first-frame clip alone even where the family batches them: a resident compiled LTX-2.5
+    load batches only the text-to-video shapes it compiles in idle time (image-to-video steps a per-token timestep)."""
+    fam = getattr(getattr(state, "family", None), "name", None)
+    if fam == LTX25_FAMILY and resident_compiled(state):
+        return "a resident compiled load batches text-to-video clips only"
+    return None
+
+
 # Compute capabilities Auto batches Wan on (TI2V-5B, Low VRAM): A100 1.54x by 2, 1.71x by 4, byte-identical to solo.
 # L4 only 1.01-1.04x and batched clips drift from solo renders, so it stays serial unless forced.
 WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
@@ -435,7 +459,7 @@ def request_decline_reason(
     """Why this request renders alone, else None. A first frame alone batches on ``FIRST_FRAME_FAMILIES``."""
     if last_frame is not None:
         return "image-conditioned clips render alone"
-    if first_frame is not None and family not in FIRST_FRAME_FAMILIES:
+    if first_frame is not None and not first_frame_batches(family):
         return "image-conditioned clips render alone"
     if references:
         return "reference-conditioned clips render alone"
@@ -746,6 +770,78 @@ def per_row_first_frame(pipe: Any, images: list):
                     pipe.prepare_latents = original
                 else:
                     del pipe.prepare_latents
+            except Exception:  # noqa: BLE001 -- cleanup is best-effort
+                pass
+
+    return _ctx()
+
+
+def per_row_ltx25_conditions(runner: Any, images: list):
+    """LTX-2.5 image-to-video: build each row's latents through its own one-clip ``prepare_latents`` call, with that
+    clip's start frame in place of the call's one condition and that clip's generator. Each row gets its solo CRF
+    round trip, canvas fit, VAE encode, first-frame overwrite and noise draw, in every stage. Stock Diffusers applies
+    one condition list to the whole batch and draws its encode from ``generator[0]``."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _ctx():
+        original = getattr(runner, "prepare_latents", None)
+        if not callable(original) or len(images) <= 1:
+            yield
+            return
+        import copy
+        import inspect
+
+        signature = inspect.signature(original)
+        had_own = "prepare_latents" in getattr(runner, "__dict__", {})
+
+        def prepare_latents(*args: Any, **kwargs: Any) -> Any:
+            bound = signature.bind_partial(*args, **kwargs).arguments
+            conditions = bound.get("conditions")
+            if conditions is not None and not isinstance(conditions, (list, tuple)):
+                conditions = [conditions]
+            generator = bound.get("generator")
+            if (
+                not conditions
+                or len(conditions) != 1
+                or int(getattr(conditions[0], "index", 0) or 0) != 0
+                or int(bound.get("batch_size") or 1) != len(images)
+                or not isinstance(generator, (list, tuple))
+                or len(generator) != len(images)
+            ):
+                # Another clip's start frame on this row would be silently wrong: render the clips alone instead.
+                raise BatchDoesNotFit("this pipeline cannot take one start frame per clip")
+            import torch
+
+            latents = bound.get("latents")
+            rows = []
+            for i, picture in enumerate(images):
+                condition = copy.copy(conditions[0])
+                condition.frames = picture
+                call = dict(bound)
+                call["conditions"] = [condition]
+                call["batch_size"] = 1
+                call["generator"] = generator[i]
+                call["latents"] = None if latents is None else latents[i : i + 1]
+                rows.append(original(**call))
+            return tuple(
+                None if rows[0][j] is None else torch.cat([row[j] for row in rows], dim = 0)
+                for j in range(len(rows[0]))
+            )
+
+        prepare_latents.__wrapped__ = original
+        try:
+            runner.prepare_latents = prepare_latents
+        except Exception:  # noqa: BLE001 -- a pipe that refuses assignment: the caller renders alone
+            raise BatchDoesNotFit("this pipeline cannot take one start frame per clip")
+        try:
+            yield
+        finally:
+            try:
+                if had_own:
+                    runner.prepare_latents = original
+                else:
+                    del runner.prepare_latents
             except Exception:  # noqa: BLE001 -- cleanup is best-effort
                 pass
 

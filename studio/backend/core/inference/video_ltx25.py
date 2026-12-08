@@ -2026,7 +2026,8 @@ def prepare_scheduler(pipe: Any, *, dev: bool) -> str:
 
 def condition_pipe(pipe: Any) -> Any:
     """``LTX2ConditionPipeline`` over the loaded pipe's modules (built once), sharing its video processor so Studio's
-    frame conversion applies, and its remote ``encode_prompt``."""
+    frame conversion applies, and its remote ``encode_prompt``: read through the pipe at every call, so a wrapper
+    installed on it after this build (a batch's per-clip ``video_batch.per_row_encode``) applies here too."""
     cached = getattr(pipe, "_unsloth_ltx25_condition_pipe", None)
     if cached is not None:
         return cached
@@ -2041,7 +2042,11 @@ def condition_pipe(pipe: Any) -> Any:
     components = {k: v for k, v in pipe.components.items() if k in params}
     cond = LTX2ConditionPipeline(**components)
     cond.video_processor = pipe.video_processor
-    cond.encode_prompt = pipe.encode_prompt
+
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        return pipe.encode_prompt(*args, **kwargs)
+
+    cond.encode_prompt = encode_prompt
     try:
         cond.set_progress_bar_config(disable = True)
     except Exception:  # noqa: BLE001 -- cosmetic
@@ -2310,6 +2315,30 @@ def _render(
 
     from .video_ltx2 import ltx23_verbatim_sigmas
 
+    # Batched clips (video_batch): one start frame per row, the first one the job's own.
+    images = list(image) if isinstance(image, (list, tuple)) else None
+    if images is not None and len(images) > 1:
+        if dev:
+            from .video_batch import BatchDoesNotFit
+
+            # video_batch.load_decline_reason keeps dev loads serial; never one start frame for every row.
+            raise BatchDoesNotFit("the LTX-2.5 dev DiT renders one clip per denoise")
+        from .video_batch import per_row_ltx25_conditions
+        with per_row_ltx25_conditions(condition_pipe(pipe), images):
+            return _render(
+                pipe,
+                kwargs,
+                dev = dev,
+                image = images[0],
+                upsampler = upsampler,
+                on_step = on_step,
+                cancel = cancel,
+                on_stage = on_stage,
+                fused_decision = fused_decision,
+                speed_mode = speed_mode,
+            )
+    if images is not None:
+        image = images[0] if images else None
     client = getattr(pipe, "_unsloth_ltx25_encoder", None)
     if client is not None:
         client.cancel_event = cancel
