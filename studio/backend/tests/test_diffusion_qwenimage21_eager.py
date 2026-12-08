@@ -417,6 +417,33 @@ def test_ours_over_the_fused_qkv_helper_never_poses_as_it_and_unwinds_after_its_
     assert qmod._qwenimage21_prepare_qkv is stock
 
 
+def test_a_second_fused_owner_under_ours_never_rewraps_nor_drops_the_first(monkeypatch):
+    """Fused helper, ours on it, then another fused owner: it finds its helper in the chain, wraps nothing and keeps
+    both owners, so one release leaves the helper live; the last release tears it down and ours stops calling it."""
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    stock = _bare_helper(monkeypatch)
+    try:
+        assert q21f._patch_prepare(None, "fused")
+        fused = qmod._qwenimage21_prepare_qkv
+        assert e.install()
+        ours = qmod._qwenimage21_prepare_qkv
+        assert q21f._patch_prepare(None, "qkrope")
+        assert qmod._qwenimage21_prepare_qkv is ours
+        assert q21f._STATE["owners"] == {"fused", "qkrope"} and q21f._STATE["installed"] is fused
+        q21f.release_prepare("qkrope")
+        assert q21f._STATE.get("installed") is fused and e._live_stock(fused) is fused
+        q21f.release_prepare("fused")
+        assert e._live_stock(fused) is stock  # ours' fallback now skips the torn-down helper
+    finally:
+        e.uninstall()
+        for owner in ("fused", "qkrope"):
+            q21f.release_prepare(owner)
+        with q21f._LOCK:
+            q21f._restore_prepare()
+    assert qmod._qwenimage21_prepare_qkv is stock
+
+
 def test_the_load_site_installs_before_tp2_placement():
     """Studio's order on an eager TP-2 load: this step at the load site, then TP-2 placement, whose shard copies
     carry the per-attention state set here (shard_attentions covers a later set_state / demote)."""

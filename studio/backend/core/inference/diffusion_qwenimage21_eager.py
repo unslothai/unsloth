@@ -299,12 +299,30 @@ def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
     return bool(wants(attn, hidden_states, rotary_emb))
 
 
+def _live_stock(stock: Any) -> Any:
+    """``stock`` minus any fused-QKV helper torn down while ours sat on it (it can no longer remove itself)."""
+    if not getattr(stock, "__unsloth_q21_fused__", False):
+        return stock
+    from . import diffusion_qwenimage21_fused as q21f
+
+    while (
+        getattr(stock, "__unsloth_q21_fused__", False)
+        and getattr(stock, "__wrapped__", None) is not None
+        and q21f._STATE.get("installed") is not stock
+    ):
+        stock = stock.__wrapped__
+    return stock
+
+
 def _make_prepare(mod: Any, stock: Any) -> Any:
+    over_fused = bool(getattr(stock, "__unsloth_q21_fused__", False))
+
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
         if rotary_emb is None or not active(attn) or _shard_fused(attn, hidden_states, rotary_emb):
-            return stock(
+            fn = _live_stock(stock) if over_fused else stock
+            return fn(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
         import torch
@@ -419,26 +437,16 @@ def uninstall() -> None:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001
         return
-    with _LOCK:
-        # Only from the top: under another wrapper (the fused-QKV helper) ours stays, and with it its state.
-        if not getattr(
-            getattr(mod, "_qwenimage21_prepare_qkv", None), "__unsloth_q21_eager__", False
-        ):
-            return
-        stock = _STOCK.pop("prepare", None)
-        _STOCK.pop("installed", None)
-        try:
-            from . import diffusion_qwenimage21_fused as q21f
+    from . import diffusion_qwenimage21_fused as q21f
 
-            # a fused-QKV helper torn down while ours sat on it: drop it too, it can no longer remove itself
-            while (
-                getattr(stock, "__unsloth_q21_fused__", False)
-                and q21f._STATE.get("installed") is not stock
-                and getattr(stock, "__wrapped__", None) is not None
-            ):
-                stock = stock.__wrapped__
-        except Exception:  # noqa: BLE001
-            pass
+    # Lock order eager -> fused (the fused module never takes ours): its teardown cannot interleave the unwind.
+    with _LOCK, q21f._LOCK:
+        # Only from the top, by identity: under another wrapper (the fused-QKV helper) ours stays, with its state.
+        installed = _STOCK.get("installed")
+        if installed is None or getattr(mod, "_qwenimage21_prepare_qkv", None) is not installed:
+            return
+        stock = _live_stock(_STOCK.pop("prepare", None))
+        _STOCK.pop("installed", None)
         if stock is not None:
             mod._qwenimage21_prepare_qkv = stock
 
