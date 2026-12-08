@@ -314,7 +314,8 @@ def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
         torch.arange(num_blocks, device = logits.device) == last, float("inf")
     )
     # Lowest block index among equal block scores: the same blocks at any padded width.
-    top = lowest_index_topk(scores, min(topk_blocks, num_blocks))
+    # Blocks past ``last`` are -inf: the lens hint skips the tie fix-up for them.
+    top = lowest_index_topk(scores, min(topk_blocks, num_blocks), last + 1)
     keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
         -1, top, scores.gather(-1, top) > float("-inf")
     )
@@ -363,6 +364,7 @@ def _fix_tied_rows(score, above, thr, need, rows, out, k):
 # Score elements up to which lowest_index_topk ranks by a unique (score, index) key: no host round trip, which
 # matters in launch-bound forwards (decoding, short rows). Larger inputs take the checked path.
 _UNIQUE_KEY_MAX = 1 << 22
+_KEY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 
 def _unique_key_topk(score, k):
@@ -394,11 +396,15 @@ def _checked_topk(
     count = is_low.sum(dim = -1, keepdim = True)
     # Resolved: the lowest value is unique (drop it), or every tie is an invisible -inf (dropped by the caller).
     resolved = count <= 1
+    above = torch.where(is_low, n, idx)
+    picks = above
     if lens is not None:
         finite = (vals > float("-inf")).sum(dim = -1, keepdim = True)
-        resolved |= (low == float("-inf")) & (finite >= lens)
-    above = torch.where(is_low, n, idx)
-    out = above.sort(dim = -1).values[..., :k].contiguous()
+        invisible_tie = (low == float("-inf")) & (finite >= lens)
+        resolved |= invisible_tie
+        # Every visible key is picked; the largest index dropped is an invisible -inf. Indices stay below n.
+        picks = torch.where(invisible_tie, idx, above)
+    out = picks.sort(dim = -1).values[..., :k].contiguous()
     unresolved = ~resolved.reshape(-1)
     if not bool(unresolved.any()):
         return out
@@ -425,10 +431,11 @@ def _lowest_index_topk(
     ties the result is the plain sorted top-k.
 
     ``lens`` (broadcastable to ``score[..., :1]``): positions at or past it are invisible (-inf) and the caller drops
-    them; on the checked path those slots may hold any invisible index or ``n`` (the visible picks are exact)."""
+    them; on the checked path those slots may hold any invisible index (the visible picks are exact)."""
     if k >= score.shape[-1]:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
-    if score.numel() <= _UNIQUE_KEY_MAX:
+    # The key holds fp32 bits: wider dtypes would round, so they take the checked path.
+    if score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
         return _unique_key_topk(score, k)
     return _checked_topk(score, k, lens)
 

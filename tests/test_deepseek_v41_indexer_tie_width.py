@@ -26,7 +26,8 @@ def path(request, monkeypatch):
 
 
 def test_negative_zero_ties_with_zero(path):
-    score = torch.tensor([[[0.0, -0.0, 1.0, -0.0, 0.0]]])
+    # -0.0 first: unfolded, it would rank below +0.0 and lose index 0.
+    score = torch.tensor([[[-0.0, 0.0, 1.0, 0.0, -0.0]]])
     assert indexer_score.lowest_index_topk(score, 2).tolist() == [[[0, 2]]]
 
 
@@ -87,16 +88,36 @@ def test_candidate_blocks_take_the_lowest_tied_blocks(path):
     assert keep[0, 0].nonzero().flatten().tolist() == [0, 1, 14, 15]
 
 
-def test_candidate_blocks_compile_without_a_graph_break():
+def test_candidate_blocks_compile_without_a_graph_break(path):
     if indexer_score._LOWEST_INDEX_TOPK_OP is None:
         pytest.skip("torch.library.custom_op unavailable")
     torch._dynamo.reset()
-    fn = torch.compile(indexer_score.select_candidate_blocks, backend = "eager", fullgraph = True)
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    fn = torch.compile(indexer_score.select_candidate_blocks, backend = backend, fullgraph = True)
     logits = torch.zeros(1, 3, 16)
     lens = torch.tensor([[4], [9], [16]])
     assert torch.equal(
         fn(logits, lens, 2, 2), indexer_score.select_candidate_blocks(logits, lens, 2, 2)
     )
+    targets = [str(n.target) for gm in graphs for n in gm.graph.nodes if n.op == "call_function"]
+    assert any("dsv41_lowest_index_topk" in t for t in targets), targets
+
+
+def test_checked_path_lens_hint_returns_in_range_indices(monkeypatch):
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    score = torch.full((1, 3, 10), float("-inf"))
+    lens = torch.tensor([[2], [5], [10]])
+    score.masked_fill_(torch.arange(10) < lens, 1.0)
+    score[0, 2, 9] = 0.5  # one row without ties
+    got = indexer_score.lowest_index_topk(score, 4, lens)
+    assert int(got.max()) < 10
+    want = _stable_reference(score, 4)
+    assert torch.equal(torch.where(got < lens, got, -1), torch.where(want < lens, want, -1))
 
 
 def _tiny_model():
