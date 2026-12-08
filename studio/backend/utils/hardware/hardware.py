@@ -6776,7 +6776,13 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     if quant.get("dequantize"):  # transformers expands it to 16-bit on load
         return None
     if method == "fp8":
-        return "fp8_block" if quant.get("weight_block_size") else "fp8"
+        nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in (
+            "0",
+            "false",
+            "off",
+            "no",
+        )
+        return "fp8_block" if quant.get("weight_block_size") and not nf4_off else "fp8"
     if method != "modelopt":
         return None
     text_config = getattr(config, "text_config", None)
@@ -6799,12 +6805,15 @@ def _stored_weight_quant_method(config) -> Optional[str]:
 
 
 def _frozen_table_stored_bytes_per_param(config) -> int:
-    """1 when the checkpoint stores its n-gram / engram table in fp8 (``modules_to_convert``), else 2."""
+    """2 when the quant config leaves the n-gram / engram table unquantized, else 1: an fp8 table can be missing
+    from ``modules_to_convert`` (Core recovers it from the checkpoint), and subtracting too little stays safe."""
     quant = _namespace_to_plain(getattr(config, "quantization_config", None))
     if not isinstance(quant, dict):
         return 2
-    names = list(quant.get("modules_to_convert") or [])
-    return 1 if any("ngram_embedding" in str(n) or "engram" in str(n) for n in names) else 2
+    names = []
+    for key in ("modules_to_not_convert", "ignore", "exclude_modules"):
+        names += list(quant.get(key) or [])
+    return 2 if any("ngram_embedding" in str(n) or "engram" in str(n) for n in names) else 1
 
 
 def _get_hf_safetensors_file_bytes(

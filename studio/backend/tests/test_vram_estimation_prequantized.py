@@ -127,7 +127,7 @@ def test_fp8_lora_sizes_the_stored_fp8_weights(estimate):
 def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
     # Core drops load_in_4bit for a ModelOpt checkpoint: it trains LoRA on the packed NVFP4 weights either way.
     config = _config(MODELOPT_QUANT)
-    table = frozen_table_params(config) * 2  # not listed as fp8: stored 16-bit
+    table = frozen_table_params(config)  # width unverified: subtract the fp8 size
     for load_in_4bit in (False, True):
         _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
@@ -140,7 +140,7 @@ def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
 def test_modelopt_fp8_keeps_fp8_with_4bit_and_dequantizes_below_sm89(estimate):
     # Core loads it as per-tensor fp8, which the NF4 conversion does not take: 4-bit is dropped.
     config = _config(MODELOPT_FP8_QUANT)
-    table = frozen_table_params(config) * 2
+    table = frozen_table_params(config)
     for load_in_4bit in (False, True):
         _, weights_gb, _ = estimate(config, FP8_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((FP8_BYTES - table) / GB, abs = 0.01)
@@ -179,6 +179,13 @@ def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
     assert quantized == plain and "prequantized_weight_gb" not in meta
 
 
+def test_fp8_with_4bit_and_nf4_conversion_off_sizes_the_stored_fp8(estimate, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FP8_TO_NF4", "0")
+    config = _config(FP8_QUANT)
+    _, weights_gb, _ = estimate(config, FP8_BYTES, load_in_4bit = True)
+    assert weights_gb == pytest.approx((FP8_BYTES - frozen_table_params(config)) / GB, abs = 0.01)
+
+
 def test_fp8_below_sm89_stays_16bit(estimate):
     # Core dequantizes an fp8 checkpoint to 16 bit on cards without fp8 support.
     estimate.state["fp8_cards"] = False
@@ -210,8 +217,14 @@ def test_table_left_on_the_gpu_is_charged(estimate, monkeypatch):
 
 def test_table_storage_width():
     assert hardware._frozen_table_stored_bytes_per_param(_config(FP8_QUANT)) == 1
-    assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 2
-    assert hardware._frozen_table_stored_bytes_per_param(_config({"quant_method": "fp8"})) == 2
+    assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 1
+    # fp8 checkpoint whose config omits modules_to_convert: the table is still fp8.
+    assert hardware._frozen_table_stored_bytes_per_param(_config({"quant_method": "fp8"})) == 1
+    ignored = {
+        **MODELOPT_QUANT,
+        "ignore": ["model.language_model.layers.1.ple.ple_embedding.ngram_embedding"],
+    }
+    assert hardware._frozen_table_stored_bytes_per_param(_config(ignored)) == 2
     assert hardware._stored_weight_quant_method(_config({"quant_method": "bitsandbytes"})) is None
     assert hardware._stored_weight_quant_method(_config({"quant_method": "fp8"})) == "fp8"
     assert hardware._stored_weight_quant_method(_config(FP8_QUANT)) == "fp8_block"
