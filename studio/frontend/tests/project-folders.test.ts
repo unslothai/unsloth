@@ -38,7 +38,6 @@ function store() {
   return useProjectFoldersStore.getState();
 }
 
-/** Asserts a folder was created and returns its id, avoiding a non-null assertion. */
 function made(id: string | null): string {
   assert.ok(id, "expected createFolder to return an id");
   return id;
@@ -76,9 +75,7 @@ test("createFolder rejects an empty name and a parent from another project", () 
   assert.equal(store().createFolder(PROJECT, null, "   "), null);
   const elsewhere = store().createFolder(OTHER, null, "Elsewhere");
   assert.ok(elsewhere);
-  // Nesting a proj-1 folder under a proj-2 parent must be refused.
   assert.equal(store().createFolder(PROJECT, elsewhere, "Bad"), null);
-  // A non-existent parent is refused too.
   assert.equal(store().createFolder(PROJECT, "nope", "Bad"), null);
 });
 
@@ -101,14 +98,12 @@ test("deleteFolder promotes child folders and chats to the deleted folder's pare
   const c = made(store().createFolder(PROJECT, b, "C"));
   store().setChatFolder("chat-b", b);
 
-  store().deleteFolder(b); // B's parent is A
+  store().deleteFolder(b);
   assert.equal(
     store().folders.find((f) => f.id === b),
     undefined,
   );
-  // C was under B, now under A.
   assert.equal(store().folders.find((f) => f.id === c)?.parentId, a);
-  // chat-b was in B, now in A.
   assert.equal(store().folderByChatId["chat-b"], a);
 });
 
@@ -145,7 +140,6 @@ test("resolveChatFolderId falls back to root for dangling or cross-project mappi
   const map = chatFolderMap({ good: "f1", dangling: "gone", wrong: "f1" });
   assert.equal(resolveChatFolderId(folders, map, "good", PROJECT), "f1");
   assert.equal(resolveChatFolderId(folders, map, "dangling", PROJECT), null);
-  // f1 belongs to PROJECT, so viewed from OTHER it reads as root.
   assert.equal(resolveChatFolderId(folders, map, "wrong", OTHER), null);
 });
 
@@ -199,10 +193,10 @@ test("mergePersistedProjectFolders validates folders and chat mappings", () => {
       folders: [
         { id: "f1", projectId: PROJECT, parentId: null, name: "  Keep  " },
         { id: "f2", projectId: PROJECT, parentId: "f1", name: "Child" },
-        { id: "f3", projectId: PROJECT, parentId: "ghost", name: "Orphan" }, // dangling parent -> null
-        { id: "", projectId: PROJECT, parentId: null, name: "No id" }, // dropped
-        { id: "f4", projectId: "", parentId: null, name: "No project" }, // dropped
-        { id: "f5", projectId: PROJECT, parentId: null, name: "   " }, // empty name -> dropped
+        { id: "f3", projectId: PROJECT, parentId: "ghost", name: "Orphan" },
+        { id: "", projectId: PROJECT, parentId: null, name: "No id" },
+        { id: "f4", projectId: "", parentId: null, name: "No project" },
+        { id: "f5", projectId: PROJECT, parentId: null, name: "   " },
       ],
       folderByChatId: { a: "f1", b: "f2", gone: "nope" },
     },

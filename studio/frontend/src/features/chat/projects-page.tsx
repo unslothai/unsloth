@@ -161,7 +161,6 @@ type ProjectChatEntry =
   | { kind: "folder"; folder: ProjectFolder; depth: number }
   | { kind: "chat"; chat: SidebarItem; depth: number };
 
-/** Folders depth-first with open folders' contents beneath them, then root chats. */
 function buildProjectChatEntries(
   folders: readonly ProjectFolder[],
   folderByChatId: Record<string, string>,

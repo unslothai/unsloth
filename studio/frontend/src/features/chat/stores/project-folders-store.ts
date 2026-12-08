@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Client-side, like sidebar custom sections. A chat whose mapping is missing or points
-// at a folder outside its project sits at the project root.
+// A chat mapped to a missing or foreign-project folder sits at the project root.
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -29,7 +28,6 @@ export interface ProjectFoldersState {
     name: string,
   ) => string | null;
   renameFolder: (folderId: string, name: string) => void;
-  /** Child folders and chats move up to the deleted folder's parent. */
   deleteFolder: (folderId: string) => void;
   setChatFolder: (chatId: string, folderId: string | null) => void;
 }
@@ -69,7 +67,6 @@ export function childFolders(
   );
 }
 
-/** A project's folders depth-first, each with its nesting depth. */
 export function folderTree(
   folders: readonly ProjectFolder[],
   projectId: string,
@@ -99,7 +96,6 @@ export function resolveChatFolderId(
   return folder && folder.projectId === projectId ? folderId : null;
 }
 
-/** Chats filed directly under `folderId` (null = project root), in `chatIds` order. */
 export function chatsInFolder(
   folders: readonly ProjectFolder[],
   folderByChatId: Record<string, string>,
