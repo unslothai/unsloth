@@ -38,8 +38,10 @@ def test_gfx12_gate_falls_back_to_rocm_where_a_recipe_has_none():
     assert int8.gate("rocm_gfx12").status == "explicit" and int8.gate("rocm_gfx12").evidence
     assert int8.gate("rocm").status == "refused"
     fp8 = P.get_recipe("fp8_lora_tensorwise")
-    assert "rocm_gfx12" not in fp8.gates
-    assert fp8.gate("rocm_gfx12") == fp8.gate("rocm") and fp8.gate("rocm_gfx12").status == "refused"
+    assert fp8.gate("rocm_gfx12").status == "refused" and "slower" in fp8.gate("rocm_gfx12").reason
+    # A recipe without a gfx12 gate shares the ROCm one.
+    bf16 = next(r for r in P.RECIPES.values() if "rocm" in r.gates and "rocm_gfx12" not in r.gates)
+    assert bf16.gate("rocm_gfx12") == bf16.gate("rocm")
     assert int8.gate("sm_unknown").status == "unprobed"
 
 

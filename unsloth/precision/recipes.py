@@ -701,6 +701,12 @@ _add(
                 "Qwen3-0.6B and 1.17x at 1.7B. This has not been re-measured. The rowwise recipe's matching "
                 "1.22x at 1.7B re-measured at 0.99x on torch 2.14.1 (see fp8_lora_rowwise)",
             ),
+            "rocm_gfx12": Gate(
+                "refused",
+                "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
+                "slower than bfloat16 LoRA: 1.45x the bf16 step time at Qwen3-1.7B on a Radeon AI PRO R9700 (bs 2 x 2048, "
+                "eval loss within 0.01%); use the int8 base there",
+            ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
         notes = "base GEMMs fp8, LoRA branch 16-bit (Megatron-Bridge TEFusedLoRALinear split); weight "
@@ -743,6 +749,12 @@ _add(
                 "(fp8 forward) +0.48-0.56% at 0.6B, +0.32-0.54% at 1.7B (bf16 seed band 0.02%); the trained "
                 "adapter on the exact 16-bit base +0.06-0.12%. Explicit, not named: the fp8-forward eval gap "
                 "passes jobs/compare.py (rtol 5%) but not the 0.5% bar at 0.6B. " + _FP8_LORA_RUNS,
+            ),
+            "rocm_gfx12": Gate(
+                "refused",
+                "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
+                "slower than bfloat16 LoRA: 1.45x the bf16 step time at Qwen3-1.7B on a Radeon AI PRO R9700 (bs 2 x 2048, "
+                "eval loss within 0.01%); use the int8 base there",
             ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
