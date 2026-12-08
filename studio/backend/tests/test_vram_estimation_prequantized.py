@@ -161,6 +161,17 @@ def test_modelopt_builds_core_does_not_keep_packed_stay_16bit(estimate, config):
     assert quantized == plain and "prequantized_weight_gb" not in meta
 
 
+def test_dequantize_flag_and_nvfp4_kernels_off_stay_16bit(estimate, monkeypatch):
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    _, quantized, meta = estimate(
+        _config({**FP8_QUANT, "dequantize": True}), FP8_BYTES, load_in_4bit = False
+    )
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+    monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "0")
+    _, quantized, meta = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
 def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
     # load_in_4bit on a block-fp8 checkpoint converts it to NF4 while loading: the qlora sizing applies.
     _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = True)

@@ -6773,6 +6773,8 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     if not isinstance(quant, dict):
         return None
     method = str(quant.get("quant_method") or "").lower()
+    if quant.get("dequantize"):  # transformers expands it to 16-bit on load
+        return None
     if method == "fp8":
         return "fp8_block" if quant.get("weight_block_size") else "fp8"
     if method != "modelopt":
@@ -6789,6 +6791,9 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     algo = quant.get("quant_algo") or (inner.get("quant_algo") if isinstance(inner, dict) else None)
     algo = str(algo or "").upper()
     if algo == "NVFP4":
+        # Core's off switch for its packed NVFP4 linears decompresses them instead.
+        if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0":
+            return None
         return "nvfp4"
     return "fp8" if algo in _MODELOPT_FP8_ALGOS else None
 
