@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import inspect
 import os
+import sys
 import threading
 
 import torch
@@ -131,6 +132,17 @@ def _cp_active() -> bool:
         return getattr(get_cp_manager(), "size", 1) > 1
     except Exception:
         return False
+
+
+def _record_packed_rows_outer(inner, module, args, kwargs):
+    # The entry forward starts clean: a direct decoder call that never reached the loss leaves nothing behind.
+    _PACKED_ROWS.value = None
+    return _record_packed_rows(inner, module, args, kwargs)
+
+
+def _clear_packed_rows_on_error(*_args, **_kwargs):
+    if sys.exc_info()[0] is not None:
+        _PACKED_ROWS.value = None
 
 
 def _record_packed_rows(inner, module, args, kwargs):
@@ -259,18 +271,25 @@ def install_packed_router_aux_mask(model) -> bool:
             _wrap_packed_mask(vars(modeling_mixtral))
         except Exception:
             pass
-        record = functools.partial(_record_packed_rows, inner)
-        for module in (model, inner, decoder):
-            if isinstance(module, torch.nn.Module) and not getattr(
-                module, "_unsloth_packed_rows_hook", False
+        hooks = [
+            (model, _record_packed_rows_outer),
+            (inner, _record_packed_rows),
+            (decoder, _record_packed_rows),
+        ]
+        for module, fn in hooks:
+            # Own __dict__: PeftModel / torch.compile wrappers delegate getattr to the wrapped model.
+            if isinstance(module, torch.nn.Module) and not module.__dict__.get(
+                "_unsloth_packed_rows_hook", False
             ):
-                module.register_forward_pre_hook(record, with_kwargs = True)
+                module.register_forward_pre_hook(functools.partial(fn, inner), with_kwargs = True)
                 module._unsloth_packed_rows_hook = True
-        for module in (model, inner):
-            if isinstance(module, torch.nn.Module) and not getattr(
-                module, "_unsloth_packed_rows_clear_hook", False
+        clears = [(model, _clear_packed_rows), (inner, _clear_packed_rows)]
+        clears.append((decoder, _clear_packed_rows_on_error))
+        for module, fn in clears:
+            if isinstance(module, torch.nn.Module) and not module.__dict__.get(
+                "_unsloth_packed_rows_clear_hook", False
             ):
-                module.register_forward_hook(_clear_packed_rows, always_call = True)
+                module.register_forward_hook(fn, always_call = True)
                 module._unsloth_packed_rows_clear_hook = True
         return True
     except Exception:

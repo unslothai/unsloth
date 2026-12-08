@@ -432,3 +432,51 @@ def test_context_parallel_records_nothing(restore_globals, monkeypatch):
         model, model.model, (), dict(batch, output_router_logits = True)
     )
     assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
+
+
+def test_direct_decoder_call_does_not_leak_into_next_forward(restore_globals):
+    """A backbone call that never reaches the loss (returning or raising) leaves nothing for the next forward."""
+    model = _model()
+    assert _install(model)
+    batch = _packed(_TAIL)
+    total = batch["input_ids"].shape[1]
+    model.model(**batch, output_router_logits = True)
+    ids = torch.randint(1, 97, (2, total // 2), generator = torch.Generator().manual_seed(7))
+    got = model(input_ids = ids, output_router_logits = True)
+    want_fn = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    torch.testing.assert_close(got.aux_loss, want_fn(got.router_logits, _E, _K, None))
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    handle = model.model.layers[0].register_forward_pre_hook(boom)
+    with pytest.raises(RuntimeError):
+        model.model(**batch, output_router_logits = True)
+    handle.remove()
+    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
+
+
+def test_wrapper_delegating_getattr_gets_its_own_hooks(restore_globals):
+    """PeftModel / torch.compile wrappers forward getattr to the wrapped model: hook them anyway."""
+    model = _model()
+    assert _install(model)
+
+    class Wrapper(torch.nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.base = inner
+
+        def __getattr__(self, name):
+            try:
+                return super().__getattr__(name)
+            except AttributeError:
+                return getattr(self.base, name)
+
+        def forward(self, **kwargs):
+            return self.base(**kwargs)
+
+    wrapper = Wrapper(model)
+    assert wrapper._unsloth_packed_rows_hook  # delegated
+    assert _install(wrapper)
+    assert wrapper.__dict__.get("_unsloth_packed_rows_hook")
+    assert len(wrapper._forward_pre_hooks) == 1 and len(wrapper._forward_hooks) == 1
