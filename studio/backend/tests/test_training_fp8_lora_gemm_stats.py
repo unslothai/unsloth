@@ -27,23 +27,29 @@ def _stats(**counts):
 
 
 def test_summary_counts_fp8_and_fallbacks():
-    line, fallback = fp8_lora_gemm_summary(_stats(fwd = 6, dgrad = 2, fwd_16bit = 1, dgrad_16bit = 1))
-    assert fallback == 2
+    line, warn = fp8_lora_gemm_summary(_stats(fwd = 6, dgrad = 2, fwd_16bit = 1, dgrad_16bit = 1))
+    assert warn is True
     assert "forward 6, backward 2" in line
     assert "forward 1, backward 1" in line
     assert "20.0%" in line
 
 
 def test_summary_all_fp8_has_no_fallback():
-    line, fallback = fp8_lora_gemm_summary(_stats(fwd = 4, dgrad = 4, quantize = 3))
-    assert fallback == 0
+    line, warn = fp8_lora_gemm_summary(_stats(fwd = 4, dgrad = 4, quantize = 3))
+    assert warn is False
     assert "0.0%" in line
 
 
 def test_summary_under_compile_does_not_claim_a_share():
-    line, fallback = fp8_lora_gemm_summary(_stats(fwd = 784, dgrad = 392), compiled = True)
-    assert fallback == 0
-    assert "%" not in line and "not counted" in line
+    line, warn = fp8_lora_gemm_summary(_stats(fwd = 784, dgrad = 392), compiled = True)
+    assert warn is False
+    assert "%" not in line and "uncounted" in line and "CUDA graph" in line
+
+
+def test_summary_under_compile_with_nothing_counted_still_warns():
+    # Every GEMM fell back inside compiled layers: all counters stay 0.
+    line, warn = fp8_lora_gemm_summary(_stats(), compiled = True)
+    assert warn is True and "fp8 GEMMs forward 0, backward 0" in line
 
 
 def test_summary_none_without_gemms_or_counters(monkeypatch):
@@ -59,13 +65,16 @@ def test_summary_reads_imported_core_module(monkeypatch):
     module = types.ModuleType(low_precision._FP8_LORA_KERNELS)
     module.FP8_LORA_STATS = _stats(fwd = 3, fwd_16bit = 1)
     monkeypatch.setitem(sys.modules, low_precision._FP8_LORA_KERNELS, module)
-    line, fallback = fp8_lora_gemm_summary()
-    assert fallback == 1 and "25.0%" in line
+    line, warn = fp8_lora_gemm_summary()
+    assert warn is True and "25.0%" in line
+
+
+def _needs_trainer():
+    pytest.importorskip("unsloth")
+    pytest.importorskip("trl")
 
 
 def _trainer(precision, model = None):
-    pytest.importorskip("unsloth")
-    pytest.importorskip("trl")
     from core.training.trainer import UnslothTrainer
 
     trainer = object.__new__(UnslothTrainer)
@@ -75,6 +84,7 @@ def _trainer(precision, model = None):
 
 
 def test_trainer_logs_fallbacks_as_warning(monkeypatch):
+    _needs_trainer()
     from core.training import (
         trainer as trainer_module,
     )  # before the fake kernel module shadows Core's
@@ -101,12 +111,11 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
     layer._unsloth_block_compile_installed = True
     compiled_model = types.SimpleNamespace(modules = lambda: [types.SimpleNamespace(), layer])
     _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
-    assert len(records) == 1 and "not counted" in records[0][1] and "%" not in records[0][1]
+    assert len(records) == 1 and "uncounted" in records[0][1] and "%" not in records[0][1]
 
 
 def test_finalize_reports_before_any_save():
-    pytest.importorskip("unsloth")
-    pytest.importorskip("trl")
+    _needs_trainer()
     from core.training.trainer import UnslothTrainer
 
     source = inspect.getsource(UnslothTrainer._finalize_training)

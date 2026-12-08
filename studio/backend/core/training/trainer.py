@@ -1129,8 +1129,8 @@ class UnslothTrainer:
             return
         if summary is None:
             return
-        line, fallback = summary
-        if fallback:
+        line, warn = summary
+        if warn:
             logger.warning(line)
         else:
             logger.info(line)

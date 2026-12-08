@@ -90,9 +90,9 @@ _FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
 
 def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
-) -> Optional[tuple[str, int]]:
-    """Reads Core's counters from the already imported kernel module; never imports torch or Unsloth.
-    compiled: Core counts 16-bit fallbacks only in eager code, so in compiled layers they read 0."""
+) -> Optional[tuple[str, bool]]:
+    """(log line, warn) from Core's counters in the already imported kernel module; never imports torch or Unsloth.
+    compiled: Core counts only eagerly run GEMMs, so compiled layers and CUDA graph replays are partly uncounted."""
     if stats is None:
         import sys
         module = sys.modules.get(_FP8_LORA_KERNELS)
@@ -101,22 +101,25 @@ def fp8_lora_gemm_summary(
     if not isinstance(stats, dict) or "fwd_16bit" not in stats or "dgrad_16bit" not in stats:
         return None
     try:
-        fp8 = int(stats.get("fwd", 0)) + int(stats.get("dgrad", 0))
-        fallback = int(stats.get("fwd_16bit", 0)) + int(stats.get("dgrad_16bit", 0))
+        fwd, dgrad = int(stats.get("fwd", 0)), int(stats.get("dgrad", 0))
+        fwd_16, dgrad_16 = int(stats["fwd_16bit"]), int(stats["dgrad_16bit"])
     except (TypeError, ValueError):
         return None
-    if fp8 + fallback == 0:
+    fp8, fallback = fwd + dgrad, fwd_16 + dgrad_16
+    if fp8 + fallback == 0 and not compiled:
         return None
-    parts = [
-        f"fp8 GEMMs forward {int(stats.get('fwd', 0))}, backward {int(stats.get('dgrad', 0))}",
-        f"16-bit fallbacks forward {int(stats.get('fwd_16bit', 0))}, "
-        f"backward {int(stats.get('dgrad_16bit', 0))}",
-    ]
+    counts = (
+        f"fp8 GEMMs forward {fwd}, backward {dgrad}; "
+        f"16-bit fallbacks forward {fwd_16}, backward {dgrad_16}"
+    )
     if compiled:
-        note = "16-bit fallbacks inside compiled layers are not counted; UNSLOTH_BLOCK_COMPILE=0 counts them"
-    else:
-        note = f"{100.0 * fallback / (fp8 + fallback):.1f}% of base GEMMs ran in 16-bit"
-    return f"FP8 LoRA: {'; '.join(parts)} ({note})", fallback
+        note = (
+            "observed counts only: GEMMs inside compiled layers and CUDA graph replays are partly "
+            "uncounted; UNSLOTH_BLOCK_COMPILE=0 counts them all"
+        )
+        return f"FP8 LoRA: {counts} ({note})", fallback > 0 or fp8 == 0
+    share = 100.0 * fallback / (fp8 + fallback)
+    return f"FP8 LoRA: {counts} ({share:.1f}% of base GEMMs ran in 16-bit)", fallback > 0
 
 
 LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")

@@ -995,6 +995,10 @@ def _fp8_base_forward(self, x):
         x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
         _count("fwd_16bit")
+        if x.requires_grad and torch.is_grad_enabled():
+            _count(
+                "dgrad_16bit"
+            )  # autograd's input gradient for F.linear runs outside these counters
         if state is not None and state.offloaded:
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
