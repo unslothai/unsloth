@@ -77,7 +77,7 @@ export interface SystemInfoResponse {
   checkpoint_quant_dequant_only?: string[];
   /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
   int8_full_finetuning?: boolean;
-  /** Core's verdict per LoRA precision choice on this GPU class; null until hardware detection settles. */
+  /** Core's verdict per LoRA precision choice on this host; null while pending, {} when nothing is gated. */
   lora_precision_support?: Partial<
     Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
   > | null;

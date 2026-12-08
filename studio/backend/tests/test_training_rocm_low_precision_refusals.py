@@ -164,3 +164,23 @@ def test_no_core_verdict_read_off_cuda(monkeypatch):
 
     monkeypatch.setattr(lp, "lora_precision_support", _no_probe)
     _validate_low_precision_platform(_request(lora_base_precision = "fp8_lora"), {})
+
+
+def test_refused_only_when_every_gpu_refuses():
+    no = {"supported": False, "reason": "sm80 lacks fp8"}
+    yes = {"supported": True, "reason": None}
+    assert lp.merge_gpu_verdicts([{"fp8_lora": no}, {"fp8_lora": yes}]) == {"fp8_lora": yes}
+    assert lp.merge_gpu_verdicts([{"fp8_lora": no}, {"fp8_lora": dict(no, reason = "other")}]) == {
+        "fp8_lora": no
+    }
+    assert lp.merge_gpu_verdicts([]) == {}
+
+
+def test_system_key_pending_vs_nothing_to_gate(monkeypatch):
+    import main
+
+    monkeypatch.setattr(hw.DETECTION_COMPLETE, "is_set", lambda: False)
+    assert main._lora_precision_support() is None
+    monkeypatch.setattr(hw.DETECTION_COMPLETE, "is_set", lambda: True)
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.MLX)
+    assert main._lora_precision_support() == {}

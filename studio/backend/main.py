@@ -3219,17 +3219,20 @@ def _checkpoint_quant_formats() -> list[str]:
 
 
 def _lora_precision_support() -> Optional[dict]:
-    """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None until its child-process probe answers."""
+    """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
+    there is nothing to gate."""
     try:
         from utils.hardware import hardware
 
-        if not hardware.DETECTION_COMPLETE.is_set() or hardware.DEVICE != hardware.DeviceType.CUDA:
+        if not hardware.DETECTION_COMPLETE.is_set():
             return None
+        if hardware.DEVICE != hardware.DeviceType.CUDA:
+            return {}
         from core.training.low_precision import lora_precision_support
 
         return lora_precision_support()
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
-        return None
+        return {}
 
 
 def _int8_full_finetuning() -> bool:

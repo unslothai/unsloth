@@ -34,7 +34,7 @@ import {
 } from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useId } from "react";
+import { type ReactElement, useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
@@ -148,7 +148,12 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
 export function TrainingMemoryParams(): ReactElement {
   const t = useT();
   const isMac = usePlatformStore((state) => state.deviceType === "mac");
-  const system = useSystemInfo();
+  // Core's LoRA precision verdict arrives after the first snapshot on a cold start: poll until it does.
+  const [precisionPending, setPrecisionPending] = useState(false);
+  const system = useSystemInfo({ pollMs: precisionPending ? 5000 : undefined });
+  const precisionUnknown =
+    system.status === "ready" && system.lora_precision_support === null;
+  useEffect(() => setPrecisionPending(precisionUnknown), [precisionUnknown]);
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       selectedModel: state.selectedModel,

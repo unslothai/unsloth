@@ -123,6 +123,16 @@ def core_lora_precision_verdicts(
     return out
 
 
+def merge_gpu_verdicts(per_gpu: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Refused only when every visible GPU refuses: training may select any of them (gpu_ids)."""
+    out: dict[str, dict[str, Any]] = {}
+    for verdicts in per_gpu:
+        for choice, verdict in verdicts.items():
+            if choice not in out or (verdict["supported"] and not out[choice]["supported"]):
+                out[choice] = verdict
+    return out
+
+
 def _probe_main() -> None:
     """Child process entry: Core is imported here, never in the server."""
     import json
@@ -142,7 +152,11 @@ def _probe_main() -> None:
                 from unsloth.kernels.int8_lora import int8_lora_supported
                 return int8_lora_supported(torch.device("cuda", torch.cuda.current_device()))
 
-            result = core_lora_precision_verdicts(precision, legacy_fp8, legacy_int8)
+            per_gpu = []
+            for index in range(torch.cuda.device_count()):
+                torch.cuda.set_device(index)
+                per_gpu.append(core_lora_precision_verdicts(precision, legacy_fp8, legacy_int8))
+            result = merge_gpu_verdicts(per_gpu)
     except Exception as exc:  # noqa: BLE001 -- unknown, never a refusal
         result = {"_error": f"{type(exc).__name__}: {exc}"[:500]}
     print(_PROBE_MARKER + json.dumps(result), flush = True)
