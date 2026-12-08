@@ -252,3 +252,156 @@ def test_export_reload_of_a_gguf_run_forwards_a_fixed_offload_count(
     assert ok, message
     assert calls[0]["gguf_packed"] is True
     assert calls[0].get("offload_layers") == expected
+
+
+def _gguf_run_after_cache_move(tmp_path):
+    """A GGUF run whose adapter names the HF cache it was trained from; that cache is gone (moved)."""
+    old = tmp_path / "old_hub" / "models--org--Model-GGUF" / "snapshots" / "rev1"
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "adapter_model.safetensors").write_bytes(b"weights")
+    (run / "adapter_config.json").write_text(
+        json.dumps(
+            {
+                "base_model_name_or_path": str(old),
+                "unsloth_gguf_file": str(old / "Model-Q4_K_M.gguf"),
+                "peft_type": "LORA",
+            }
+        )
+    )
+    return run
+
+
+def _gguf_reload(monkeypatch, gguf_base):
+    import sys
+
+    calls = []
+
+    class _FastLanguageModel:
+        @staticmethod
+        def from_pretrained(**kwargs):
+            folder = Path(kwargs["model_name"])
+            config = json.loads((folder / "adapter_config.json").read_text())
+            calls.append(
+                {
+                    **kwargs,
+                    "base": config["base_model_name_or_path"],
+                    "gguf_found": (
+                        Path(config["base_model_name_or_path"]) / kwargs["gguf_file"]
+                    ).is_file(),
+                    "weights": (folder / "adapter_model.safetensors").read_bytes(),
+                }
+            )
+            return MagicMock(), MagicMock()
+
+    monkeypatch.setitem(
+        sys.modules, "unsloth", SimpleNamespace(FastLanguageModel = _FastLanguageModel)
+    )
+    monkeypatch.setattr(export_mod, "_IS_MLX", False)
+    monkeypatch.setattr(export_mod, "_gguf_training_base", lambda _p: gguf_base)
+    monkeypatch.setattr(export_mod, "_checkpoint_load_refusal", lambda *a: None)
+    monkeypatch.setattr(export_mod, "_multi_gpu_device_map_kwargs", lambda: {})
+    monkeypatch.setattr("core.export.decision.decision_kind", lambda _p: None)
+    backend = export_mod.ExportBackend.__new__(export_mod.ExportBackend)
+    backend.cleanup_memory = lambda: None
+    return backend, calls
+
+
+def test_export_reload_of_a_gguf_run_loads_the_base_from_the_moved_cache(tmp_path, monkeypatch):
+    run = _gguf_run_after_cache_move(tmp_path)
+    moved = tmp_path / "new_hub" / "models--org--Model-GGUF" / "snapshots" / "rev1"
+    moved.mkdir(parents = True)
+    (moved / "Model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    backend, calls = _gguf_reload(monkeypatch, str(moved / "Model-Q4_K_M.gguf"))
+    before = (run / "adapter_config.json").read_text()
+
+    ok, message = backend.load_checkpoint(str(run))
+
+    assert ok, message
+    assert calls[0]["gguf_found"] and calls[0]["base"] == str(moved)
+    assert calls[0]["weights"] == b"weights"
+    assert backend._gguf_base == str(moved / "Model-Q4_K_M.gguf")
+    assert backend.current_checkpoint == str(run)
+    # The run folder itself is left as training wrote it; the staged copy is gone after the load.
+    assert (run / "adapter_config.json").read_text() == before
+    assert not Path(calls[0]["model_name"]).exists()
+
+
+def test_export_reload_of_a_gguf_run_keeps_the_run_folder_when_its_base_is_current(
+    tmp_path, monkeypatch
+):
+    run = _gguf_run_after_cache_move(tmp_path)
+    old = Path(json.loads((run / "adapter_config.json").read_text())["base_model_name_or_path"])
+    old.mkdir(parents = True)
+    (old / "Model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    backend, calls = _gguf_reload(monkeypatch, str(old / "Model-Q4_K_M.gguf"))
+
+    ok, message = backend.load_checkpoint(str(run))
+
+    assert ok, message
+    assert calls[0]["model_name"] == str(run)
+
+
+def test_export_reload_of_a_gguf_run_downloads_a_base_gone_from_the_cache(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    run = _gguf_run_after_cache_move(tmp_path)
+    fetched = []
+    new = tmp_path / "new_hub" / "models--org--Model-GGUF" / "snapshots" / "rev1"
+
+    def hf_hub_download(
+        repo,
+        filename,
+        revision = None,
+        token = None,
+    ):
+        fetched.append((repo, filename, revision))
+        new.mkdir(parents = True, exist_ok = True)
+        (new / filename).write_bytes(b"GGUF")
+        return str(new / filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: False)
+    backend, calls = _gguf_reload(monkeypatch, None)
+
+    ok, message = backend.load_checkpoint(str(run))
+
+    assert ok, message
+    assert fetched == [("org/Model-GGUF", "Model-Q4_K_M.gguf", "rev1")]
+    assert calls[0]["gguf_found"] and calls[0]["base"] == str(new)
+
+
+def test_export_reload_of_a_gguf_run_offline_names_the_missing_base(tmp_path, monkeypatch):
+    run = _gguf_run_after_cache_move(tmp_path)
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: True)
+    backend, calls = _gguf_reload(monkeypatch, None)
+
+    ok, message = backend.load_checkpoint(str(run))
+
+    assert not ok and not calls
+    assert "Model-Q4_K_M.gguf from org/Model-GGUF" in message and "no longer" in message
+
+
+def test_split_gguf_base_downloads_every_shard(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    run = _gguf_run_after_cache_move(tmp_path)
+    config = json.loads((run / "adapter_config.json").read_text())
+    config["unsloth_gguf_file"] = config["unsloth_gguf_file"].replace(
+        "Model-Q4_K_M.gguf", "Q4_K_M/Model-Q4_K_M-00001-of-00003.gguf"
+    )
+    (run / "adapter_config.json").write_text(json.dumps(config))
+    fetched = []
+    monkeypatch.setattr(
+        huggingface_hub,
+        "hf_hub_download",
+        lambda repo, filename, revision = None, token = None: fetched.append(filename)
+        or str(tmp_path / filename),
+    )
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: False)
+    monkeypatch.setattr("utils.models.gguf_training.gguf_training_base", lambda _p: None)
+
+    base, refusal = export_mod._refetch_gguf_training_base(str(run), None)
+
+    assert refusal is None and base == str(tmp_path / fetched[0])
+    assert fetched == [f"Q4_K_M/Model-Q4_K_M-0000{i}-of-00003.gguf" for i in (1, 2, 3)]
