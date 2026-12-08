@@ -190,3 +190,30 @@ def test_a_decoder_mapping_request_is_still_checked(_no_head_dim_preference):
         modeling.Qwen3_5ForConditionalGeneration, config, requested_attn_implementation = request
     )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
+
+
+def test_head_dim_routing_does_not_let_a_refused_request_through(
+    _no_head_dim_preference, monkeypatch
+):
+    monkeypatch.setattr(u, "_prefers_flex_for_head_dim", lambda config: True)
+    config = _tiny_config()
+    config.text_config.attention_dropout = 0.1
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        config,
+        requested_attn_implementation = "flex_attention",
+    )
+    assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
+
+
+def test_the_kill_switch_refuses_a_vision_only_request_after_an_earlier_load(
+    _no_head_dim_preference, monkeypatch
+):
+    request = {"": "sdpa", "text_config": "sdpa", "vision_config": "flex_attention"}
+    cls = modeling.Qwen3_5ForConditionalGeneration
+    u.resolve_attention_implementation(cls, _tiny_config(), requested_attn_implementation = request)
+    monkeypatch.setenv("UNSLOTH_ENABLE_FLEX_ATTENTION", "0")
+    with pytest.raises(ValueError, match = "flex_attention"):
+        u.resolve_attention_implementation(
+            cls, _tiny_config(), requested_attn_implementation = request
+        )
