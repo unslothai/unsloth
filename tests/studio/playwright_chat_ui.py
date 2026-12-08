@@ -20,6 +20,7 @@ from _playwright_robust import (  # noqa: E402
     chromium_launch_args,
     click_and_wait_for_response,
     evaluate_fetch,
+    expand_collapsed_model_picker,
     install_view_transition_killer,
     install_wall_clock_watchdog,
     is_benign_console_error,
@@ -577,8 +578,12 @@ def exercise_permission_mode_controls(page, shoot):
     if stored != "off":
         fail(f"Full access overwrote persisted mode with {stored!r}")
 
+    saved = page.evaluate("() => localStorage.getItem('unsloth_chat_full_access_saved')")
+    if saved != "true":
+        fail(f"Full access was not saved for the next launch: flag={saved!r}")
+
     reload_and_wait_for_pill()
-    expect_mode("Run automatically")
+    expect_mode("Full access")
 
     # Without a sandbox: Run automatically applies at once, the Sandbox chip reads Low, and picking
     # High in its level picker opens the install popup, whose "Use Low sandbox" keeps Low.
@@ -605,12 +610,15 @@ def exercise_permission_mode_controls(page, shoot):
     pick_sandbox_level(menu, current = "Low", target = "High")
     setup = page.get_by_role("alertdialog")
     expect(setup.get_by_role("heading", name = "OS sandbox is not available")).to_be_visible()
-    # The command rides on Copy command (and Settings > Sandbox), not as a block of text in the popup.
     expect(setup).not_to_contain_text("apt-get install -y bubblewrap")
+    expect(setup.get_by_role("button", name = "Copy command")).to_have_count(0)
+    expect(setup.get_by_role("button", name = "Close")).to_be_visible()
+    manual = setup.get_by_role("button", name = "Run it manually instead")
+    expect(manual).to_have_attribute("aria-expanded", "false")
+    manual.click()
+    expect(manual).to_have_attribute("aria-expanded", "true")
+    expect(setup.locator("code")).to_contain_text("apt-get install -y bubblewrap")
     expect(setup.get_by_role("button", name = "Copy command")).to_be_visible()
-    expect(setup.get_by_role("button", name = "Copy command")).to_have_attribute(
-        "title", re.compile(r"apt-get install -y bubblewrap")
-    )
     expect(setup.get_by_role("button", name = "Learn more")).to_be_visible()
     if setup.get_by_role("button", name = "Install sandbox").count() != 0:
         fail("setup popup offered Install sandbox to a request the server did not allow")
@@ -872,7 +880,7 @@ def exercise_floating_monitor_geometry(page):
                 if (!(monitor && content)) return false;
                 // DEFAULT_SYSTEM reports a 0 GiB RAM total; a real payload never does.
                 const readout = content.innerText.match(
-                    /([\d.]+)\s*GiB\s*\/\s*([\d.]+)\s*GiB/
+                    /([\d.]+)\s*\/\s*([\d.]+)\s*GiB/
                 );
                 if (!readout || !(Number.parseFloat(readout[2]) > 0)) return false;
                 // The rows commit a pass before the panel resizes to them, so the
@@ -1020,13 +1028,12 @@ def exercise_floating_monitor_geometry(page):
     wait_for_settled(monitor)
     wait_for_box("viewport restore", lambda box: is_inside(box, viewport))
 
-    # Width is the one user-set size: the text stays its size and the height follows the content,
-    # so a corner drag never adds empty space below it.
     resize_start = drag_monitor_to(0, 0)
     _, resized_box = resize_monitor_by(40, 40)
     expect_close(resized_box["width"], resize_start["width"] + 40, "resize width")
-    if resized_box["height"] > resize_start["height"] + tolerance:
-        fail(f"a wider card grew taller: {resize_start!r} -> {resized_box!r}")
+    proportional = resize_start["height"] * resized_box["width"] / resize_start["width"]
+    if not (resize_start["height"] + tolerance < resized_box["height"] <= proportional + 4):
+        fail(f"a wider card did not scale in proportion: {resize_start!r} -> {resized_box!r}")
     expect_close(resized_box["x"], resize_start["x"], "resize left edge")
     expect_close(resized_box["y"], resize_start["y"], "resize top edge")
     content_fits("corner resize")
@@ -1417,9 +1424,25 @@ with sync_playwright() as p:
     if picker_btn.count() == 0:
         soft_fail("model picker button not found")
     else:
+        # Open only once the selector names the loaded model: opened before the reload's residency check
+        # lands, the picker shows its search, then collapses under the typing and fill() times out.
+        try:
+            wait_until(
+                lambda: "select model" not in (picker_btn.inner_text() or "select model").lower(),
+                timeout_s = 30,
+                what = "the model selector to name the loaded model",
+                interval_s = 0.25,
+                page = page,
+            )
+        except TimeoutError as exc:
+            info(f"WARN {exc}")
         picker_btn.click()
+        # The model loaded above opens the picker collapsed to its own row.
+        if expand_collapsed_model_picker(page):
+            info("model picker opened collapsed; expanded it")
+        # Visible only: an attached but hidden search field takes the fill below to its 60 s timeout.
         search = wait_for_first(
-            page.get_by_placeholder(re.compile(r"Search.*models?", re.I)),
+            page.get_by_placeholder(re.compile(r"Search.*models?", re.I)).locator("visible=true"),
             timeout_ms = 10_000,
         )
         shoot("03c-model-picker-open")

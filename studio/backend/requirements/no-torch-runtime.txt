@@ -42,7 +42,9 @@ psutil==7.2.2
 # protobuf 7.x requires >=3.10.
 protobuf==7.35.1; python_version >= "3.10"
 protobuf==6.33.6; python_version < "3.10"
-sentencepiece>=0.2.0
+# 0.2.3 ships no Intel macOS wheels, so it builds from source there and needs cmake.
+sentencepiece>=0.2.0,<0.2.3; sys_platform == "darwin" and platform_machine == "x86_64"
+sentencepiece>=0.2.0; sys_platform != "darwin" or platform_machine != "x86_64"
 safetensors>=0.4.3
 datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0
 accelerate>=0.34.1
@@ -70,6 +72,7 @@ filelock==4.2.4; python_version >= "3.11"
 filelock==3.32.2; python_version >= "3.10" and python_version < "3.11"
 filelock==3.19.1; python_version < "3.10"
 httpx==0.28.1
+microsoft-copilot-sdk==2.0.3; python_version >= "3.11"
 httpcore==1.0.9
 # certifi is the CA trust store, not an ordinary library: an exact pin freezes it,
 # so distrusted roots stay trusted and newly added ones never arrive. It is pinned
@@ -93,7 +96,7 @@ h11==0.16.0
 tokenizers>=0.22.0,<=0.23.0
 transformers==5.5.4; python_version >= "3.10"
 transformers==4.57.6; python_version < "3.10"
-trl>=0.18.2,!=0.19.0,<=1.15.0
+trl>=0.18.2,!=0.19.0,<=1.19.0
 # Bump with extras-no-deps.txt: it also installs --no-deps and runs after this file, so its pin wins.
 # 5.2 requires >=3.10; 3.9 keeps 5.1.2, its newest release.
 sentence-transformers==5.2.3; python_version >= "3.10"
@@ -110,9 +113,7 @@ pillow==11.3.0; python_version < "3.10"
 # sqlite-vec publishes win_amd64 only and no sdist; the RAG store treats a missing sqlite_vec as
 # "RAG unavailable". Same marker as studio.txt: this file is installed directly on an update.
 sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
-# HNSW for gigantic scopes, as in studio.txt; --no-deps here, so its native dependency is pinned too.
-usearch==2.26.6
-numkong==7.8.6
+# HNSW (usearch + numkong): optional, installed by studio/install_hnsw_prebuilt.py as in studio.txt.
 # pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
 pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
 pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"

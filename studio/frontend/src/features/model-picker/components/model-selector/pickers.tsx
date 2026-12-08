@@ -3,6 +3,12 @@
 
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  createHaystackCache,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
+import {
   isChatGgufTask,
   reconcileGgufPinsAfterDelete,
 } from "./reconcile-gguf-pins";
@@ -65,6 +71,7 @@ import {
   useGgufVariantsCacheVersions,
   useHubInfiniteScroll,
   isHuggingFaceOffline,
+  formatBytes,
 } from "@/features/hub";
 import { type HfModelResult, useHubModelSearch } from "@/features/hub";
 import {
@@ -95,12 +102,12 @@ import {
   type NpuModel,
   type NpuPickerSource,
   NpuSetupNotice,
+  npuDeleteDescription,
   npuDisplayName,
   npuDownloadLabel,
-  npuMemoryTag,
-  npuResumeLabel,
+  npuRowDetails,
   npuRowsFor,
-  npuSizeLabel,
+  npuRowTooltip,
   useNpuCatalog,
 } from "@/features/npu";
 import {
@@ -179,6 +186,7 @@ import {
 import { audioPickSearch } from "../../../audio/route-search.ts";
 import { useChatPickerInventory } from "../../inventory/use-chat-picker-inventory";
 import { modelConfigTarget } from "../../model-config/model-config-handoff";
+import { isServedByMlx } from "../../model-config/per-model-config";
 import { useHasRememberedRunSettings } from "../../model-config/remembered-run-settings";
 import {
   type CommunityModelPolicy,
@@ -224,6 +232,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  videoRecommendedTierFor,
 } from "./model-catalog";
 import {
   curatedPickerFit,
@@ -260,6 +269,7 @@ import {
   hfModelFitsDevice,
   isMlxId,
   isCapableCheckpointQuant,
+  localRowIsMlx,
   isMobileVariant,
   isRecommendableFormat,
   loadScopedGpu,
@@ -343,9 +353,14 @@ function isUnslothPublisherRepoId(repoId: string): boolean {
   return isFeaturedOnDeviceRepoId(repoId);
 }
 
-function normalizeForSearch(s: string): string {
-  return s.toLowerCase().replace(/[\s_.-]/g, "");
-}
+const localModelHaystack = createHaystackCache(
+  (m: LocalModelInfo) => [m.model_id, m.display_name, m.id],
+  compactSearchHaystack,
+);
+const repoIdHaystack = createHaystackCache(
+  (c: { repo_id: string }) => [c.repo_id],
+  compactSearchHaystack,
+);
 
 function makeModelOptionKey(section: string, id: string): string {
   return `${section}::${id}`;
@@ -601,7 +616,7 @@ export function ListLabel({
           tabIndex={-1}
           onClick={onToggle}
           aria-expanded={!collapsed}
-          className="flex cursor-pointer select-none items-center gap-1.5 text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+          className="flex cursor-pointer select-none items-center gap-1.5 text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground max-md:flex-1 max-md:self-stretch"
         >
           {icon}
           {children}
@@ -613,14 +628,14 @@ export function ListLabel({
         </span>
       )}
       {(action || onToggle) && (
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           {action}
           {onToggle && (
             <button
               type="button"
               onClick={onToggle}
               aria-label={collapsed ? "Expand section" : "Collapse section"}
-              className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
+              className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground max-md:-my-1.5 max-md:p-2.5"
             >
               {collapsed ? (
                 <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
@@ -635,20 +650,8 @@ export function ListLabel({
   );
 }
 
-function formatBytes(bytes: number, unitSeparator = ""): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  // Decimal units to match Hugging Face sizes (GPU-fit math stays base-1024); Math.log is off at
-  // exact powers of 1000.
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let value = bytes;
-  while (value >= 1000 && i < units.length - 1) {
-    value /= 1000;
-    i += 1;
-  }
-  // No space: "145MB" reads as one value beside the quant chip.
-  return `${value.toFixed(value < 10 ? 1 : 0)}${unitSeparator}${units[i]}`;
-}
+// No space: "145MB" reads as one value beside the quant chip.
+const compactBytes = (bytes: number) => formatBytes(bytes, "");
 
 // Most distinguishing first, since only the first MAX_CAPABILITY_BADGES are drawn.
 const CAPABILITY_BADGES: {
@@ -999,7 +1002,7 @@ export function formatFootprintBytes(bytes: number): string {
     ? `${(bytes / 1_000_000_000).toFixed(1)} GB`
     : bytes >= 1_000_000_000_000
       ? `${(bytes / 1_000_000_000_000).toFixed(1)} TB`
-      : formatBytes(bytes, " ");
+      : formatBytes(bytes);
 }
 
 /** Diffusion GGUFs get an explanation, since the checkpoint is only part of what is kept on disk. */
@@ -1051,8 +1054,12 @@ export function GgufDownloadFootprintExplanation({
 
 function QuantChip({ label }: { label: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      {label}
+    <span
+      title={label}
+      className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
+    >
+      {/* The system monospace fallback's metrics leave line-box centring ~1px high. */}
+      <span className="cap-centered min-w-0 truncate">{label}</span>
     </span>
   );
 }
@@ -1113,7 +1120,7 @@ const META_COLUMN = {
   // Device rows reserve the slot so the quant column stays aligned; 4.4em fits "0.35B" at text-ui-10.
   param: "min-w-min min-[560px]:w-[4.4em]",
   paramWide: "min-w-min min-[560px]:w-[5.2em]",
-  // formatBytes writes no space ("536MB"), so 3.2em suffices.
+  // compactBytes writes no space ("536MB"), so 3.2em suffices.
   size: "min-w-min min-[560px]:w-[3.2em]",
   format: "min-[560px]:w-[calc(14px*var(--ui-space-scale,1))]",
 } as const;
@@ -1152,7 +1159,7 @@ const ROW_ACTIONS_PINNED_CLASS = cn(ROW_ACTIONS_CLASS, "opacity-100");
 
 // Same box as ModelLoadSettingsAction, so heading and row buttons align.
 const HEADING_ACTION_CLASS =
-  "flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
+  "flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] max-md:-my-1.5 max-md:size-8";
 
 function ConnectedGroupHeading({
   icon,
@@ -1481,8 +1488,11 @@ export function ModelRow({
             />
           )}
           {alignMeta !== "device" && quantChip ? (
-            <span className="ml-2 shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 py-px font-mono text-ui-10 text-muted-foreground dark:bg-muted">
-              {quantChip}
+            <span
+              title={quantChip}
+              className="ml-2 inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-[14ch] shrink items-center self-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-10 text-muted-foreground dark:bg-muted"
+            >
+              <span className="cap-centered min-w-0 truncate">{quantChip}</span>
             </span>
           ) : null}
           {tags && tags.length > 0 ? (
@@ -1686,6 +1696,7 @@ interface DeviceRowListProps {
 
 interface DeviceRowExpanderProps {
   diffusionLoad: boolean;
+  imageLoad: boolean;
   hostPooledMemory: boolean;
   gpuCount: number | undefined;
   gpuGb: number | undefined;
@@ -1821,7 +1832,7 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
         <ModelRow
           label={c.repo_id}
           hubUrl={hubRepoUrl(c.repo_id)}
-          meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${formatBytes(
+          meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${compactBytes(
             c.size_bytes,
           )}`}
           selected={isSelected}
@@ -1855,7 +1866,7 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
       <span className={isPartial ? ROW_ACTIONS_PINNED_CLASS : ROW_ACTIONS_CLASS}>
         <ModelRowMenu
           ariaLabel={`More options for ${c.repo_id}`}
-          cachePath={{ repoId: c.repo_id }}
+          cachePath={{ repoId: c.repo_id, path: c.cache_path }}
           items={ejectMenuItemsFor(actions, c.repo_id, ejectable)}
           runSettings={configTarget}
           pin={{
@@ -1924,6 +1935,7 @@ function renderDeviceGgufExpander({
   return (
     <GgufVariantExpander
       diffusionLoad={expander.diffusionLoad}
+      imageLoad={expander.imageLoad}
       hostPooledMemory={expander.hostPooledMemory}
       gpuCount={expander.gpuCount}
       repoId={c.repo_id}
@@ -2037,7 +2049,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
             meta={[
               "GGUF",
               // Match the Hub's cached inventory size; the weight-only size remains in the memory estimate.
-              formatBytes(c.size_bytes > 0 ? c.size_bytes : variant.size_bytes),
+              compactBytes(c.size_bytes > 0 ? c.size_bytes : variant.size_bytes),
               variant.estimated_resident_gb && audioCardGb > 0
                 ? `${residentGbLabel(variant.estimated_resident_gb)} to run`
                 : null,
@@ -2081,7 +2093,14 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`}
-            cachePath={{ repoId: c.repo_id, variant: variant.quant }}
+            cachePath={{
+              repoId: c.repo_id,
+              variant: variant.quant,
+              path:
+                variant.cache_ref ??
+                variant.cache_path ??
+                (mediaPageForTask(c.task) ? c.cache_path : null),
+            }}
             runSettings={configTarget}
             // The expander reads Hub-only state (updates, companions); a collapsed row never asks.
             items={[
@@ -2242,7 +2261,7 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
           <span className={ROW_ACTIONS_PINNED_CLASS}>
             <ModelRowMenu
               ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)}`}
-              cachePath={{ repoId: c.repo_id }}
+              cachePath={{ repoId: c.repo_id, path: c.cache_path }}
               del={{
                 title: "Delete cached model?",
                 impact: { repoId: c.repo_id },
@@ -2281,7 +2300,7 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
         ) : (
           // No chevron until the probe rules out a sole quant. The gutter is a mouse target (the row
           // has the keyboard); pr-2.5 is the heading chevron's column.
-          <span className={cn(ROW_ACTIONS_PINNED_CLASS, "h-6")}>
+          <span className={cn(ROW_ACTIONS_PINNED_CLASS, "h-6 max-md:h-auto max-md:self-stretch")}>
             {soleQuantPending ? null : (
               <button
                 type="button"
@@ -2445,6 +2464,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
       {showExpander && (
         <GgufVariantExpander
           diffusionLoad={expander.diffusionLoad}
+          imageLoad={expander.imageLoad}
           hostPooledMemory={expander.hostPooledMemory}
           gpuCount={expander.gpuCount}
           repoId={m.id}
@@ -2681,6 +2701,7 @@ function GgufVariantExpander({
   allowPin = false,
   onHasVision,
   diffusionLoad = false,
+  imageLoad = false,
   hostPooledMemory = false,
   gpuCount,
   loadedQuants,
@@ -2690,6 +2711,8 @@ function GgufVariantExpander({
   pipelineTag?: string | null;
   /** Images / Video: the diffusion backend places GGUFs, so the llama.cpp budget does not apply. */
   diffusionLoad?: boolean;
+  /** Images only: CPU-only / Mac hosts get the accuracy-first quant ladder (`hostImageQuantPick`). */
+  imageLoad?: boolean;
   /** The load device's memory is a window into host RAM (Apple Silicon, ROCm APU). */
   hostPooledMemory?: boolean;
   /** How many GPUs gpuGb is the sum of, for the loader's per-card VRAM reserve. */
@@ -2937,6 +2960,12 @@ function GgufVariantExpander({
     () => groupGgufVariantsForPicker(variants ?? []),
     [variants],
   );
+  // Image GGUFs on a CPU-only host or a Mac render through sd.cpp / MLX, where Q8_0 keeps accuracy for little speed:
+  // recommend the accuracy-first ladder there. A torch GPU host, and Video, keep the repo default.
+  // deviceType is the browser's guess until the server answers, so a Mac browser on a remote GPU host must wait.
+  const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  const hostQuantLadder =
+    diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {
@@ -2944,8 +2973,19 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        hostQuantLadder,
+        repoId,
       }),
-    [variantGroups, defaultVariant, anyBudgetGb, budgetKnown, getGgufFit, cardGb],
+    [
+      variantGroups,
+      defaultVariant,
+      anyBudgetGb,
+      budgetKnown,
+      getGgufFit,
+      cardGb,
+      hostQuantLadder,
+      repoId,
+    ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
   const recommendedQuantForVariant = useMemo(() => {
@@ -3267,7 +3307,7 @@ function GgufVariantExpander({
                 )}
               >
                 {companionBytes === null ? (
-                  <SizeText value={formatBytes(v.size_bytes)} />
+                  <SizeText value={compactBytes(v.size_bytes)} />
                 ) : (
                   <GgufDownloadFootprint
                     checkpointBytes={v.size_bytes}
@@ -3320,7 +3360,9 @@ function GgufVariantExpander({
                 iconClassName="size-3"
                 runSettings={configTarget}
                 cachePath={
-                  isLocalPath ? undefined : { repoId, variant: v.quant }
+                  isLocalPath
+                    ? undefined
+                    : { repoId, variant: v.quant, path: v.cache_ref ?? v.cache_path }
                 }
                 pin={
                   allowPin && v.downloaded
@@ -3605,6 +3647,11 @@ const FORMAT_FILTER_LABELS: Record<FormatFilter, string> = {
   npu: "NPU",
 };
 
+const VLLM_CHECKPOINT_QUANTS: ReadonlySet<string> = new Set([
+  "compressed-tensors",
+  "fbgemm_fp8",
+]);
+
 const FORMAT_FILTER_DOTS: Partial<Record<FormatFilter, string>> = {
   gguf: "bg-format-gguf",
   mlx: "bg-format-mlx",
@@ -3754,7 +3801,7 @@ function cachedRepoHasMlxTag(c: CachedModelRepo): boolean {
 
 /** MLX runs on Mac only, so callers gate visibility on the host. */
 function localModelIsMlx(m: LocalModelInfo): boolean {
-  return isMlxId(m.id) || isMlxId(m.display_name) || isMlxId(m.model_id ?? "");
+  return localRowIsMlx(m);
 }
 
 function localModelMatchesFormat(
@@ -3765,6 +3812,7 @@ function localModelMatchesFormat(
     m.model_id ?? m.display_name ?? m.id,
     localModelIsGguf(m),
     filter,
+    localModelIsMlx(m),
   );
 }
 
@@ -3789,6 +3837,7 @@ export function HubModelPicker({
   resolveDownloadFootprint,
   onFoldersChange,
   onBrowseHub,
+  browseHubHint,
   onConfigureConnection,
   onModelsChange,
   onConfigure: onConfigureProp,
@@ -3824,6 +3873,7 @@ export function HubModelPicker({
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onFoldersChange?: () => void;
   onBrowseHub?: () => void;
+  browseHubHint?: string;
   /** Opens the connection's settings for a Connected row's gear. */
   onConfigureConnection?: (providerId: string) => void;
   onModelsChange?: (deletedModel?: DeletedModelRef) => void;
@@ -3878,6 +3928,13 @@ export function HubModelPicker({
   const diffusionLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const imageLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return (
+      tasks.length > 0 &&
+      tasks.every((entry) => (IMAGE_GEN_TASKS as readonly string[]).includes(entry))
+    );
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
@@ -3943,8 +4000,10 @@ export function HubModelPicker({
   };
   const loadedRows = useMemo(() => {
     if (!isChatPicker || section !== "recommended") return [];
-    const q = debouncedQuery.trim().toLowerCase();
-    return loadedModels.filter((m) => m.id.toLowerCase().includes(q));
+    const terms = compactSearchTerms(debouncedQuery);
+    return loadedModels.filter((m) =>
+      compactHaystackHasTerms(compactSearchHaystack(m.id), terms),
+    );
   }, [isChatPicker, section, debouncedQuery, loadedModels]);
   const loadedRowIds = useMemo(
     () => new Set(loadedRows.map((m) => m.id.toLowerCase())),
@@ -4467,6 +4526,12 @@ export function HubModelPicker({
   );
 
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
+  const chatOnlyMeasured = usePlatformStore(
+    (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
+  );
+  const servesMlx = usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
@@ -4498,9 +4563,9 @@ export function HubModelPicker({
   const chatSupportedCheckpointQuant = useCallback(
     (r: HfModelResult) =>
       isChatSupported(r) ||
-      // Only compressed-tensors: the vLLM engine loads it; fbgemm / fine-grained FP8 stay refused.
+      // Only vLLM loads these; plain fp8 passes on Default.
       (runsCheckpointQuant(r) &&
-        r.quantMethod?.toLowerCase() === "compressed-tensors" &&
+        VLLM_CHECKPOINT_QUANTS.has(r.quantMethod?.toLowerCase() ?? "") &&
         isChatSupported({ ...r, quantMethod: undefined })),
     [isChatSupported, runsCheckpointQuant],
   );
@@ -4624,6 +4689,14 @@ export function HubModelPicker({
     if (AUDIO_GEN_TASKS.some((t) => tasks.includes(t))) return [];
     return null;
   }, [task]);
+  const imageGenPicker = useMemo(() => {
+    const tasks: readonly string[] = task
+      ? typeof task === "string"
+        ? [task]
+        : task
+      : [];
+    return IMAGE_GEN_TASKS.some((t) => tasks.includes(t));
+  }, [task]);
 
   const hubRowsShowSize =
     formatFilter === "mlx" || formatFilter === "safetensors";
@@ -4644,7 +4717,7 @@ export function HubModelPicker({
       // Downloaded weights keep their row.
       if (downloadedSet.has(id.toLowerCase())) return true;
       const hit = artifactForRepoId(id, catalog);
-      return hit ? curatedArtifactIsOfferable(hit.artifact.repoId, hostClass) : true;
+      return hit ? curatedArtifactIsOfferable(hit.artifact.repoId, hostClass, hit.group) : true;
     },
     [catalog, downloadedSet, hostClass],
   );
@@ -4786,6 +4859,7 @@ export function HubModelPicker({
       pinnedTogether: catalog
         ?.filter((g) => g.pinToTop && g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
+      tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
     });
     if (!communityRecommendedEnabled) return unslothRows;
     // Community rows append below everything unsloth publishes, with the same gates.
@@ -4827,6 +4901,8 @@ export function HubModelPicker({
     isLoadableCommunityRepo,
     runsCheckpointQuant,
     chatSupportedCheckpointQuant,
+    hostClass,
+    denseQuantSchemes,
   ]);
 
   const moreById = useMemo(
@@ -4953,7 +5029,7 @@ export function HubModelPicker({
         ? [
             ggufParams ? formatCompact(ggufParams) : null,
             "GGUF",
-            r.estimatedSizeBytes ? formatBytes(r.estimatedSizeBytes) : null,
+            r.estimatedSizeBytes ? compactBytes(r.estimatedSizeBytes) : null,
             r.estimatedResidentGb && audioCardGb > 0
               ? `${residentGbLabel(r.estimatedResidentGb)} to run`
               : null,
@@ -4965,7 +5041,7 @@ export function HubModelPicker({
               ? formatCompact(r.totalParams)
               : extractParamLabel(r.id),
             isMlxId(r.id, hasMlxCardTag(r)) ? "MLX" : "Safetensors",
-            r.estimatedSizeBytes ? formatBytes(r.estimatedSizeBytes) : null,
+            r.estimatedSizeBytes ? compactBytes(r.estimatedSizeBytes) : null,
           ]
             .filter(Boolean)
             .join(" · ") || null;
@@ -5303,12 +5379,12 @@ export function HubModelPicker({
   const expanderGpuCount = expanderScopedGpu.deviceCount;
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
 
-  const localQuery = normalizeForSearch(debouncedQuery.trim());
+  const localTerms = useMemo(
+    () => compactSearchTerms(debouncedQuery),
+    [debouncedQuery],
+  );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    !localQuery ||
-    normalizeForSearch(
-      `${m.model_id ?? ""} ${m.display_name} ${m.id}`,
-    ).includes(localQuery);
+    compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5354,7 +5430,7 @@ export function HubModelPicker({
       downloadedSort,
       formatFilter,
       loadTimes,
-      localQuery,
+      localTerms,
       task,
       catalog,
       activeCatalogArtifactIds,
@@ -5389,7 +5465,7 @@ export function HubModelPicker({
             (!chatOnly ||
               Boolean(task) ||
               localModelIsGguf(m) ||
-              (isMac && localModelIsMlx(m))) &&
+              servesMlx) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
             (!rowFilter ||
@@ -5410,8 +5486,9 @@ export function HubModelPicker({
       formatFilter,
       isMac,
       loadTimes,
-      localQuery,
+      localTerms,
       chatOnly,
+      servesMlx,
       task,
       catalog,
       activeCatalogArtifactIds,
@@ -5460,7 +5537,7 @@ export function HubModelPicker({
       customSort,
       formatFilter,
       loadTimes,
-      localQuery,
+      localTerms,
       task,
       catalog,
       activeCatalogArtifactIds,
@@ -5561,7 +5638,7 @@ export function HubModelPicker({
   );
 
   const fineTunedRows = useMemo(() => {
-    const needle = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return loraModels
       .filter(
         (m) =>
@@ -5575,12 +5652,9 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) => {
-        const text = normalizeForSearch(
-          `${m.name} ${m.baseModel ?? ""} ${m.id}`,
-        );
-        return !needle || text.includes(needle);
-      })
+      .filter((m) =>
+        compactHaystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
+      )
       .slice()
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
@@ -5595,11 +5669,11 @@ export function HubModelPicker({
       return sortedCachedGguf.filter((c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter),
       );
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        normalizeForSearch(c.repo_id).includes(q),
+        compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5611,16 +5685,19 @@ export function HubModelPicker({
         cachedRepoHasMlxTag(c),
       );
     if (!showHfSection) return sortedCachedModels.filter(matches);
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return sortedCachedModels.filter(
-      (c) =>
-        matches(c) &&
-        normalizeForSearch(c.repo_id).includes(q),
+      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
   // Empty-state logic must use this or the picker can go blank.
-  const visibleCachedModelRows = chatOnly && !task ? [] : visibleCachedModels;
+  const visibleCachedModelRows =
+    chatOnly && !task
+      ? servesMlx
+        ? visibleCachedModels
+        : []
+      : visibleCachedModels;
 
   const visibleAdditionalOnDeviceModels = useMemo(() => {
     const alreadyListed = new Set(
@@ -5629,20 +5706,18 @@ export function HubModelPicker({
       ),
     );
     const seen = new Set<string>();
-    const needle = normalizeForSearch(debouncedQuery.trim());
     const filtered = additionalOnDeviceModels.filter((model) => {
       const id = model.id.trim().toLowerCase();
       if (!id || alreadyListed.has(id) || seen.has(id)) return false;
       seen.add(id);
       return (
         matchesFormatFilter(model.id, model.isGguf === true, formatFilter) &&
-        (!needle ||
-          pickerSearchMatches(
-            model.id,
-            [model.id],
-            `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
-            needle,
-          ))
+        pickerSearchMatches(
+          model.id,
+          [model.id],
+          `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
+          debouncedQuery,
+        )
       );
     });
     return sortCachedRepos(
@@ -5939,12 +6014,11 @@ export function HubModelPicker({
   );
 
   const pinnedQuants = useMemo(() => {
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        (!q ||
-          normalizeForSearch(`${entry.repoId} ${entry.quant}`).includes(q)),
+        compactHaystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6113,7 +6187,6 @@ export function HubModelPicker({
 
   const filteredRecommendedIds = useMemo(() => {
     if (!showHfSection) return [];
-    const q = normalizeForSearch(debouncedQuery.trim());
     return (
       // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
       // list still paints, so without them a curated pick vanishes from search once on disk.
@@ -6128,7 +6201,7 @@ export function HubModelPicker({
             aliasesOf(id),
             moreById.get(id.toLowerCase())?.name ??
               (catalog ? curatedRow(id).name : null),
-            q,
+            debouncedQuery,
           ),
         )
         .filter((id) =>
@@ -6203,7 +6276,12 @@ export function HubModelPicker({
         .filter(
           (id) =>
             !chatOnly ||
-            isRecommendableFormat(id, isKnownGgufRepo(id), isMac) ||
+            // Task pickers keep the Mac rule (Whisper runs without MLX); an unmeasured Chat only guess narrows nothing.
+            isRecommendableFormat(
+              id,
+              isKnownGgufRepo(id),
+              isMac && (Boolean(task) || !chatOnlyMeasured || servesMlx),
+            ) ||
             runsCheckpointQuant({ id }),
         )
         .filter(
@@ -6230,6 +6308,9 @@ export function HubModelPicker({
       cachedIdFor,
       searchRowFits,
       isMac,
+      chatOnlyMeasured,
+      servesMlx,
+      task,
       curatedOfferable,
       rowFilter,
       runsCheckpointQuant,
@@ -6275,17 +6356,19 @@ export function HubModelPicker({
 
   // A pin moves a row into the Pinned group rather than copying it.
   const connectedMatches = useMemo(() => {
-    const needle = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return externalModels.filter((model) => {
       if (
-        needle &&
-        !normalizeForSearch(
-          `${model.name} ${model.providerName} ${model.id}`,
-        ).includes(needle)
+        !compactHaystackHasTerms(
+          compactSearchHaystack(model.name, model.providerName, model.id),
+          terms,
+        )
       ) {
         return false;
       }
       if (connectedModality === "all") return true;
+      // An image page lists only connections it generates through; the chat marks know only a built-in image tool.
+      if (connectedModality === "imageGen" && imageGenPicker) return true;
       const marks = connectedModelMarks({
         providerType: model.providerType,
         modelId: parseExternalModelId(model.id)?.modelId ?? model.name,
@@ -6302,6 +6385,7 @@ export function HubModelPicker({
     externalModels,
     debouncedQuery,
     connectedModality,
+    imageGenPicker,
     externalBaseUrlById,
     externalApiTypeById,
     catalogVersion,
@@ -6583,7 +6667,7 @@ export function HubModelPicker({
           .map((result) => [
             result.id,
             result.estimatedSizeBytes
-              ? `~${formatBytes(result.estimatedSizeBytes)}`
+              ? `~${compactBytes(result.estimatedSizeBytes)}`
               : formatCompact(result.totalParams!),
           ]),
       ),
@@ -7024,6 +7108,7 @@ export function HubModelPicker({
   const deviceExpanderProps = useMemo<DeviceRowExpanderProps>(
     () => ({
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       gpuCount: expanderGpuCount,
       gpuGb: expanderGpuGb,
@@ -7034,6 +7119,7 @@ export function HubModelPicker({
     }),
     [
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       expanderGpuCount,
       expanderGpuGb,
@@ -7181,6 +7267,7 @@ export function HubModelPicker({
         {expanded && (
           <GgufVariantExpander
             diffusionLoad={diffusionLoad}
+            imageLoad={imageLoad}
             hostPooledMemory={gpu.loadDeviceSharesHostMemory}
             gpuCount={expanderGpuCount}
             repoId={entry.id}
@@ -7385,7 +7472,7 @@ export function HubModelPicker({
               entry.quant,
             )})`}
             meta={
-              sizeBytes ? `GGUF · ${formatBytes(sizeBytes)}` : "GGUF"
+              sizeBytes ? `GGUF · ${compactBytes(sizeBytes)}` : "GGUF"
             }
             quantChip={ggufQuantChipLabel(entry.quant)}
             showVision={hasVision}
@@ -7696,12 +7783,8 @@ export function HubModelPicker({
     const reconnecting = model.id in npuCatalog.reconnecting;
     const name = npuDisplayName(model);
     const phase = npuCatalog.phases[model.id];
-    const details = [
-      "NPU",
-      npuSizeLabel(model.size_gb),
-      npuMemoryTag(model),
-      npuResumeLabel(model),
-    ].filter(Boolean);
+    const details = npuRowDetails(model);
+    const problem = model.local?.problem ?? null;
     const meta = {
       source: "local",
       isLora: false,
@@ -7711,6 +7794,7 @@ export function HubModelPicker({
     const row = (
       <ModelRow
         label={name}
+        tooltipText={npuRowTooltip(model) ?? undefined}
         meta={
           downloading
             ? `NPU · ${npuDownloadLabel(progress, reconnecting, phase)}`
@@ -7730,6 +7814,12 @@ export function HubModelPicker({
         optionProps={hubModelList.getOptionProps(optionKey, isSelected)}
         onClick={() => {
           if (downloading) return;
+          if (problem) {
+            toast.error("Can't load this model on the NPU", {
+              description: problem,
+            });
+            return;
+          }
           if (model.downloaded) {
             npuCatalog.warnMemory(model);
             pick();
@@ -7755,7 +7845,7 @@ export function HubModelPicker({
       isVision: model.supports_vision,
     };
     const settings =
-      onConfigure && model.downloaded && !downloading ? (
+      onConfigure && model.downloaded && !downloading && !problem ? (
         <ModelLoadSettingsAction
           ariaLabel={`Inference settings for ${name}`}
           onConfigure={() => onConfigure(model.model_path, configMeta)}
@@ -7775,7 +7865,7 @@ export function HubModelPicker({
             <ModelDeleteAction
               ariaLabel={`Delete ${name}`}
               title={`Delete ${name}?`}
-              description="This removes the model's NPU files from this device."
+              description={npuDeleteDescription(model)}
               successMessage={`Deleted ${name}`}
               disabled={isLoaded}
               onConfirm={() => npuCatalog.remove(model)}
@@ -7862,7 +7952,7 @@ export function HubModelPicker({
                   Search Hub
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Search all models</TooltipContent>
+              <TooltipContent>{browseHubHint ?? "Search all models"}</TooltipContent>
             </Tooltip>
           ) : null}
         </div>
@@ -7930,7 +8020,7 @@ export function HubModelPicker({
           onScroll={(e) => updateListFades(e.currentTarget)}
           className={cn(
             // Padding keeps the focus ring off the clip edges; the right inset lives in index.css.
-            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5",
+            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
             listScrolled && "is-scrolled",
             listMoreBelow && "is-bottom-faded",
           )}
@@ -8245,7 +8335,7 @@ export function HubModelPicker({
                           }
                           title={fineTunedCollapsed ? "Expand" : "Collapse"}
                           onClick={() => setFineTunedCollapsed((v) => !v)}
-                          className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
+                          className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground max-md:-my-1.5 max-md:p-2.5"
                         >
                           {fineTunedCollapsed ? (
                             <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
@@ -8342,7 +8432,7 @@ export function HubModelPicker({
                           }
                           title={customFoldersCollapsed ? "Expand" : "Collapse"}
                           onClick={() => setCustomFoldersCollapsed((v) => !v)}
-                          className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
+                          className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground max-md:-my-1.5 max-md:p-2.5"
                         >
                           {customFoldersCollapsed ? (
                             <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
@@ -8506,9 +8596,10 @@ export function HubModelPicker({
                         renderLocalDeviceRow(
                           m,
                           "custom-folder",
-                          // An Ollama manifest names one blob, so it loads directly.
+                          // An Ollama GGUF manifest names one blob, so it loads directly.
                           m.path.toLowerCase().endsWith(".gguf") ||
-                            m.source === "ollama",
+                            (m.source === "ollama" &&
+                              m.model_format !== "safetensors"),
                         ),
                       )}
                     {!customFoldersCollapsed &&
@@ -8677,6 +8768,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}
@@ -8812,6 +8904,7 @@ export function HubModelPicker({
                           {expandedGguf === id && (
                             <GgufVariantExpander
                               diffusionLoad={diffusionLoad}
+                              imageLoad={imageLoad}
                               hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                               gpuCount={expanderGpuCount}
                               repoId={id}
@@ -8954,6 +9047,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}
@@ -9130,9 +9224,10 @@ function FineTunedRows({
         const isTraining = adapter.source === "training";
         const isExported = adapter.source === "exported";
         const isMerged = adapter.exportType === "merged";
-        const isGguf = adapter.exportType === "gguf";
+        const isGgufLora = Boolean(adapter.ggufBase);
+        const isGguf = adapter.exportType === "gguf" || isGgufLora;
         const isLora = !isLocal && !isMerged && !isGguf;
-        const isExportedGguf = isExported && isGguf;
+        const isExportedGguf = isExported && isGguf && !isGgufLora;
         const canDelete = canDeleteLoraModel(adapter);
         const isTrainingFull = isTraining && isMerged;
         const localGgufKind = localGgufKindFor(
@@ -9146,7 +9241,7 @@ function FineTunedRows({
           source: isLocal ? "local" : isExported ? "exported" : "lora",
           isLora,
           isDownloaded: true,
-          isGguf: isLocalDirectGguf,
+          isGguf: isLocalDirectGguf || isGgufLora,
           pipelineTag: audioPipelineTagFor(adapter.audioType, true, isLora),
           audioType: adapter.audioType ?? null,
         };
@@ -9190,7 +9285,7 @@ function FineTunedRows({
                   label={adapter.name}
                   meta={
                     adapter.sizeBytes
-                      ? `${meta} · ${formatBytes(adapter.sizeBytes)}`
+                      ? `${meta} · ${compactBytes(adapter.sizeBytes)}`
                       : meta
                   }
                   selected={value === adapter.id}
@@ -9198,7 +9293,7 @@ function FineTunedRows({
                     loadedModelId,
                     activeGgufVariant,
                     adapter.id,
-                    isLocalDirectGguf
+                    isLocalDirectGguf || isGgufLora
                       ? "ignore"
                       : isLocalGgufDir || isExportedGguf
                         ? "required"

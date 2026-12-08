@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torchao int8 GEMM repr calls .item() (breaks CUDA graphs); Studio's own copy, not an import:
-diffusion must not execute unsloth/__init__; installed at import time via meta path finder"""
+"""torchao int8 GEMM copy; avoids .item() (breaks CUDA graphs); never runs unsloth/__init__."""
 
 from __future__ import annotations
 
@@ -89,8 +88,9 @@ def _make_safe_int_mm(mod, original):
         bad_dimensions_for_cublas = not (j_is_nonzero_multiple_of_8 and k_is_nonzero_multiple_of_8)
 
         if device_cpu or bad_dimensions_for_cublas:
+            # back to the operand's card: a bare device type is the current card
             return torch.matmul(input.cpu().to(torch.int32), mat2.cpu().to(torch.int32)).to(
-                input.device.type
+                input.device
             )
 
         # Keep torchao's ``qdata.t()`` as is (cuBLASLt TN): a row-major copy picks the NN kernel, which on sm89 reads

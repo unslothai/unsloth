@@ -20,6 +20,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "warmupSteps",
   "maxSteps",
   "saveSteps",
+  "saveTotalLimit",
   "evalSteps",
   "packing",
   "trainOnCompletions",
@@ -29,6 +30,12 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "offloadVramGb",
   "offloadVramGbPerDevice",
   "prefetchDepth",
+  "ggufInt8Base",
+  "loraBasePrecision",
+  "qatScheme",
+  "fullFinetuningPrecision",
+  "offloadOptimizerState",
+  "asyncCheckpoint",
   "visionImageSize",
   "enableWandb",
   "wandbProject",
@@ -51,4 +58,32 @@ export function trainingConfigPatchTouchesModelDefaults(
   patch: Partial<TrainingConfigState>,
 ): boolean {
   return MODEL_DEFAULT_STATE_KEYS.some((key) => Object.hasOwn(patch, key));
+}
+
+// The headline fields a model pick can replace; named in the notice so a reset is never silent.
+export const MODEL_DEFAULT_NOTICE_KEYS = [
+  "maxSteps",
+  "epochs",
+  "batchSize",
+  "gradientAccumulation",
+  "contextLength",
+  "learningRate",
+] as const satisfies readonly (keyof TrainingConfigState)[];
+
+/** Fields the user moved off the previous model's defaults that the new model's defaults overwrite. */
+export function replacedModelDefaultEdits(
+  previousDefaults: Partial<TrainingConfigState> | null,
+  current: Partial<TrainingConfigState>,
+  next: Partial<TrainingConfigState>,
+): (typeof MODEL_DEFAULT_NOTICE_KEYS)[number][] {
+  if (!previousDefaults) {
+    return [];
+  }
+  return MODEL_DEFAULT_NOTICE_KEYS.filter(
+    (key) =>
+      previousDefaults[key] !== undefined &&
+      next[key] !== undefined &&
+      current[key] !== previousDefaults[key] &&
+      next[key] !== current[key],
+  );
 }

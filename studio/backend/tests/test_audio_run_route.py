@@ -225,6 +225,8 @@ def test_a_clone_run_hands_the_worker_an_account_path_and_saves_the_clip(stub, t
         {"inputs": {"reference": {"input_id": "../../etc/passwd"}}},
         {"inputs": {"reference": {"input_id": "a" * 32}, "emotion": {"url": "http://x"}}},
         {"options": {"voice_ref": "/etc/passwd"}},
+        {"options": {"voice_samples": "/etc/passwd,/x.wav"}},
+        {"options": {"multi_reference_cond": '[{"audio": "/x.wav", "text": "hi"}]'}},
         {"options": {"source_audio": "/etc/passwd"}},
         {"options": {"codec_model_path": "/etc/passwd"}},
         {"options": {"video": "/etc/passwd"}},
@@ -1179,6 +1181,61 @@ def test_options_only_for_a_family_that_takes_them(sep, stub):
     assert sep.separations == []
 
 
+def test_a_speech_filter_takes_the_options_its_status_lists(stub):
+    info = {
+        **_sep_info("apollo"),
+        "audio_server_task": "s2s",
+        "audio_options": [{"name": "audio_chunk_duration_sec", "type": "float"}],
+        "audio_separation": {"goal": "restore", "output": "restored", "rate": 48000},
+    }
+    apollo = _SepBackend("audio-cpp/audio.cpp-gguf/Apollo-GGUF", info, ["restored"])
+    stub["backend"] = apollo
+    source = {"input_id": _input(ALICE)}
+    with _client(ALICE) as client:
+        unknown = _separate(client, source, options = {"num_overlap": 1})
+        assert (unknown.status_code, unknown.json()["detail"]) == (
+            400,
+            "Unknown option 'num_overlap'.",
+        )
+        ok = _separate(client, source, options = {"audio_chunk_duration_sec": 5.0})
+    assert ok.status_code == 200, ok.text
+    (call,) = apollo.separations
+    assert call["audio_options"] == {"audio_chunk_duration_sec": 5.0}
+    # A 48 kHz filter gets its track at 48 kHz, not the stem models' 44.1 kHz.
+    assert ".48000." in Path(call["source_path"]).name
+    assert [clip["role"] for clip in ok.json()["clips"]] == ["restored"]
+
+
+def test_an_upscaler_is_told_the_bandwidth_of_the_source(stub):
+    rates = [8000, 12000, 16000, 24000]
+    info = {
+        **_sep_info("universr"),
+        "audio_server_task": "s2s",
+        "audio_options": [{"name": "input_sample_rate", "type": "int"}],
+        "audio_separation": {
+            "goal": "restore",
+            "output": "restored",
+            "rate": 48000,
+            "input_rates": rates,
+        },
+    }
+    universr = _SepBackend("audio-cpp/audio.cpp-gguf/UniverSR-GGUF", info, ["restored"])
+    stub["backend"] = universr
+    with _client(ALICE) as client:
+        for rate in (16000, 44100, 6000):
+            ok = _separate(client, {"input_id": _wav_input(ALICE, 1.0, rate = rate)})
+            assert ok.status_code == 200, ok.text
+        chosen = _separate(
+            client,
+            {"input_id": _wav_input(ALICE, 1.0, rate = 16000)},
+            options = {"input_sample_rate": 8000},
+        )
+        assert chosen.status_code == 200, chosen.text
+    sent = [call["audio_options"]["input_sample_rate"] for call in universr.separations]
+    assert sent == [16000, 24000, 8000, 8000]
+    assert all(".48000." in Path(call["source_path"]).name for call in universr.separations)
+
+
 def test_a_track_over_ten_minutes_is_refused(sep):
     input_id = _wav_input(ALICE, 601.0)
     with _client(ALICE) as client:
@@ -1930,8 +1987,8 @@ def test_a_float_wav_separation_source_is_probed_through_ffmpeg(tmp_path):
         + struct.pack("<I", len(frames))
         + frames
     )
-    channels, seconds = _probe_audio_with_av(path)
-    assert channels == 2 and abs(seconds - 0.5) < 0.01
+    channels, seconds, rate = _probe_audio_with_av(path)
+    assert channels == 2 and abs(seconds - 0.5) < 0.01 and rate == 44100
     (tmp_path / "junk.wav").write_bytes(b"not audio")
     assert _probe_audio_with_av(tmp_path / "junk.wav") is None
 
@@ -2058,7 +2115,9 @@ def test_speech_in_a_saved_voice_clones_with_its_transcript(stub, tmp_path, as_o
     voice = _voice(ALICE, _input(ALICE), transcript = "Okay, I'm Cemo.")
     ref = {"id": voice["id"]} if as_object else voice["id"]
     with _v1(ALICE) as client:
-        response = client.post("/v1/audio/speech", json = {"input": "Hello.", "voice": ref})
+        response = client.post(
+            "/v1/audio/speech", json = {"input": "Hello.", "voice": ref, "response_format": "wav"}
+        )
     assert response.status_code == 200, response.text
     assert response.content[:4] == b"RIFF"
     (call,) = stub["backend"].calls
@@ -2241,7 +2300,7 @@ def test_take_or_group_rejected_outside_single_variation_music(stub, body):
     assert response.status_code == 422, response.text
 
 
-def _connection(monkeypatch, handler):
+def _connection(monkeypatch, handler, **config):
     import httpx
 
     import core.inference.external_provider as external_provider
@@ -2260,6 +2319,7 @@ def _connection(monkeypatch, handler):
                 "display_name": "Kokoro Box",
                 "base_url": "http://127.0.0.1:8880/v1",
                 "is_enabled": True,
+                **config,
             }
             if pid == "conn-1"
             else None
@@ -2320,6 +2380,62 @@ def test_speak_through_a_connection_lands_in_history(stub, monkeypatch):
     sidecar = run_as(OWNER, audio_gallery.gallery_dir) / f"{clip['id']}.json"
     meta = json.loads(sidecar.read_text(encoding = "utf-8"))
     assert meta["settings"] == {"voice": "af_heart", "instructions": "Warmly.", "speed": 1.25}
+
+
+def test_speak_through_openai_realtime_lands_in_history(stub, monkeypatch):
+    import core.inference.external_provider as external_provider
+
+    sent = []
+
+    async def synthesize(text, voice, speed, instructions, headers, timeout):
+        sent.append((text, voice, speed, instructions, headers["Authorization"]))
+        return _wav(rate = 24000), "audio/wav"
+
+    model = "gpt-realtime-2.1-mini"
+    allowed_models = ["tts-1"]
+    _connection(
+        monkeypatch,
+        lambda _: pytest.fail("Realtime speech must use the WebSocket endpoint"),
+        provider_type = "openai",
+        base_url = None,
+        shared_by_owner = True,
+        models = allowed_models,
+    )
+    monkeypatch.setattr(external_provider, "create_openai_realtime_speech", synthesize)
+    with _client(OWNER) as client:
+        forbidden = _speak_on_connection(client, model = model, voice = "alloy")
+        allowed_models.append(model)
+        too_fast = _speak_on_connection(client, model = model, voice = "alloy", speed = 1.55)
+        response = _speak_on_connection(
+            client, model = model, voice = "coral", instructions = "Warmly.", speed = 1.5
+        )
+        assert forbidden.status_code == 403
+        assert too_fast.status_code == 400 and "1.5" in too_fast.text
+        assert response.status_code == 200, response.text
+        (clip,) = response.json()["clips"]
+        assert client.get(clip["url"]).content.startswith(b"RIFF")
+        assert clip["sample_rate"] == 24000
+        gallery = client.get("/api/inference/audio/gallery").json()["audio"]
+        assert [item["model"] for item in gallery] == [model]
+
+    assert sent == [("Hello there.", "coral", 1.5, "Warmly.", "Bearer sk-test")]
+    assert stub["backend"].calls == []
+
+
+def test_legacy_openai_speech_still_uses_the_speech_endpoint(stub, monkeypatch):
+    import httpx
+
+    sent = []
+
+    def speech(request):
+        sent.append((str(request.url), json.loads(request.content)["model"]))
+        return httpx.Response(200, content = _wav(), headers = {"content-type": "audio/wav"})
+
+    _connection(monkeypatch, speech, provider_type = "openai", base_url = None)
+    with _client(OWNER) as client:
+        response = _speak_on_connection(client, model = "tts-1", voice = "alloy", speed = 4)
+    assert response.status_code == 200, response.text
+    assert sent == [("https://api.openai.com/v1/audio/speech", "tts-1")]
 
 
 @pytest.mark.parametrize(

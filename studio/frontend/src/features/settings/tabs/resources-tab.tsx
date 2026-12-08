@@ -61,6 +61,7 @@ import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -77,7 +78,7 @@ import {
 } from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
   holdsModelsInVram,
@@ -281,9 +282,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
@@ -343,6 +342,7 @@ export function ResourcesTab() {
   });
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
+  const enginesRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
@@ -400,7 +400,9 @@ export function ResourcesTab() {
         ? storageSectionRef
         : target === "resources-model-memory"
           ? modelMemoryRef
-          : null;
+          : target === "resources-engines"
+            ? enginesRef
+            : null;
     if (!target || !sectionRef) return;
     const frame = window.requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView({
@@ -680,10 +682,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(
-      systemInfo.gpu?.backend,
-      separateInferenceGpu?.backend,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -737,7 +736,7 @@ export function ResourcesTab() {
         </div>
         {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
         <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
-          <label className="flex h-9 shrink-0 items-center gap-2 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
+          <label className="flex h-9 shrink-0 items-center gap-4 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
             <span>{t("settings.resources.liveUpdates")}</span>
             <Switch
               className="scale-[0.88]"
@@ -1359,7 +1358,7 @@ export function ResourcesTab() {
 
       <LlamaBackendSection />
       <EngineVersionsSection />
-      <InferenceEnginesSection />
+      <InferenceEnginesSection ref={enginesRef} />
 
       <SettingsSection
         ref={storageSectionRef}
@@ -1440,6 +1439,7 @@ export function ResourcesTab() {
               {t("settings.resources.storage.changeAction")}
             </Button>
           </SettingsCardRow>
+          {isOwner ? <ProjectsHomeSetting /> : null}
           <CacheStorageRows cache={cache} />
         </SettingsCard>
       </SettingsSection>

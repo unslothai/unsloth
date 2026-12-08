@@ -51,6 +51,8 @@ _ERROR_BODY_BYTES = 64 * 1024
 # Kokoro hangs the same way on a repeated sentence.
 _NO_CUDA_GRAPH_FAMILIES = frozenset({"nemotron_asr", "parakeet_tdt", "kokoro_tts"})
 _GPU_HOST_THREADS = 8
+# audiocpp_server defaults to 1 compute thread (#21973); past ~16 ggml's barriers cost more than they add.
+_CPU_MAX_THREADS = 16
 
 
 class AudioCppUnavailableError(RuntimeError):
@@ -424,6 +426,16 @@ def _cpu_threads() -> Optional[int]:
     return value if value > 0 else None
 
 
+def _cpu_backend_threads() -> int:
+    """sd.cpp's CPU count (physical or macOS performance cores, within affinity and cgroup quota), capped."""
+    try:
+        from core.inference.sd_cpp_backend import _default_threads
+        threads = _default_threads()
+    except Exception:  # noqa: BLE001 - topology unreadable: half the logical CPUs
+        threads = (os.cpu_count() or 2) // 2
+    return max(1, min(threads, _CPU_MAX_THREADS))
+
+
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
@@ -559,8 +571,9 @@ class AudioCppServer:
         log_path = config_dir / "server.log"
         command = [binary, "--config", str(config_path), "--no-ui"]
         threads = _cpu_threads()
-        if threads is None and backend != "cpu":
-            # The runtime default (every core) thrashes on many-core hosts.
+        if threads is None and backend == "cpu":
+            threads = _cpu_backend_threads()
+        elif threads is None:
             threads = min(os.cpu_count() or 1, _GPU_HOST_THREADS)
         if max_threads:
             threads = min(threads or os.cpu_count() or 1, max_threads)
@@ -705,8 +718,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink streams a 2xx body into it and returns b'', since separation answers run to
-        hundreds of MB."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)

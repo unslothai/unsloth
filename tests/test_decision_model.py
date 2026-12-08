@@ -522,6 +522,8 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     assert not compiled
     assert _decision_fast._wants_compile(model, 10**6) == next(model.parameters()).is_cuda
     monkeypatch.setattr(_decision_fast, "_on_gpu", lambda model: True)
+    # A GPU host has triton; macOS and Windows CPU runners do not, and would never compile.
+    monkeypatch.setattr(_decision_fast, "_has_triton", lambda: True)
     assert _decision_fast._wants_compile(model, _decision_fast.COMPILE_MIN_FORWARDS)
     assert not _decision_fast._wants_compile(model, _decision_fast.COMPILE_MIN_FORWARDS - 1)
     monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", "1")
@@ -1131,6 +1133,62 @@ def test_clef_encoding_is_token_identical_to_cloudflares():
             ]
 
 
+JSON_TEXT = '{"b": 1, "a": [2, {"d": 3, "c": 4}]}'
+
+
+def test_clef_trains_on_a_json_text_state_as_written(capsys):
+    from transformers import AutoTokenizer
+
+    from unsloth.models.clef import encode_record, render
+
+    tokenizer = AutoTokenizer.from_pretrained(TINY_QWEN3_5)
+    value = json.loads(JSON_TEXT)
+    states = ["plain text", JSON_TEXT, value, render(value)]
+    items, report = _clef_items_with(
+        tokenizer, [{**_row(i), "state": s} for i, s in enumerate(states)]
+    )
+    assert report["skipped"] == 0 and report["json_text_states"] == 1
+    # As Cloudflare's encoding and every server read it: text as written, an object sorted.
+    assert [item[1] for item in items] == [
+        encode_record(tokenizer, {"state": s, "questions": QUESTIONS}, max_length = 4096).input_ids
+        for s in states
+    ]
+    assert "1 of 4 states are JSON text" in capsys.readouterr().out
+    # Read as text a state can stop fitting; it is counted all the same.
+    rows, report = [{**_row(0), "state": JSON_TEXT}], {"total": 0, "skipped": 0}
+    assert decision._clef_items(rows, tokenizer, 50, None, report, lambda *a: None) == []
+    assert report["json_text_states"] == 1
+
+
+def test_predict_reads_a_clef_json_text_state_as_written_and_laya_decodes_it(
+    checkpoint, monkeypatch
+):
+    seen = []
+
+    def clef_decide(model, tokenizer, state, *args, **kwargs):
+        seen.append(state)
+        return {"answers": {}}
+
+    monkeypatch.setattr(decision, "_clef_decide", clef_decide)
+    FastDecisionModel.predict(
+        types.SimpleNamespace(is_clef = True, decision_config = {}), None, JSON_TEXT, QUESTIONS
+    )
+    assert seen == [JSON_TEXT]
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    common = _laya().common
+    build = common.build_sequence
+    spy = lambda tokenizer, state, *args: seen.append(state) or build(tokenizer, state, *args)
+    monkeypatch.setattr(common, "build_sequence", spy)
+    FastDecisionModel.predict(model, tokenizer, JSON_TEXT, QUESTIONS)
+    assert seen[1:] == [json.loads(JSON_TEXT)] * len(QUESTIONS)
+    # Every model's report has the count Unsloth Studio reads.
+    row = {**_row(0), "state": JSON_TEXT}
+    assert FastDecisionModel.build_dataset([row], tokenizer, model)[1]["json_text_states"] == 0
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -1316,6 +1374,80 @@ def _chosen_kernel(layer, forward, global_name, attr):
             return cells["implementation"].cell_contents.__module__
         fn = getattr(fn, "__wrapped__", None)
     return getattr(top, "__module__", None)
+
+
+def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
+    from transformers import default_data_collator
+
+    class ToyDecisionModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = torch.nn.Linear(3, 3, bias = False)
+            self.encoder.config = types.SimpleNamespace(_attn_implementation = "eager")
+            self.head = torch.nn.Linear(3, 3, bias = False)
+
+        def forward(self, input_ids, marker_mask):
+            features = torch.nn.functional.one_hot(input_ids.flatten(), 3).float()
+            return self.head(self.encoder(features)), None
+
+    class SequentialDecisionTrainer(DecisionTrainer):
+        def _get_train_sampler(self, train_dataset = None):
+            return torch.utils.data.SequentialSampler(
+                self.train_dataset if train_dataset is None else train_dataset
+            )
+
+    def train(batch_size, order):
+        torch.manual_seed(17)
+        model = ToyDecisionModel()
+        dataset = [
+            {
+                "input_ids": torch.tensor([i % 3]),
+                "marker_mask": torch.ones(3, dtype = torch.bool),
+                "target": torch.nn.functional.one_hot(torch.tensor(i // 2), 3).float(),
+                "ordinal": torch.tensor(i < 2),
+            }
+            for i in order
+        ]
+        trainer = SequentialDecisionTrainer(
+            model = model,
+            args = _args(
+                tmp_path,
+                use_cpu = True,
+                per_device_train_batch_size = batch_size,
+                gradient_accumulation_steps = 4 // batch_size,
+                max_steps = 1,
+                max_grad_norm = 0.0,
+            ),
+            data_collator = default_data_collator,
+            train_dataset = dataset,
+            ordinal_weight = 1.0,
+            optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None),
+        )
+        loss = trainer.train().training_loss
+        return loss, model.state_dict()
+
+    expected_loss, expected_weights = train(4, (0, 1, 2, 3))
+    for order in ((0, 2, 1, 3), (0, 1, 2, 3)):
+        loss, weights = train(2, order)
+        assert loss == pytest.approx(expected_loss, rel = 1e-6)
+        torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
+
+
+@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
+def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.ordinal_weight = 1.0
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+    )
+    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    monkeypatch.setattr(
+        decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
+    )
+    batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
+    for batch in batches:
+        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
 
 
 def test_decision_loss_recipe_terms():

@@ -1,9 +1,10 @@
 import type { ExportedMessageRepository } from "@assistant-ui/react";
 import { saveChatMessage } from "../api/chat-api";
+import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import { exportedItemToRecord } from "./delete-thread-message";
 import { RESEARCH_METADATA_KEYS } from "./research-message-sync";
-import { withMessageRevision } from "./saved-context-usage";
+import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   clearPendingHeardCut,
   noteWrittenHeardCut,
@@ -39,23 +40,6 @@ function withoutVoiceHeard<T>(metadata: T): T {
   const kept = { ...custom };
   delete kept.voiceHeard;
   return { ...(metadata as object), custom: kept } as T;
-}
-
-function withoutGeminiContinuationReplay<T>(metadata: T): T {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return metadata;
-  }
-  const record = metadata as Record<string, unknown>;
-  const custom = record.custom;
-  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
-    return metadata;
-  }
-  const customRecord = custom as Record<string, unknown>;
-  if (!("geminiContinuationReplay" in customRecord)) {
-    return metadata;
-  }
-  const { geminiContinuationReplay: _stale, ...keptCustom } = customRecord;
-  return { ...record, custom: keptCustom } as T;
 }
 
 type ThreadImportExport = {
@@ -275,8 +259,9 @@ export async function updateThreadMessage(args: {
   const editedMessage = updatedMessages.find(m => m.message.id === messageId)?.message;
 
   if (remoteId && !isIncognito && editedMessage) {
+    let saved: MessageRecord;
     try {
-      await saveChatMessage(
+      saved = await saveChatMessage(
         withoutServerOwnership(
           exportedItemToRecord(remoteId, originalParentId, editedMessage),
         ),
@@ -287,6 +272,22 @@ export async function updateThreadMessage(args: {
       if (contentChanged && pendingCut && !pendingHeardCut(messageId)) setPendingHeardCut(messageId, pendingCut);
       console.error("Backend sync failed for message update. Rolling back UI.", e);
       throw e;
+    }
+    const revision = revisionOf(saved.metadata);
+    if (revision > revisionOf(editedMessage.metadata?.custom)) {
+      const latest = thread.export();
+      const stillEditing = latest.messages.some(({ message }) => message === editedMessage);
+      if (stillEditing && !latest.messages.some(({ message }) => message.status?.type === "running")) {
+        thread.import({ ...latest, messages: latest.messages.map((item) =>
+          item.message !== editedMessage ? item : {
+            ...item,
+            message: {
+              ...editedMessage,
+              metadata: { ...editedMessage.metadata, custom: { ...editedMessage.metadata?.custom, revision } },
+            } as typeof editedMessage,
+          },
+        ) });
+      }
     }
   }
 

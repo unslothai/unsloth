@@ -84,6 +84,7 @@ export {
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
   deleteLocalModel,
+  deleteUploadedDataset,
   revealLocalModel,
   epochMillisecondsToSeconds,
   fetchInventorySource,
@@ -144,6 +145,8 @@ export {
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
+  withoutNamedQuant,
 } from "./lib/model-identity";
 export {
   formatBytes,

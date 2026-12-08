@@ -95,7 +95,7 @@ def _fake_nvidia(
         calls.append((int(q.shape[-1]), dict(config or {})))
         return I.reference_attention(q, k, v).to(v.dtype)
 
-    monkeypatch.setattr(T, "int8_attention", triton_kernel)
+    monkeypatch.setattr(T, "_int8_attention", triton_kernel)
     return calls
 
 
@@ -209,11 +209,12 @@ def test_impl_cuda_never_runs_triton(monkeypatch):
         I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.float32, force = True) == 0
     )
     assert not calls and not I._VERIFIED
-    # also with a CUDA kernel that works, and on a card with no CUDA config but a Triton one
+    # also with a CUDA kernel that works, and on a card with no CUDA config but a Triton one (below every listed
+    # card: a newer unlisted one is offered the nearest listed CUDA config instead)
     monkeypatch.setattr(I, "_CUDA_FAILED", {})
     assert I.implementation(0, 128) == "cuda"
-    monkeypatch.setitem(I.TRITON_KERNEL_CONFIGS, (9, 0), I.TRITON_KERNEL_CONFIGS[(8, 0)])
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+    monkeypatch.setitem(I.TRITON_KERNEL_CONFIGS, (7, 0), I.TRITON_KERNEL_CONFIGS[(8, 0)])
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 0))
     assert I.implementation(0, 128) is None
     monkeypatch.setenv(I.IMPL_ENV, "auto")
     assert I.implementation(0, 128) == "triton"
@@ -331,13 +332,18 @@ def test_the_attention_kernel_compiles_through_the_8bit_prefetch_fix(monkeypatch
     installed = []
     monkeypatch.setattr(P, "fix_triton_sm8x_8bit_prefetch", lambda: installed.append(1) or True)
     monkeypatch.setattr(T, "_PREFETCH_FIX_ON", None)
+    # an NVIDIA build: no HIP version and no ROCm tag (a ROCm host's own torch.__version__ carries "+rocm")
     monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
     T.kernels()
     assert installed == [1] and T.prefetch_fix() is True and installed == [1]
     assert "PREFETCH_FIX" in T.kernels().attn.arg_names
-    monkeypatch.setattr(T, "_PREFETCH_FIX_ON", None)
-    monkeypatch.setattr(torch.version, "hip", "6.4")
-    assert T.prefetch_fix() is False and installed == [1]
+    # ROCm builds never install it: a HIP version, or only the tag (AMD SDK / Radeon wheels leave hip unset)
+    for hip, version in (("6.4", "2.11.0+rocm6.4"), (None, "2.11.0+rocm7.13.0")):
+        monkeypatch.setattr(T, "_PREFETCH_FIX_ON", None)
+        monkeypatch.setattr(torch.version, "hip", hip)
+        monkeypatch.setattr(torch, "__version__", version)
+        assert T.prefetch_fix() is False and installed == [1]
 
 
 def _triton_card() -> bool:

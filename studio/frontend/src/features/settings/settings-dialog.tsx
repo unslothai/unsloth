@@ -18,9 +18,12 @@ import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
+import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
+  Cursor02Icon,
   ApiIcon,
   BotIcon,
   Cancel01Icon,
@@ -37,7 +40,13 @@ import {
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
-import { ChipIcon, MessageCircleIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import {
+  ChipIcon,
+  FileSearchIcon,
+  MessageCircleIcon,
+  PersonalizationIcon,
+  Settings01Icon,
+} from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -59,7 +68,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DIALOG_SETTINGS_SEARCH_INDEX as SETTINGS_SEARCH_INDEX } from "./dialog-search-index";
-import { SETTINGS_SEARCH_KEYWORDS, renderedSearchEntries } from "./settings-search";
+import { foldSearchText, searchTerms } from "@/lib/search-match";
+import {
+  renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
+} from "./settings-search";
 import {
   type SettingsTab,
   useSettingsDialogStore,
@@ -82,10 +97,16 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  personalization: () =>
+    import("./tabs/personalization-tab").then((m) => ({
+      default: m.PersonalizationTab,
+    })),
   sandbox: () =>
     import("./tabs/sandbox-tab").then((m) => ({ default: m.SandboxTab })),
   browser: () =>
     import("./tabs/browser-tab").then((m) => ({ default: m.BrowserTab })),
+  "computer-use": () =>
+    import("./tabs/computer-use-tab").then((m) => ({ default: m.ComputerUseTab })),
   voice: () =>
     import("./tabs/voice-tab").then((m) => ({ default: m.VoiceTab })),
   connections: () =>
@@ -95,6 +116,12 @@ const TAB_LOADERS = {
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
+  knowledge: () =>
+    import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
     import("./tabs/keyboard-shortcuts-tab").then((m) => ({
       default: m.KeyboardShortcutsTab,
@@ -254,7 +281,6 @@ const TABS: TabDef[] = [
     id: "appearance",
     labelKey: "settings.tabs.appearance",
     icon: BrushCleaningIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "resources",
@@ -265,6 +291,21 @@ const TABS: TabDef[] = [
     id: "chat",
     labelKey: "settings.tabs.chat",
     icon: MessageCircleIcon,
+  },
+  {
+    id: "personalization",
+    labelKey: "settings.tabs.personalization",
+    icon: PersonalizationIcon,
+  },
+  {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
   },
   {
     id: "sandbox",
@@ -307,14 +348,14 @@ const TABS: TabDef[] = [
     icon: InternetIcon,
   },
   {
+    id: "computer-use",
+    labelKey: "computerUse.settings.title",
+    icon: Cursor02Icon,
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
-  },
-  {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
   },
   {
     id: "library",
@@ -322,11 +363,47 @@ const TABS: TabDef[] = [
     icon: LibrariesIcon,
   },
   {
+    id: "knowledge",
+    labelKey: "settings.tabs.knowledge",
+    icon: FileSearchIcon,
+  },
+  {
     id: "debugging",
     labelKey: "settings.tabs.debugging",
     icon: ComputerTerminal01Icon,
   },
   { id: "about", labelKey: "settings.tabs.about", icon: HelpCircleIcon },
+];
+
+/** Rail groups; within one, tabs keep their TABS order. */
+export const SETTINGS_NAV_GROUPS: {
+  headingKey: TranslationKey | null;
+  ids: SettingsTab[];
+}[] = [
+  {
+    headingKey: null,
+    ids: [
+      "general",
+      "profile",
+      "appearance",
+      "resources",
+      "chat",
+      "personalization",
+      "voice",
+      "browser",
+      "computer-use",
+      "keyboard-shortcuts",
+    ],
+  },
+  {
+    headingKey: "settings.navGroups.connections",
+    ids: ["api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.dataAccess",
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
+  },
+  { headingKey: null, ids: ["debugging", "about"] },
 ];
 
 
@@ -446,8 +523,7 @@ const SettingsPanelPane = memo(function SettingsPanelPane({
     return null;
   }
   return (
-    // Only a panel's first view waits, so the fallback is delayed and a
-    // promptly arriving panel never flashes it.
+    // Only a panel's first view waits, so a promptly arriving panel never flashes the fallback.
     <SettingsPanelBoundary
       tab={panelTab}
       message={t("settings.dialog.panelFailed")}
@@ -503,6 +579,15 @@ export function SettingsDialog() {
     [attachRail],
   );
   const visibleTabs = useMemo(() => TABS.filter((tab) => settingsTabVisible(tab.id, isOwner)), [isOwner]);
+  // A group whose every tab is hidden (a managed account) drops its heading too.
+  const navGroups = useMemo(
+    () =>
+      SETTINGS_NAV_GROUPS.map((group) => ({
+        headingKey: group.headingKey,
+        tabs: visibleTabs.filter((tab) => group.ids.includes(tab.id)),
+      })).filter((group) => group.tabs.length > 0),
+    [visibleTabs],
+  );
   const open = useSettingsDialogStore((s) => s.open);
   const requestedTab = useSettingsDialogStore((s) => s.activeTab);
   const activeTab = resolveSettingsTab(requestedTab, isOwner);
@@ -549,37 +634,55 @@ export function SettingsDialog() {
     return () => cancel?.();
   }, [open]);
 
+  const searching = query.trim() !== "";
+  const searchTabs = useMemo(
+    () =>
+      searching
+        ? visibleTabs.map((tab) => {
+            const tabLabel = t(tab.labelKey);
+            return {
+              tab,
+              tabLabel,
+              tabHaystack: foldSearchText(tabLabel),
+              rows: settingsSearchRows(
+                renderedSearchEntries(
+                  SETTINGS_SEARCH_INDEX,
+                  tab.id,
+                  hubSource,
+                  isOwner,
+                  canUpgradeToFullInstall,
+                ),
+                tab.id,
+                t,
+              ),
+            };
+          })
+        : null,
+    [searching, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall],
+  );
+
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
+    const tokens = searchTerms(query);
+    if (!searchTabs || tokens.length === 0) {
       return null;
     }
-    return visibleTabs.map((tab) => {
-      const tabLabel = t(tab.labelKey);
-      const entries = renderedSearchEntries(
-        SETTINGS_SEARCH_INDEX,
-        tab.id,
-        hubSource,
-        isOwner,
-        canUpgradeToFullInstall,
-      )
-        .filter((key) => {
-          if (t(key).toLowerCase().includes(q)) {
-            return true;
+    return searchTabs
+      .map(({ tab, tabLabel, tabHaystack, rows }) => {
+        const entries = new Set<string>();
+        for (const row of rows) {
+          if (searchRowMatches(row, tabHaystack, tokens)) {
+            entries.add(row.label);
           }
-          const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-          return keywordsKey ? t(keywordsKey).toLowerCase().includes(q) : false;
-        })
-        .map((key) => t(key));
-      const deduped = [...new Set(entries)];
-      return {
-        tab,
-        tabLabel,
-        entries: deduped,
-        tabMatches: tabLabel.toLowerCase().includes(q),
-      };
-    }).filter((r) => r.tabMatches || r.entries.length > 0);
-  }, [query, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall]);
+        }
+        return {
+          tab,
+          tabLabel,
+          entries: [...entries],
+          tabMatches: searchTabMatches(tabHaystack, tokens),
+        };
+      })
+      .filter((r) => r.tabMatches || r.entries.length > 0);
+  }, [query, searchTabs]);
 
   const [pendingScroll, setPendingScroll] = useState<PendingScroll | null>(null);
   const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
@@ -620,13 +723,17 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    personalization: null,
     sandbox: null,
     browser: null,
+    "computer-use": null,
     voice: null,
     connections: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
+    knowledge: null,
     "api-keys": null,
     "remote-lan": null,
     agents: null,
@@ -661,6 +768,66 @@ export function SettingsDialog() {
     return () => window.cancelAnimationFrame(frame);
   }, [open, activeTab, focusTabButton]);
 
+  const renderNavTab = (tab: TabDef) => {
+    const active = activeTab === tab.id;
+    return (
+      <button
+        key={tab.id}
+        // Stable handle for UI tests: the label is translated.
+        data-testid={`settings-tab-${tab.id}`}
+        ref={(node) => {
+          tabButtonRefs.current[tab.id] = node;
+        }}
+        type="button"
+        onClick={() => setActiveTab(tab.id)}
+        className={cn(
+          "relative flex h-[calc(32px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-14p5 leading-ui-19 tracking-nav font-medium transition-colors",
+          // Otherwise the flex item shrinks to its text when the list scrolls.
+          "shrink-0",
+          "focus-visible:outline-none",
+          active
+            ? "text-accent-foreground"
+            : "text-[#383835] dark:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring",
+        )}
+      >
+        {active && (
+          <motion.span
+            layoutId="settings-active-pill"
+            className="absolute inset-0 rounded-full bg-accent"
+            transition={
+              reduced
+                ? { duration: 0 }
+                : {
+                    type: "spring",
+                    stiffness: 500,
+                    damping: 35,
+                    mass: 0.5,
+                  }
+            }
+          />
+        )}
+        {tab.iconComponent ? (
+          <tab.iconComponent className="relative z-10 size-icon" />
+        ) : tab.icon ? (
+          <HugeiconsIcon
+            icon={tab.icon}
+            strokeWidth={1.75}
+            className="relative z-10 size-icon"
+          />
+        ) : null}
+        <span className="relative z-10 min-w-0 truncate">
+          {t(tab.labelKey)}
+        </span>
+        {tab.badgeKey ? (
+          // Visual only, so the tab's accessible name stays its label.
+          <span aria-hidden="true" className="relative z-10 ml-auto rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
+            {t(tab.badgeKey)}
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
   return (
     <>
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
@@ -687,14 +854,14 @@ export function SettingsDialog() {
             }
           }}
           className={cn(
-            "settings-surface !max-w-[min(1000px,calc(100vw-2rem))] h-[min(820px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] w-[min(1000px,calc(100vw-2rem))] p-0 overflow-hidden",
+            "settings-surface !max-w-[min(1060px,calc(100vw-2rem))] h-[min(820px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] w-[min(1060px,calc(100vw-2rem))] p-0 overflow-hidden",
             // Soft shadow, no outline ring.
             "shadow-border rounded-3xl ring-0",
             // Same chrome-subtracted height the shared DialogContent uses at this
             // breakpoint: a plain h-dvh wins tailwind-merge and would hang the surface
             // (and its overflow-hidden bottom edge) below the window. 0px on web.
             "max-sm:h-[calc(100dvh-var(--studio-window-chrome-top,0px))] max-sm:w-dvw max-sm:!max-w-none max-sm:rounded-none",
-            "4xl:w-[min(1160px,calc(100vw-2rem))] 4xl:!max-w-[min(1160px,calc(100vw-2rem))] 4xl:h-[min(940px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))]",
+            "3xl:w-[min(1220px,calc(100vw-2rem))] 3xl:!max-w-[min(1220px,calc(100vw-2rem))] 3xl:h-[min(960px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))]",
           )}
         >
           <DialogTitle className="sr-only">
@@ -811,72 +978,40 @@ export function SettingsDialog() {
                 ref={railRef}
                 onScroll={onRailScroll}
                 className={cn(
-                  // A short window leaves the list taller than the clipped sidebar, so scroll it.
-                  // Full width, so the scroll bar sits at the panel edge; the right padding gives back
-                  // what the bar takes, and a bar wider than the inset widens the left to match.
+                  // Scroll bar at the panel edge: right padding gives back --rail-scrollbar, left
+                  // widens to match.
                   "hover-scrollbar settings-rail-fade -mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-1 pl-[max(calc(var(--spacing)*3),var(--rail-scrollbar,0px))] pr-[max(0px,calc(var(--spacing)*3-var(--rail-scrollbar,0px)))]",
                   railFadeClass,
                   "group-data-stacked/settings:mx-0 group-data-stacked/settings:flex-none group-data-stacked/settings:flex-row group-data-stacked/settings:overflow-x-auto group-data-stacked/settings:px-1 group-data-stacked/settings:py-0",
                   results !== null && "group-data-stacked/settings:flex hidden",
                 )}
               >
-                {visibleTabs.map((tab) => {
-                  const active = activeTab === tab.id;
+                {navGroups.map((group, index) => {
+                  const headingId = group.headingKey ? `settings-nav-group-${index}` : undefined;
                   return (
-                    <button
-                      key={tab.id}
-                      // Stable handle for UI tests: the label is translated.
-                      data-testid={`settings-tab-${tab.id}`}
-                      ref={(node) => {
-                        tabButtonRefs.current[tab.id] = node;
-                      }}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={cn(
-                        "relative flex h-[calc(32px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-14p5 leading-ui-19 tracking-nav font-medium transition-colors",
-                        // Otherwise the flex item shrinks to its text when the list scrolls.
-                        "shrink-0",
-                        "focus-visible:outline-none",
-                        active
-                          ? "text-accent-foreground"
-                          : "text-[#383835] dark:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring",
-                      )}
+                    // Stacked, the rail is one tab row: groups and headings drop out.
+                    <div
+                      key={group.headingKey ?? `group-${index}`}
+                      className="flex flex-col gap-0.5 [&:not(:first-child)]:mt-4 group-data-stacked/settings:contents"
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="settings-active-pill"
-                          className="absolute inset-0 rounded-full bg-accent"
-                          transition={
-                            reduced
-                              ? { duration: 0 }
-                              : {
-                                  type: "spring",
-                                  stiffness: 500,
-                                  damping: 35,
-                                  mass: 0.5,
-                                }
-                          }
-                        />
-                      )}
-                      {tab.iconComponent ? (
-                        <tab.iconComponent className="relative z-10 size-icon" />
-                      ) : tab.icon ? (
-                        <HugeiconsIcon
-                          icon={tab.icon}
-                          strokeWidth={1.75}
-                          className="relative z-10 size-icon"
-                        />
+                      {headingId && group.headingKey ? (
+                        <h3
+                          id={headingId}
+                          className="px-3 pb-1 text-ui-12 font-medium text-muted-foreground group-data-stacked/settings:hidden"
+                        >
+                          {t(group.headingKey)}
+                        </h3>
                       ) : null}
-                      <span className="relative z-10 min-w-0 truncate">
-                        {t(tab.labelKey)}
-                      </span>
-                      {tab.badgeKey ? (
-                        // Visual only, so the tab's accessible name stays its label.
-                        <span aria-hidden="true" className="relative z-10 ml-auto rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
-                          {t(tab.badgeKey)}
-                        </span>
-                      ) : null}
-                    </button>
+                      {/* The heading stays outside the group it names, so screen readers say it once. */}
+                      <div
+                        // biome-ignore lint/a11y/useSemanticElements: stacked, the group is display: contents; a fieldset's default box would break the tab row.
+                        role="group"
+                        aria-labelledby={headingId}
+                        className="flex flex-col gap-0.5 group-data-stacked/settings:contents"
+                      >
+                        {group.tabs.map(renderNavTab)}
+                      </div>
+                    </div>
                   );
                 })}
               </nav>
@@ -896,7 +1031,8 @@ export function SettingsDialog() {
                 <div
                   ref={mainScrollRef}
                   data-settings-main-scroll=""
-                  className="hover-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-7 py-6 [scrollbar-gutter:stable]"
+                  // Native bar hidden (index.css); the drawn thumb overlays the edge.
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-12 py-6"
                 >
                   <SettingsPanelPane
                     activeTab={activeTab}
@@ -906,6 +1042,13 @@ export function SettingsDialog() {
                     scrollRef={mainScrollRef}
                   />
                 </div>
+                {/* Drawn: a macOS overlay bar insets its thumb and ignores ::-webkit-scrollbar. */}
+                <ListScrollbar
+                  target={mainScrollRef}
+                  flush={true}
+                  inset={2}
+                  thumbClassName="settings-scroll-thumb"
+                />
               </DropdownGlowContext.Provider>
             </main>
           </div>

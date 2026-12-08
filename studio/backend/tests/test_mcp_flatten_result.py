@@ -423,12 +423,56 @@ def test_resource_link_keeps_its_uri():
 
 def test_resource_link_does_not_displace_structured_content():
     flat = _flatten_result(_result(_resource_link(), structured = {"path": "/out/gen.png"}))
-    assert flat == "{'path': '/out/gen.png'}\n[resource: <file:///out/gen.png>]"
+    assert flat == "[resource: <file:///out/gen.png>]\n{'path': '/out/gen.png'}"
 
 
-def test_server_text_still_wins_over_structured_content():
-    flat = _flatten_result(_result(_resource_link(), _text("done"), structured = {"path": "/x"}))
-    assert flat == "[resource: <file:///out/gen.png>]\ndone"
+def test_independent_structured_content_is_kept_beside_status_text():
+    flat = _flatten_result(_result(_resource_link(), _text("done"), structured = {"total": 42}))
+    assert flat == "[resource: <file:///out/gen.png>]\ndone\n{'total': 42}"
+
+
+def test_structured_content_keeps_the_tool_error_prefix():
+    flat = _flatten_result(_result(_text("Error: request failed"), structured = {"code": "E_FAIL"}))
+    assert flat == "Error: request failed\n{'code': 'E_FAIL'}"
+    assert is_tool_error(flat)
+
+
+def test_json_text_mirror_is_not_duplicated():
+    flat = _flatten_result(
+        _result(_text('{ "total": 42 }'), _text("done"), structured = {"total": 42})
+    )
+    assert flat == '{ "total": 42 }\ndone'
+
+
+def test_json_wrapped_result_text_is_not_duplicated():
+    for text, value in (
+        ("[1, 2]", [1, 2]),
+        ('{"count": 2}', {"count": 2}),
+        ("8", 8),
+        ("null", None),
+    ):
+        assert _flatten_result(_result(_text(text), structured = {"result": value})) == text
+
+
+def test_json_boolean_and_number_are_distinct_results():
+    text = '{"ok": true}'
+    assert _flatten_result(_result(_text(text), structured = {"ok": 1})) == f"{text}\n{{'ok': 1}}"
+
+
+def test_wrapped_list_mirrored_as_separate_blocks_is_not_duplicated():
+    rows = '{"id": 1}\n{"id": 2}'
+    structured = {"result": [{"id": 1}, {"id": 2}]}
+    flat = _flatten_result(_result(*map(_text, rows.splitlines()), structured = structured))
+    assert flat == rows
+
+
+def test_a_partial_text_list_keeps_its_structured_result():
+    first_row = '{"id": 1}'
+    structured = {"result": [{"id": 1}, {"id": 2}]}
+    assert (
+        _flatten_result(_result(_text(first_row), structured = structured))
+        == f"{first_row}\n{structured}"
+    )
 
 
 def test_fastmcp_file_format_png_is_rendered():
@@ -583,3 +627,72 @@ def test_registry_case_does_not_decide_whether_an_image_survives(monkeypatch):
     flat = _flatten_result(_result(_blob_resource(mime = "application/jxl")))
     payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1]
     assert json.loads(payload) == [{"data": PNG_B64, "mimeType": "image/jxl"}]
+
+
+# Unreal's CaptureViewport answers with the PNG inside JSON text rather than an image block.
+BIG_PNG_B64 = PNG_B64 + "A" * 4096
+
+
+def _unreal_capture(data: str = BIG_PNG_B64, mime: str = "image/png") -> str:
+    return json.dumps(
+        {"returnValue": {"image": {"mimeType": mime, "data": data}, "labels": ["Cube"]}}
+    )
+
+
+def test_image_inside_json_text_is_lifted_out_of_the_text():
+    flat = _flatten_result(_result(_text(_unreal_capture())))
+    body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
+    assert BIG_PNG_B64 not in body
+    text, note = body.rsplit("\n", 1)
+    assert note == "[1 image returned]"
+    lifted = json.loads(text)["returnValue"]
+    assert lifted["image"]["mimeType"] == "image/png"
+    assert lifted["image"]["data"] == mcp_client._INLINE_IMAGE_PLACEHOLDER
+    assert lifted["labels"] == ["Cube"]
+    assert json.loads(payload) == [{"data": BIG_PNG_B64, "mimeType": "image/png"}]
+    assert BIG_PNG_B64 not in strip_result_for_model(flat)
+
+
+def test_image_inside_structured_content_preserves_status_and_link():
+    flat = _flatten_result(
+        _result(_text("Captured."), _resource_link(), structured = json.loads(_unreal_capture()))
+    )
+    body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
+    assert body.startswith("Captured.\n[resource: <file:///out/gen.png>]\n")
+    assert "Cube" in body
+    assert BIG_PNG_B64 not in body
+    assert json.loads(payload) == [{"data": BIG_PNG_B64, "mimeType": "image/png"}]
+
+
+def test_inline_image_over_the_budget_still_leaves_the_text(monkeypatch):
+    monkeypatch.setattr(mcp_client, "MAX_IMAGE_PAYLOAD_CHARS", 100)
+    flat = _flatten_result(_result(_text(_unreal_capture())))
+    assert MCP_IMAGES_SENTINEL not in flat
+    assert BIG_PNG_B64 not in flat
+    assert flat.endswith("[1 image omitted (too large)]")
+
+
+def test_json_text_without_an_inline_image_is_untouched():
+    other = [
+        json.dumps({"mimeType": "application/pdf", "data": "J" * 4096}),
+        json.dumps({"mimeType": "image/png", "data": "short"}) + " " * 2048,
+        '{"mimeType": "image/png", "data": "' + "A" * 4096,  # not JSON: left as written
+        "plain text " * 200 + '"mimeType"',
+    ]
+    for text in other:
+        assert _flatten_result(_result(_text(text))) == text
+
+
+def test_inline_image_mime_is_normalized_like_an_image_block():
+    flat = _flatten_result(_result(_text(_unreal_capture(mime = "Image/PNG; q=1"))))
+    payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1]
+    assert json.loads(payload) == [{"data": BIG_PNG_B64, "mimeType": "image/png"}]
+
+
+def test_lifted_image_follows_block_images_so_a_widget_keeps_its_own():
+    # The widget seed byte-strips image blocks and refills them from the images list in order.
+    flat = _flatten_result(
+        _result(_text(_unreal_capture()), _image()), ui_resource_uri = "ui://scene/view"
+    )
+    payload = json.loads(flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1])
+    assert [p["data"] for p in payload] == [PNG_B64, BIG_PNG_B64]

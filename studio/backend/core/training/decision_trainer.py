@@ -25,10 +25,27 @@ EVAL_MAX = 2000
 MIN_REPORTED_ITEMS = 50
 # The from-LM recipe's head rate (scripts/train_decision_from_lm.py --head-lr).
 FRESH_HEAD_LEARNING_RATE = 3e-4
+# How to store a state for a Clef or d1 head so it reads like the object a request sends.
+OBJECT_STATE_FORM = (
+    "an object in a local JSON or JSONL file, or as json.dumps(state, sort_keys = True, "
+    "separators = (',', ':'), ensure_ascii = False) with no image or audio parts for a Clef head, "
+    "json.dumps(state, indent = 2, ensure_ascii = False) with no image, audio or video parts for "
+    "a d1 head (LFM3-VL and LFM3-Omni on Apple Silicon, given an unsloth-zoo that trains d1)"
+)
 STRUCT_COLUMNS_WARNING = (
     "The state, questions or gold columns are stored as objects rather than JSON strings, so "
     "missing fields come back as nulls and choice options can change order. Store them as JSON "
-    "strings to train on what the Decision API sees."
+    "strings to train on what the Decision API sees, except the state of a model with a Clef or "
+    "d1 head: it reads a state stored as a string as that text, as the Decision API does, so "
+    "store its state as " + OBJECT_STATE_FORM + "."
+)
+JSON_TEXT_STATES_WARNING = (
+    "JSON text states that read differently from the object they hold: {count:,}. They are read "
+    "as written, as the Decision API reads a text state, so they differ from requests that send "
+    "the state as an object. To match those, store the state as "
+    + OBJECT_STATE_FORM
+    + ". Training still reads media parts in an object state as text, except image parts on "
+    "Apple Silicon."
 )
 
 
@@ -122,13 +139,13 @@ def _from_arrow(rows, warn: Callable[[str], None]) -> list[dict]:
     ]
 
 
-def _local_files(paths: list[str]) -> list[Path]:
+def _local_files(paths: list[str], splits: tuple[str, ...] = ("train",)) -> list[Path]:
     from utils.paths import dataset_files_in_dir, datasets_root
 
     files: list[Path] = []
     for entry in paths:
         path = Path(entry if os.path.isabs(entry) else os.path.join(str(datasets_root()), entry))
-        files.extend(dataset_files_in_dir(path) if path.is_dir() else [path])
+        files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
     return files
 
 
@@ -137,10 +154,15 @@ def _bad_json(path: Path, line: int, exc: json.JSONDecodeError) -> ValueError:
     return ValueError(f"Invalid JSON at {name}:{line}: {exc.msg}")
 
 
-def _read_local_rows(paths: list[str], load_dataset, warn: Callable[[str], None]) -> list[dict]:
+def _read_local_rows(
+    paths: list[str],
+    load_dataset,
+    warn: Callable[[str], None],
+    splits: tuple[str, ...] = ("train",),
+) -> list[dict]:
     from utils.datasets.cells import csv_as_text_kwargs
 
-    files = _local_files(paths)
+    files = _local_files(paths, splits)
     if not files:
         raise ValueError("No local dataset files found")
     rows: list[dict] = []
@@ -179,22 +201,22 @@ def _read_local_rows(paths: list[str], load_dataset, warn: Callable[[str], None]
     return [row for row in rows if isinstance(row, dict)]
 
 
-def _hold_audio(rows: list[dict]) -> None:
-    # The audio files an S3 download rewrote rows to name are deleted with it, before training reads them.
+def _hold_audio(rows: list[dict], downloaded: frozenset[str]) -> None:
+    # Read only this download's audio, before cleanup deletes it; other manifest paths are bucket content.
     for row in rows:
         audio = row.get("audio")
         if audio is None:
             continue
         clips = audio if isinstance(audio, list) else [audio]
-        held = [_held_clip(clip) for clip in clips]
+        held = [_held_clip(clip, downloaded) for clip in clips]
         row["audio"] = held if isinstance(audio, list) else held[0]
 
 
-def _held_clip(clip):
-    # The rewrite leaves a plain path string or a {"path"} dict naming the download.
-    if isinstance(clip, str) and os.path.isabs(clip) and os.path.isfile(clip):
+def _held_clip(clip, downloaded: frozenset[str]):
+    if isinstance(clip, str) and clip in downloaded and os.path.isfile(clip):
         return {"bytes": Path(clip).read_bytes(), "path": clip}
-    if isinstance(clip, dict) and clip.get("bytes") is None and clip.get("path"):
+    path = clip.get("path") if isinstance(clip, dict) else None
+    if isinstance(path, str) and clip.get("bytes") is None and path in downloaded:
         if os.path.isfile(clip["path"]):
             clip["bytes"] = Path(clip["path"]).read_bytes()
     return clip
@@ -217,6 +239,7 @@ def _load_rows(
     from core.training.s3_dataset import S3DownloadCancelled, prepare_s3_dataset_download
     from core.training.worker import _load_embedding_hf_dataset
     from utils.datasets.cache_safe import load_dataset_cache_safe as load_dataset
+    from utils.paths import EVAL_SPLITS
 
     def check_stop():
         if should_stop():
@@ -237,7 +260,7 @@ def _load_rows(
             raise _Stopped("Training cancelled") from None
         try:
             rows = _read_local_rows(download.files, load_dataset, warn)
-            _hold_audio(_sliced(rows, config))
+            _hold_audio(_sliced(rows, config), download.audio_paths)
         finally:
             download.cleanup()
     elif config.get("hf_dataset"):
@@ -267,7 +290,7 @@ def _load_rows(
         evaluate
         and config.get("local_eval_datasets")
         and config.get("local_datasets")
-        and {p.resolve() for p in _local_files(config["local_eval_datasets"])}
+        and {p.resolve() for p in _local_files(config["local_eval_datasets"], EVAL_SPLITS)}
         & {p.resolve() for p in _local_files(config["local_datasets"])}
     ):
         # Scoring or calibrating on training rows would report the fit, not held-out accuracy.
@@ -277,7 +300,7 @@ def _load_rows(
         )
     elif evaluate and config.get("local_eval_datasets"):
         eval_rows = _eval_sample(
-            _read_local_rows(config["local_eval_datasets"], load_dataset, warn), seed
+            _read_local_rows(config["local_eval_datasets"], load_dataset, warn, EVAL_SPLITS), seed
         )
 
     check_stop()
@@ -567,6 +590,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError
     from transformers import TrainingArguments
+    from unsloth.optimizers.muon import build_training_args
 
     from core.systemone import laya_runtime
     from core.systemone.catalog import Checkpoint
@@ -710,7 +734,11 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
             "total": report["total"] + eval_report["total"],
             "skipped": report["skipped"] + eval_report["skipped"],
             "reason": report["reason"] or eval_report["reason"],
+            "json_text_states": report["json_text_states"] + eval_report["json_text_states"],
         }
+    # Before the no-decisions error: read as text, every row's state can stop fitting.
+    if report["json_text_states"]:
+        warn(JSON_TEXT_STATES_WARNING.format(count = report["json_text_states"]))
     if not items:
         send("error", error = _no_decisions_message(report["reason"]), stack = "")
         return
@@ -747,7 +775,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         "report_to": "none",
         "disable_tqdm": _hf_stdout_progress_disabled(),
         "warmup_steps": config["warmup_steps"]
-        or round((config["warmup_ratio"] or 0.0) * total_steps),
+        or math.ceil((config["warmup_ratio"] or 0.0) * total_steps),
         "save_strategy": "no",
     }
     if max_steps > 0:
@@ -797,7 +825,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     _emit_output_dir(event_queue, output_dir)
     trainer = DecisionTrainer(
         model = model,
-        args = TrainingArguments(**arguments),
+        args = build_training_args(TrainingArguments, **arguments),
         train_dataset = items,
         eval_dataset = eval_items or None,
         processing_class = tokenizer,

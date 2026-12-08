@@ -84,6 +84,14 @@ fn watchdog_may_still_act(
     current_generation == watched_generation && has_owned && !shutting_down
 }
 
+/// A load can stall the backend before any probe reports the busy marker (#22198).
+fn backend_model_load_in_flight(state: &BackendState) -> bool {
+    match state.lock() {
+        Ok(proc) => proc.model_loads_in_flight > 0,
+        Err(_) => false,
+    }
+}
+
 fn watchdog_failure_budget(inference_active: bool, probe_timed_out: bool) -> u32 {
     if inference_active && probe_timed_out {
         HEALTH_WATCHDOG_MAX_FAILURES_BUSY
@@ -92,8 +100,12 @@ fn watchdog_failure_budget(inference_active: bool, probe_timed_out: bool) -> u32
     }
 }
 
-async fn managed_install_ready_after_repair() -> bool {
-    crate::preflight::managed_install_ready().await
+async fn managed_install_not_ready_after_repair() -> Option<String> {
+    crate::preflight::managed_install_not_ready_reason().await
+}
+
+fn repair_not_ready_message(reason: &str) -> String {
+    format!("Repair finished, but Unsloth install is still not desktop-ready ({reason}).")
 }
 
 fn should_emit_repair_failed(msg: &str) -> bool {
@@ -952,20 +964,30 @@ pub async fn start_managed_repair(
     };
 
     match update_result {
-        Ok(()) if !force_installer && managed_install_ready_after_repair().await => {
-            info!("Managed repair complete after update");
-            diagnostics::finish_repair_group(&diagnostics_state, &repair_group_id, "success", None);
-            let _ = app.emit("repair-complete", ());
-            return Ok(());
-        }
         Ok(()) if force_installer => {}
-        Ok(()) => {
-            warn!("Managed repair update finished, but preflight is still not ready; falling back to installer");
-            let _ = app.emit(
-                "repair-progress",
-                "Update finished, but Unsloth is still not ready. Running bundled installer...",
-            );
-        }
+        Ok(()) => match managed_install_not_ready_after_repair().await {
+            None => {
+                info!("Managed repair complete after update");
+                diagnostics::finish_repair_group(
+                    &diagnostics_state,
+                    &repair_group_id,
+                    "success",
+                    None,
+                );
+                let _ = app.emit("repair-complete", ());
+                return Ok(());
+            }
+            Some(reason) => {
+                warn!(
+                    "Managed repair update finished, but preflight is still not ready ({}); falling back to installer",
+                    reason
+                );
+                let _ = app.emit(
+                    "repair-progress",
+                    "Update finished, but Unsloth is still not ready. Running bundled installer...",
+                );
+            }
+        },
         Err(msg) => {
             // A stop is the user quitting, not a broken install; running the installer would
             // half-build the venv.
@@ -1047,14 +1069,14 @@ pub async fn start_managed_repair(
         return Err(msg);
     }
 
-    if managed_install_ready_after_repair().await {
+    let Some(reason) = managed_install_not_ready_after_repair().await else {
         info!("Managed repair complete after installer");
         diagnostics::finish_repair_group(&diagnostics_state, &repair_group_id, "success", None);
         let _ = app.emit("repair-complete", ());
         return Ok(());
-    }
+    };
 
-    let msg = "Repair finished, but Unsloth install is still not desktop-ready.".to_string();
+    let msg = repair_not_ready_message(&reason);
     error!("{}", msg);
     diagnostics::finish_repair_group(
         &diagnostics_state,
@@ -1170,6 +1192,14 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("Directory does not exist"));
     }
+    #[test]
+    fn a_repair_that_ends_not_ready_names_the_reason() {
+        assert_eq!(
+            super::repair_not_ready_message("studio_install_incomplete"),
+            "Repair finished, but Unsloth install is still not desktop-ready (studio_install_incomplete)."
+        );
+    }
+
     #[test]
     fn repair_elevation_is_not_a_terminal_repair_failure() {
         assert!(!super::should_emit_repair_failed("NEEDS_ELEVATION"));
@@ -1522,6 +1552,34 @@ mod tests {
                 .unwrap(),
             false
         ));
+    }
+
+    #[test]
+    fn a_model_load_logged_on_stdout_widens_the_stall_budget() {
+        use crate::process::model_loads_in_flight_count as count;
+        let started = r#"[backend] {"timestamp": "2026-12-08T08:26:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 1}"#;
+        let finished = r#"[backend] {"timestamp": "2026-12-08T08:29:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 0}"#;
+        let other =
+            r#"[backend] {"event": "inference_load_progress", "phase": "mmap", "percent": 0}"#;
+        assert_eq!(count(started), Some(1));
+        assert_eq!(count(finished), Some(0));
+        assert_eq!(count(other), None);
+        assert_eq!(count(r#"{"event": "model_loads_in_flight"}"#), None);
+
+        let state: super::BackendState = Default::default();
+        assert!(!super::backend_model_load_in_flight(&state));
+        state.lock().unwrap().model_loads_in_flight = 1;
+        let loading = super::backend_model_load_in_flight(&state);
+        assert!(loading);
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, true),
+            super::HEALTH_WATCHDOG_MAX_FAILURES_BUSY
+        );
+        // A refused port keeps the plain budget even mid-load.
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, false),
+            super::HEALTH_WATCHDOG_MAX_FAILURES
+        );
     }
 
     #[test]
@@ -2649,17 +2707,22 @@ async fn health_watchdog(
                 port
             );
         } else {
-            let budget = watchdog_failure_budget(was_generating, liveness.probe_timed_out);
+            // Only a stall: a refused port is death whether or not a load was running.
+            let loading = liveness.probe_timed_out && backend_model_load_in_flight(&state);
+            let budget =
+                watchdog_failure_budget(was_generating || loading, liveness.probe_timed_out);
             consecutive_failures += 1;
             warn!(
                 "Health watchdog: failure {}/{} on port {}{}",
                 consecutive_failures,
                 budget,
                 port,
-                if budget > HEALTH_WATCHDOG_MAX_FAILURES {
-                    " (backend last seen generating, probe timed out)"
-                } else {
+                if budget <= HEALTH_WATCHDOG_MAX_FAILURES {
                     ""
+                } else if loading {
+                    " (model load in flight, probe timed out)"
+                } else {
+                    " (backend last seen generating, probe timed out)"
                 }
             );
             if watchdog_should_confirm_before_death(

@@ -86,7 +86,8 @@ def _build(repo, loader):
     torch.manual_seed(0)
     cls = getattr(transformers, loader)
     model = cls.from_config(config, torch_dtype = torch.float32)
-    return model.eval()
+    # transformers 4.57 keeps composite sub-config dtypes (bf16 Qwen VL tiny repos): force float32.
+    return model.float().eval()
 
 
 def _expected_blocks(model):
@@ -167,9 +168,14 @@ def _worker(rank, world, port, repo, loader, lora, out):
         missing = []
         n_dtensor = 0
         zero_grads = 0
+        # Kept whole on every rank on purpose (#17888: a frozen split table such as Gemma4's
+        # embed_tokens_per_layer under LoRA), not a parameter the root failed to cover.
+        whole = []
         for n, p in model.named_parameters():
             if isinstance(p, DTensor):
                 n_dtensor += 1
+            else:
+                whole.append((n, bool(p.requires_grad)))
             if p.grad is None:
                 if n in ref_grads:
                     missing.append(n)
@@ -193,6 +199,8 @@ def _worker(rank, world, port, repo, loader, lora, out):
             "missing": missing,
             "dtensor_params": n_dtensor,
             "params": n_params,
+            "replicated": getattr(model, "_unsloth_fsdp2_replicated", 0),
+            "whole": whole,
             "n_grads": len(ref_grads),
             "extra_units": len(getattr(model, "_unsloth_fsdp2_extra_units", [])),
             "zero_grads": zero_grads,
@@ -218,8 +226,9 @@ def _worker(rank, world, port, repo, loader, lora, out):
                 with torch.no_grad():
                     tokens = model.generate(input_ids = prompt, max_new_tokens = 4, do_sample = False)
                 result["generate_equal"] = bool(torch.equal(ref_tokens, tokens))
-                result["after_generate_sharded"] = all(
-                    isinstance(p, DTensor) for p in model.parameters()
+                result["after_generate_sharded"] = (
+                    sum(1 for p in model.parameters() if not isinstance(p, DTensor))
+                    == result["replicated"]
                 )
         if rank == 0:
             import json
@@ -250,14 +259,23 @@ def test_native_fsdp2_units_and_grads(arch, repo, loader, lora, tmp_path):
         pytest.skip(f"{repo}: {type(exc).__name__}: {exc}")
     r = _run(repo, loader, lora, tmp_path)
     assert r["units"] >= max(1, r["expected"]), r
-    assert r["dtensor_params"] == r["params"], r  # root covers every leftover parameter
+    # The root covers every leftover parameter; only the replicated ones stay whole, and those are frozen.
+    assert r["dtensor_params"] + r["replicated"] == r["params"], r
+    assert not any(trainable for _, trainable in r["whole"]), r
+    if not lora:
+        assert r["replicated"] == 0, r
     assert not r["missing"], r
     assert abs(r["loss"] - r["ref_loss"]) <= 1e-5 * max(1.0, abs(r["ref_loss"])), r
     assert r["worst_rel_grad"] < 1e-4, r
     if "generate_equal" in r:
         assert r["generate_equal"] and r["after_generate_sharded"], r
     if arch == "Gemma4":
-        assert r["extra_units"] >= 1, r  # embed_tokens_per_layer gets its own unit
+        whole = {name for name, _ in r["whole"]}
+        if lora:
+            # Frozen, so kept whole on every rank instead of all-gathered each step (#17888).
+            assert any("embed_tokens_per_layer" in name for name in whole), r
+        else:
+            assert r["extra_units"] >= 1, r  # trainable embed_tokens_per_layer gets its own unit
     if loader == "AutoModelForImageTextToText":
         # Text-only on every rank: the presence agreement sees no mixed batch, so no dummy runs and
         # the vision tower gets no gradient anywhere (matching collectives). The dummy for this family
@@ -787,6 +805,88 @@ def test_accumulation_with_skipped_unit(guard, tmp_path):
         assert "_unsharded_param" in r["error"], r
 
 
+def _partial_worker(rank, world, port, out):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        UNSLOTH_FSDP2 = "1",
+    )
+    import json
+
+    import torch.distributed as dist
+
+    dist.init_process_group("gloo", rank = rank, world_size = world)
+    try:
+        native = _load_native()
+
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Linear(8, 8)
+                self.expert = torch.nn.Linear(8, 8)
+
+            def forward(self, x, routed):
+                x = self.proj(x)
+                return x + self.expert(x) if routed else x
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = torch.nn.ModuleList([Block(), Block()])
+                self.head = torch.nn.Linear(8, 1)
+
+            def forward(self, x, routed):
+                for layer in self.layers:
+                    x = layer(x, routed)
+                return self.head(x).sum()
+
+        def run(sharded):
+            torch.manual_seed(0)
+            model = Model().to(torch.bfloat16)
+            if sharded:
+                native.shard_model(
+                    model,
+                    native.FSDP2Config(param_dtype = torch.bfloat16, reduce_dtype = torch.float32),
+                )
+            torch.manual_seed(1)
+            xs = [torch.randn(4, 8, dtype = torch.bfloat16) for _ in range(2)]
+            for step, (x, routed) in enumerate(zip(xs, (False, True))):
+                if sharded:
+                    model.set_requires_gradient_sync(step == 1)
+                model(x, routed).backward()
+            grad = model.layers[0].expert.weight.grad
+            if sharded:
+                grad = grad.full_tensor()
+            return grad.float()
+
+        error, worst = None, None
+        try:
+            worst = (run(True) - run(False)).abs().max().item()
+        except AssertionError as exc:
+            error = str(exc)
+        if rank == 0:
+            with open(out, "w", encoding = "utf-8") as f:
+                json.dump({"error": error, "worst": worst}, f)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_accumulation_with_a_param_first_used_on_the_sync_step(tmp_path):
+    import json
+
+    import torch.multiprocessing as mp
+
+    out = str(tmp_path / "partial.json")
+    mp.spawn(_partial_worker, args = (2, _free_port(), out), nprocs = 2, join = True)
+    r = json.load(open(out, encoding = "utf-8"))
+    assert r["error"] is None, r
+    # Same data on every rank; matches the unsharded run up to bf16 rounding.
+    assert r["worst"] < 5e-2, r
+
+
 def test_replicated_params_drift_without_averaging(tmp_path):
     """Negative control for the drift check: without the gradient averaging hook the replicas diverge."""
     import json
@@ -1105,3 +1205,24 @@ def test_recompute_sees_the_cast_inputs(patched, tmp_path):
         assert r["error"] is None, r
     else:
         assert r["error"] and "Checkpoint" in r["error"], r
+
+
+def test_frozen_dtype_mismatch_blocks_fit_replication():
+    """A float32 frozen base under a 16-bit param_dtype is reported (the fit layout then shards it, since a
+    replicated base would see 16-bit activations); small float32 norms and _keep_in_fp32_modules are not."""
+    native = _load_native()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(64, 64), torch.nn.LayerNorm(64), torch.nn.Linear(64, 8)
+    )
+    model[2].requires_grad_(True)
+    model[0].requires_grad_(False)
+    model[1].requires_grad_(False)
+    assert native._frozen_dtype_mismatch(model, torch.float32) is None
+    assert native._frozen_dtype_mismatch(model, None) is None
+    assert native._frozen_dtype_mismatch(model, torch.float16) is torch.float32
+    model[0].half()
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None  # only the fp32 norm differs
+    assert native._frozen_dtype_mismatch(model, torch.bfloat16) is torch.float16
+    model[0].float()
+    model._keep_in_fp32_modules = ["0", "1"]
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None

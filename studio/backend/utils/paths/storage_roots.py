@@ -143,8 +143,7 @@ def forget_recorded_master_root() -> None:
 
 
 def unsloth_home() -> Path | None:
-    """The master root, or None. STUDIO_HOME is its studio/ child; llama.cpp, node and
-    whisper.cpp are SIBLINGS of studio/, the layout setup.sh already gives UNSLOTH_HOME."""
+    """Master root or None; studio/ is STUDIO_HOME; llama.cpp, node, whisper.cpp are siblings."""
     override = (os.environ.get("UNSLOTH_HOME") or "").strip()
     if override:
         return _resolved(override)
@@ -372,17 +371,24 @@ def documents_root() -> Path:
 
 
 def shared_project_workspaces_root() -> Path:
-    """Base every account's ``project_workspaces_root`` lives under; confinement hides it first."""
+    """Default/environment shared base; an owner's saved projects folder may live elsewhere."""
     override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
     return Path(override).expanduser() if override else documents_root() / "Unsloth Studio"
 
 
 def project_workspaces_root() -> Path:
-    override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
-    base = shared_project_workspaces_root()
     if is_owner_context():
-        return base if override else base / "Projects"
-    return base / "Accounts" / current_account().account_id / "Projects"
+        from utils.project_workspace_settings import get_projects_home_status
+        return Path(get_projects_home_status()["projects_home"])
+    return shared_project_workspaces_root() / "Accounts" / current_account().account_id / "Projects"
+
+
+def project_workspaces_roots() -> tuple[Path, ...]:
+    """Current and former managed locations belonging to the acting account."""
+    if is_owner_context():
+        from utils.project_workspace_settings import owner_project_workspaces_roots
+        return owner_project_workspaces_roots()
+    return (project_workspaces_root(),)
 
 
 def shared_tmp_root() -> Path:
@@ -476,8 +482,7 @@ def ensure_dir(path: Path) -> Path:
 
 
 def ensure_account_dir(path: Path) -> Path:
-    """``ensure_dir`` inside the acting account's workspace: refuse once the tombstone is set, or a
-    finalizer outliving deletion recreates the renamed-aside roots. Locked against the rename."""
+    """Refuses once retired (locked against rename): late finalizers would recreate the roots."""
     with root_retirement_lock:
         if not is_owner_context():
             from core.training.account_jobs import account_is_retired
@@ -899,8 +904,7 @@ def _torch_runtime_tag() -> str:
     return tag
 
 
-# Inductor's cpp_builder shlex-splits the g++ command, so paths with spaces/quotes break builds.
-# toolchain_path_unparseable has the full character list.
+# shlex-splits g++ args: spaces/quotes in paths break builds (see toolchain_path_unparseable).
 _TOOLCHAIN_PATH_KEYS = frozenset(
     {
         "TORCHINDUCTOR_CACHE_DIR",
@@ -1056,8 +1060,11 @@ def _use_studio_uv_tools() -> None:
     """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
     that installer creates, so nothing else opts in. Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum."""
+    one there when PATH had none or one below its minimum; the default root only for a different program named uv (#21474)."""
     root = studio_root()
+    uv_dir = root / "uv"
+    if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
+        os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
     try:
         if root.resolve() == (Path.home() / ".unsloth" / "studio").resolve():
             return
@@ -1065,9 +1072,6 @@ def _use_studio_uv_tools() -> None:
         return
     if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
         os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
-    uv_dir = root / "uv"
-    if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
-        os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
 
 
 def _path_with_first(path: str, first: str) -> str:
@@ -1076,9 +1080,8 @@ def _path_with_first(path: str, first: str) -> str:
 
 
 def _setup_cache_env() -> None:
-    """Sets cache env vars for Hugging Face, uv and vLLM; explicit Hugging Face env vars override
-    Unsloth's stored location, and import-time variables are seeded once while each later worker
-    gets its own captured location."""
+    """Sets cache env vars for Hugging Face, uv and vLLM; explicit HF vars override Unsloth's stored
+    location; import-time vars are seeded once, later workers capture their own location."""
     _use_studio_uv_tools()
     root = cache_root()
     from utils.hf_cache_settings import initialize_hf_cache_environment
@@ -1087,8 +1090,7 @@ def _setup_cache_env() -> None:
     defaults: dict[str, str] = {
         "UV_CACHE_DIR": str(root / "uv"),
         "VLLM_CACHE_ROOT": str(root / "vllm"),
-        # unsloth_zoo defaults to a cwd-relative name (user home on Windows). Set before
-        # unsloth_zoo.compiler imports: it reads the value at import time.
+        # cwd-relative by default (home on Windows); set before unsloth_zoo.compiler imports.
         "UNSLOTH_COMPILE_LOCATION": str(root.parent / "compiled_cache"),
         # Regenerable and process-scoped; shared user data stays put except in portable mode.
         "TORCHINDUCTOR_CACHE_DIR": str(root / "torchinductor"),
@@ -1338,27 +1340,68 @@ def resolve_tensorboard_dir(path_value: str | None = None) -> Path:
     )
 
 
-def dataset_files_in_dir(directory: Path) -> list[Path]:
+TRAIN_SPLITS = ("train",)
+EVAL_SPLITS = ("validation", "test")
+
+
+def _split_files(directory: Path, files: list[Path], splits: tuple[str, ...]) -> list[Path]:
+    """The *files* ``datasets.load_dataset(directory)`` puts in the first of *splits* it finds, else all."""
+    try:
+        from datasets.data_files import DEFAULT_PATTERNS_ALL, DataFilesDict, get_data_patterns
+
+        patterns = get_data_patterns(str(directory))
+        if patterns == DEFAULT_PATTERNS_ALL:
+            return files
+        for split in splits:
+            if split not in patterns:
+                continue
+            matched = DataFilesDict.from_patterns(
+                {split: patterns[split]}, base_path = str(directory)
+            ).get(split)
+            wanted = {os.path.normcase(os.path.realpath(f)) for f in matched or ()}
+            picked = [f for f in files if os.path.normcase(os.path.realpath(f)) in wanted]
+            if picked:
+                return picked
+    except Exception:
+        pass
+    return files
+
+
+def dataset_files_in_dir(directory: Path, splits: tuple[str, ...] = TRAIN_SPLITS) -> list[Path]:
     """Loadable dataset files for *directory*, preferring a ``parquet-files/`` export over the
-    directory's own files. Raises ``ValueError`` when it holds no supported format."""
+    directory's own files. Files named by split (``train.jsonl`` beside ``val.jsonl``) keep only the
+    first of *splits* present, as ``datasets.load_dataset`` splits them; otherwise every file.
+    Raises ``ValueError`` when it holds no supported format."""
     parquet_dir = directory / "parquet-files"
     if not parquet_dir.exists():
         parquet_dir = directory
     parquet = drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
     if parquet:
-        return parquet
+        return _split_files(parquet_dir, parquet, splits)
     files: list[Path] = []
     for ext in (".json", ".jsonl", ".csv", ".parquet"):
         files.extend(drop_appledouble_metadata(sorted(directory.glob(f"*{ext}"))))
     if not files:
         raise ValueError(f"No supported data files in directory: {directory}")
-    return files
+    return _split_files(directory, files, splits)
+
+
+def _refuse_network_share_dataset(raw: str) -> None:
+    """Refused before realpath() touches it: that alone makes Windows sign in to the share's host (NTLM).
+    A dataset root the owner placed on a share keeps working."""
+    from utils.datasets.remote_images import is_network_share
+    if is_network_share(raw) and not any(
+        is_network_share(str(root))
+        for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root())
+    ):
+        raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
 
 def resolve_dataset_path(path_value: str) -> Path:
     raw = str(path_value or "").strip()
     if "\x00" in raw:
         raise ValueError("dataset path may not contain null bytes")
+    _refuse_network_share_dataset(raw)
     path = Path(raw).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
@@ -1371,7 +1414,7 @@ def resolve_dataset_path(path_value: str) -> Path:
                 continue
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
-    parts = [part for part in Path(path_value).parts if part not in ("", ".")]
+    parts = [part for part in Path(raw).parts if part not in ("", ".")]
     if parts[:2] == ["assets", "datasets"]:
         parts = parts[2:]
     if parts and parts[0] == "uploads":

@@ -19,6 +19,9 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
@@ -26,6 +29,10 @@ _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 STATS = {"fused": 0, "stock": 0}
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
+_CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 
 
 def row_mod_enabled() -> bool:
@@ -41,6 +48,7 @@ def reference_gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> An
 
 
 @lru_cache(maxsize = None)
+@publishes_closure_globals
 def _kernels() -> Any:
     import triton
     import triton.language as tl
@@ -254,6 +262,7 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
         raise
     except Exception:  # noqa: BLE001 - a JIT / launch failure keeps the stock math
         exact = False
+        _CHECK_ERRORS[0] += 1
     ms: dict = {}
     if exact:
         x, (s0, s1, s2, *_rest), idx, out = _probe(device, dtype, dim, 29, rows = 4096, table_rows = 3)
@@ -267,6 +276,51 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
     return {"exact": exact, "use": use, "ms": {k: round(v, 5) for k, v in ms.items()}}
 
 
+def _persist_extra() -> dict:
+    return {
+        "version": _PERSIST_VERSION,
+        "env": {k: os.environ.get(k) for k in (ROW_MOD_ENV, *TRITON_KERNEL_ENVS)},
+    }
+
+
+_STORE = CardStore("h3_rowmod", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict):
+        return None
+    exact, use, ms = got.get("exact"), got.get("use"), got.get("ms")
+    if not (isinstance(exact, bool) and isinstance(use, bool) and isinstance(ms, dict)):
+        return None
+    if exact and not race_clear(ms.get("fused"), ms.get("stock")):
+        return None
+    if use != bool(exact and ms["fused"] < 0.98 * ms["stock"]):
+        return None
+    return {"exact": exact, "use": use, "ms": dict(ms)}
+
+
+def _storable(found: Any) -> bool:
+    if not isinstance(found, dict) or not isinstance(found.get("exact"), bool):
+        return False
+    ms = found.get("ms") or {}
+    return not found["exact"] or race_clear(ms.get("fused"), ms.get("stock"))
+
+
+def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
+    slot = f"{dtype}|{int(dim)}"
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, dim)
+        if _CHECK_ERRORS[0] == errors and _storable(found):
+            _STORE.put(index, slot, found)
+    return found
+
+
 def verdict(x: Any) -> Optional[dict]:
     """``_check`` cached per (device, dtype, hidden size); None while capturing a CUDA graph before it ran."""
     import torch
@@ -276,12 +330,13 @@ def verdict(x: Any) -> Optional[dict]:
     found = _VERDICTS.get(key)
     if found is not None:
         return found
-    if torch.cuda.is_current_stream_capturing():
-        return None
-    with _LOCK:
-        if key not in _VERDICTS:
-            with torch.cuda.device(x.device):
-                _VERDICTS[key] = _check(x.device, x.dtype, int(x.shape[-1]))
+    # capture query reads the current device: ask on the operand's card
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        with _LOCK:
+            if key not in _VERDICTS:
+                _VERDICTS[key] = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
     return _VERDICTS[key]
 
 
@@ -296,8 +351,7 @@ def _tracing() -> bool:
     """Under torch.compile the stock math is traced as is: no ``STATS`` counters (a changing Python int is a
     recompile guard) and no cold ``verdict`` probe (its lock and timing cannot be traced)."""
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

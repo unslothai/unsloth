@@ -30,8 +30,15 @@ export interface ComposerModelPickerSource {
   onModelsChange: (deleted?: DeletedModelRef) => void;
   deleteDisabled: boolean;
   activeModelConfig: PerModelConfig | null;
+  /** The checkpoint `activeModelConfig` belongs to, when `selection.id` may name it by its public id. */
+  activeModelCheckpoint?: string | null;
   loadedContextLength: number | null;
   loaded: boolean;
+  /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
+  browseOnly?: boolean;
+  downloadsDisabled?: boolean;
+  listsAudioChat?: boolean;
+  hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
   /** A choice owned outside Chat (Compare, API page): no reasoning controls, Eject only while `loaded`. */
