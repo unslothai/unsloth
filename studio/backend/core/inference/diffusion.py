@@ -3294,7 +3294,7 @@ def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     (``hook_resident_denoiser``), pulling every block off its card. True when dropped."""
     from .diffusion_tp2 import is_installed as _tp2_installed
 
-    # TP-2 replaced the same one-card plan: its shards are resident, nothing streams past the reserve
+    # TP-2 shards are resident too: same reserve drop as a layer split
     split = getattr(plan, "layer_split", None) is not None or _tp2_installed(
         getattr(pipe, "transformer", None)
     )
@@ -14276,7 +14276,6 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
-                    # UNSLOTH_DIFFUSION_TP=1 (or Krea 2 / Qwen-Image-2.1 streaming the denoiser, env unset): sharded, resident
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode

@@ -1527,7 +1527,7 @@ def _compile_repeated_blocks(
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
-                continue  # TP-2 stages compile only with UNSLOTH_DIFFUSION_TP_COMPILE=1: nothing compiled here
+                continue
             engaged = True
             # Kept so a caller compiling below an offload hook (MiniMax-H3) uses these exact compile settings.
             try:

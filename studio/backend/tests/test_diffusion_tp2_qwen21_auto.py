@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic TP-2 for Qwen-Image-2.1 / Turbo (diffusion_tp2.auto_wanted): with the env unset, a two-card host whose
-Automatic plan streams the denoiser from host memory shards it over both cards (Kaggle 2x T4: the fp16 denoiser
-streams every step on one card); a plan that keeps the denoiser resident on one card, a layer split, an explicit
-memory mode, one card, a host whose cards cannot hold the shards and ``UNSLOTH_DIFFUSION_TP=0`` keep the plan."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -25,9 +20,9 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_tp2 as tp2  # noqa: E402
 from core.inference.diffusion_memory import DeviceMemory, MemoryPlan  # noqa: E402
 
-# Qwen-Image-2.1 fp16 on a T4: 32 blocks of 416 MiB, about 290 MiB of prologue / epilogue (embedders, norm_out ...)
+# Qwen-Image-2.1 fp16 on a T4: 32 blocks of 416 MiB, about 290 MiB of prologue / epilogue
 BLOCKS_MIB, ALL_MIB = 13312, 13600
-T4 = (15022, 15360)  # free / total MiB of an idle Kaggle T4
+T4 = (15022, 15360)
 
 
 def _tiny(layers = 2):
@@ -45,8 +40,6 @@ def _tiny(layers = 2):
 
 
 def _plan(**kw):
-    """The Automatic plan main records on Kaggle 2x T4 for Qwen-Image-2.1 fp16: group offload on cuda:0, every
-    denoiser group streamed (no layer split fits, no CFG replica for a one-branch request)."""
     base = dict(
         requested_mode = "auto",
         offload_policy = "group",
@@ -81,8 +74,7 @@ def _host(
     card = T4,
     cards = 2,
 ):
-    """A ``cards``-card host of ``card`` (free, total) MiB each holding the real-size fp16 Qwen-Image-2.1 denoiser:
-    ``fit_refusal`` and ``auto_wanted`` run for real on those sizes; ``install`` is recorded, not run."""
+    """``cards`` cards of ``card`` (free, total) MiB; ``fit_refusal`` and ``auto_wanted`` run, ``install`` only records."""
     seen: list = []
     secondaries = tuple(range(1, cards))
     monkeypatch.setattr(
@@ -126,9 +118,7 @@ def test_auto_engages_qwen21_when_the_automatic_plan_streams_the_denoiser(monkey
     assert (
         out is not plan and out.stream_transformer is False and out.resident_transformer_mib is None
     )
-    assert (
-        out.offload_policy == "group" and out.stream_text_encoders is True
-    )  # only the encoders stream now
+    assert out.offload_policy == "group" and out.stream_text_encoders is True
     assert "tensor parallel over cuda:0, cuda:1" in out.reasons[-1]
     assert pipe._unsloth_tp2 == {"devices": ["cuda:0", "cuda:1"]}
 
@@ -136,7 +126,7 @@ def test_auto_engages_qwen21_when_the_automatic_plan_streams_the_denoiser(monkey
 def test_auto_engages_qwen21_on_a_partly_streamed_plan_and_takes_the_parked_card(monkeypatch):
     seen, track = _host(monkeypatch)
     plan = _plan(
-        resident_transformer_mib = 6000,  # half the denoiser resident, the rest streamed every step
+        resident_transformer_mib = 6000,
         parked_ordinal = 1,
         parked_components = ("text_encoder",),
     )
@@ -150,19 +140,17 @@ def test_auto_engages_qwen21_on_a_partly_streamed_plan_and_takes_the_parked_card
 @pytest.mark.parametrize(
     "plan",
     [
-        _plan(
-            offload_policy = "none", stream_transformer = True, stream_text_encoders = False
-        ),  # fits one card
-        _plan(stream_transformer = False),  # denoiser resident on one card, only the encoders stream
-        _plan(resident_transformer_mib = ALL_MIB),  # group offload that pins every denoiser group
-        _plan(offload_policy = "model"),  # whole-module offload
-        _plan(requested_mode = "low_vram"),  # an explicit memory mode is the user's call
-        _plan(layer_split = "split"),  # a layer split already holds it resident across the cards
+        _plan(offload_policy = "none", stream_transformer = True, stream_text_encoders = False),
+        _plan(stream_transformer = False),
+        _plan(resident_transformer_mib = ALL_MIB),
+        _plan(offload_policy = "model"),
+        _plan(requested_mode = "low_vram"),
+        _plan(layer_split = "split"),
         _plan(
             offload_policy = "none",
             secondary_ordinal = 1,
             secondary_components = ("text_encoder",),
-        ),  # companion split: the denoiser is resident on cuda:0, the encoder on cuda:1
+        ),
     ],
 )
 def test_auto_keeps_a_qwen21_plan_that_does_not_stream_the_denoiser(monkeypatch, plan):
@@ -178,7 +166,7 @@ def test_kill_switch_keeps_the_streaming_plan(monkeypatch, value):
     plan = _plan()
     assert tp2.engage_for_plan(SimpleNamespace(transformer = track(_tiny())), plan) is plan
     assert seen == []
-    monkeypatch.setenv(tp2.TP_ENV, "auto")  # same as unset
+    monkeypatch.setenv(tp2.TP_ENV, "auto")
     assert tp2.engage_for_plan(SimpleNamespace(transformer = track(_tiny())), plan) is not plan
     assert len(seen) == 1
 
@@ -195,15 +183,13 @@ def test_auto_on_one_card_keeps_the_streaming_plan(monkeypatch):
     seen, track = _host(monkeypatch, cards = 1)
     plan = _plan()
     assert tp2.engage_for_plan(SimpleNamespace(transformer = track(_tiny())), plan) is plan
-    monkeypatch.setattr(mg, "current_selection", lambda: None)  # no multi-GPU selection at all
+    monkeypatch.setattr(mg, "current_selection", lambda: None)
     assert tp2.engage_for_plan(SimpleNamespace(transformer = track(_tiny())), plan) is plan
     assert seen == []
 
 
 def test_auto_keeps_the_plan_when_the_cards_cannot_hold_the_shards(monkeypatch):
-    seen, track = _host(
-        monkeypatch, card = (7600, 8192)
-    )  # 2x 8 GB: 6.5 GiB shard + working set + reserve
+    seen, track = _host(monkeypatch, card = (7600, 8192))
     plan = _plan()
     assert tp2.engage_for_plan(SimpleNamespace(transformer = track(_tiny())), plan) is plan
     assert seen == []
@@ -217,7 +203,7 @@ def test_auto_with_load_time_loras(monkeypatch):
             SimpleNamespace(transformer = track(_tiny())), plan, loras = [("style", 0.8)]
         )
         is not plan
-    )  # TP-2 carries the adapters (lora_view)
+    )
     assert len(seen) == 1
     monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert (
@@ -230,7 +216,7 @@ def test_auto_with_load_time_loras(monkeypatch):
 
 
 def test_decode_lend_stays_krea2_only():
-    """Qwen-Image-2.1's VAE decode fits beside its shard on a T4 (9.3 GiB peak on cuda:0 at 1024 px): no lend."""
+    """Qwen-Image-2.1's decode fits beside its shard on a T4 (9.3 GiB peak at 1024 px), so it never lends."""
     m = _tiny(layers = 1)
     tp2.install(m, [torch.device("cpu"), torch.device("cpu")])
     assert tp2.is_installed(m) and tp2.lend_for_decode(SimpleNamespace(transformer = m)) is None
@@ -265,7 +251,6 @@ def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile(monke
     tp2.install(m, CPU2)
     assert len(tp2.shard_attentions(m)) == 4
     q21e.demote(SimpleNamespace(transformer = m))
-    # eager stages: nothing compiled replaces the fused path
     assert set(_eager_states(m)) == {q21e.EAGER}
     # demote runs before the deferred compile: the opt-in decides, not the stack's state yet
     monkeypatch.setenv(tp2.TP_COMPILE_ENV, "1")

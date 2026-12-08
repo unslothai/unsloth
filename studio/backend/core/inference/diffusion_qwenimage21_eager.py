@@ -394,7 +394,7 @@ def demote(pipe: Any) -> None:
         return
     from .diffusion_tp2 import is_installed, stages_compile
 
-    # runs before the deferred profile compiles: TP-2 stages compile only under UNSLOTH_DIFFUSION_TP_COMPILE=1
+    # runs before the deferred compile: the UNSLOTH_DIFFUSION_TP_COMPILE opt-in decides, not stack state
     if is_installed(transformer) and not stages_compile():
         return
     set_state(transformer, BG)
