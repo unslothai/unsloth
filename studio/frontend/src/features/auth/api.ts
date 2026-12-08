@@ -654,12 +654,16 @@ export async function authFetch(
   const outcome = await refreshSessionOutcome();
   if (outcome === "unavailable") return response;
   if (outcome === "rejected") {
+    // A profile switch since the request started retires this rejection: check
+    // identity BEFORE clearing, or the new profile's tokens are cleared for
+    // the old profile's 401 (clearAuthTokensIfCurrent only compares the token
+    // value, so a new profile holding the same token would be signed out).
+    if (!isCurrentTargetIdentity(requestIdentity)) return response;
     if (isTauri) {
       if (getApiTarget().kind !== "local") {
         // A rejected remote refresh leaves no usable token; the hub's sign-in page
         // is the only recovery that can issue a new one.
         clearAuthTokensIfCurrent(refreshToken);
-        if (!isCurrentTargetIdentity(requestIdentity)) return response;
         void redirectToAuth();
         return response;
       }
