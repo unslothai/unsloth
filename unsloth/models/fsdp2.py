@@ -18,6 +18,7 @@ __all__ = [
     "install_fsdp2_policy_provenance",
     "install_fsdp2_prepare_hook",
     "install_fsdp2_no_sync",
+    "install_fsdp2_offload_clip",
     "install_fsdp2_peft_full_state_dict",
 ]
 
@@ -789,6 +790,54 @@ def install_fsdp2_no_sync():
     return True
 
 
+def _offloaded_dtensor_grads(parameters):
+    """True when a gradient is a DTensor whose local shard lives on the CPU (CPUOffloadPolicy)."""
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return False
+    for param in parameters:
+        grad = getattr(param, "grad", None)
+        if isinstance(grad, DTensor):
+            local = getattr(grad, "_local_tensor", None)
+            if local is not None and local.device.type == "cpu":
+                return True
+    return False
+
+
+def install_fsdp2_offload_clip():
+    """accelerate's FSDP2 clip reduces CPU-offloaded gradient norms as CPU DTensors (`full_tensor()`), which
+    raises "No backend type associated with device type cpu" under a NCCL-only process group (one a
+    script or Unsloth created before accelerate could add gloo). Offloaded gradients go through the
+    native clip instead: local shard norms on the CPU, only the scalar norms reduced on the GPU."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = Accelerator.clip_grad_norm_
+    if getattr(original, _PATCHED, False):
+        return True
+
+    @functools.wraps(original)
+    def clip_grad_norm_(
+        self,
+        parameters,
+        max_norm,
+        norm_type = 2,
+    ):
+        if getattr(self, "is_fsdp2", False):
+            parameters = list(parameters)
+            if _offloaded_dtensor_grads(parameters):
+                from .fsdp2_native import native_clip_grad_norm_
+                self.unscale_gradients()
+                return native_clip_grad_norm_(parameters, max_norm, norm_type)
+        return original(self, parameters, max_norm, norm_type = norm_type)
+
+    setattr(clip_grad_norm_, _PATCHED, True)
+    Accelerator.clip_grad_norm_ = clip_grad_norm_
+    return True
+
+
 def install_fsdp2_peft_full_state_dict():
     """accelerate < 1.15 builds an FSDP2 PEFT model's FULL_STATE_DICT checkpoint (what Trainer writes for
     resuming) from `get_peft_model_state_dict`, i.e. each rank's DTensor shard, and rank 0 saves only
@@ -861,6 +910,7 @@ def install_fsdp2_hooks():
     install_fsdp2_policy_provenance()
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
@@ -875,6 +925,7 @@ def fsdp2_trainer_setup(trainer):
         return False, None
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
