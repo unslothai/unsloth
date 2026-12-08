@@ -1202,7 +1202,13 @@ def _no_url_stub(
 
 def _rate_limited_stub(attempts):
     class _Stub:
-        def __init__(self, port, binary, protocol = None, origin_host = "localhost"):
+        def __init__(
+            self,
+            port,
+            binary,
+            protocol = None,
+            origin_host = "localhost",
+        ):
             self.url = None
             attempts.append(protocol)
 
