@@ -17846,6 +17846,8 @@ class DiffusionBackend:
             entry["reason"] = (
                 "auto: compiled on the 3rd image this session "
                 "(repeated use amortises the one-time compile)"
+                if speed_applied.get("compiled")
+                else "auto: default speed profile engaged on the 3rd image (the denoiser stays eager)"
             )
         autoopt.record_load_steps(
             audit,
