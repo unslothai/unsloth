@@ -1523,6 +1523,73 @@ def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypat
     assert facts(producer.payload) == facts(plain) != facts(chat)
 
 
+@pytest.mark.parametrize(
+    "provider_type, model, window",
+    [
+        ("deepseek", "deepseek-v4-flash", 1_000_000),
+        ("ollama", "qwen3.5:4b", 262_144),
+        ("ollama", "deepseek-r1:8b", 64_000),
+    ],
+)
+def test_a_connection_run_without_a_fetched_catalog_sizes_facts_like_chat(
+    monkeypatch, provider_type, model, window
+):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "C", "provider_type": provider_type}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(provider_routes, "_model_catalog_cache", None)
+    monkeypatch.setattr(provider_routes, "_read_model_catalog_file", lambda: None)
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": min(2_000_000, int(window * 0.75)),
+            "context_window": window,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch, producer, make_task(threadId = "chat-1", model = f"external::conn-1::{model}")
+    )
+
+    assert producer.payload._scheduled_memory_limit == chat.compaction_threshold
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+
+def test_the_backend_catalog_snapshot_matches_the_one_chat_bundles():
+    from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
+
+    path = (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/chat/model-catalog-snapshot.ts"
+    )
+    bundled: dict = {}
+    for line in path.read_text(encoding = "utf-8").splitlines():
+        if line.startswith('  "') and line.endswith(": {"):
+            namespace = bundled.setdefault(json.loads(line.strip()[:-3]), {})
+        elif line.startswith('    "'):
+            model_id, entry = line.strip().rstrip(",").split(": ", 1)
+            namespace[json.loads(model_id)] = json.loads(entry).get("context")
+    assert bundled and {k: list(v.items()) for k, v in MODEL_CATALOG_CONTEXTS.items()} == {
+        k: list(v.items()) for k, v in bundled.items()
+    }
+
+
 @pytest.mark.usefixtures("projects_home")
 def test_a_run_reads_the_memory_and_project_of_the_account_it_runs_for(monkeypatch):
     from core import agents_md
