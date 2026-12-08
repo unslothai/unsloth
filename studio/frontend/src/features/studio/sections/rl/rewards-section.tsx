@@ -363,10 +363,16 @@ export function RewardsSection(): ReactElement {
   const referenceFor = (column: string) =>
     column === "answer" ? reference : previewCell(previewRow?.[column]);
   // The raw row and the run's role mapping: the backend builds each reward's inputs with
-  // training's own row conversion. An edited answer replaces the row's answer cell.
+  // training's own row conversion. An edited answer replaces the row's answer cell; with no
+  // row, the reference shown is what every reward compares against.
   // An edit or overwrite keeps the selection but changes the rule, so the scores must rerun.
   const preview = useRewardPreview(
-    { rewards, reference: referenceEdit, row: previewRow, mapping },
+    {
+      rewards,
+      reference: previewRow ? referenceEdit : reference || null,
+      row: previewRow,
+      mapping,
+    },
     completion,
     JSON.stringify(rewards.map((r) => byName.get(r.name)?.rule ?? null)),
   );

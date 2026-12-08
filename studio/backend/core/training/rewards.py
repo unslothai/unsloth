@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import threading
 import unicodedata
 import zipfile
@@ -481,10 +482,21 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     return {**spec, "source": "user", "valid": True, "error": None, "shadowed": False}
 
 
+# A reward folder is a few entries: its directory, REWARD.md, and macOS's __MACOSX copies.
+_MAX_ZIP_ENTRIES = 4 * MAX_REWARDS_PER_ROOT
+
+
 def _zip_markdowns(data: bytes) -> list[str]:
     """Every REWARD.md in a ZIP, bounded in count and inflated size."""
     if len(data) > MAX_REWARD_ZIP_BYTES:
         raise RewardError(f"The ZIP is larger than {MAX_REWARD_ZIP_BYTES // (1024 * 1024)} MB.")
+    # ZipFile reads the whole central directory up front: bound it from the end record first.
+    end = data.rfind(b"PK\x05\x06", max(0, len(data) - 22 - 0xFFFF))
+    if end < 0 or len(data) < end + 22:
+        raise RewardError("The file is not a valid ZIP archive.")
+    entries, directory_size = struct.unpack_from("<HI", data, end + 10)
+    if entries > _MAX_ZIP_ENTRIES or directory_size > _MAX_ZIP_ENTRIES * 512:
+        raise RewardError(f"The ZIP holds more than {_MAX_ZIP_ENTRIES} files.")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
@@ -827,8 +839,8 @@ def preview_scores(
     from core.training.rl import grpo_reward_inputs, reward_keep_columns
 
     if row is None:
-        # No dataset yet: the reference stands in for every compare_to column, as a one-reward tester sends it.
-        row = {**dict.fromkeys(reward_keep_columns(specs), reference), **_SAMPLE_ROW}
+        # No dataset yet: the reference (None is a missing one) stands in for every compare_to column.
+        row = {**_SAMPLE_ROW, **dict.fromkeys(reward_keep_columns(specs), reference)}
         mapping = None
     try:
         _, kwargs = grpo_reward_inputs(row, specs, mapping, system_prompt, reference)

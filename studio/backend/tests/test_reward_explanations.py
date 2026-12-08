@@ -110,11 +110,11 @@ def spec(body):
 )
 def test_explanation_preserves_training_scores(body, text, reference, score, reason):
     reward = spec(body)
-    [preview] = rewards.preview_scores([reward], text, reference, explain = True)
+    [preview] = rewards.preview_scores([reward], text, reference = reference, explain = True)
     assert preview["score"] == score
     assert preview["explanation"]["reason"] == reason
     assert rewards.make_reward_func(reward)(completions = [text], answer = [reference]) == [score]
-    assert rewards.preview_scores([reward], text, reference) == [
+    assert rewards.preview_scores([reward], text, reference = reference) == [
         {"name": "example", "score": score}
     ]
 
@@ -127,7 +127,7 @@ normalize: [strip, remove_commas, lower]
 score: {match: 2}
 """)
     [result] = rewards.preview_scores(
-        [reward], "<answer> 1,000 </answer>", "work #### 1000", explain = True
+        [reward], "<answer> 1,000 </answer>", reference = "work #### 1000", explain = True
     )
     details = result["explanation"]
     assert details["response"] == " 1,000 "
@@ -135,14 +135,16 @@ score: {match: 2}
     assert details["normalized_response"] == details["normalized_reference"] == "1000"
     assert details["normalizers"] == ["strip", "remove_commas", "lower"]
     assert details["reference_fallback"] is False
-    [fallback] = rewards.preview_scores([reward], "<answer>1000</answer>", "1000", explain = True)
+    [fallback] = rewards.preview_scores(
+        [reward], "<answer>1000</answer>", reference = "1000", explain = True
+    )
     assert fallback["explanation"]["reference_fallback"] is True
     assert fallback["score"] == 2
 
 
 def test_numeric_zero_reference_uses_absolute_error_and_first_matching_band():
     reward = spec("type: numeric\nbands: [{within: 1, score: 1}, {within: 0.1, score: 2}]")
-    [result] = rewards.preview_scores([reward], "0.05", "0", explain = True)
+    [result] = rewards.preview_scores([reward], "0.05", reference = "0", explain = True)
     assert result["score"] == 2
     assert result["explanation"]["error_kind"] == "absolute"
     assert result["explanation"]["error"] == "0.05"
@@ -151,7 +153,7 @@ def test_numeric_zero_reference_uses_absolute_error_and_first_matching_band():
 
 def test_overflowing_numeric_error_is_json_serializable():
     reward = spec("type: numeric\nbands: [{within: 0.1, score: 1}]\nelse: -1")
-    [result] = rewards.preview_scores([reward], "1e308", "1e-308", explain = True)
+    [result] = rewards.preview_scores([reward], "1e308", reference = "1e-308", explain = True)
     assert result["score"] == -1
     assert result["explanation"]["reason"] == "outside_tolerance"
     json.dumps(result, allow_nan = False)

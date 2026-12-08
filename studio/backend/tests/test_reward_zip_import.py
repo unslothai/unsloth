@@ -151,3 +151,20 @@ def test_zip_with_a_bundled_name_needs_overwrite(user_root):
     assert not user_root.exists() or not any(user_root.iterdir())
     [record] = rewards.import_reward_zip(data, overwrite = True)
     assert record["name"] == "exact-answer" and record["source"] == "user"
+
+
+def test_a_zip_with_too_many_entries_is_refused_before_parsing(monkeypatch):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+        for i in range(rewards._MAX_ZIP_ENTRIES + 1):
+            archive.writestr(f"{i}", b"")
+    monkeypatch.setattr(
+        rewards.zipfile, "ZipFile", lambda *a, **k: pytest.fail("parsed the whole directory")
+    )
+    with pytest.raises(rewards.RewardError, match = "more than 2000 files"):
+        rewards.import_reward_zip(buf.getvalue())
+
+
+def test_a_zip_without_an_end_record_is_not_a_zip():
+    with pytest.raises(rewards.RewardError, match = "not a valid ZIP"):
+        rewards.import_reward_zip(b"PK\x03\x04 not really a zip")
