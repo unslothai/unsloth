@@ -166,6 +166,11 @@ def test_modelopt_marker_is_inkling_owned():
     assert not ink.inkling2_owns_modelopt_quantization(SimpleNamespace(model_type = "inkling2"))
 
 
+def test_expert_dequantization_probe_sees_installed_transformers():
+    # The module skips below 5.24, which is where the converters first ship.
+    assert _inkling2().inkling2_expert_dequantization_available()
+
+
 def test_check_and_disable_keeps_4bit_for_inkling2():
     loader_utils = pytest.importorskip("unsloth.models.loader_utils")
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig

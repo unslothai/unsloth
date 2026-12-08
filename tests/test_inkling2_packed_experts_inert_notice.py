@@ -66,12 +66,11 @@ def test_no_notice_otherwise(monkeypatch, capsys, env, config, full_ft):
 
 def test_released_checkpoint_engages_without_notice(monkeypatch, capsys):
     """The released checkpoint (ModelOpt marker) takes the packed path: no 'no effect' notice there."""
-    from unsloth.models import loader_utils
-    from unsloth_zoo.utils import Version
+    from unsloth.models import inkling2 as ink
 
     monkeypatch.setenv(ENV, "1")
     # The released checkpoint needs transformers >= 5.24; the config here is a stand-in on any install.
-    monkeypatch.setattr(loader_utils, "transformers_version", Version("5.24.0"))
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: True)
     installed = []
     monkeypatch.setattr(
         inkling2_packed,

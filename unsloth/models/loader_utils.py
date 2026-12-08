@@ -4962,11 +4962,12 @@ def check_and_disable_bitsandbytes_loading(
         inkling2_owns_modelopt_quantization,
         drop_inkling2_quantization_config,
         register_inkling2_expert_dequantization,
+        inkling2_expert_dequantization_available,
     )
 
     if inkling2_owns_modelopt_quantization(model_config):
-        # Older releases lack the dequantizing expert mapping: the load would fail later on a shape mismatch.
-        if transformers_version < Version("5.24.0"):
+        # Without the dequantizing expert mapping the load would fail later on a shape mismatch.
+        if not inkling2_expert_dequantization_available():
             raise ImportError(
                 f"Unsloth: Your transformers version of {transformers_version} does not support Inkling 2.\n"
                 f"The minimum required version is 5.24.0.\n"

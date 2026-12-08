@@ -22,6 +22,7 @@ __all__ = [
     "inkling2_owns_modelopt_quantization",
     "drop_inkling2_quantization_config",
     "register_inkling2_expert_dequantization",
+    "inkling2_expert_dequantization_available",
     "patch_inkling2_model",
     "checkpoint_inkling2_message_inputs",
     "inkling2_lora_target_modules",
@@ -830,6 +831,18 @@ def _has_dequant_op(transform) -> bool:
         type(op).__name__ == "Inkling2LoopDequantizeExperts"
         for op in getattr(transform, "operations", ())
     )
+
+
+def inkling2_expert_dequantization_available() -> bool:
+    """True when transformers ships the dequantizing expert converters of ``inkling2_loop_text`` (5.24 onwards).
+    Probed, not version-gated: dev builds report a version above the release whether or not they carry them."""
+    try:
+        from transformers import conversion_mapping as cm
+        loop_text = cm.get_checkpoint_conversion_mapping("inkling2_loop_text")
+    except Exception:
+        return False
+    dequant = [t for t in loop_text or () if _is_expert_transform(t)]
+    return len(dequant) == 2 and all(_has_dequant_op(t) for t in dequant)
 
 
 def register_inkling2_expert_dequantization() -> bool:

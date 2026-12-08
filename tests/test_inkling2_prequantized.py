@@ -370,8 +370,11 @@ def test_released_checkpoint_names_transformers_minimum(monkeypatch, model_type)
 
     from unsloth_zoo.utils import Version
 
+    from unsloth.models import inkling2 as ink
+
     quant = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
     monkeypatch.setattr(loader_utils, "transformers_version", Version("5.23.0"))
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: False)
     config = SimpleNamespace(model_type = model_type, quantization_config = dict(quant))
     with pytest.raises(ImportError, match = r"5\.23\.0 does not support Inkling 2(.|\n)*>=5\.24\.0"):
         loader_utils.check_and_disable_bitsandbytes_loading(
@@ -379,7 +382,8 @@ def test_released_checkpoint_names_transformers_minimum(monkeypatch, model_type)
         )
     assert config.quantization_config == quant  # raised before the marker was dropped
 
-    monkeypatch.setattr(loader_utils, "transformers_version", Version("5.24.0"))
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: True)
+    monkeypatch.setattr(ink, "register_inkling2_expert_dequantization", lambda: True)
     out = loader_utils.check_and_disable_bitsandbytes_loading(
         config, load_in_4bit = True, verbose = False
     )

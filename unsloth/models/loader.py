@@ -549,10 +549,20 @@ _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
 )
 
 
+def _transformers_model_types():
+    try:
+        from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+        return CONFIG_MAPPING_NAMES
+    except Exception:
+        return {}
+
+
 def _raise_if_transformers_too_old(autoconfig_error):
     for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
-        # A new enough transformers can still refuse the type (e.g. its GGUF loader): not a version issue.
-        if transformers_version < Version(minimum) and pattern.search(autoconfig_error):
+        match = pattern.search(autoconfig_error)
+        # Probe the registry, not the version (dev builds parse above the release): a transformers that registers
+        # the type can still refuse it (e.g. its GGUF loader), which is not a version issue.
+        if match and match.group(0) not in _transformers_model_types():
             raise ImportError(
                 f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
                 f"The minimum required version is {minimum}.\n"

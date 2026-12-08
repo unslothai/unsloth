@@ -6,13 +6,16 @@ import re
 from pathlib import Path
 
 import pytest
-from packaging.version import Version
 
 LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py"
-_NAMES = {"_MIN_TRANSFORMERS_FOR_MODEL_TYPE", "_raise_if_transformers_too_old"}
+_NAMES = {
+    "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
+    "_transformers_model_types",
+    "_raise_if_transformers_too_old",
+}
 
 
-def _load_helper(version = "5.1.0"):
+def _load_helper(registered = ()):
     """The real helper compiled from loader.py source, without importing unsloth (pulls in torch)."""
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
     nodes = [
@@ -24,9 +27,10 @@ def _load_helper(version = "5.1.0"):
             and any(isinstance(t, ast.Name) and t.id in _NAMES for t in n.targets)
         )
     ]
-    assert len(nodes) == 2
-    ns = {"re": re, "Version": Version, "transformers_version": Version(version)}
+    assert len(nodes) == 3
+    ns = {"re": re, "transformers_version": "5.18.0"}
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
+    ns["_transformers_model_types"] = lambda: frozenset(registered)
     return ns["_raise_if_transformers_too_old"]
 
 
@@ -56,7 +60,7 @@ def test_names_minimum_version(model_type, name, minimum):
     with pytest.raises(ImportError) as info:
         _load_helper()(_unrecognized(model_type))
     message = str(info.value)
-    assert f"5.1.0 does not support {name}." in message
+    assert f"5.18.0 does not support {name}." in message
     assert f"The minimum required version is {minimum}." in message
     assert f'"transformers>={minimum}"' in message
 
@@ -68,11 +72,24 @@ def test_other_model_types_fall_through(model_type):
     _load_helper()(_unrecognized(model_type))
 
 
-@pytest.mark.parametrize("model_type", ["inkling2", "inkling2_loop"])
-def test_new_enough_transformers_falls_through(model_type):
+@pytest.mark.parametrize("model_type", ["inkling2", "inkling2_loop", "qwen4_moe"])
+def test_registered_type_falls_through(model_type):
     # transformers >= 5.24 registers Inkling 2 but its GGUF loader still refuses the architecture.
-    _load_helper("5.25.0")(f"GGUF model with architecture {model_type} is not supported yet.")
-    _load_helper("5.24.0")(_unrecognized(model_type))
+    gguf = f"GGUF model with architecture {model_type} is not supported yet."
+    _load_helper(registered = {model_type})(gguf)
+    _load_helper(registered = {model_type})(_unrecognized(model_type))
+
+
+def test_registry_probe_reads_transformers():
+    ns = {}
+    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    node = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_transformers_model_types"
+    )
+    exec(compile(ast.Module(body = [node], type_ignores = []), str(LOADER), "exec"), ns)
+    assert "llama" in ns["_transformers_model_types"]()
 
 
 def test_both_loaders_call_helper_before_generic_error():
