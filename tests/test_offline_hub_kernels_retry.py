@@ -41,7 +41,7 @@ def _fake_pretrained_model(error):
         def __init__(self):
             self.resets, self._use_kernels = 0, False
             # A submodule with an instance-level forward, which kernelize and its reset delete.
-            self.norm = types.SimpleNamespace(forward = "custom")
+            self.norm = types.SimpleNamespace(forward = "hook", _old_forward = "custom")
 
         def modules(self):
             return [self, self.norm]
@@ -65,11 +65,13 @@ def _fake_pretrained_model(error):
             if use_kernels:
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
+                self.norm._old_forward = "kernel"
                 if error is not None:
                     raise error
 
         def reset_kernels(self):
             vars(self.norm).pop("forward", None)
+            self.norm._old_forward = "class"
             self.resets += 1
             self._use_kernels = False
 
@@ -106,7 +108,7 @@ def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
     cls = patched(ValueError(_MISS))
     model = cls.from_pretrained("repo", local_files_only = True)
     assert model.resets == 1 and not model._use_kernels
-    assert model.norm.forward == "custom"
+    assert (model.norm.forward, model.norm._old_forward) == ("hook", "custom")
     out = capsys.readouterr().out
     assert "'kernels-community/mamba-ssm' is not available" in out
     assert "Load once online" in out
@@ -149,6 +151,14 @@ def test_miss_already_being_handled_does_not_hide_a_new_error(patched):
         finally:
             model.set_use_kernels.__globals__["_DEFAULT_HUB_KERNELS"].reset(token)
     assert model.resets == 0
+
+
+def test_latest_version_mode_with_nothing_cached(patched):
+    error = ValueError(
+        "Cannot load the latest version of 'kernels-community/rotary': no numbered versions are available in "
+        "the local cache. UNSTABLE_KERNELS_ALL_LATEST requires a numbered version."
+    )
+    assert patched(error).from_pretrained("repo").resets == 1
 
 
 def test_explicit_none_is_the_default(patched):

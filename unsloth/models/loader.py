@@ -1282,6 +1282,7 @@ _OFFLINE_KERNEL_MISS = re.compile(
     r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
     # Offline with only an older version of the kernel cached.
     r"|Version \d+ not found, available versions: "
+    r"|no numbered versions are available in the local cache"
 )
 _KERNEL_TRUST_FAILURE = re.compile(
     r"Kernel repository '[^']+' could not verify publisher trust status"
@@ -1311,8 +1312,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
-    # kernelize, and the reset after a failed one, drop instance-level forwards; a load without kernels keeps them.
-    forwards = [(m, m.__dict__["forward"]) for m in model.modules() if "forward" in m.__dict__]
+    # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
+    # hook); a load without kernels keeps them.
+    forwards = [
+        (m, name, m.__dict__[name])
+        for m in model.modules()
+        for name in ("forward", "_old_forward")
+        if name in m.__dict__
+    ]
     try:
         return original(model, *args, **kwargs)
     except Exception as error:
@@ -1324,8 +1331,8 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         miss = handling = None
     # Outside the except block, so the failed kernelize's frames are released first.
     model.reset_kernels()
-    for module, forward in forwards:
-        module.forward = forward
+    for module, name, forward in forwards:
+        setattr(module, name, forward)
     print(
         f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
         + ("Load once online, or pass" if offline else "Pass")
