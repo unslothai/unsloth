@@ -108,7 +108,7 @@ CORPUS = _random_texts(200, seed = 2, max_pieces = 40) + [
     '<function name="f"><param name="p">1</param></function>\n<function name="a">',
 ]
 # sha256 of the outputs below for CORPUS, recorded on the per-tag scan implementation before the index.
-RECORDED_DIGEST = "b1be1ceccae573b9e224fdc4464d76816ecaa9f8023062c26384ca4455339a87"
+RECORDED_DIGEST = "06a11b87d1646911fecf6b5e68d84371068678b4b92fa3c100f57ac59860b8da"
 
 
 def _outputs(text):
