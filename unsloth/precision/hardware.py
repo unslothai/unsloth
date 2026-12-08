@@ -52,7 +52,11 @@ def current_gpu_class(device = None) -> Optional[str]:
     try:
         if not torch.cuda.is_available():
             return None
-        hip = torch.version.hip is not None
+        # AMD SDK wheels (2.9.0+rocmsdk...) leave torch.version.hip unset; the version tag still names ROCm.
+        hip = (
+            torch.version.hip is not None
+            or "rocm" in str(getattr(torch, "__version__", "")).lower()
+        )
         return gpu_class(torch.cuda.get_device_capability(device), hip = hip)
     except Exception:
         return None

@@ -152,3 +152,13 @@ def test_explicit_request_reads_the_amd_gpu_class(monkeypatch):
     )
     assert f8t.int8_lora_auto_expected(device = 0) is True
     assert seen == ["rocm_gfx12"]
+
+
+def test_rocm_sdk_wheel_without_version_hip_reads_as_amd(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (11, 0))
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.9.0+rocmsdk20251116")
+    assert P.current_gpu_class() == "rocm"
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (12, 0))
+    assert P.current_gpu_class() == "rocm_gfx12"
