@@ -40,6 +40,11 @@ def _fake_pretrained_model(error):
 
         def __init__(self):
             self.resets, self._use_kernels = 0, False
+            # A submodule with an instance-level forward, which kernelize and its reset delete.
+            self.norm = types.SimpleNamespace(forward = "custom")
+
+        def modules(self):
+            return [self, self.norm]
 
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
@@ -59,10 +64,12 @@ def _fake_pretrained_model(error):
         ):
             if use_kernels:
                 self._use_kernels = True
+                vars(self.norm).pop("forward", None)
                 if error is not None:
                     raise error
 
         def reset_kernels(self):
+            vars(self.norm).pop("forward", None)
             self.resets += 1
             self._use_kernels = False
 
@@ -87,7 +94,7 @@ def patched(monkeypatch):
             )
         ]
         assert len(nodes) == len(_NAMES)
-        ns = {"re": re, "contextvars": contextvars, "functools": functools}
+        ns = {"sys": sys, "re": re, "contextvars": contextvars, "functools": functools}
         exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
         ns["_patch_from_pretrained_offline_kernels"]()
         return cls
@@ -99,6 +106,7 @@ def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
     cls = patched(ValueError(_MISS))
     model = cls.from_pretrained("repo", local_files_only = True)
     assert model.resets == 1 and not model._use_kernels
+    assert model.norm.forward == "custom"
     out = capsys.readouterr().out
     assert "'kernels-community/mamba-ssm' is not available" in out
     assert "Load once online" in out
@@ -111,6 +119,36 @@ def test_trust_lookup_failure_keeps_the_loaded_model(patched, capsys):
     out = capsys.readouterr().out
     assert "could not verify publisher trust status" in out
     assert "Load once online" not in out
+
+
+def test_only_an_older_version_cached(patched, capsys):
+    # kernels' resolver when the cache holds other versions of the kernel than the one transformers asks for.
+    model = patched(ValueError("Version 2 not found, available versions: 1")).from_pretrained(
+        "repo"
+    )
+    assert model.resets == 1
+    assert "Load once online" in capsys.readouterr().out
+
+
+def test_miss_already_being_handled_does_not_hide_a_new_error(patched):
+    cls = patched(None)
+    model = cls()
+
+    def fails(*args, **kwargs):
+        raise ValueError("unsupported kernels mode")
+
+    try:
+        raise ValueError(_MISS)
+    except ValueError:
+        token = model.set_use_kernels.__globals__["_DEFAULT_HUB_KERNELS"].set(True)
+        try:
+            with pytest.raises(ValueError, match = "unsupported kernels mode"):
+                model.set_use_kernels.__globals__["_set_use_kernels_or_skip"](
+                    fails, model, (True,), {}
+                )
+        finally:
+            model.set_use_kernels.__globals__["_DEFAULT_HUB_KERNELS"].reset(token)
+    assert model.resets == 0
 
 
 def test_explicit_none_is_the_default(patched):

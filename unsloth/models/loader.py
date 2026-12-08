@@ -1280,6 +1280,8 @@ def _patch_from_pretrained_rope_fix():
 # publisher trust lookup cannot complete (rate limited, unauthenticated). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
     r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
+    # Offline with only an older version of the kernel cached.
+    r"|Version \d+ not found, available versions: "
 )
 _KERNEL_TRUST_FAILURE = re.compile(
     r"Kernel repository '[^']+' could not verify publisher trust status"
@@ -1288,10 +1290,11 @@ _KERNEL_TRUST_FAILURE = re.compile(
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
-def _offline_kernel_miss(error):
-    """The exception in error's chain that says a Hub kernel could not be resolved, else None."""
+def _offline_kernel_miss(error, stop = None):
+    """The exception in error's chain that says a Hub kernel could not be resolved, else None. The chain is not
+    followed into `stop`, the exception already being handled when the call began."""
     seen = set()
-    while error is not None and id(error) not in seen:
+    while error is not None and error is not stop and id(error) not in seen:
         seen.add(id(error))
         text = str(error)
         if _OFFLINE_KERNEL_MISS.search(text) or _KERNEL_TRUST_FAILURE.search(text):
@@ -1304,18 +1307,25 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
     An explicit use_kernels or kernel_config is the caller's and is never overridden."""
+    use_kernels = args[0] if args else kwargs.get("use_kernels")
+    if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
+        return original(model, *args, **kwargs)
+    handling = sys.exc_info()[1]
+    # kernelize, and the reset after a failed one, drop instance-level forwards; a load without kernels keeps them.
+    forwards = [(m, m.__dict__["forward"]) for m in model.modules() if "forward" in m.__dict__]
     try:
         return original(model, *args, **kwargs)
     except Exception as error:
-        use_kernels = args[0] if args else kwargs.get("use_kernels")
-        miss = _offline_kernel_miss(error) if use_kernels and _DEFAULT_HUB_KERNELS.get() else None
+        miss = _offline_kernel_miss(error, stop = handling)
         if miss is None:
             raise
         message = str(miss).split(". ")[0]
-        offline = _OFFLINE_KERNEL_MISS.search(message) is not None
-        miss = None
+        offline = _KERNEL_TRUST_FAILURE.search(message) is None
+        miss = handling = None
     # Outside the except block, so the failed kernelize's frames are released first.
     model.reset_kernels()
+    for module, forward in forwards:
+        module.forward = forward
     print(
         f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
         + ("Load once online, or pass" if offline else "Pass")
