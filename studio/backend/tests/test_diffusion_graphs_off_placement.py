@@ -229,3 +229,48 @@ def test_pairing_is_predicted_before_placement(monkeypatch):
         )
         == "two-expert denoiser"
     )
+
+
+FREE_6G, TOTAL_6G = 5300, 6144
+
+
+def test_a_graph_envelope_that_streams_everything_still_tries_the_graph_free_peak(
+    pipe, monkeypatch
+):
+    # 6 GB: the graphs:step envelope leaves no room for a resident group, so its plan comes back unrefined
+    fresh = _place(pipe, free = FREE_6G, total = TOTAL_6G)
+    assert fresh.resident_transformer_mib
+    _prime("step", 2488)
+    head = _place(pipe, free = FREE_6G, total = TOTAL_6G)
+    assert _planned(pipe)
+    assert head.resident_transformer_mib == fresh.resident_transformer_mib
+    monkeypatch.setenv(GRAPHS_OFF_ENV, "0")
+    assert not _place(pipe, free = FREE_6G, total = TOTAL_6G).resident_transformer_mib
+
+
+def test_a_graph_free_peak_too_large_for_any_group_streams_everything(pipe):
+    _prime("step", 2488)
+    _prime("off", 4500)
+    placed = _place(pipe)
+    assert _planned(pipe)
+    assert not placed.resident_transformer_mib
+
+
+def test_requested_block_graphs_are_not_planned_off(monkeypatch):
+    import core.inference.diffusion_block_graph as bg
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "offload_graphs_enabled", lambda: False)
+    monkeypatch.setattr(bg, "block_graphs_requested", lambda: True)
+    assert dm.graphs_off_when_streamed(types.SimpleNamespace()) is False
+    monkeypatch.setattr(bg, "block_graphs_requested", lambda: False)
+    assert dm.graphs_off_when_streamed(types.SimpleNamespace()) is True
+
+
+def test_a_load_a_second_card_could_split_keeps_the_graph_envelope(pipe, monkeypatch):
+    # refine_plan_for_multigpu sizes a resident split from the same estimates, and graphs arm on it
+    _prime("step", 2488)
+    monkeypatch.setattr(dm, "_may_split_across_cards", lambda plan: True)
+    kept = _place(pipe)
+    assert kept.estimates["measured_runtime_headroom_mib"] == 3072
+    assert not _planned(pipe)

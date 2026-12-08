@@ -4924,18 +4924,31 @@ def refine_plan_from_loaded_weights(
         pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
     except Exception:  # noqa: BLE001
         pass
-    if labels.get("graphs") == "on" and not _env_off(GRAPHS_OFF_PLACEMENT_ENV):
+    if (
+        labels.get("graphs") == "on"
+        and not _env_off(GRAPHS_OFF_PLACEMENT_ENV)
+        and not _may_split_across_cards(plan)
+    ):
         try:
             on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
             if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
                 off_labels = {**labels, "graphs": "off"}
-                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                starved: list = []
+                token = _STARVED_HEADROOM.set(starved)
+                try:
+                    off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                finally:
+                    _STARVED_HEADROOM.reset(token)
+                off_headroom = _headroom_mib(off)
+                if starved and not _resident_dit_mib(off):
+                    # the graph-free peak leaves no room for a resident group: it streams everything
+                    off_headroom = max(off_headroom, max(starved))
                 # Where it keeps more of the denoiser resident, or where the graph-free whole-render peak needs more
                 # room than the envelope read (never reserve below it). Else (no graph peak recorded, so the envelope
                 # read is the static seed) the seed placement stands, as it did before graph-free peaks were read.
                 if _denoiser_partly_streamed(off) and (
                     _resident_dit_mib(off) > _resident_dit_mib(on)
-                    or _headroom_mib(off) > _headroom_mib(on)
+                    or off_headroom > _headroom_mib(on)
                 ):
                     labels = off_labels
                     try:
@@ -4973,14 +4986,37 @@ def _headroom_mib(plan: Any) -> int:
 
 
 def _denoiser_partly_streamed(plan: Any) -> bool:
-    """The refined plan streams part of a loaded denoiser (some block groups stay off the card)."""
-    estimates = getattr(plan, "estimates", None) or {}
-    dit = estimates.get("loaded_transformer_mib")
-    if not dit or not bool(getattr(plan, "stream_transformer", True)):
+    """The plan streams part of a loaded denoiser (some block groups stay off the card); an unrefined streamed plan
+    (no room for a resident group) streams all of it."""
+    if not bool(getattr(plan, "stream_transformer", True)):
         return False
     if getattr(plan, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
         return False
-    return int(getattr(plan, "resident_transformer_mib", None) or 0) < int(dit)
+    resident = int(getattr(plan, "resident_transformer_mib", None) or 0)
+    dit = (getattr(plan, "estimates", None) or {}).get("loaded_transformer_mib")
+    if not dit:
+        return resident == 0
+    return resident < int(dit)
+
+
+# Collects the headroom of a refinement that left no room for any resident group (it returns the plan unrefined).
+_STARVED_HEADROOM: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "unsloth_refine_starved_headroom", default = None
+)
+
+
+def _may_split_across_cards(plan: Any) -> bool:
+    """A second card could take part of this load (refine_plan_for_multigpu sizes it from the same estimates, and a
+    resident split arms graphs): keep the graph envelope there."""
+    try:
+        from .diffusion_multigpu import best_secondary, current_selection  # noqa: PLC0415 - import cycle
+
+        selection = current_selection()
+        if selection is None:
+            return False
+        return best_secondary(selection, mode = getattr(plan, "requested_mode", None)) is not None
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return True
 
 
 def graphs_off_when_streamed(pipe: Any) -> bool:
@@ -4990,14 +5026,13 @@ def graphs_off_when_streamed(pipe: Any) -> bool:
     (``PLANNED_GRAPHS_OFF_ATTR``) rather than replay graphs above the reserve."""
     try:
         from . import diffusion_cuda_graph as cuda_graph  # noqa: PLC0415 - import cycle
-
-        if not cuda_graph.offload_graphs_enabled():
-            return True
         from .diffusion_block_graph import block_graphs_requested  # noqa: PLC0415
 
         if block_graphs_requested():
-            # opted-in per-block graphs arm on a streamed denoiser too
+            # opted-in per-block graphs arm on a streamed denoiser too, offload graphs off or not
             return False
+        if not cuda_graph.offload_graphs_enabled():
+            return True
         from .diffusion_cfg_batch import cfg_pair_decline_before_placement  # noqa: PLC0415
 
         return cfg_pair_decline_before_placement(pipe) is None
@@ -5871,6 +5906,9 @@ def _refine_plan_from_loaded_weights(
         if te_yields and te_room > 0:
             estimates["te_yields_to_edit"] = True
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
+            sink = _STARVED_HEADROOM.get()
+            if sink is not None:
+                sink.append(int(headroom))
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)
