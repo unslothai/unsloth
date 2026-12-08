@@ -13,8 +13,9 @@ An entry is served only while all of these still hold: the weight is the same li
 one) that requires grad, with the same storage pointer, offset, shape, strides, dtype, device, version counter
 (any in-place write bumps it) and CUDA stream. Every optimizer step (any torch.optim.Optimizer, also ones that
 write weights through raw pointers without bumping the version) drops the whole cache. Frozen weights, plain
-tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference tensors, torch.compile traces and
-fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
+tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference tensors, torch.compile traces,
+CUDA graph captures and fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the
+cache off."""
 
 import os
 import weakref
@@ -86,6 +87,9 @@ def _cacheable_root(w):
 
 def _declined(w):
     if torch.compiler.is_compiling() or torch.jit.is_tracing():
+        return True
+    # A captured graph would bake in a cached amax that outlives the optimizer step's clear.
+    if w.is_cuda and torch.cuda.is_current_stream_capturing():
         return True
     stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack is not None and stack() != 0:

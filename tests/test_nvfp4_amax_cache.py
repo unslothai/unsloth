@@ -20,7 +20,9 @@ pytest.importorskip("torchao")
 try:
     from torchao.prototype.mx_formats import NVFP4DynamicActivationNVFP4WeightConfig
 except Exception:  # pragma: no cover
-    pytest.skip("torchao without NVFP4", allow_module_level = True)
+    pytest.skip(
+        "torchao without the NVFP4 prototype: nothing here can be built", allow_module_level = True
+    )
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1] / "unsloth"
 _PKG = "_nvfp4_amax_cache_pkg"
@@ -226,3 +228,21 @@ def test_not_cached():
     with torch.enable_grad():  # an amax with a graph (amax outside no_grad) is not kept
         assert cache.cached_weight_amax(p, amax) is not cache.cached_weight_amax(p, amax)
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph capture needs a GPU")
+@torch.no_grad()
+def test_not_cached_during_cuda_graph_capture():
+    p = torch.nn.Parameter(torch.randn(E, 16, 32, device = "cuda"))
+    amax = fused.nvfp4_expert_amax
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        amax(p)  # warm up outside the capture
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = cache.cached_weight_amax(p, amax)
+    graph.replay()
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+    assert torch.equal(out, amax(p))
