@@ -4047,13 +4047,20 @@ def gguf_packed_head_bytes(path, config):
     info = next((t for t in header.tensors if t.name == "output.weight"), None)
     if info is None or len(info.shape) != 2 or int(info.ggml_type) in _UNPACKED_TYPES:
         return None
-    if "output.weight" in _weight_scale_tensors(header):
+    if "output.weight" in _weight_scale_tensors(header) or any(
+        t.name == "output.bias" for t in header.tensors
+    ):
+        return None
+    if "output.weight" in _dequantized_tensor_names(header, config):
         return None
     return int(info.nbytes)
 
 
 class GgufPackedPlannerSizes:
     """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
+
+    # The planner sizes merge transients through param_element_size only for pre-quantized loads; else dense.
+    pre_quantized = True
 
     def __init__(
         self,
@@ -4084,7 +4091,7 @@ class GgufPackedPlannerSizes:
         head = getattr(model, "get_output_embeddings", lambda: None)() if head_bytes else None
         weight = getattr(head, "weight", None)
         name = _name_of_module(model, head) if weight is not None else None
-        if name is not None and weight.numel():
+        if name is not None and weight.numel() and getattr(head, "bias", None) is None:
             self.head_weight, self.head_per_element = f"{name}.weight", head_bytes / weight.numel()
 
     def param_element_size(self, model, param_name, param):
