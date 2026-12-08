@@ -112,49 +112,51 @@ export function MultiModelPanel(): ReactElement | null {
     }
   };
 
+  // Off is the default and has no options, so it is only the one row; on, a chevron beside the
+  // label opens the switching options.
+  const expander = on ? (
+    <button
+      type="button"
+      onClick={togglePanel}
+      aria-expanded={panelOpen}
+      aria-label="Switching options"
+      className="inline-flex align-middle rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <ChevronDownIcon
+        className={cn(
+          "size-4 transition-transform",
+          !panelOpen && "-rotate-90",
+        )}
+      />
+    </button>
+  ) : null;
+
   return (
     <CompactRowsContext.Provider value={true}>
       <div className="flex flex-col">
-        <button
-          type="button"
-          onClick={togglePanel}
-          aria-expanded={panelOpen}
-          className="flex items-center gap-1 self-start py-1.5 text-ui-12 font-medium text-muted-foreground transition-colors hover:text-foreground"
+        <SettingsRow
+          label="Load multiple models"
+          badge={expander}
+          hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
+          below={
+            error ? (
+              <span
+                role="alert"
+                className="text-right text-xs text-destructive"
+              >
+                {error}
+              </span>
+            ) : null
+          }
         >
-          <ChevronDownIcon
-            className={cn(
-              "size-3.5 transition-transform",
-              !panelOpen && "-rotate-90",
-            )}
+          <Switch
+            checked={on}
+            disabled={busy}
+            onCheckedChange={(next) => void toggle(next)}
+            aria-label="Load multiple models"
           />
-          Multiple models{on ? " · On" : ""}
-        </button>
-        {panelOpen ? (
-          <>
-            <SettingsRow
-              label="Load multiple models"
-              hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
-              below={
-                error ? (
-                  <span
-                    role="alert"
-                    className="text-right text-xs text-destructive"
-                  >
-                    {error}
-                  </span>
-                ) : null
-              }
-            >
-              <Switch
-                checked={on}
-                disabled={busy}
-                onCheckedChange={(next) => void toggle(next)}
-                aria-label="Load multiple models"
-              />
-            </SettingsRow>
-            {on ? <ModelAutoSwitchSection compact={true} /> : null}
-          </>
-        ) : null}
+        </SettingsRow>
+        {on && panelOpen ? <ModelAutoSwitchSection compact={true} /> : null}
       </div>
     </CompactRowsContext.Provider>
   );
