@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Block CUDA graphs must skip bitsandbytes 8-bit layers (#22204): unsloth_zoo runs them eagerly
+behind a graph break and they reassign weight.data each call, so with graphs on the next graphed
+region raised "storage data ptrs are not allocated in pool" on the third training step."""
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401  (must precede transformers)
+import unsloth.models._block_compile as bc
+
+
+class _Linear8bitLt(torch.nn.Linear):
+    pass
+
+
+_Linear8bitLt.__name__ = "Linear8bitLt"
+
+
+class _Layer(torch.nn.Module):
+    def __init__(self, proj):
+        super().__init__()
+        self.mlp = torch.nn.Module()
+        self.mlp.down_proj = proj
+
+
+def _real_int8_linear():
+    bnb = pytest.importorskip("bitsandbytes")
+    return bnb.nn.Linear8bitLt(8, 8, bias = False, has_fp16_weights = False)
+
+
+@pytest.mark.parametrize("make", [lambda: _Linear8bitLt(8, 8), _real_int8_linear])
+def test_auto_mode_keeps_graphs_off_for_an_8bit_block(make):
+    layer = _Layer(make())
+    hidden = torch.zeros(1, 4, 8)
+    assert bc._auto_call_reason(layer, hidden, (), {}) == "8-bit layer"
+
+
+def test_a_16bit_block_may_still_take_graphs():
+    layer = _Layer(torch.nn.Linear(8, 8))
+    hidden = torch.zeros(1, 4, 8)
+    assert bc._auto_call_reason(layer, hidden, (), {}) is None

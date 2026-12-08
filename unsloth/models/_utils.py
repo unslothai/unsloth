@@ -3382,7 +3382,9 @@ def resolve_attention_implementation(
     )
     # Before the ladder, since every branch below reads supports_flex_attention.
     prefers_flex_for_head_dim = _prefers_flex_for_head_dim(config)
-    if prefers_flex_for_head_dim and not supports_flex_attention:
+    # An explicit flex_attention request needs the flag too: qwen3_5 leaves it unset, so
+    # transformers refused the request on cards where the head dim alone does not pick flex.
+    if (prefers_flex_for_head_dim or not automatic_flex) and not supports_flex_attention:
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
