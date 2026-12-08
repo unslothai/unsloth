@@ -99,7 +99,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, re, sys
+import os, contextlib, functools, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -541,10 +541,7 @@ def _mistral_format_error(model_name):
     )
 
 
-from ._transformers_minimum import (
-    _MIN_TRANSFORMERS_FOR_MODEL_TYPE,
-    _raise_if_transformers_too_old,
-)
+from ._transformers_minimum import _raise_if_transformers_too_old
 
 
 def _has_sequence_classification_architecture(config):
