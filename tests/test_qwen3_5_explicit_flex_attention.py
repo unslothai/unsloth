@@ -138,3 +138,13 @@ def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
     config.text_config.attention_dropout = 0.1
     u.resolve_attention_implementation(cls, config, requested_attn_implementation = "flex_attention")
     assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
+
+
+def test_a_shared_memory_refusal_says_why(_no_head_dim_preference, monkeypatch, capsys):
+    monkeypatch.setattr(u, "_flex_preferred_fits", lambda config, dtype = None: False)
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        _tiny_config(),
+        requested_attn_implementation = "flex_attention",
+    )
+    assert "shared memory" in capsys.readouterr().out

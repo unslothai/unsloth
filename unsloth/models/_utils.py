@@ -3398,6 +3398,19 @@ def resolve_attention_implementation(
         )
         and _flex_preferred_fits(config, dtype)
     )
+    if (
+        not automatic_flex
+        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
+        and not explicit_flex_opt_in
+        and not supports_flex_attention
+        and not prefers_flex_for_head_dim
+        and not _flex_preferred_fits(config, dtype)
+    ):
+        # Below that shared memory the head_dim 256 flex backward is wrong (#14439); say why transformers refuses.
+        print(
+            f"Unsloth: flex_attention is not enabled for {model_type_name}: this GPU lacks the "
+            'shared memory for its head_dim flex kernel in this dtype. Use attn_implementation = "sdpa".'
+        )
     if (prefers_flex_for_head_dim or explicit_flex_opt_in) and not supports_flex_attention:
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
