@@ -22,7 +22,9 @@ def llama():
         "add_rms_layernorm_inference",
         "LlamaDecoderLayer_fast_forward",
     }
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    functions = [
+        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
     namespace = {
         "torch": torch,
         "torch_square": torch.square,
