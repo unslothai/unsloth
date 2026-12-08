@@ -3098,7 +3098,7 @@ export const en = {
         },
         apply: "Apply",
         applying: "Installing...",
-        applyHint: "Downloads the new build and restarts llama.cpp. A loaded model is unloaded.",
+        applyHint: "Installs the new build and restarts llama.cpp. A loaded model is unloaded.",
         applyHintWithSize: "Downloads {size} and restarts llama.cpp. A loaded model is unloaded.",
         switchedTo: "llama.cpp now runs on {backend}.",
         switchFailed: "Could not change the llama.cpp backend.",

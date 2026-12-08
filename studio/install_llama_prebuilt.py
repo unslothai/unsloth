@@ -74,7 +74,10 @@ def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
 
 from backend.utils.prebuilt.llama_backend import (  # noqa: E402
     INSTALL_KIND_BACKENDS,
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_root,
+    backend_cache_slot,
     backend_for_install_kind,
     environment_backend_override,
     install_kinds_for_backend,
@@ -5231,10 +5234,91 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
         stale = prune_stale_install_side_paths(install_dir)
         if stale:
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
+        prune_backend_cache(install_dir)
     finally:
         remove_tree(new_dir)
         remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
+
+
+def _parked_release(metadata: dict[str, Any] | None) -> tuple[Any, Any] | None:
+    if not metadata:
+        return None
+    release = metadata.get("release_tag") or metadata.get("tag")
+    return (metadata.get("published_repo"), release) if release else None
+
+
+def park_replaced_build(replaced: Path, install_dir: Path) -> None:
+    """Keep the build a backend switch replaced (same release, other backend) for a switch back; remove anything else as before."""
+    old = None if _is_link_or_junction(replaced) else load_prebuilt_metadata(replaced)
+    new = load_prebuilt_metadata(install_dir)
+    backend = marker_backend(old)
+    release = _parked_release(old)
+    if (
+        backend is not None
+        and release is not None
+        and backend != marker_backend(new)
+        and release == _parked_release(new)
+    ):
+        slot = backend_cache_slot(install_dir, backend)
+        try:
+            slot.parent.mkdir(exist_ok = True)
+            remove_tree_logged(slot, f"older parked {backend} build")
+            move_install_dir_aside(replaced, slot)
+            log(f"kept the replaced {backend} build at {slot} for a switch back")
+            return
+        except Exception as exc:
+            log(f"could not keep the replaced {backend} build: {exc}")
+    remove_tree_logged(replaced, "rollback path")
+
+
+def prune_backend_cache(install_dir: Path) -> None:
+    """Keep only parked builds of the active release, so an update never leaves a way back to an older llama.cpp."""
+    root = backend_cache_root(install_dir)
+    if not root.is_dir():
+        return
+    active = load_prebuilt_metadata(install_dir)
+    for backend in PARKABLE_BACKENDS:
+        slot = backend_cache_slot(install_dir, backend)
+        if not slot.is_dir() or _is_link_or_junction(slot):
+            continue
+        parked = load_prebuilt_metadata(slot)
+        release = _parked_release(parked)
+        if (
+            release is not None
+            and release == _parked_release(active)
+            and backend != marker_backend(active)
+        ):
+            continue
+        try:
+            remove_tree_logged(slot, f"stale parked {backend} build")
+        except Exception as exc:
+            log(f"non-fatal: could not remove stale parked {backend} build: {exc}")
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+
+
+def parked_build_for_plan(
+    install_dir: Path, host: HostInfo, plan: InstallReleasePlan
+) -> Path | None:
+    """A build an earlier backend switch parked that is exactly what ``plan`` would download."""
+    if not plan.attempts:
+        return None
+    choice = plan.attempts[0]
+    for backend in PARKABLE_BACKENDS:
+        slot = backend_cache_slot(install_dir, backend)
+        if not slot.is_dir() or _is_link_or_junction(slot):
+            continue
+        # The cheap check first: matching runs the binary preflights.
+        if (load_prebuilt_metadata(slot) or {}).get("asset") != choice.name:
+            continue
+        if existing_install_matches_plan(
+            slot, host, plan
+        ) and not diffusion_visual_server_backfill_needed(slot, host, choice):
+            return slot
+    return None
 
 
 def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
@@ -5407,11 +5491,12 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
     else:
         if rollback_dir:
             try:
-                remove_tree_logged(rollback_dir, "rollback path")
+                park_replaced_build(rollback_dir, install_dir)
             except Exception as cleanup_exc:
                 log(
                     f"non-fatal: rollback cleanup failed after successful activation: {cleanup_exc}"
                 )
+        prune_backend_cache(install_dir)
         # Only safe point: confirm_install_tree just passed, so nothing retained is the last copy.
         stale = prune_stale_install_side_paths(install_dir, keep = (rollback_dir,))
         if stale:
@@ -11376,6 +11461,24 @@ def install_prebuilt(
                         f"{current.release_tag} upstream_tag={current.llama_tag}; skipping download and install"
                     )
                     _record_reused_selection(current, current.attempts[0], False)
+                    return
+            parked = (
+                parked_build_for_plan(install_dir, host, release_plans[0])
+                if release_plans
+                else None
+            )
+            if parked is not None:
+                log(f"restoring {parked.name} kept by an earlier backend switch; skipping download")
+                try:
+                    activate_install_tree(parked, install_dir, host)
+                except PrebuiltFallback as exc:
+                    # Activation already put the previous install back; a download is the fallback.
+                    log(
+                        "restoring the kept build failed; downloading instead "
+                        f"({textwrap.shorten(str(exc), width = 200, placeholder = '...')})"
+                    )
+                else:
+                    _record_reused_selection(release_plans[0], release_plans[0].attempts[0], False)
                     return
             with scratch_dir("unsloth-llama-prebuilt-") as work_dir:
                 probe = lazy_validation_model(

@@ -679,6 +679,39 @@ def test_status_reports_the_install_and_the_options(monkeypatch, tmp_path):
     assert "sycl" not in by_backend
 
 
+def test_status_reports_no_download_for_a_build_a_switch_kept(monkeypatch, tmp_path):
+    install_dir = _install(monkeypatch, tmp_path)
+    parked = tmp_path / ".backend-cache" / "llama.cpp.cpu"
+    parked.mkdir(parents = True)
+    (parked / MARKER).write_text(
+        json.dumps({"asset": "app-linux-x64-cpu.tar.gz", "release_tag": "b9596-mix-abc"})
+    )
+    assets = {"app-linux-x64-cpu.tar.gz": 10, "app-linux-x64-vulkan.tar.gz": 20}
+    monkeypatch.setattr(
+        upd,
+        "_resolve_backends_for_host",
+        lambda install_dir, **kwargs: {
+            "backends": [
+                {
+                    "backend": backend,
+                    "available": True,
+                    "resolved_backend": backend,
+                    "release_tag": "b9596-mix-abc",
+                    "asset": f"app-linux-x64-{backend}.tar.gz",
+                }
+                for backend in ("cpu", "vulkan")
+            ]
+        },
+    )
+    monkeypatch.setattr(upd, "latest_release_assets", lambda repo, force_refresh = False: assets)
+
+    by_backend = {option["backend"]: option for option in upd.get_backend_status()["options"]}
+
+    assert install_dir.parent == parked.parent.parent
+    assert by_backend["cpu"]["download_size_bytes"] is None
+    assert by_backend["vulkan"]["download_size_bytes"] == 20
+
+
 def test_status_skips_the_resolver_when_update_checks_disabled(monkeypatch, tmp_path):
     _install(monkeypatch, tmp_path)
     monkeypatch.setenv("UNSLOTH_DISABLE_UPDATE_CHECK", "1")
