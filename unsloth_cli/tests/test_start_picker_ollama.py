@@ -215,3 +215,22 @@ def test_start_attaches_to_a_resident_ollama_tag_without_reloading(ollama_store,
     start._connect(None, "ollama/smollm2:135m", launch = False)
 
     assert _loads(fake_studio) == []
+
+
+def test_chat_and_inference_keep_a_resident_ollama_tag_settings(ollama_store, monkeypatch):
+    from hub.services.models.ollama import ollama_manifest_ref_for_path
+    from unsloth_cli.tests.test_inference_chat import _RESIDENT_Q8, _untyped_load_payload
+
+    model = catalog.ollama_load_target("ollama/smollm2:135m")
+    status = {
+        **_RESIDENT_Q8,
+        "model_identifier": ollama_manifest_ref_for_path(model),
+        "requested_context_length": 65536,
+        "cache_type_kv": "q8_0",
+    }
+
+    payload = _untyped_load_payload(monkeypatch, status, model = model)
+
+    assert payload["max_seq_length"] == 65536
+    assert payload["cache_type_kv"] == "q8_0"
+    assert "use_saved_settings" not in payload
