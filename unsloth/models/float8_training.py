@@ -849,6 +849,8 @@ def int8_lora_auto_reason(
     if hidden is None or hidden < int8_lora.MIN_HIDDEN:
         return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
     if datacenter is not None:
+        if from_fp8:
+            return f"an FP8 checkpoint keeps its loaded precision on {datacenter[0]} (measured on 16-bit bases)"
         why = int8_lora_auto_datacenter_refusal(getattr(model, "config", None), index)
         if why is not None:
             return why
@@ -1998,7 +2000,13 @@ def enable_fp8_lora(
     if offloaded:
         detail["master_offloaded"] = offloaded
     _record_engagement(model, recipe, len(converted), detail = detail or None)
-    if not _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers"):
+    # An automatic pick is not a request: converting nothing (DoRA, offload refusals) is not a strict-engage error.
+    engaged = (
+        bool(converted)
+        if auto
+        else _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers")
+    )
+    if not engaged:
         print(
             ("Unsloth: the int8 LoRA base" if int8 else "Unsloth: float8_training with LoRA")
             + " found no eligible base layers"

@@ -416,3 +416,17 @@ def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, nam
     assert capsys.readouterr().out == ""
     geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
     assert f8t.int8_lora_auto_reason(model) is None
+
+
+def test_strict_engage_lets_an_automatic_pick_convert_nothing(monkeypatch):
+    # DoRA keeps every master on the GPU: the automatic pick converts nothing, which is not a requested recipe failing.
+    from unsloth.kernels import fp8_lora as FL
+
+    monkeypatch.setattr(FL, "offload_supported", lambda: True)
+    monkeypatch.setenv("UNSLOTH_STRICT_ENGAGE", "1")
+    model = _lora(True)
+    model.base_model.model._unsloth_int8_lora_auto = True
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
+    # A requested recipe that converts nothing still fails under strict engagement.
+    with pytest.raises(P.EngagementError):
+        f8t.enable_fp8_lora(torch.nn.Sequential(), f8t.INT8_LORA_RECIPE, allow_cpu = True)

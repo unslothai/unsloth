@@ -93,6 +93,9 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     )
     geforce.update(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition")
     assert "GeForce" in f8t.int8_lora_auto_reason(_fp8_model())
+    # Data-center cards were measured on 16-bit bases: a loaded FP8 checkpoint keeps its precision.
+    geforce.update(name = "NVIDIA L4", cap = (8, 9))
+    assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
 
 
 def test_fp8_sizes_count_the_16bit_master_and_the_transient_copy():
