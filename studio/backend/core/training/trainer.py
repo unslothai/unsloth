@@ -5784,10 +5784,11 @@ class UnslothTrainer:
 
                 rl_train = dataset["dataset"] if isinstance(dataset, dict) else dataset
                 if objective == "grpo" and (rl_settings or {}).get("reasoning_format"):
-                    # Before the warm-up, so a dataset the format can't render costs no SFT steps.
-                    refusal = reasoning_format_refusal(rl_train)
-                    if refusal:
-                        raise ValueError(refusal)
+                    # Before the warm-up, so rows the format can't render (train or eval) cost no SFT steps.
+                    for rows in (rl_train, eval_dataset):
+                        refusal = reasoning_format_refusal(rows) if rows is not None else None
+                        if refusal:
+                            raise ValueError(refusal)
                 warmup_steps = warmup_steps_to_run(
                     rl_settings, objective, bool(training_args.get("resume_from_checkpoint"))
                 )
@@ -5797,7 +5798,7 @@ class UnslothTrainer:
                         warmup_source = load_warmup_source()
                     except Exception:
                         # Not in the run's cache preflight: offline, skip it rather than fail the run.
-                        if not _env_offline():
+                        if not hf_env_offline():
                             raise
                         self._record_warning(warmup_offline_warning())
                         warmup_steps = 0

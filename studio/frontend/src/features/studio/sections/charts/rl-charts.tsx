@@ -151,7 +151,7 @@ function RlChartCard({
   data,
 }: {
   spec: CardSpec;
-  data: Record<string, number>[];
+  data: Record<string, number | null>[];
 }): ReactElement {
   const t = useT();
   const { smoothing, showSmoothed } = useChartPreferencesStore(
@@ -176,7 +176,7 @@ function RlChartCard({
     smoothed: { label: t("studio.charts.smoothed"), color: "#f59e0b" },
   } satisfies ChartConfig;
   const rows = data.map((row, index) => {
-    const out: Record<string, number> = { step: row.step };
+    const out: Record<string, number | null> = { step: row.step };
     spec.series.forEach((s, i) => {
       if (row[s.key] !== undefined) {
         out[`s${i}`] = row[s.key];
@@ -189,9 +189,11 @@ function RlChartCard({
     return out;
   });
   const lastKey = smoothed ? "smoothed" : "s0";
+  // The latest scored value: an unscored step (null) has none to show.
   const latest = [...rows]
     .reverse()
-    .find((row) => row[lastKey] !== undefined)?.[lastKey];
+    .map((row) => row[lastKey])
+    .find((value) => typeof value === "number");
   const showPoint = rows.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
@@ -259,6 +261,9 @@ function RlChartCard({
               <Line
                 key={s.key}
                 type="linear"
+                // Only the steps this metric was logged at, so a step it skipped is bridged while
+                // an unscored step (null) stays a gap.
+                data={rows.filter((row) => row[`s${i}`] !== undefined)}
                 dataKey={`s${i}`}
                 stroke={`var(--color-s${i})`}
                 strokeWidth={i === 0 ? 2 : 1.5}
@@ -266,7 +271,7 @@ function RlChartCard({
                 strokeDasharray={i === 0 ? undefined : "4 3"}
                 dot={showPoint}
                 activeDot={{ r: 3, strokeWidth: 0 }}
-                connectNulls={true}
+                connectNulls={false}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 isAnimationActive={false}
