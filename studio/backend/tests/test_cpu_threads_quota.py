@@ -139,34 +139,47 @@ def test_quota_is_floored_to_whole_cpus_and_prefers_v2(monkeypatch, v2, v1, want
 
 
 def test_torch_reads_the_fitted_pool_size():
-    """End to end: configured before torch loads (as run.py / main.py do), torch's intra-op pool is the quota."""
+    """End to end: configured before torch loads (as run.py / main.py do), torch's intra-op pool is sized as if the
+    quota had been exported as OMP / MKL_NUM_THREADS."""
     pytest.importorskip("torch")
     import subprocess
     import sys
     from pathlib import Path
 
-    code = (
+    report = (
+        "import os, torch\n"
+        "print('POOLS', os.environ.get('OMP_NUM_THREADS'), os.environ.get('MKL_NUM_THREADS'))\n"
+        "print('THREADS', torch.get_num_threads())\n"
+    )
+    configured = (
         "import utils.cpu_threads as c\n"
         "c._cpu_quota_cpus = lambda: 3\n"
         "c._usable_cpus = lambda: 255\n"
         "c._linux_physical_cores = lambda *a, **k: None\n"
         "c.configure_cpu_threads()\n"
-        "import torch\n"
-        "print('THREADS', torch.get_num_threads())\n"
-    )
+    ) + report
     env = {
         k: v
         for k, v in __import__("os").environ.items()
         if k not in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "UNSLOTH_CPU_THREADS")
     }
-    r = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd = str(Path(__file__).resolve().parent.parent),
-        env = env,
-        capture_output = True,
-        text = True,
-        timeout = 240,
-    )
-    assert r.returncode == 0 and "THREADS 3" in r.stdout.splitlines(), (
-        r.stdout[-1000:] + r.stderr[-2000:]
-    )
+
+    def run(code, extra):
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd = str(Path(__file__).resolve().parent.parent),
+            env = {**env, **extra},
+            capture_output = True,
+            text = True,
+            timeout = 240,
+        )
+        assert r.returncode == 0, r.stdout[-1000:] + r.stderr[-2000:]
+        return r.stdout.splitlines()
+
+    lines = run(configured, {})
+    assert "POOLS 3 3" in lines, lines
+    # torch itself may run fewer than 3: with MKL, at most one thread per physical core (a 2-core CI runner gives
+    # 2). The reference is torch given the same pools by hand, so the check holds on any runner.
+    reference = run(report, {"OMP_NUM_THREADS": "3", "MKL_NUM_THREADS": "3"})
+    threads = [line for line in lines if line.startswith("THREADS")]
+    assert threads == [line for line in reference if line.startswith("THREADS")], (lines, reference)
