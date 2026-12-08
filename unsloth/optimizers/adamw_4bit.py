@@ -72,8 +72,20 @@ def _maps_8bit(device):
     return maps
 
 
+def embedding_numels(model):
+    """Element counts of the input / output embedding weights (none where the model has no such getter)."""
+    found = []
+    for name in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            # transformers' base getters raise NotImplementedError on models without embeddings (CLIP, wav2vec2)
+            found.append(getattr(model, name)())
+        except Exception:
+            pass
+    return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
+
+
 def default_embedding_bits():
-    value = os.environ.get("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", "8").strip()
+    value = os.environ.get("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", "").strip() or "8"
     try:
         bits = int(value)
     except ValueError:
@@ -964,6 +976,18 @@ class AdamW4bit(torch.optim.Optimizer):
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
+            elif (
+                key in id_set
+                and isinstance(st, dict)
+                and _saved_bits(st) is None
+                and all(
+                    torch.is_tensor(st.get(k)) and st[k].is_floating_point()
+                    for k in ("state1", "state2")
+                )
+            ):
+                # bitsandbytes 32-bit state (small weights of its 8-bit optimizers): state1 / state2 are m / v
+                dense[key] = (st["state1"], st["state2"])
+                light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif key in bits and isinstance(st, dict) and _saved_bits(st) not in (None, bits[key]):
                 # Saved at another embedding precision: requantize, as from float32 moments (decoded one weight
                 # at a time, 4-bit with the eps it was encoded with).
@@ -1136,16 +1160,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
     def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
         if is_adamw_4bit_marked(args):
             model = other[0] if other else kwargs.get("model", None)
-            numels = ()
-            if model is not None and hasattr(model, "get_input_embeddings"):
-                found = [
-                    model.get_input_embeddings(),
-                    getattr(model, "get_output_embeddings", lambda: None)(),
-                ]
-                numels = tuple(
-                    m.weight.numel() for m in found if m is not None and hasattr(m, "weight")
-                )
-            AdamW4bitFromTrainer._embedding_numels = numels
+            AdamW4bitFromTrainer._embedding_numels = embedding_numels(model)
             return get_adamw_4bit_cls_and_kwargs(args)
         if _has_marker(args):
             import copy

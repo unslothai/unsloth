@@ -143,13 +143,9 @@ def _adamw_4bit_options(
     if kwargs_built and not explicit:
         bits = 4
     embeddings = set()
-    if bits != 4 and hasattr(model, "get_input_embeddings"):
+    if bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
-        found = [
-            model.get_input_embeddings(),
-            getattr(model, "get_output_embeddings", lambda: None)(),
-        ]
-        embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
+        embeddings = set(module.embedding_numels(model))
     return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings, bits
 
 

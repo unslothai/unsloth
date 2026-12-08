@@ -1892,6 +1892,8 @@ class CpuOptimizerStep:
                             raw[key + "_absmax"] = entry[key + "_absmax"]
                     if _is_q4_entry(entry):
                         raw.update({k: entry[k] for k in _Q4_KEYS if k in entry})
+                    if _is_q8_blockwise_entry(entry):
+                        raw.update({k: entry[k] for k in _Q8_BLOCKWISE_KEYS})
                 if raw:
                     stash[index] = raw
                     entry = {k: v for k, v in entry.items() if k not in raw}
@@ -1910,15 +1912,18 @@ class CpuOptimizerStep:
                 if index in saved:
                     p = params[saved.index(index)]
                     if id(p) not in self.owned:
+                        dense = (
+                            _q8_blockwise_dense(raw, p.shape)
+                            if _is_q8_blockwise_entry(raw)
+                            else float_moments(raw, p.shape, _optimizer_eps(_optimizer, p))
+                        )
                         raw = {
                             k: (
                                 v.to(dtype = p.dtype, device = p.device)
                                 if p.is_floating_point()
                                 else v.to(p.device)
                             )
-                            for k, v in float_moments(
-                                raw, p.shape, _optimizer_eps(_optimizer, p)
-                            ).items()
+                            for k, v in dense.items()
                         }
                     _optimizer.state[p].update(raw)
             stash.clear()

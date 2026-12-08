@@ -481,3 +481,54 @@ def test_portable_resume_into_adamw_subclass_reads_8bit_embedding_state(tmp_path
     assert torch.equal(st["exp_avg"], m) and torch.equal(st["exp_avg_sq"], v)
     model.weight.grad = torch.randn_like(model.weight)
     optimizer.step()
+
+
+def test_cpu_optimizer_step_stock_load_decodes_8bit_embedding_state():
+    """torch's own load_state_dict under the CPU step (a tied embedding it does not own) gets exp_avg / exp_avg_sq."""
+    from unsloth.optimizers import cpu_offload_step as C
+
+    p, opt, m, v = _stepped_8bit_state()
+    q = torch.nn.Parameter(p.detach().clone())
+    adam = torch.optim.AdamW([q], lr = 1e-3)
+    w = object.__new__(C.CpuOptimizerStep)
+    w.optimizer, w._handles, w.owned = adam, [], {}
+    w._hook_stock_load()
+    torch.optim.Optimizer.load_state_dict(adam, copy.deepcopy(opt.state_dict()))
+    st = adam.state[q]
+    assert "state1" not in st
+    assert torch.equal(st["exp_avg"], m) and torch.equal(st["exp_avg_sq"], v)
+    q.grad = torch.randn_like(q)
+    adam.step()
+
+
+def test_embedding_numels_tolerates_models_without_embeddings():
+    from unsloth.optimizers.state_size import _adamw_4bit_options
+
+    class NoEmbeddings(torch.nn.Module):
+        def get_input_embeddings(self):
+            raise NotImplementedError
+
+        get_output_embeddings = get_input_embeddings
+
+    assert A.embedding_numels(NoEmbeddings()) == ()
+    assert _adamw_4bit_options(None, NoEmbeddings(), None)[1] == set()
+
+
+def test_empty_embedding_bits_env_is_the_default(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", " ")
+    assert A.default_embedding_bits() == 8
+
+
+def test_bitsandbytes_32bit_state_loads_as_dense_moments():
+    torch.manual_seed(4)
+    p = torch.nn.Parameter(torch.randn(64, 256))
+    opt = _make(p, (p.numel(),))
+    opt._use_triton = False
+    m, v = torch.randn(64, 256) * 1e-3, torch.rand(64, 256) * 1e-6
+    sd = opt.state_dict()
+    sd["state"] = {0: {"step": torch.tensor(5.0), "state1": m, "state2": v}}
+    opt.load_state_dict(sd)
+    assert "state1" in opt.state[p] and "absmax1" in opt.state[p]
+    p.grad = torch.randn_like(p)
+    opt.step()
+    assert torch.isfinite(p).all()

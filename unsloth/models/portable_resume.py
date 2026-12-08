@@ -1262,7 +1262,7 @@ def install_portable_resume(trainer):
                     inner,
                     state_dict,
                     keep_4bit = isinstance(inner, AdamW4bit),
-                    dense_8bit = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)),
+                    dense_8bit = not isinstance(inner, AdamW4bit) and not _is_bnb(inner),
                 )
                 state_dict = dict(state_dict, state = state)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
