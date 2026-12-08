@@ -189,8 +189,6 @@ def test_fused_fake_quant_bit_identical_on_cuda(per_tensor, monkeypatch):
     cases["nan_inf"] = nanstack
     for name, x in cases.items():
         x = x.cuda()
-        if not x.is_contiguous() and x.dim() == 3:
-            pass
         launched = []
         real = fq._fake_quantize_launch
         monkeypatch.setattr(fq, "_fake_quantize_launch", lambda *a: launched.append(1) or real(*a))
