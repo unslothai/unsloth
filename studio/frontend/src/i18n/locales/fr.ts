@@ -6070,6 +6070,7 @@ export const fr = {
       title: "Récompenses",
       description: "Comment chaque réponse générée est notée",
       empty: "Aucune récompense sélectionnée. GRPO en a besoin d'au moins une.",
+      allZeroWeights: "Tous les poids de récompense valent 0. Donnez à au moins une récompense un poids différent de 0.",
       add: "Ajouter une récompense",
       import: "Importer",
       importTitle: "Importer une récompense",

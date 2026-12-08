@@ -6388,6 +6388,7 @@ export const cs = {
       title: "Odměny",
       description: "Jak se hodnotí každá vygenerovaná odpověď",
       empty: "Nejsou vybrány žádné odměny. GRPO potřebuje alespoň jednu.",
+      allZeroWeights: "Všechny váhy odměn jsou 0. Dejte alespoň jedné odměně váhu jinou než 0.",
       add: "Přidat odměnu",
       import: "Importovat",
       importTitle: "Importovat odměnu",

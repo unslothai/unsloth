@@ -17,6 +17,7 @@ import {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
+import { effectiveTrainingObjective } from "./rl-roles";
 
 export type StartValidationResult =
   | { ok: true; errorKey: null }
@@ -233,6 +234,15 @@ export function validateTrainingConfig(
       ok: false,
       errorKey: "studio.training.validation.learningRatePositive",
     };
+  }
+  if (
+    effectiveTrainingObjective(config) === "grpo" &&
+    config.trainingMethod !== "cpt" &&
+    config.grpoRewards.length > 0 &&
+    config.grpoRewards.every((r) => !r.weight)
+  ) {
+    // The backend refuses it: all-zero weights leave GRPO with no learning signal.
+    return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
   }
   if (
     config.trainingMethod === "cpt" &&

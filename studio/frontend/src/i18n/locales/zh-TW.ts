@@ -6044,6 +6044,7 @@ export const zhTW = {
       title: "獎勵",
       description: "每個產生的回答如何評分",
       empty: "尚未選取獎勵。GRPO 至少需要一個。",
+      allZeroWeights: "所有獎勵權重都是 0。請至少為一個獎勵設定非 0 的權重。",
       add: "新增獎勵",
       import: "匯入",
       importTitle: "匯入獎勵",

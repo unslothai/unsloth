@@ -6026,6 +6026,7 @@ export const en = {
       title: "Rewards",
       description: "How each generated answer gets graded",
       empty: "No rewards selected. GRPO needs at least one.",
+      allZeroWeights: "Every reward weight is 0. Give at least one reward a weight other than 0.",
       add: "Add reward",
       import: "Import",
       importTitle: "Import a reward",
