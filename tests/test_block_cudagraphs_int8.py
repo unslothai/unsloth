@@ -40,3 +40,14 @@ def test_a_16bit_block_may_still_take_graphs():
     layer = _Layer(torch.nn.Linear(8, 8))
     hidden = torch.zeros(1, 4, 8)
     assert bc._auto_call_reason(layer, hidden, (), {}) is None
+
+
+def test_the_scan_never_calls_a_weight_property():
+    class _Packed(torch.nn.Module):
+        @property
+        def weight(self):
+            raise AssertionError("weight property dequantizes")
+
+    layer = _Layer(_Packed())
+    hidden = torch.zeros(1, 4, 8)
+    assert bc._auto_call_reason(layer, hidden, (), {}) is None

@@ -1833,18 +1833,6 @@ def _enable_flex_attention_support(model_class, model_type = ""):
     return True
 
 
-def _undo_flex_attention_support(model_class):
-    """Reverse `_enable_flex_attention_support` when the request it was made for cannot run flex."""
-    anchor = _flex_support_anchor_class(model_class)
-    key = f"{getattr(anchor, '__module__', '')}.{getattr(anchor, '__name__', '')}"
-    if key in _FLEX_SUPPORT_FORCED and "_supports_flex_attn" in vars(anchor):
-        try:
-            delattr(anchor, "_supports_flex_attn")
-        except Exception:
-            return
-        _FLEX_SUPPORT_FORCED.discard(key)
-
-
 # Inductor's head_dim 256 flex template; with less, Gemma 3's flex backward is wrong (#14439).
 _FLEX_TEMPLATE_HEAD_DIM_256_SHARED_MEMORY = 151552
 
@@ -1895,10 +1883,11 @@ def _supports_flex_attention(
     model_type,
     dtype = None,
     automatic = True,
+    assume_flag = False,
 ):
     if os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") == "0":
         return False
-    if not getattr(model_class, "_supports_flex_attn", False):
+    if not assume_flag and not getattr(model_class, "_supports_flex_attn", False):
         return False
     if _is_flex_excluded(model_type):
         return False
@@ -3399,15 +3388,19 @@ def resolve_attention_implementation(
     # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
     # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
     # carry the interface markers yet only take eager).
-    explicit_flex_opt_in = not automatic_flex and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
+    # Only when this config and card can run flex (dropout, pre-Ampere): else transformers refuses at load.
+    explicit_flex_opt_in = (
+        not automatic_flex
+        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
+        and _supports_flex_attention(
+            model_class, config, model_type, dtype, automatic = False, assume_flag = True
+        )
+    )
     if (prefers_flex_for_head_dim or explicit_flex_opt_in) and not supports_flex_attention:
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
             )
-            if not supports_flex_attention and not prefers_flex_for_head_dim:
-                # Dropout, a pre-Ampere card: transformers must still refuse the request at load.
-                _undo_flex_attention_support(model_class)
     # An explicit 1 forces flex over flash_attention_2 too, but only when flex can be scoped to the decoder
     flex_forced_for_head_dim = (
         _flex_large_head_dim_override() is True

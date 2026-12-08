@@ -1167,9 +1167,10 @@ def _graphs_unsafe_int8(layer, note = True):
     CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
     int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
     if int8 is None:
+        # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
         int8 = any(
             type(m).__name__ == "Linear8bitLt"
-            or type(getattr(m, "weight", None)).__name__ == "Int8Params"
+            or type(m._parameters.get("weight")).__name__ == "Int8Params"
             for m in layer.modules()
         )
         layer.__dict__["_unsloth_block_graphs_int8"] = int8

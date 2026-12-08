@@ -121,3 +121,16 @@ def test_explicit_request_that_cannot_run_flex_leaves_the_flag_unset(
         requested_attn_implementation = "flex_attention",
     )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
+
+
+def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
+    # An already loaded flex model must keep validating after a later dropout checkpoint is refused.
+    cls = modeling.Qwen3_5ForConditionalGeneration
+    u.resolve_attention_implementation(
+        cls, _tiny_config(), requested_attn_implementation = "flex_attention"
+    )
+    assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
+    config = _tiny_config()
+    config.text_config.attention_dropout = 0.1
+    u.resolve_attention_implementation(cls, config, requested_attn_implementation = "flex_attention")
+    assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
