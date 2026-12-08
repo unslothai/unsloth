@@ -4500,6 +4500,7 @@ export function ChatPage({
       const userPick = !meta?.adoptOnly;
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
+      const intentAtStart = readModelLoadEpochs().intent;
       // A plain pick would read only this browser's copy, which misses a save made from another
       // client (Desktop vs a browser). Started now so it overlaps the thread reads below.
       const pickConfig =
@@ -4559,8 +4560,14 @@ export function ChatPage({
           adoptOnly: meta?.adoptOnly,
           stillWanted: meta?.stillWanted,
         };
-        // A later pick made while the saved settings were read owns the load.
-        if (userPick && userPickCountRef.current !== picksAtStart) return;
+        // A later pick made while the saved settings were read owns the load, the API page's included.
+        if (
+          userPick &&
+          (userPickCountRef.current !== picksAtStart ||
+            readModelLoadEpochs().intent !== intentAtStart)
+        ) {
+          return;
+        }
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
@@ -4571,6 +4578,7 @@ export function ChatPage({
       externalProvidersForChat,
       loadNpuModel,
       modelsFromStore,
+      readModelLoadEpochs,
       rememberedConfigFor,
       stageOrLoad,
       view,

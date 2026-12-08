@@ -161,8 +161,11 @@ test("a plain chat pick waits for the server settings before the Engram check an
   assert.match(body, /meta\?\.config \|\| meta\?\.adoptOnly\s*\? null\s*: resolvePickConfig\(/);
   assert.match(body, /\(\) => rememberedConfigFor\(\{ id: value, ggufVariant: meta\?\.ggufVariant \}\)/);
   assert.match(body, /config: meta\?\.config \?\? \(pickConfig \? await pickConfig : null\) \?\? undefined,/);
-  const guard = body.indexOf("userPickCountRef.current !== picksAtStart) return;");
+  // selectModel from another page bumps only the shared intent epoch, not this page's pick count.
+  assert.ok(body.indexOf("const intentAtStart = readModelLoadEpochs().intent;") < body.indexOf("resolvePickConfig("));
+  const guard = body.indexOf("readModelLoadEpochs().intent !== intentAtStart)");
   assert.ok(guard > 0, "a pick superseded during the lookup must not load");
+  assert.ok(body.indexOf("userPickCountRef.current !== picksAtStart ||") > 0);
   assert.ok(guard < body.indexOf("await stageOrLoad(selection);"));
   // Both the staged Engram table and the load read selection.config first.
   assert.match(page, /selection\.config \?\? resolveInitialConfig\(selection\.id, selection\.ggufVariant\)\.config/);
