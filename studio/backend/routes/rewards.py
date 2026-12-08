@@ -3,12 +3,14 @@
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictStr
+from starlette.concurrency import run_in_threadpool
 
 from auth.authentication import get_current_subject
 from core.training.rewards import (
     MAX_REWARD_MD_BYTES,
+    MAX_REWARD_ZIP_BYTES,
     RewardError,
     RewardExistsError,
     RewardNotFoundError,
@@ -16,6 +18,7 @@ from core.training.rewards import (
     export_reward,
     get_reward,
     import_reward,
+    import_reward_zip,
     list_rewards,
     normalize_reward_name,
     parse_reward_markdown,
@@ -69,12 +72,14 @@ class RewardPreviewRequest(BaseModel):
     # Try it's edited answer, in place of the row's answer cell.
     reference: Optional[StrictStr] = Field(None, max_length = 16 * 1024)
     system_prompt: Optional[StrictStr] = Field(None, max_length = 16 * 1024)
+    explain: StrictBool = False
 
 
 class RewardPreviewScore(BaseModel):
     name: str
     score: float
     weighted: float
+    explanation: Optional[dict[str, Any]] = None
 
 
 class RewardPreviewResponse(BaseModel):
@@ -108,7 +113,25 @@ def import_reward_route(
         raise _http_error(exc) from exc
 
 
-@router.post("/preview", response_model = RewardPreviewResponse)
+@router.post("/import-zip", response_model = list[RewardRecord], status_code = 201)
+async def import_reward_zip_route(
+    request: Request,
+    overwrite: bool = Query(False),
+    current_subject: str = Depends(get_current_subject),
+) -> list[dict[str, Any]]:
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_REWARD_ZIP_BYTES:
+            raise HTTPException(status_code = 413, detail = "The ZIP is too large.")
+    try:
+        return await run_in_threadpool(import_reward_zip, bytes(data), overwrite = overwrite)
+    except RewardError as exc:
+        raise _http_error(exc) from exc
+
+
+# Unset explanations are left out, so callers that do not ask keep the old response shape.
+@router.post("/preview", response_model = RewardPreviewResponse, response_model_exclude_unset = True)
 def preview_rewards(
     payload: RewardPreviewRequest, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, Any]:
@@ -129,6 +152,7 @@ def preview_rewards(
             payload.mapping,
             payload.reference,
             payload.system_prompt,
+            explain = payload.explain,
         )
         for result, item in zip(results, payload.rewards):
             scores.append({**result, "weighted": result["score"] * item.weight})
