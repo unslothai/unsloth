@@ -312,7 +312,6 @@ def test_custom_ep_with_another_axis_keeps_the_unsupported_refusal(spec, gpus):
 
 @pytest.mark.parametrize("optim", ["muon", "adamw_8bit"])
 def test_auto_says_why_muon_skips_expert_parallel(optim):
-    # Muon is the recipe default: Automatic must not refuse, and should name the layout it gave up.
     plan = pp.plan({"parallel_mode": "auto", "optim": optim}, _host(), _moe(20.0, shard = 11.0))
     said = any("Expert parallel is off" in note for note in plan.get("notes") or [])
     if optim == "muon":

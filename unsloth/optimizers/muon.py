@@ -19,8 +19,7 @@ __all__ = [
 DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
-# match_rms_adamw targets AdamW's long-run update RMS of 0.2. match_rms_adamw_unit targets 1.0, 5x larger: short
-# LoRA finetunes measured AdamW 8-bit adapter updates at RMS 0.25 to 0.85, and Muon at 0.2 needed a 5x lr to keep up.
+# match_rms_adamw_unit (RMS 1.0, 5x match_rms_adamw): short LoRA runs measured AdamW 8-bit adapter updates at RMS 0.25-0.85.
 _ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "match_rms_adamw_unit", "spectral_unclamped")
 _MAX_STACK_BYTES = 128 << 20
 

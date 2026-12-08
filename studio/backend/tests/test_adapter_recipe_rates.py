@@ -23,7 +23,6 @@ def test_default_recipe_is_adamw_8bit_at_the_adapter_rate():
         ("unsloth/gemma-4-E2B-it", 1e-3),
         ("unsloth/Qwen3-0.6B", 2.5e-4),
         ("unsloth/embeddinggemma-300m", 1e-4),
-        # Recipes the 5x rate was not measured on keep theirs.
         ("unsloth/whisper-large-v3", 1e-4),
         ("unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit", 2e-4),
         ("unsloth/Qwen3-30B-A3B-Instruct-2507", 2e-4),
@@ -59,7 +58,6 @@ def test_a_non_text_model_without_a_recipe_keeps_the_old_rate(flags):
 
 
 def test_a_model_whose_config_could_not_be_read_keeps_the_old_rate():
-    # A local folder or GGUF without config.json, or an offline / gated repo: the vision check says False.
     config = load_model_defaults("default")
     flags = {"is_vision": False, "is_audio": False, "is_embedding": False}
     training = non_text_fallback_defaults(config, **flags, modality_known = False)["training"]

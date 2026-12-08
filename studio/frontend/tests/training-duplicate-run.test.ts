@@ -240,7 +240,6 @@ test("duplicate keeps a run's early stopping patience", async () => {
   assert.equal(store.getState().earlyStoppingPatience, 0);
 });
 
-// The recipe's adapter rate differs from the generic LoRA rate, so an early switch must not keep the generic one.
 for (const [label, trainingType] of [
   ["Full", "Full Finetuning"],
   ["CPT", "Continued Pretraining"],

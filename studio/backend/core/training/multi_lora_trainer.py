@@ -1473,7 +1473,6 @@ def _build_sft_trainer(
                     # _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
-                    # Adapters train at the AdamW learning rate on the unit RMS target, as in single runs.
                     self.optimizer = UnslothMuon(groups, adjust_lr_fn = "match_rms_adamw_unit")
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")

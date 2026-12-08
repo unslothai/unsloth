@@ -1388,7 +1388,6 @@ class UnslothTrainer:
         return steps_per_epoch * num_epochs
 
     def _apply_muon_scale(self, config: dict, training_args: dict) -> None:
-        """LoRA / QLoRA Muon runs train at the AdamW learning rate on Muon's unit RMS target."""
         from utils.models.training_defaults import is_adapter_model, muon_optim_args
 
         adapter = is_adapter_model(getattr(self, "model", None)) and not training_args.get(

@@ -17,10 +17,7 @@ def model_training_recommendations(
     }
 
 
-# default.yaml carries the adapter rate measured on text models (5x the old 2e-4). That rate was not measured on
-# vision, audio or embedding models, so those keep 2e-4 when they have no recipe of their own. So does a model
-# whose config.json could not be read (a local folder or GGUF without one, offline, gated): its vision / audio
-# checks have nothing to go on and report False.
+# default.yaml's 1e-3 was only measured on text: non-text models with no recipe, or no readable config.json, keep 2e-4.
 NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
 
 
@@ -40,10 +37,7 @@ def non_text_fallback_defaults(
     }
 
 
-# Unsloth's Muon scales its updates to AdamW's long-run RMS of 0.2, which fits full fine-tuning and continued
-# pretraining. A LoRA adapter needs about 5x that to train as fast as AdamW 8-bit, so adapter runs use the unit RMS
-# target: Muon picked on the Train page trains at the same learning rate as AdamW 8-bit, and parameters Muon hands
-# to AdamW (classifier heads, modules_to_save) keep that rate too.
+# Adapters need about 5x Muon's 0.2 update RMS to train as fast as AdamW 8-bit, hence the unit RMS target.
 MUON_ADAPTER_OPTIM_ARGS = "adjust_lr_fn=match_rms_adamw_unit"
 
 

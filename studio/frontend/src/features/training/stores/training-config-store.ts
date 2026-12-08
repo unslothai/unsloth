@@ -791,8 +791,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                           method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
                       }
                     : {};
-                // A changed method takes the rate a manual switch would: the recipe's adapter rate, not the
-                // full fine-tuning rate the draft held.
                 const transition =
                   method !== get().trainingMethod
                     ? buildTrainingMethodPatch(get(), method)
