@@ -3405,6 +3405,9 @@ def resolve_attention_implementation(
         and not supports_flex_attention
         and not prefers_flex_for_head_dim
         and not _flex_preferred_fits(config, dtype)
+        and _supports_flex_attention(
+            model_class, config, model_type, dtype, automatic = False, assume_flag = True
+        )
     ):
         # Below that shared memory the head_dim 256 flex backward is wrong (#14439); say why transformers refuses.
         print(

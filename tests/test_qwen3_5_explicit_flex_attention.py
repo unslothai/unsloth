@@ -148,3 +148,16 @@ def test_a_shared_memory_refusal_says_why(_no_head_dim_preference, monkeypatch, 
         requested_attn_implementation = "flex_attention",
     )
     assert "shared memory" in capsys.readouterr().out
+
+
+def test_the_shared_memory_message_needs_shared_memory_to_be_the_reason(
+    _no_head_dim_preference, monkeypatch, capsys
+):
+    monkeypatch.setattr(u, "_flex_preferred_fits", lambda config, dtype = None: False)
+    monkeypatch.setattr(u, "_flex_attention_gpu_is_supported", lambda: False)
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        _tiny_config(),
+        requested_attn_implementation = "flex_attention",
+    )
+    assert "shared memory" not in capsys.readouterr().out
