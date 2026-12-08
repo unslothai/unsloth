@@ -33,6 +33,7 @@ _SOURCES = (
     "diffusion_te_truncate.py",
     "diffusion_te_truncate_cache.py",
     "diffusion_text_encoder_trim.py",
+    "diffusion_te_preload.py",
 )
 # Env that can change the encoder forward the probe runs.
 _ENV_PREFIXES = ("UNSLOTH_DIFFUSION_TE", "UNSLOTH_FUSED_FORWARD")

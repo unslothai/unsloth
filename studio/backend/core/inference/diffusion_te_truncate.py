@@ -266,7 +266,7 @@ def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
         if not isinstance(encoder, torch.nn.Module) or getattr(encoder, TRUNCATION_ATTR, None):
             continue
         found = _find_stack(encoder)
-        if found is None or any(is_passthrough(m) for m in found[1]):
+        if found is None or (any(is_passthrough(m) for m in found[1]) and not _preloaded(encoder)):
             continue
         targets.append(_Target(attr, encoder, found[0], found[1], _find_head(encoder)))
     if not targets:
@@ -413,7 +413,14 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
             # Read nothing from its stack: unexpected contract, keep whole.
             last = n - 1
         fmt = {"tuple_len": info.get("tuple_len"), "seen": True}
+        preload = _preloaded(encoder)
+        never_read = 0
         for i in range(last + 1, n):
+            if is_passthrough(stack[i]):
+                # Built without weights at load (diffusion_te_preload): only the probed output format changes.
+                stack[i]._unsloth_fmt = fmt
+                never_read += 1
+                continue
             dropped_layers.append(stack[i])
             stack[i] = _make_passthrough(stack[i], fmt)
         head_bytes, head_dropped = 0, False
@@ -440,6 +447,9 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
                 )
                 head_dropped = True
         layer_bytes = _bytes_of(dropped_layers)
+        if never_read and last >= 0:
+            # Same class and shapes as the last live layer, so its bytes price each slot that was never read.
+            layer_bytes += never_read * _bytes_of([stack[last]])
         entry = {
             "layers": n,
             "kept_layers": last + 1,
@@ -447,10 +457,42 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
             "head_dropped": head_dropped,
             "bytes_freed": layer_bytes + head_bytes,
         }
-        if dropped_layers or head_dropped:
+        if preload is not None:
+            entry["never_read_layers"] = never_read
+        if dropped_layers or head_dropped or never_read:
             setattr(encoder, TRUNCATION_ATTR, entry)
             report[attr] = entry
     return report
+
+
+def _preloaded(encoder: Any) -> Optional[dict]:
+    try:
+        from .diffusion_te_preload import preloaded
+    except Exception:  # noqa: BLE001
+        return None
+    return preloaded(encoder)
+
+
+def _preload_disagreements(pipe: Any, plan: Optional[dict]) -> list:
+    """Encoders built without their tail whose probe verdict does not confirm it: no verdict, a stack that reads
+    nothing, or a read at or past the first slot that was never loaded."""
+    bad = []
+    for attr in _TEXT_ENCODER_ATTRS:
+        encoder = getattr(pipe, attr, None)
+        entry = _preloaded(encoder) if encoder is not None else None
+        if entry is None or getattr(encoder, TRUNCATION_ATTR, None):
+            continue
+        info = (plan or {}).get(attr)
+        last = info.get("last_consumed", -1) if isinstance(info, dict) else -1
+        if info is None or not 0 <= last < entry["kept_layers"]:
+            bad.append(attr)
+    return bad
+
+
+def _restore_preloaded(pipe: Any, attrs: list, logger: Any, reason: str) -> None:
+    from .diffusion_te_preload import restore_full
+    for attr in attrs:
+        restore_full(pipe, attr, logger = logger, reason = reason)
 
 
 def _probe_candidates(pipe: Any) -> set:
@@ -463,7 +505,7 @@ def _probe_candidates(pipe: Any) -> set:
         if not isinstance(encoder, torch.nn.Module) or getattr(encoder, TRUNCATION_ATTR, None):
             continue
         stack = _find_stack(encoder)
-        if stack is None or any(is_passthrough(m) for m in stack[1]):
+        if stack is None or (any(is_passthrough(m) for m in stack[1]) and not _preloaded(encoder)):
             continue
         found.add(attr)
     return found
@@ -510,8 +552,10 @@ def truncate_text_encoders(
     encode_kwargs: Optional[dict] = None,
     family: Optional[str] = None,
 ) -> dict:
-    """Probe + apply. Never raises: any failure keeps every encoder whole and returns ``{"skipped": reason}``.
-    The generic probe's verdict is reused from disk when nothing it depends on changed (diffusion_te_truncate_cache)."""
+    """Probe + apply. Any failure keeps every encoder whole and returns ``{"skipped": reason}``.
+    The generic probe's verdict is reused from disk when nothing it depends on changed (diffusion_te_truncate_cache).
+    An encoder built without its tail (diffusion_te_preload) the verdict does not confirm is reloaded whole first and
+    probed again; only a reload that cannot happen raises, as that encoder would encode wrongly."""
     if pipe is None:
         return {"skipped": "no pipeline"}
     if not truncate_enabled():
@@ -522,6 +566,12 @@ def truncate_text_encoders(
         try:
             plan = probe_consumption(pipe, encode_kwargs)
         except Exception as exc:  # noqa: BLE001
+            short = _preload_disagreements(pipe, None)
+            if short:
+                _restore_preloaded(pipe, short, logger, f"probe: {exc}")
+                return truncate_text_encoders(
+                    pipe, logger = logger, encode_kwargs = encode_kwargs, family = family
+                )
             if logger is not None:
                 logger.info(
                     "diffusion.text_encoder: dead-tail probe declined (%s); encoders kept whole",
@@ -532,6 +582,12 @@ def truncate_text_encoders(
     elif logger is not None:
         logger.info(
             "diffusion.text_encoder: dead-tail verdict reused from the cache; probe skipped"
+        )
+    short = _preload_disagreements(pipe, plan)
+    if short:
+        _restore_preloaded(pipe, short, logger, f"verdict {plan.get(short[0]) if plan else None}")
+        return truncate_text_encoders(
+            pipe, logger = logger, encode_kwargs = encode_kwargs, family = family
         )
     if not plan:
         return {"skipped": "nothing to probe", **({"cached": True} if cached else {})}
@@ -550,13 +606,16 @@ def truncate_text_encoders(
                 )
         for attr, entry in report.items():
             logger.info(
-                "diffusion.text_encoder: %s runs %d/%d decoder layers%s; %.2f GiB never placed "
+                "diffusion.text_encoder: %s runs %d/%d decoder layers%s; %.2f GiB never placed%s "
                 "(probe-verified unread, outputs bit-identical)",
                 attr,
                 entry["kept_layers"],
                 entry["layers"],
                 ", lm_head dropped" if entry["head_dropped"] else "",
                 entry["bytes_freed"] / 2**30,
+                f" ({entry['never_read_layers']} layers never read from disk)"
+                if entry.get("never_read_layers")
+                else "",
             )
     out = {"plan": plan, "truncated": report}
     if cached:
