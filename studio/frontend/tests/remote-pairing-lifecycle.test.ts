@@ -169,6 +169,7 @@ function backendHarness(
     verify?: () => Promise<unknown>;
     synchronize?: () => Promise<{ reloadRequired: boolean }>;
     preflight?: () => unknown;
+    relaunch?: () => Promise<void>;
   },
 ) {
   const runtime = reactRuntime();
@@ -310,6 +311,7 @@ function backendHarness(
       "@tauri-apps/plugin-process": {
         relaunch: async () => {
           relaunches += 1;
+          await options.relaunch?.();
         },
       },
     },
@@ -322,6 +324,12 @@ function backendHarness(
     localTargets,
     selected,
     settle: () => runtime.settle(() => hook.useTauriBackend()),
+    // React 18 StrictMode mounts, runs effect cleanups, then mounts again with state
+    // and refs preserved: the hydration effect runs twice for one mount.
+    remount: async () => {
+      runtime.unmount();
+      return runtime.settle(() => hook.useTauriBackend());
+    },
     activateRemoteTarget: () => {
       target = {
         kind: "remote",
@@ -533,6 +541,99 @@ test("an unknown public origin relaunches once before remote health, while a kno
   const result = await second.settle();
   assert.equal(second.relaunches, 0);
   assert.equal(result.status, "running");
+});
+
+test("a StrictMode double hydration relaunches at most once for one mount", async (t) => {
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    synchronize: async () => ({ reloadRequired: true }),
+  });
+  await run.settle();
+  assert.equal(run.relaunches, 1);
+  assert.equal(
+    run.commands.filter((command) => command === "mark_in_app_relaunch").length,
+    1,
+  );
+
+  const result = await run.remount();
+
+  assert.equal(run.relaunches, 1, "the remounted hydration relaunched again");
+  assert.equal(
+    run.commands.filter((command) => command === "mark_in_app_relaunch").length,
+    1,
+    "the remounted hydration marked again",
+  );
+  assert.equal(run.commands.includes("desktop_preflight"), false);
+  assert.equal(result.status, "checking");
+});
+
+test("a failed StrictMode hydration relaunch clears the marker instead of relaunching twice", async (t) => {
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    synchronize: async () => ({ reloadRequired: true }),
+    relaunch: async () => {
+      throw new Error("relaunch failed");
+    },
+  });
+  let result = await run.settle();
+  assert.equal(result.status, "error");
+  assert.match(result.error ?? "", /relaunch failed/);
+  assert.ok(result.remoteRecovery);
+  assert.equal(run.relaunches, 1);
+  assert.equal(
+    run.commands.filter((command) => command === "clear_in_app_relaunch").length,
+    1,
+    "the failed relaunch left the marker set",
+  );
+  assert.equal(run.remoteTargets.length, 0, "recovery reconnected against a stale CSP");
+
+  result = await run.remount();
+
+  assert.equal(run.relaunches, 1, "the remounted hydration relaunched again");
+  assert.equal(
+    run.commands.filter((command) => command === "mark_in_app_relaunch").length,
+    1,
+    "the remounted hydration marked again",
+  );
+  assert.equal(
+    run.commands.filter((command) => command === "clear_in_app_relaunch").length,
+    1,
+    "the remounted hydration cleared the marker again",
+  );
+  assert.equal(result.status, "error");
+  assert.ok(result.remoteRecovery);
+  assert.equal(run.remoteTargets.length, 0, "recovery reconnected against a stale CSP");
+});
+
+test("an explicit retry after a failed relaunch is a new attempt and clears the marker again on failure", async (t) => {
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    synchronize: async () => ({ reloadRequired: true }),
+    relaunch: async () => {
+      throw new Error("relaunch failed");
+    },
+  });
+  let result = await run.settle();
+  assert.equal(result.status, "error");
+  assert.ok(result.remoteRecovery);
+
+  await result.remoteRecovery.retry();
+  result = await run.settle();
+
+  assert.equal(result.status, "error");
+  assert.match(result.error ?? "", /relaunch failed/);
+  assert.ok(result.remoteRecovery);
+  assert.equal(run.relaunches, 2, "an explicit retry may attempt the relaunch again");
+  assert.equal(
+    run.commands.filter((command) => command === "mark_in_app_relaunch").length,
+    2,
+  );
+  assert.equal(
+    run.commands.filter((command) => command === "clear_in_app_relaunch").length,
+    2,
+    "the retried relaunch left the marker set",
+  );
+  assert.equal(run.remoteTargets.length, 0, "recovery reconnected against a stale CSP");
 });
 
 test("remote startup reaches profile sign-in without a native desktop shell exchange", async () => {

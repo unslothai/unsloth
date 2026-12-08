@@ -210,9 +210,20 @@ async function syncRemoteHubOrigins(
 
 async function relaunchForOriginChange(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("mark_in_app_relaunch");
-  const { relaunch } = await import("@tauri-apps/plugin-process");
-  await relaunch();
+  try {
+    await invoke("mark_in_app_relaunch");
+    const { relaunch } = await import("@tauri-apps/plugin-process");
+    await relaunch();
+  } catch (cause) {
+    // The marker must not survive a relaunch that never happened: the next start
+    // would otherwise consume it as an unrelated relaunch.
+    try {
+      await invoke("clear_in_app_relaunch");
+    } catch {
+      // Best effort; never mask the relaunch failure.
+    }
+    throw cause;
+  }
 }
 
 function defaultControllerDeps(): ConnectionProfilesControllerDeps {
