@@ -414,3 +414,30 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
         )
     ]
     assert len(joins) == 1
+
+
+def test_every_other_load_joins_a_leftover_warm_up_before_its_teardown():
+    # A failed int8 load stamps its error first, so the next load may start while its warm-up still compiles.
+    tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
+    load = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_pipeline"
+    )
+    gate = next(
+        n
+        for n in ast.walk(load)
+        if isinstance(n, ast.If)
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+            for c in ast.walk(n)
+        )
+    )
+    assert (
+        ast.unparse(gate.test)
+        == "not (kind == 'pipeline' and _pipeline_prequant_planned == 'int8')"
+    )
+    teardown = min(
+        c.lineno
+        for c in ast.walk(load)
+        if isinstance(c, ast.Call) and ast.unparse(c.func) == "self._unload_locked"
+    )
+    assert gate.lineno < teardown
