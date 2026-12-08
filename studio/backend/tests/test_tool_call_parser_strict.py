@@ -1629,6 +1629,23 @@ class TestProseCloseTagAfterClosedFunctionCall:
         )
         assert msg["content"] == text
 
+    def test_wrapper_closed_truncated_call_keeps_its_boundary_before_a_later_call(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call><function=python><parameter=code>print(1)</tool_call>\n"
+            "<tool_call><function=python><parameter=code>print(2)</parameter></function></tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"python"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {"code": "print(1)"}
+        msg = {"role": "assistant", "content": text}
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False)
+            is False
+        )
+
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
         from core import tool_healing
         text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"
