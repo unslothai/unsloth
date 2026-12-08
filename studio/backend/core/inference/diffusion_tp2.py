@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-process tensor parallelism of a DiT over two cards (opt-in UNSLOTH_DIFFUSION_TP=1; Krea 2 also engages
-it with the env unset when its Automatic plan would stream the denoiser from host memory, ``=0`` turns that off).
+"""Single-process tensor parallelism of a DiT over two cards (UNSLOTH_DIFFUSION_TP=1; with the env unset Krea 2 and
+Qwen-Image-2.1 engage it when their Automatic plan would stream the denoiser from host memory, ``=0`` turns that off).
 
 Megatron split of every block: q/k/v and the MLP input layers by output rows (each card its heads and its share
 of the hidden width), attention out-proj and MLP out by input channels, one all-reduce after each. One Python
@@ -37,8 +37,9 @@ HOSTSWAP_SIZES = 2
 TP_ATTR = "_unsloth_tp2"
 _KREA2 = "Krea2Transformer2DModel"
 _DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
-# Engaged without the env when the load would otherwise stream the denoiser from host memory (``auto_wanted``)
-_AUTO_DITS = frozenset({_KREA2})
+# Engaged without the env when the load would otherwise stream the denoiser from host memory (``auto_wanted``).
+# Kaggle 2x T4, Qwen-Image-2.1 fp16 1024 px: the one-card plan streams every denoiser group, TP-2 runs it resident.
+_AUTO_DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
 _COLUMN = ("attn.to_q", "attn.to_k", "attn.to_v", "img_mlp.gate_layer", "img_mlp.proj")
 _ROW = ("attn.to_out.0", "img_mlp.out")
 # Krea 2: GQA q / k / v and the sigmoid output gate by heads, SwiGLU gate / up by width; out-proj / down by input
