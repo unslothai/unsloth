@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readSrc } from "./helpers/kit.ts";
+
 // The section pulls in router, motion and hugeicons, so only its pure helpers are tested.
 import {
   type ApiRemoteAccessStatus,
@@ -355,4 +357,27 @@ test("every connector error the backend reports gets a next step", () => {
     remoteAccessErrorMessage("Cloudflare tunnel failed"),
     "Cloudflare tunnel failed",
   );
+});
+
+const REMOTE_SECTION_SOURCE = readSrc(
+  "features/settings/components/remote-access-section.tsx",
+);
+
+test("the Remote section exposes a Restart action and labels a new URL after it", () => {
+  assert.match(REMOTE_SECTION_SOURCE, /restartRemoteAccess/);
+  assert.match(
+    REMOTE_SECTION_SOURCE,
+    /\{busy === "restart" \? "Restarting…" : "Restart"\}/,
+  );
+  assert.match(REMOTE_SECTION_SOURCE, /New remote URL/);
+  const apiSource = readSrc("features/settings/api/remote-access.ts");
+  assert.match(apiSource, /requestRemoteAccess\("\/restart"/);
+});
+
+test("a Restart from the old remote URL stops polling once the URL moves", () => {
+  assert.match(
+    REMOTE_SECTION_SOURCE,
+    /originRetired = operation === "restart" && next\.url !== status\?\.url;/,
+  );
+  assert.match(REMOTE_SECTION_SOURCE, /setPollEnabled\(!originRetired\)/);
 });

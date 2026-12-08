@@ -15,6 +15,7 @@ import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
   loadRemoteAccess,
+  restartRemoteAccess,
   startRemoteAccess,
   stopRemoteAccess,
   updateRemoteAccessAutoStart,
@@ -40,7 +41,7 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type RemoteAccessOperation = "start" | "stop" | "auto";
+type RemoteAccessOperation = "start" | "stop" | "restart" | "auto";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -134,7 +135,13 @@ function StatusMessage({
   );
 }
 
-function RemoteUrlPanel({ url }: { url: string | null }) {
+function RemoteUrlPanel({
+  url,
+  highlight = false,
+}: {
+  url: string | null;
+  highlight?: boolean;
+}) {
   const multi = useLoginMode() === "multi";
   if (!url) {
     return null;
@@ -142,7 +149,9 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
   return (
     <div className="flex flex-col gap-1.5 py-3">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium text-foreground">Remote URL</span>
+        <span className="text-sm font-medium text-foreground">
+          {highlight ? "New remote URL" : "Remote URL"}
+        </span>
         <RemoteUrlQrButton url={url} />
       </div>
       <UrlPill url={url} />
@@ -193,6 +202,7 @@ export function RemoteAccessSection() {
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
+  const [highlightNewUrl, setHighlightNewUrl] = useState(false);
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
@@ -273,10 +283,15 @@ export function RemoteAccessSection() {
     mutationEpoch.current += 1;
     pollSuppressed.current = true;
     setBusy(operation);
+    let originRetired = false;
     try {
-      applyStatus(await request());
+      const next = await request();
+      applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
+        // The old connector answers for a short grace after a restart, so a poll would
+        // clear the expected disconnect and then keep polling a dead origin.
+        originRetired = operation === "restart" && next.url !== status?.url;
       }
     } catch {
       // Polling resumes below and reconciles the visible state.
@@ -284,21 +299,37 @@ export function RemoteAccessSection() {
       setBusy(null);
       pollSuppressed.current = false;
       // A tunnel stop latches polling off; any later action means the origin is reachable.
-      setPollEnabled(true);
+      setPollEnabled(!originRetired);
       setPollRevision((revision) => revision + 1);
     }
   };
 
-  const start = () => perform("start", startRemoteAccess);
-  const stop = () =>
-    perform(
-      "stop",
-      stopRemoteAccess,
-      remoteAccessStopDisconnectsOrigin(
-        status?.url ?? null,
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
+  const start = () => {
+    setHighlightNewUrl(false);
+    return perform("start", startRemoteAccess);
+  };
+  const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
+    status?.url ?? null,
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => {
+    setHighlightNewUrl(false);
+    return perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  };
+  const restart = () => {
+    setHighlightNewUrl(false);
+    return perform(
+      "restart",
+      async () => {
+        const next = await restartRemoteAccess();
+        if (next.url) {
+          setHighlightNewUrl(true);
+        }
+        return next;
+      },
+      disconnectsThisOrigin,
     );
+  };
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
 
@@ -331,27 +362,40 @@ export function RemoteAccessSection() {
         label="Cloudflare URL"
         description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
       >
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
+        <div className="flex shrink-0 items-center gap-2">
           {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={restart}
+              disabled={actionDisabled || Boolean(status?.blockReason)}
+            >
+              {busy === "restart" ? "Restarting…" : "Restart"}
+            </Button>
           ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              // Trims the glyph's ~5px side bearing.
-              className="-mx-1 size-3.5"
-            />
-          )}
-        </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={stopAction ? "outline" : "dark"}
+            className="gap-1.5"
+            onClick={stopAction ? stop : start}
+            disabled={actionDisabled}
+          >
+            {stopAction ? (
+              <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+            ) : null}
+            {actionLabel}
+            {stopAction ? null : (
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                strokeWidth={2}
+                // Trims the glyph's ~5px side bearing.
+                className="-mx-1 size-3.5"
+              />
+            )}
+          </Button>
+        </div>
       </SettingsRow>
 
       <StatusMessage
@@ -359,7 +403,7 @@ export function RemoteAccessSection() {
         destructive={true}
       />
       <StatusMessage message={blockMessage} />
-      <RemoteUrlPanel url={status?.url ?? null} />
+      <RemoteUrlPanel url={status?.url ?? null} highlight={highlightNewUrl} />
 
       <RemotePasswordRow status={status} onDone={refreshStatus} />
 

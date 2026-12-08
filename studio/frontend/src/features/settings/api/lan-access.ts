@@ -43,6 +43,8 @@ export const startLanAccess = () =>
   requestLanAccess("/start", { method: "POST" });
 export const stopLanAccess = () =>
   requestLanAccess("/stop", { method: "POST" });
+export const restartLanAccess = () =>
+  requestLanAccess("/restart", { method: "POST" });
 export const updateLanAccessAutoStart = (enabled: boolean) =>
   requestLanAccess("/auto-start", {
     method: "PUT",

@@ -54,6 +54,9 @@ def _app(**over):
     return SimpleNamespace(state = state)
 
 
+_REAL_ENSURE_POLLER = lan_settings._ensure_address_poller_locked
+
+
 @pytest.fixture(autouse = True)
 def stored_settings(monkeypatch):
     """Keep every test off the real listener state, password store and database."""
@@ -63,7 +66,13 @@ def stored_settings(monkeypatch):
         studio_db, "get_app_setting", lambda key, fallback: stored.get(key, fallback)
     )
     monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
+    # Tests call refresh_automatic_lan_access directly; do not start the poller mid-test.
+    monkeypatch.setattr(lan_settings, "_ensure_address_poller_locked", lambda app: None)
+    lan_settings._address_poller_stop = None
+    lan_settings._unbindable_addresses.clear()
     yield stored
+    with lan_settings._management_lock:
+        lan_settings._stop_address_poller_locked()
     lan_access.stop_lan_listener()
     lan_access.clear_lan_listener_error()
     # drain watchers are daemon threads that outlive the test; reset the shared counter
@@ -1765,7 +1774,7 @@ def test_management_rejects_api_keys():
             continue
         args = node.args.args + node.args.kwonlyargs
         gated[node.name] = any(a.arg == "_ui_session" for a in args)
-    assert len(gated) == 6, f"expected 6 lan-access handlers, found {sorted(gated)}"
+    assert len(gated) == 7, f"expected 7 lan-access handlers, found {sorted(gated)}"
     assert all(
         gated.values()
     ), f"ungated lan-access handlers: {sorted(k for k, v in gated.items() if not v)}"
@@ -1857,3 +1866,321 @@ def test_run_py_wires_the_listener_into_the_server_lifecycle():
     assert "close_lan_listener_lifecycle" in source
     ready = source.index("app.state.lan_access_ready = True")
     assert ready < source.index("maybe_auto_start_lan_access(app)")
+
+
+def test_restart_lan_access_stops_then_starts(monkeypatch):
+    app = _app(lan_access_loop = SimpleNamespace(is_closed = lambda: False, is_running = lambda: True))
+    events = []
+    running = {"value": False}
+
+    def start_listener(*args):
+        events.append(("start", args[4] if len(args) > 4 else None))
+        running["value"] = True
+        return ("10.0.0.7",)
+
+    def stop_listener():
+        events.append(("stop",))
+        running["value"] = False
+        return True
+
+    def status(_app):
+        online = running["value"]
+        return {
+            "state": "online" if online else "off",
+            "can_start": not online,
+            "can_stop": online,
+            "managed_by": "settings" if online else None,
+            "block_reason": None,
+            "error": None,
+            "urls": ["http://10.0.0.7:8888"] if online else [],
+        }
+
+    monkeypatch.setattr(lan_access, "start_lan_listener", start_listener)
+    monkeypatch.setattr(lan_access, "stop_lan_listener", stop_listener)
+    monkeypatch.setattr(lan_settings, "lan_access_status", status)
+
+    first = lan_settings.start_lan_access(app)
+    assert first["state"] == "online" and events == [("start", None)]
+
+    restarted = lan_settings.restart_lan_access(app)
+    assert restarted["state"] == "online"
+    assert events == [("start", None), ("stop",), ("start", None)]
+
+
+def test_automatic_refresh_restarts_only_when_a_new_address_appears(monkeypatch):
+    app = _app()
+    detected = ["10.0.0.7"]
+    restarts = []
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: list(detected) if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "_restart_lan_access_locked",
+        lambda _app: restarts.append(True) or {"state": "online"},
+    )
+    # Nothing is listening on the new address; a real probe would only add a timeout.
+    monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
+
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert restarts == []
+
+    detected.append("100.64.1.8")
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    assert restarts == [True]
+
+
+def test_automatic_refresh_leaves_chosen_addresses_and_wildcard_launches_alone(
+    monkeypatch, stored_settings
+):
+    app = _app()
+    detected = ["10.0.0.7", "100.64.1.8"]
+    restarts = []
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: list(detected) if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "_restart_lan_access_locked",
+        lambda _app: restarts.append(True) or {"state": "online"},
+    )
+
+    lan_settings.set_lan_access_addresses(["10.0.0.7"])
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+
+    lan_settings.set_lan_access_addresses(None)
+    app.state.lan_access_wildcard_bind = True
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert restarts == []
+
+
+def test_automatic_refresh_leaves_a_healthy_listener_when_the_new_port_is_busy(monkeypatch):
+    app = _app()
+    restarts = []
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: ["10.0.0.7", "100.64.1.8"] if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "_restart_lan_access_locked",
+        lambda _app: restarts.append(True) or {"state": "online"},
+    )
+    # The address showed up, but another process already owns this port there.
+    monkeypatch.setattr(
+        lan_access, "_already_served", lambda address, port: address == "100.64.1.8"
+    )
+
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert restarts == []
+
+
+def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bind(monkeypatch):
+    app = _app()
+    detected = ["10.0.0.7", "100.64.1.8"]
+    restarts = []
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: list(detected) if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "_restart_lan_access_locked",
+        lambda _app: restarts.append(True) or {"state": "online"},
+    )
+    monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
+
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert restarts == [True]
+
+    detected.remove("100.64.1.8")
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    detected.append("100.64.1.8")
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    assert restarts == [True, True]
+
+
+def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
+    """Stop that lands while a poll waits for the lock must leave the listener off."""
+    app = _app()
+    running = {"on": True}
+    starts = []
+    probed = threading.Event()
+
+    def status(_app):
+        online = running["on"]
+        return {
+            "state": "online" if online else "off",
+            "can_start": not online,
+            "can_stop": online,
+            "managed_by": "settings" if online else None,
+            "block_reason": None,
+            "error": None,
+        }
+
+    def served(address, port):
+        probed.set()
+        return False
+
+    monkeypatch.setattr(
+        lan_access, "start_lan_listener", lambda *args, **kwargs: starts.append(True)
+    )
+    monkeypatch.setattr(
+        lan_access, "stop_lan_listener", lambda: running.__setitem__("on", False) or True
+    )
+    monkeypatch.setattr(lan_settings, "lan_access_status", status)
+    monkeypatch.setattr(lan_settings, "_server_loop", lambda state: object())
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: ["10.0.0.7", "100.64.1.8"] if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {
+            "running": running["on"],
+            "addresses": ["10.0.0.7"] if running["on"] else [],
+            "port": 8888,
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(lan_access, "_already_served", served)
+
+    poller_stop = threading.Event()
+    lan_settings._address_poller_stop = poller_stop
+    result = {}
+    with lan_settings._management_lock:
+        worker = threading.Thread(
+            target = lambda: result.setdefault(
+                "ran", lan_settings.refresh_automatic_lan_access(app, poller_stop)
+            )
+        )
+        worker.start()
+        assert probed.wait(5), "refresh never probed the new address"
+        stopped = lan_settings.stop_lan_access(app)
+    worker.join(5)
+
+    assert poller_stop.is_set()
+    assert result == {"ran": False}
+    assert stopped["state"] == "off"
+    assert starts == []
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert starts == []
+
+
+def test_restart_refuses_a_blocked_listener_instead_of_stopping_it(monkeypatch):
+    app = _app()
+    stops = []
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {
+            "state": "online",
+            "can_start": False,
+            "can_stop": True,
+            "managed_by": "settings",
+            "block_reason": "admin_password_change_required",
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(lan_access, "stop_lan_listener", lambda: stops.append(True) or True)
+    with pytest.raises(RuntimeError, match = "admin_password_change_required"):
+        lan_settings.restart_lan_access(app)
+    assert stops == []
+
+
+def test_a_restart_during_shutdown_does_not_bring_the_listener_back(monkeypatch):
+    import utils.process_lifetime as process_lifetime
+
+    app = _app()
+    running = {"on": True}
+    starts = []
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {
+            "state": "online" if running["on"] else "off",
+            "can_start": not running["on"],
+            "can_stop": running["on"],
+            "managed_by": "settings" if running["on"] else None,
+            "block_reason": None,
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(
+        lan_access, "stop_lan_listener", lambda: running.__setitem__("on", False) or True
+    )
+    monkeypatch.setattr(lan_access, "start_lan_listener", lambda *a, **k: starts.append(True))
+    monkeypatch.setattr(lan_settings, "_server_loop", lambda state: object())
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: True)
+
+    with pytest.raises(RuntimeError, match = "server_shutting_down"):
+        lan_settings.restart_lan_access(app)
+    assert starts == []
+
+
+def test_a_new_app_replaces_the_previous_apps_address_poller(monkeypatch):
+    monkeypatch.setattr(lan_settings, "_automatic_refresh_applies", lambda app: True)
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(lan_settings, "_ADDRESS_REFRESH_INTERVAL", 3600.0)
+    old_app, new_app = _app(), _app()
+    with lan_settings._management_lock:
+        _REAL_ENSURE_POLLER(old_app)
+        old_stop = lan_settings._address_poller_stop
+        _REAL_ENSURE_POLLER(new_app)
+        assert old_stop.is_set()
+        assert lan_settings._address_poller_app is new_app
+        assert not lan_settings._address_poller_stop.is_set()
+        lan_settings._stop_address_poller_locked()

@@ -79,7 +79,7 @@ def _divs_around(source, marker):
 
 def test_remote_access_card_can_shrink():
     source = REMOTE_ACCESS.read_text(encoding = "utf-8")
-    assert "<RemoteUrlPanel url={status?.url ?? null} />" in source
+    assert "<RemoteUrlPanel url={status?.url ?? null}" in source
     panel = source[source.index("function RemoteUrlPanel") :]
     panel = panel[: panel.index("\n}\n")]
     assert "<UrlPill url={url} />" in panel, "the remote URL is no longer shown through UrlPill"

@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   loadLanAccess,
   publishLanUrls,
+  restartLanAccess,
   startLanAccess,
   stopLanAccess,
   updateLanAccessAddresses,
@@ -57,7 +58,13 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type LanAccessOperation = "start" | "stop" | "auto" | "port" | "addresses";
+type LanAccessOperation =
+  | "start"
+  | "stop"
+  | "restart"
+  | "auto"
+  | "port"
+  | "addresses";
 type PortMode = "automatic" | "custom";
 type AddressMode = "automatic" | "chosen";
 
@@ -364,15 +371,13 @@ export function LanAccessSection() {
   };
 
   const start = () => perform("start", startLanAccess);
-  const stop = () =>
-    perform(
-      "stop",
-      stopLanAccess,
-      lanAccessStopDisconnectsOrigin(
-        status?.urls ?? [],
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
-    );
+  const disconnectsThisOrigin = lanAccessStopDisconnectsOrigin(
+    status?.urls ?? [],
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => perform("stop", stopLanAccess, disconnectsThisOrigin);
+  // the same addresses come back, so a LAN origin stays reachable and polling keeps going
+  const restart = () => perform("restart", restartLanAccess);
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateLanAccessAutoStart(enabled));
 
@@ -439,27 +444,40 @@ export function LanAccessSection() {
         label="Local network"
         description="Use Unsloth and its APIs from devices on your Wi-Fi or wired network."
       >
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
+        <div className="flex shrink-0 items-center gap-2">
           {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={restart}
+              disabled={actionDisabled || Boolean(status?.blockReason)}
+            >
+              {busy === "restart" ? "Restarting…" : "Restart"}
+            </Button>
           ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              // Trims the glyph's ~5px side bearing.
-              className="-mx-1 size-3.5"
-            />
-          )}
-        </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={stopAction ? "outline" : "dark"}
+            className="gap-1.5"
+            onClick={stopAction ? stop : start}
+            disabled={actionDisabled}
+          >
+            {stopAction ? (
+              <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+            ) : null}
+            {actionLabel}
+            {stopAction ? null : (
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                strokeWidth={2}
+                // Trims the glyph's ~5px side bearing.
+                className="-mx-1 size-3.5"
+              />
+            )}
+          </Button>
+        </div>
       </SettingsRow>
 
       <StatusMessage
@@ -546,7 +564,7 @@ export function LanAccessSection() {
         <>
           <SettingsRow
             label="Addresses"
-            description="Automatic uses every address this machine has, public ones included. Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
+            description="Automatic uses every address this machine has, public ones included, and picks up new ones (for example a VPN that connects later). Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
             below={
               <span
                 id={addressErrorId}
