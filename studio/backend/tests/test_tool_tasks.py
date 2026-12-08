@@ -271,6 +271,11 @@ def test_lenient_ids_list_and_errors(thread_id):
     )
 
 
+def test_a_bare_id_that_starts_with_bg_still_names_its_task():
+    for ref in ("bg-bgaxbdjy", "bgaxbdjy", "#bgaxbdjy", "task bgaxbdjy", "BGAXBDJY"):
+        assert tool_tasks._label_key(ref) == tool_tasks._label_key("bg-bgaxbdjy"), ref
+
+
 @posix_only
 def test_a_background_flood_is_read_at_the_paced_rate(thread_id):
     result, _ = _run("terminal", {"command": "yes abcdefghij"}, thread_id, timeout = 1)

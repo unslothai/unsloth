@@ -361,7 +361,8 @@ def get_task(uid: str, account_id: Optional[str] = None) -> Optional[ToolTask]:
 def _label_key(ref: Any) -> str:
     text = str(ref or "").strip().lower()
     text = re.sub(r"^(?:task\s*)?#?", "", text).strip()
-    text = re.sub(r"^bg[-_ ]?", "", text)
+    # Only as a prefix: a bare id can itself start with "bg" (bgaxbdjy).
+    text = re.sub(rf"^bg[-_ ]?(?=[a-z0-9]{{{_LABEL_CHARS}}}$)", "", text)
     return text
 
 
