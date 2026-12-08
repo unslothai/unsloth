@@ -421,6 +421,7 @@ def test_auto_classes(monkeypatch, capability, geforce, ok):
 def test_lora_bases_outside_the_fused_kernels_are_prepared(monkeypatch, fake):
     # FastModel's PEFT forward, bias = "all" or dropout call the base layer itself: it runs int8 there too.
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 2
     assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
@@ -491,6 +492,21 @@ def test_forward_output_takes_an_in_place_update(fake):
     y.backward(torch.ones_like(y))
     torch.testing.assert_close(X.grad, torch.ones(2, 4, 256) @ w)
     assert fake.calls == ["quantize", "fwd", "dgrad"]
+
+
+def test_traced_forward_runs_int8_only_in_training(monkeypatch, fake):
+    # Traced code has no row floor: a compiled eval / rollout decode keeps the packed path.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.mxfp4_quant_state()._codes()  # traced code reads only codes quantized eagerly
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    X = torch.randn(8, 256)  # over the stand-in's row floor, which traced code would not apply
+    m.eval()
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert "fwd" not in fake.calls
+    m.train()
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls[-1] == "fwd"
 
 
 def test_forward_of_a_wrong_width_never_reaches_the_kernels(fake):

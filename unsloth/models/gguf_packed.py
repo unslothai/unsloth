@@ -797,7 +797,8 @@ class UnslothGGUFLinear(nn.Linear):
         dtype = _compute_dtype(x)
         if x.dtype != dtype:
             x = x.to(dtype)
-        if _gguf_int8_wanted(self):
+        # Traced code has no row floor, so a compiled eval / rollout decode (codes kept, blocks restored) stays packed.
+        if _gguf_int8_wanted(self) and (self.training or not _compiling()):
             # A LoRA base outside Unsloth's fused kernels (FastModel's PEFT forward, bias = "all", dropout): the
             # same int8 GEMMs, called here.
             y = self._int8_forward(x, bias)
@@ -853,15 +854,14 @@ class UnslothGGUFLinear(nn.Linear):
 
     def _int8_forward(self, x, bias):
         """x @ W.T (+ bias) on the int8 codes, input gradient on them too; None when the int8 kernels decline x."""
-        state = self.mxfp4_quant_state()
         shape = x.shape
-        x2 = x.reshape(-1, shape[-1])
         # A width the weight does not have keeps the packed path's shape error (the kernels would misread wq).
-        if (
-            shape[-1] != self.shape[1]
-            or not isinstance(state, GgufInt8PackedState)
-            or not state._int8(x2)
-        ):
+        # in_features, not self.shape: that reads the ggml type, a Dynamo guard that splits shared graphs.
+        if not shape or shape[-1] != self.in_features:
+            return None
+        state = self.mxfp4_quant_state()
+        x2 = x.reshape(-1, shape[-1])
+        if not isinstance(state, GgufInt8PackedState) or not state._int8(x2):
             return None
         wq, ws = state._codes()
         if torch.is_grad_enabled() and x.requires_grad:
