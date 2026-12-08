@@ -8,7 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
-__all__ = ["sym_gram", "newton_schulz_sym"]
+__all__ = ["sym_gram", "newton_schulz_sym", "gram_newton_schulz_sym"]
 
 _CONFIGS = [
     triton.Config({"BM": bm, "BK": bk}, num_warps = w, num_stages = s)
@@ -27,6 +27,7 @@ _CONFIGS = [
 @triton.jit
 def _syrk(
     X,
+    W,
     Y,
     C,
     PAIRS,
@@ -36,6 +37,9 @@ def _syrk(
     sxb,
     sxm,
     sxk,
+    swb,
+    swm,
+    swk,
     syb,
     sym,
     syn,
@@ -44,7 +48,7 @@ def _syrk(
     scn,
     alpha,
     beta,
-    EPI: tl.constexpr,  # compile-time: adds beta * Y to alpha * X X^T when True
+    EPI: tl.constexpr,  # compile-time: adds beta * Y to alpha * X W^T when True
     BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
     BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
@@ -57,6 +61,7 @@ def _syrk(
     rn = (j * BM + tl.arange(0, BM)).to(tl.int64)
     rk = tl.arange(0, BK).to(tl.int64)
     xb = X + b.to(tl.int64) * sxb
+    wb = W + b.to(tl.int64) * swb
     acc = tl.zeros((BM, BM), dtype = tl.float32)
     for k0 in range(0, tl.cdiv(K, BK)):
         kk = k0 * BK + rk
@@ -66,7 +71,7 @@ def _syrk(
             other = 0.0,
         )
         c = tl.load(
-            xb + rn[:, None] * sxm + kk[None, :] * sxk,
+            wb + rn[:, None] * swm + kk[None, :] * swk,
             mask = (rn[:, None] < M) & (kk[None, :] < K),
             other = 0.0,
         )
@@ -107,9 +112,13 @@ def sym_gram(
     Y = None,
     alpha = 1.0,
     beta = 0.0,
+    W = None,
 ):
-    """X: (B, M, K) CUDA -> X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device."""
+    """X: (B, M, K) CUDA -> X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
+    W (B, M, K): X @ W^T instead of X @ X^T, only for a symmetric product (X and W^T commuting symmetric matrices)."""
     nb, M, K = X.shape
+    if W is None:
+        W = X
     with torch.cuda.device(X.device):
         C = torch.empty((nb, M, M), dtype = X.dtype, device = X.device)
         Yt = Y if Y is not None else C
@@ -120,6 +129,7 @@ def sym_gram(
 
         _syrk[grid](
             X,
+            W,
             Yt,
             C,
             _pairs_for(M, X.device),
@@ -129,6 +139,9 @@ def sym_gram(
             X.stride(0),
             X.stride(1),
             X.stride(2),
+            W.stride(0),
+            W.stride(1),
+            W.stride(2),
             Yt.stride(0),
             Yt.stride(1),
             Yt.stride(2),
@@ -178,3 +191,57 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
         Y = torch.baddbmm(Y, B, Y, beta = a)
         del B
     return Y
+
+
+def gram_newton_schulz_sym(
+    box,
+    ns_coefficients,
+    blocks,
+    inner = torch.float16,
+):
+    """Gram-space Newton-Schulz: with R = Y Y^T every step's polynomial P = a I + b R + c R^2 acts on the left, so a
+    block of k steps runs on m x m matrices (Q <- P Q, R <- P R P: symmetric and commuting, so every product takes
+    the half-Gram tiles) and touches the m x n stack only twice (R = Y Y^T, then Y <- Q Y). Takes the stack (B, m, n),
+    m <= n, out of box and returns it in its dtype. `inner` float16: 3 more mantissa bits than bfloat16 keep R's
+    roundoff from growing ~a^2 per step; each block restarts from the new Y. The input stays intact until both kernel
+    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back."""
+    a, b, c = ns_coefficients
+    X = box.pop()
+    dtype = X.dtype
+    try:
+        Y = X.to(inner)
+    except BaseException:
+        box.append(X)
+        raise
+    if not blocks:
+        del Y
+        return X
+    try:
+        R = sym_gram(Y)
+        B = sym_gram(R, R, alpha = c, beta = b)
+    except BaseException:
+        _drop_tuner_args()
+        box.append(X)
+        raise
+    del X
+    for index, steps in enumerate(blocks):
+        Q = None
+        for step in range(steps):
+            if index or step:
+                if step == 0:
+                    R = sym_gram(Y)
+                B = sym_gram(R, R, alpha = c, beta = b)
+            if step + 1 < steps:
+                T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
+                R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
+                del T
+            if Q is None:
+                Q = B
+                Q.diagonal(dim1 = -2, dim2 = -1).add_(a)
+            else:
+                Q = sym_gram(B, Q, alpha = 1.0, beta = a, W = Q)  # P Q = a Q + B Q
+            del B
+        del R
+        Y = torch.bmm(Q, Y)
+        del Q
+    return Y.to(dtype)

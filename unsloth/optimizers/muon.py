@@ -567,6 +567,63 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     return out
 
 
+# Gram-space Newton-Schulz on CUDA (bfloat16 stacks with n / m >= _GRAM_GPU_MIN_ASPECT, short side m on the
+# half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
+# 2048 x 6144 stack drops from ~25 m^3 to ~16 m^3 multiply-adds. float16 inside, restarted every
+# _GRAM_GPU_BLOCK steps. UNSLOTH_MUON_GRAM_NS=0 keeps the direct half-Gram iteration.
+_GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
+_GRAM_GPU_MIN_ASPECT = 1.5
+_GRAM_GPU_BLOCK = 3
+_GRAM_GPU_CALLS = {"triton": 0}
+
+
+def _gram_gpu_blocks(ns_steps):
+    full, rest = divmod(ns_steps, _GRAM_GPU_BLOCK)
+    return (_GRAM_GPU_BLOCK,) * full + ((rest,) if rest else ())
+
+
+def _use_gram_gpu(Y, dtype, ns_steps):
+    """Y is the wide (m <= n) normalized stack. DDP replicas keep the agreed direct half-Gram: their own autotune of
+    these kernels could round differently per rank."""
+    if ns_steps <= 0 or _compiling():
+        return False
+    if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    m, n = Y.shape[-2:]
+    if m * _GRAM_GPU_MIN_ASPECT > n or _replica_ranks():
+        return False
+    return _use_half_gram(Y, dtype)
+
+
+def _gram_gpu_ns(box, ns_coefficients, ns_steps):
+    """None (box[0] handed back) when the kernel fails before the input is consumed, as _half_gram_ns."""
+    shape = _half_gram_shape(box[0])
+    try:
+        out = _half_gram_kernel().gram_newton_schulz_sym(
+            box, ns_coefficients, _gram_gpu_blocks(ns_steps)
+        )
+    except torch.cuda.OutOfMemoryError as exc:
+        if not box:
+            raise
+        _HALF_GRAM_OOM_SHAPES.add(shape)
+        if not _HALF_GRAM_OOM_SEEN:
+            _HALF_GRAM_OOM_SEEN.append(repr(exc))
+            print(
+                f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
+            )
+        return None
+    except Exception as exc:
+        if not box:
+            raise
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on."
+        )
+        return None
+    _GRAM_GPU_CALLS["triton"] += 1
+    return out
+
+
 def _zeropower_2d(
     grad,
     ns_coefficients,
@@ -592,6 +649,13 @@ def _zeropower_2d(
         if tall:
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+        if _use_gram_gpu(ortho_grad, dtype, ns_steps):
+            box = [ortho_grad[None]]
+            del ortho_grad
+            out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+            if out is not None:
+                return out[0].T if tall else out[0]
+            ortho_grad = box.pop()[0]
         if _use_half_gram(ortho_grad, dtype):
             box = [ortho_grad[None]]
             del ortho_grad
@@ -669,6 +733,13 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         Y = Y.half()
     if transpose:
         Y = Y.mT
+    if _use_gram_gpu(Y, dtype, ns_steps):
+        box = [Y]
+        del Y
+        out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+        if out is not None:
+            return out.mT if transpose else out
+        Y = box.pop()
     if _use_half_gram(Y, dtype):
         box = [Y]
         del Y
