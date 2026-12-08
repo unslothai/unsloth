@@ -636,6 +636,29 @@ def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, mon
 
 
 @posix_only
+def test_a_detached_helper_does_not_keep_a_finished_task_running(thread_id, tmp_path):
+    pidfile = tmp_path / "helper.pid"
+    launcher = tmp_path / "helper.py"
+    launcher.write_text(
+        "import subprocess, sys\n"
+        "helper = subprocess.Popen(['sleep', '40'], start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(str(helper.pid))\n"
+    )
+    command = f"sleep 1.5; '{sys.executable}' '{launcher}' '{pidfile}'; echo finished"
+    try:
+        result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
+        task = _task(thread_id, _label(result))
+        assert task.done.wait(20)  # bounded by the drain caps, not by the helper's 40 s
+        assert (task.state, task.exit_code) == ("finished", 0)
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (ProcessLookupError, ValueError):
+                pass
+
+
+@posix_only
 def test_a_running_command_is_not_started_twice(thread_id, monkeypatch):
     # Longer than the stored preview, so only the whole-source digest can match it.
     code = "# " + "x" * 4500 + "\nprint('job', flush=True)\nimport time\ntime.sleep(20)\n"

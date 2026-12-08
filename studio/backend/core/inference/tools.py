@@ -24606,8 +24606,8 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
-    # Set when the leader ended while a handoff was being decided: the window is gone, so the rest
-    # of the read is bounded by the grace and busy caps alone.
+    # Set when the leader ended past the window (in the background, or while a handoff was being
+    # decided): only the grace and busy caps bound the rest of the read.
     exited_late = False
     try:
         _wait_process(proc, timeout)
@@ -24628,11 +24628,12 @@ def _drain_process_output(
                     None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
                 )
                 timed_out = False
+                exited_late = True
             except subprocess.TimeoutExpired:
                 pass
         elif handoff is not None and not _still_running():
             # Declined for any reason, but it ended while that was decided: a finished call, not
-            # a timeout. The window has passed, so only the grace and busy caps bound the read.
+            # a timeout.
             timed_out = False
             timeout = None
             exited_late = True
