@@ -3,7 +3,8 @@
 
 """A DFlash sidecar drafts its own default depth when nothing names one: 3 on discrete CUDA (resident or with
 the routed experts spilled to host RAM), 5 on an integrated CUDA SoC ("unified", RTX Spark), 3 on an AMD APU
-("apu", Strix Halo; _mtp_draft_gpu_backend calls it "unified" too), 3 on every backend not measured yet, always clamped to the drafter's trained block size - 1. Before, a DFlash load fell through to the MTP depth
+("apu", Strix Halo; _mtp_draft_gpu_backend calls it "unified" too), 3 on every backend not measured yet,
+always clamped to the drafter's trained block size - 1. Before, a DFlash load fell through to the MTP depth
 rule (2 for Qwen4). A user depth still wins, and MTP loads keep the MTP rule."""
 
 from __future__ import annotations
