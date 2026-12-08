@@ -102,6 +102,14 @@ def test_an_empty_preference_conversation_is_refused_by_name(objective, empty):
         format_rl_dataset(Dataset.from_list([good, row]), objective)
 
 
+@pytest.mark.parametrize("cell", [None, "", "  "])
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_a_null_or_blank_preference_cell_is_refused_by_name(empty, cell):
+    good = {"prompt": "2+2?", "chosen": "4", "rejected": "5"}
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(Dataset.from_list([good, {**good, empty: cell}]), "dpo")
+
+
 def test_missing_roles_name_the_columns_found():
     with pytest.raises(ValueError, match = "chosen, rejected"):
         resolve_role_columns(["prompt", "text"], "orpo")
@@ -2104,3 +2112,15 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
     assert fold_system_into_user(rows)[0]["prompt"] == [
         {"role": "user", "content": "Think first.\n\n\n1+1?"}
     ]
+
+
+@pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
+def test_unsloth_optimizers_reach_an_rl_config(optim):
+    # TRL's own configs reject these names; SFT builds its args through the same helper.
+    from trl.trainer.dpo_config import DPOConfig
+
+    from core.training.rl import _build_config
+
+    with pytest.raises(ValueError):
+        DPOConfig(output_dir = "o", optim = optim, report_to = "none")
+    assert _build_config(DPOConfig, output_dir = "o", optim = optim, report_to = "none")
