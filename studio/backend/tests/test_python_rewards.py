@@ -4,6 +4,7 @@
 import gc
 import json
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -1362,3 +1363,26 @@ def test_a_reward_that_fills_its_folder_stops_the_worker(worker_factory, monkeyp
     assert time.monotonic() - started < 15
     with pytest.raises(python_rewards.PythonRewardError, match = "wrote more than"):
         worker.score(["filler"], ["p"], ["c"], {})
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("lsof") is None, reason = "POSIX with lsof")
+def test_a_reward_holding_deleted_files_open_stops_the_worker(worker_factory, monkeypatch):
+    # Deleted but still open, the bytes take disk while no folder scan sees them.
+    monkeypatch.setattr(python_rewards, "REWARD_WORKDIR_BYTES", 1024 * 1024)
+    monkeypatch.setattr(python_rewards, "_QUOTA_CHECK_SECONDS", 0.05)
+    code = (
+        "import os, time\n"
+        "held = []\n"
+        "def reward(completions, **kw):\n"
+        "    for i in range(8):\n"
+        "        f = open(f'gone-{i}.bin', 'wb')\n"
+        "        f.write(b'x' * 262144)\n"
+        "        f.flush()\n"
+        "        os.unlink(f'gone-{i}.bin')\n"
+        "        held.append(f)\n"
+        "    time.sleep(30)\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("hider", code)], batch_timeout = 20)
+    with pytest.raises(python_rewards.PythonRewardError, match = "wrote more than 1 MB"):
+        worker.score(["hider"], ["p"], ["c"], {})

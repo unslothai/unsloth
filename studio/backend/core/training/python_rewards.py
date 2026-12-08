@@ -275,9 +275,38 @@ def _reward_worker_preexec() -> None:
             pass
 
 
-def _workdir_over_quota(root: str) -> bool:
-    """Whether the folder holds more than the quota, counted without following links."""
-    total = entries = 0
+def _unlinked_open_bytes(pid: int) -> int:
+    """Bytes the worker tree holds in files it deleted but kept open (POSIX): no folder scan
+    sees them, and they still take disk."""
+    if os.name == "nt" or not shutil.which("lsof"):
+        return 0
+    pids = [pid]
+    try:
+        import psutil
+
+        pids += [c.pid for c in psutil.Process(pid).children(recursive = True)]
+    except Exception:  # noqa: BLE001 - the worker alone still counts
+        pass
+    try:
+        out = subprocess.run(
+            ["lsof", "-nP", "+L1", "-a", "-p", ",".join(map(str, pids)), "-Fs"],
+            capture_output = True,
+            text = True,
+            timeout = 10,
+            check = False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return sum(int(line[1:]) for line in out.splitlines() if line[:1] == "s" and line[1:].isdigit())
+
+
+def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
+    """Whether the worker holds more than the quota: its folder, counted without following
+    links, plus files it deleted but kept open."""
+    total = _unlinked_open_bytes(pid) if pid is not None else 0
+    if total > REWARD_WORKDIR_BYTES:
+        return True
+    entries = 0
     stack = [root]
     while stack:
         try:
@@ -410,7 +439,11 @@ class RewardWorker:
     def _check_quota(self) -> bool:
         """Stops the worker once its folder is over the quota; True if it is."""
         workdir, proc = self._workdir, self._proc
-        if not self._over_quota and workdir and _workdir_over_quota(workdir):
+        if (
+            not self._over_quota
+            and workdir
+            and _workdir_over_quota(workdir, proc.pid if proc is not None else None)
+        ):
             self._over_quota = True
             logger.warning("Python rewards: the reward worker went over its disk quota.")
             if proc is not None:
@@ -422,7 +455,7 @@ class RewardWorker:
     def _quota_error(self) -> PythonRewardError:
         return PythonRewardError(
             f"The Python rewards wrote more than {REWARD_WORKDIR_BYTES // (1024 * 1024)} MB "
-            f"(or {REWARD_WORKDIR_ENTRIES} files) to their folder, so the reward worker was stopped."
+            f"(or {REWARD_WORKDIR_ENTRIES} files) to disk, so the reward worker was stopped."
         )
 
     def _wait_for(self, filename: str, timeout: float) -> dict:
