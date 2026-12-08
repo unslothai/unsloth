@@ -6750,9 +6750,11 @@ def _get_hf_safetensors_total_params(
     return None
 
 
-# Checkpoints Core trains on as stored: transformers' block fp8 (experts stay fp8 or dequantize per layer) and
-# ModelOpt (NVFP4 experts stay packed). Sizing them as 16-bit doubles (fp8) or nearly triples (NVFP4) the weights.
-_STORED_WEIGHT_QUANT_METHODS = ("fp8", "modelopt")
+# Checkpoints Core trains on as stored, mirroring its load routing: transformers' fp8 (dequantized below sm_89),
+# a ModelOpt FP8 build (loaded as per-tensor fp8) and a ModelOpt NVFP4 build (experts stay packed on any card).
+# Core cannot keep a ModelOpt MIXED_PRECISION build packed, and Inkling 2 drops its ModelOpt config and dequantizes.
+_MODELOPT_FP8_ALGOS = ("FP8", "FP8_PER_TENSOR")
+_INKLING2_MODEL_TYPES = ("inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text")
 
 
 def _namespace_to_plain(value):
@@ -6766,26 +6768,37 @@ def _namespace_to_plain(value):
 
 
 def _stored_weight_quant_method(config) -> Optional[str]:
+    """``fp8_block`` (4-bit converts it to NF4), ``fp8`` or ``nvfp4`` when Core trains LoRA on the stored weights."""
     quant = _namespace_to_plain(getattr(config, "quantization_config", None))
     if not isinstance(quant, dict):
         return None
     method = str(quant.get("quant_method") or "").lower()
-    return method if method in _STORED_WEIGHT_QUANT_METHODS else None
+    if method == "fp8":
+        return "fp8_block" if quant.get("weight_block_size") else "fp8"
+    if method != "modelopt":
+        return None
+    text_config = getattr(config, "text_config", None)
+    model_types = {
+        str(getattr(c, "model_type", "") or "").lower()
+        for c in (config, text_config)
+        if c is not None
+    }
+    if model_types & set(_INKLING2_MODEL_TYPES):
+        return None
+    inner = quant.get("quantization")
+    algo = quant.get("quant_algo") or (inner.get("quant_algo") if isinstance(inner, dict) else None)
+    algo = str(algo or "").upper()
+    if algo == "NVFP4":
+        return "nvfp4"
+    return "fp8" if algo in _MODELOPT_FP8_ALGOS else None
 
 
 def _frozen_table_stored_bytes_per_param(config) -> int:
-    """1 when the checkpoint stores its n-gram / engram table in fp8 (modules_to_convert or a ModelOpt FP8 entry)."""
+    """1 when the checkpoint stores its n-gram / engram table in fp8 (``modules_to_convert``), else 2."""
     quant = _namespace_to_plain(getattr(config, "quantization_config", None))
     if not isinstance(quant, dict):
         return 2
     names = list(quant.get("modules_to_convert") or [])
-    layers = quant.get("quantized_layers")
-    if isinstance(layers, dict):
-        names += [
-            n
-            for n, spec in layers.items()
-            if isinstance(spec, dict) and str(spec.get("quant_algo", "")).upper() == "FP8"
-        ]
     return 1 if any("ngram_embedding" in str(n) or "engram" in str(n) for n in names) else 2
 
 
@@ -6831,7 +6844,7 @@ def _prequantized_weight_bytes(
 ) -> Optional[int]:
     """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes."""
     method = _stored_weight_quant_method(config)
-    if method is None or (method == "fp8" and not _fp8_weights_stay_fp8()):
+    if method is None or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
         return None
     local = _get_local_weight_size_bytes(model_name)
     if local:
@@ -7131,14 +7144,14 @@ def estimate_required_model_memory_gb(
         if table_bytes:
             metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
         extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
-        # LoRA on a block-fp8 / ModelOpt checkpoint keeps its weights as stored (an fp8 checkpoint with 4-bit
+        # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored (a block-fp8 checkpoint with 4-bit
         # requested converts to NF4 instead, which the qlora sizing above already models).
         method = _stored_weight_quant_method(config)
         stored_bytes = None
         if (
             training_method != "full"
             and method is not None
-            and not (method == "fp8" and load_in_4bit)
+            and not (method == "fp8_block" and load_in_4bit)
         ):
             stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
         if stored_bytes:

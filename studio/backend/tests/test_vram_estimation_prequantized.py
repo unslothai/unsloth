@@ -43,7 +43,10 @@ FP8_QUANT = {
     "weight_block_size": [128, 128],
     "modules_to_convert": ["ple.ple_embedding.ngram_embedding"],
 }
-MODELOPT_QUANT = {
+MODELOPT_QUANT = {"quant_method": "modelopt", "quant_algo": "NVFP4", "group_size": 16}
+MODELOPT_FP8_QUANT = {"quant_method": "modelopt", "quant_algo": "FP8"}
+# Core rewrites only a ModelOpt NVFP4 or FP8 build; a MIXED_PRECISION one is not kept packed.
+MODELOPT_MIXED_QUANT = {
     "quant_method": "modelopt",
     "quant_algo": "MIXED_PRECISION",
     "quantized_layers": {
@@ -59,8 +62,8 @@ def _ns(d):
     return d
 
 
-def _config(quant = None):
-    cfg = {"model_type": "qwen4_moe", "text_config": QWEN4_TEXT}
+def _config(quant = None, model_type = "qwen4_moe"):
+    cfg = {"model_type": model_type, "text_config": QWEN4_TEXT}
     if quant is not None:
         cfg["quantization_config"] = quant
     return _ns(cfg)
@@ -124,10 +127,38 @@ def test_fp8_lora_sizes_the_stored_fp8_weights(estimate):
 def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
     # Core drops load_in_4bit for a ModelOpt checkpoint: it trains LoRA on the packed NVFP4 weights either way.
     config = _config(MODELOPT_QUANT)
-    table = frozen_table_params(config)
+    table = frozen_table_params(config) * 2  # not listed as fp8: stored 16-bit
     for load_in_4bit in (False, True):
         _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
+    # NVFP4 stays packed on every card (dequantized per use), so no fp8 gate applies.
+    estimate.state["fp8_cards"] = False
+    _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = False)
+    assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
+
+
+def test_modelopt_fp8_keeps_fp8_with_4bit_and_dequantizes_below_sm89(estimate):
+    # Core loads it as per-tensor fp8, which the NF4 conversion does not take: 4-bit is dropped.
+    config = _config(MODELOPT_FP8_QUANT)
+    table = frozen_table_params(config) * 2
+    for load_in_4bit in (False, True):
+        _, weights_gb, _ = estimate(config, FP8_BYTES, load_in_4bit = load_in_4bit)
+        assert weights_gb == pytest.approx((FP8_BYTES - table) / GB, abs = 0.01)
+    estimate.state["fp8_cards"] = False
+    _, quantized, meta = estimate(config, FP8_BYTES, load_in_4bit = False)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
+@pytest.mark.parametrize(
+    "config",
+    [_config(MODELOPT_MIXED_QUANT), _config(MODELOPT_QUANT, model_type = "inkling2")],
+    ids = ["mixed_precision", "inkling2"],
+)
+def test_modelopt_builds_core_does_not_keep_packed_stay_16bit(estimate, config):
+    _, quantized, meta = estimate(config, NVFP4_BYTES, load_in_4bit = False)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
 
 
 def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
@@ -168,6 +199,8 @@ def test_table_left_on_the_gpu_is_charged(estimate, monkeypatch):
 
 def test_table_storage_width():
     assert hardware._frozen_table_stored_bytes_per_param(_config(FP8_QUANT)) == 1
-    assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 1
+    assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 2
     assert hardware._frozen_table_stored_bytes_per_param(_config({"quant_method": "fp8"})) == 2
     assert hardware._stored_weight_quant_method(_config({"quant_method": "bitsandbytes"})) is None
+    assert hardware._stored_weight_quant_method(_config({"quant_method": "fp8"})) == "fp8"
+    assert hardware._stored_weight_quant_method(_config(FP8_QUANT)) == "fp8_block"
