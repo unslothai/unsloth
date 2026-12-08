@@ -761,3 +761,15 @@ test("a shrunk context keeps its host terms at native, the bound that holds", ()
   assert.equal(result.hostShareBytes, 20 * GB);
   assert.equal(result.hostShareFit, "exceeds");
 });
+
+test("a nearly empty card that the model fills says so, not that VRAM is in use", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(6.9 * GB) },
+    { ...EIGHT_GB_CARD, freeGpuCapacityGb: 7, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(
+    result.advisory?.text,
+    "Needs nearly all of this GPU's memory. Auto will pick a shorter context to fit.",
+  );
+});
