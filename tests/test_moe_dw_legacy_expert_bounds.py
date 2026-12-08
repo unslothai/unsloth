@@ -3,8 +3,8 @@
 
 """Legacy grouped GEMM dW kernel (UNSLOTH_MOE_DW_KERNEL=legacy, and the per-expert kernel's fallback) must not
 read past an expert's last row: a partial M tile that pulls the next expert's Inf / NaN rows into the dot turns
-0 * Inf into NaN in this expert's dW. Covers the one sided TMA loads (permute_x keeps dY on TMA, permute_y keeps X
-on TMA) and the masked non-TMA loads, which must fill with zeros."""
+0 * Inf into NaN in this expert's dW. Covers TMA loads (one sided: permute_x keeps dY on TMA, permute_y keeps X
+on TMA; and both) and the masked non-TMA loads, which must fill with zeros."""
 
 import ast
 import sys
@@ -38,17 +38,31 @@ def _kw(call, name):
     return next((k.value for k in call.keywords if k.arg == name), None)
 
 
-def test_legacy_dW_descriptors_end_at_expert_rows():
+def test_legacy_dW_tma_loads_zero_rows_past_expert():
     fn = _kernel_def("_grouped_gemm_dW_kernel")
-    shapes = {}
-    for call in _calls(fn, "make_tensor_descriptor"):
-        base = ast.unparse(call.args[0])
-        if base in ("x_ptr", "dY_ptr"):
-            shapes.setdefault(base, []).append(ast.unparse(_kw(call, "shape")))
-    assert set(shapes) == {"x_ptr", "dY_ptr"}, shapes
-    for base, got in shapes.items():
-        # One descriptor per operand, bounded by this expert's end row, built whenever that operand uses TMA.
-        assert len(got) == 1 and got[0].startswith("[m_end,"), (base, got)
+    descs = [ast.unparse(c.args[0]) for c in _calls(fn, "make_tensor_descriptor")]
+    assert sorted(d for d in descs if d in ("x_ptr", "dY_ptr")) == ["dY_ptr", "x_ptr"], descs
+    parent = {child: node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+    guarded = set()
+    for call in _calls(fn, "load"):
+        name = ast.unparse(call.func)
+        if name not in ("x_desc.load", "dY_desc.load"):
+            continue
+        # The descriptors span every expert: a partial M tile's extra rows must never reach the dot.
+        node = parent[call]
+        if name == "x_desc.load":
+            assert isinstance(node, ast.Call) and ast.unparse(node.func) == "tl.where", ast.unparse(
+                node
+            )
+            assert (
+                ast.unparse(node.args[0]) == "in_expert" and ast.literal_eval(node.args[2]) == 0.0
+            )
+        else:
+            while not isinstance(node, ast.If):
+                node = parent[node]
+            assert "m_block_size == BLOCK_SIZE_M" in ast.unparse(node.test), ast.unparse(node.test)
+        guarded.add(name)
+    assert guarded == {"x_desc.load", "dY_desc.load"}, guarded
 
 
 def test_legacy_dW_masked_loads_fill_zero():
@@ -66,6 +80,10 @@ def _gg():
     pytest.importorskip("triton", reason = "the grouped GEMM is a Triton kernel")
     if not torch.cuda.is_available():
         pytest.skip("grouped GEMM needs a CUDA device")
+    import triton.language as tl
+
+    if not hasattr(tl, "make_tensor_descriptor"):
+        pytest.skip("the dW kernels call tl.make_tensor_descriptor, which this Triton lacks")
     try:
         from unsloth.kernels.moe.grouped_gemm import interface as gg
     except Exception as exc:  # pragma: no cover - depends on the installed stack
@@ -158,6 +176,7 @@ def _check(gg, monkeypatch, mode, dtype, poison, tma_x, tma_dy):
         ("permute_y", True, False),
         ("none", True, False),
         ("none", False, True),
+        ("none", True, True),
     ],
 )
 def test_legacy_dW_one_sided_tma_stays_in_expert(monkeypatch, mode, tma_x, tma_dy, dtype, poison):
