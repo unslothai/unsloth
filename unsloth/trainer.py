@@ -1276,6 +1276,13 @@ def _string_model_trust_remote_code(config_arg):
     return getattr(config_arg, "trust_remote_code", None)
 
 
+def _dispatches_batches(config) -> bool:
+    accelerator_config = getattr(config, "accelerator_config", None)
+    if isinstance(accelerator_config, dict):
+        return accelerator_config.get("dispatch_batches") is True
+    return getattr(accelerator_config, "dispatch_batches", None) is True
+
+
 def _is_streaming_dataset(dataset) -> bool:
     if dataset is None:
         return False
@@ -2330,9 +2337,12 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             boundary_blocker is None
             and splits_rows_per_document(model, model_types)
-            and any(_is_streaming_dataset(dataset) for dataset in (train_dataset, eval_dataset))
+            and (
+                _dispatches_batches(config_arg)
+                or any(_is_streaming_dataset(dataset) for dataset in (train_dataset, eval_dataset))
+            )
         ):
-            # Accelerate dispatches streaming batches by slicing every tensor on dim 0, packed_seq_lengths included,
+            # Accelerate dispatch (streaming, or dispatch_batches) slices every tensor on dim 0, packed_seq_lengths included,
             # so the per-document split loses its documents; streaming batches stay padded.
             boundary_blocker = "DeepSeek-V4.1 with a streaming dataset"
         # Read before __init__: the compiled trainer ends it with model.for_inference(), which sets the flag.
@@ -2681,7 +2691,10 @@ def _patch_sft_trainer_auto_packing(trl_module):
             if (
                 late is None
                 and (packing_active or getattr(config_arg, "padding_free", False))
-                and any(_is_streaming_dataset(d) for d in (train_dataset, eval_dataset))
+                and (
+                    _dispatches_batches(config_arg)
+                    or any(_is_streaming_dataset(d) for d in (train_dataset, eval_dataset))
+                )
             ):
                 late = "streaming dataset"
             if late is not None:

@@ -548,6 +548,14 @@ def test_streaming_datasets_stay_padded(monkeypatch):
     args = _sft(monkeypatch, model, train_dataset = Stream(), padding_free = True)
     assert args.padding_free is False
     assert args.packing is False
+    # Accelerate dispatch slices map-style batches the same way.
+    args = _sft(
+        monkeypatch,
+        _tiny_native(),
+        padding_free = True,
+        accelerator_config = {"dispatch_batches": True, "split_batches": True},
+    )
+    assert args.padding_free is False
     # Named eval splits.
     args = _sft(monkeypatch, _tiny_native(), eval_dataset = {"val": Stream()}, padding_free = True)
     assert args.padding_free is False
@@ -573,6 +581,8 @@ def test_grpo_keeps_packed_forwards_on_for_the_native_port():
     assert model.__dict__["_unsloth_packing_boundary_checked"] is True
     assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is True
     assert getattr(model, "_unsloth_seq_packing_nograd_ok", True) is True
+    # Scorer bins are token-capped: relayout groups stay within the packed row's tokens.
+    assert model.model._unsloth_relayout_min_rows == 1
 
 
 @needs_native

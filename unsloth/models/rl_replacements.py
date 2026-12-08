@@ -2420,7 +2420,10 @@ def _unsloth_grpo_enable_packed_varlen(self, unwrapped):
     if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() in ("0", "false", "no", "off"):
         return
     try:
-        from unsloth.utils.packing import _enable_hf_packed_attention
+        from unsloth.utils.packing import _enable_hf_packed_attention, set_relayout_min_rows
+
+        # Packed scorer bins honour a token cap: a per-document relayout must not widen past it.
+        set_relayout_min_rows(unwrapped, True)
         _enable_hf_packed_attention(unwrapped, self)
     except Exception as e:
         if UNSLOTH_ENABLE_LOGGING:
