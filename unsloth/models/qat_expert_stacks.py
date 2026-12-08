@@ -72,7 +72,10 @@ def _qdq_2d_or_3d(w, quantizer):
         scale = None
         if quantizer.use_per_tensor_scale:
             if nvfp4_expert_amax is not None:
-                amax = nvfp4_expert_amax(w)
+                from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+                # Weights change only at optimizer.step(): micro batches and recomputes reuse the amax.
+                amax = cached_weight_amax(w, nvfp4_expert_amax)
             elif w.dim() == 3:
                 amax = torch.amax(torch.abs(w), dim = (1, 2), keepdim = True)
             else:

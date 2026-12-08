@@ -1,0 +1,228 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""NVFP4 QAT reuses a trainable weight's amax until optimizer.step() (CPU): one amax per stack per step under
+gradient accumulation + checkpoint recompute, bitwise-identical losses / grads / weights, invalidated by any
+in-place write and by every optimizer step."""
+
+import importlib
+import os
+import pathlib
+import sys
+import types
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch.utils.checkpoint import checkpoint
+
+pytest.importorskip("torchao")
+try:
+    from torchao.prototype.mx_formats import NVFP4DynamicActivationNVFP4WeightConfig
+except Exception:  # pragma: no cover
+    pytest.skip("torchao without NVFP4", allow_module_level = True)
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1] / "unsloth"
+_PKG = "_nvfp4_amax_cache_pkg"
+
+
+def _load(name):
+    # unsloth/ as a bare package: relative imports (..kernels) resolve without importing unsloth.
+    if _PKG not in sys.modules:
+        for sub, path in (
+            ("", _ROOT),
+            (".models", _ROOT / "models"),
+            (".kernels", _ROOT / "kernels"),
+        ):
+            mod = types.ModuleType(_PKG + sub)
+            mod.__path__ = [str(path)]
+            sys.modules[_PKG + sub] = mod
+    return importlib.import_module(f"{_PKG}.{name}")
+
+
+cache = _load("kernels.nvfp4_amax_cache")
+fused = _load("kernels.nvfp4_fused_quant")
+qes = _load("models.qat_expert_stacks")
+
+E, H, I = 4, 32, 32
+
+
+@pytest.fixture(autouse = True)
+def _fresh(monkeypatch):
+    monkeypatch.delenv(cache.NVFP4_AMAX_CACHE_ENV, raising = False)
+    cache.clear_nvfp4_amax_cache()
+    yield
+    cache.clear_nvfp4_amax_cache()
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    calls = []
+    real = fused.nvfp4_expert_amax
+
+    def nvfp4_expert_amax(w):
+        calls.append(w.shape)
+        return real(w)
+
+    monkeypatch.setattr(fused, "nvfp4_expert_amax", nvfp4_expert_amax)
+    return calls
+
+
+class Qwen3MoeExperts(torch.nn.Module):  # the name marks (E, N, K) storage
+    def __init__(self):
+        super().__init__()
+        self.hidden_dim = H
+        self.gate_up_proj = torch.nn.Parameter(torch.randn(E, 2 * I, H) * 0.1)
+        self.down_proj = torch.nn.Parameter(torch.randn(E, H, I) * 0.1)
+
+    def forward(self, x, probs):
+        out = 0
+        for e in range(E):
+            g, u = torch.nn.functional.linear(x, self.gate_up_proj[e]).chunk(2, -1)
+            h = torch.nn.functional.linear(torch.nn.functional.silu(g) * u, self.down_proj[e])
+            out = out + probs[..., e : e + 1] * h
+        return out
+
+
+class Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.router = torch.nn.Linear(H, E, bias = False)
+        self.experts = Qwen3MoeExperts()
+
+    def forward(self, x):
+        return x + self.experts(x, self.router(x).softmax(-1))
+
+
+class Tiny(torch.nn.Module):
+    def __init__(self, layers = 2):
+        super().__init__()
+        self.layers = torch.nn.ModuleList(Block() for _ in range(layers))
+        self.head = torch.nn.Linear(H, 8, bias = False)
+
+    def forward(self, x):
+        for layer in self.layers:
+            x = checkpoint(layer, x, use_reentrant = False)  # backward recomputes the forward
+        return self.head(x)
+
+
+def _model(dtype = torch.float32):
+    torch.manual_seed(0)
+    model = Tiny().to(dtype)
+    config = SimpleNamespace(
+        qat_scheme = "nvfp4",
+        base_config_and_filter_fns = [
+            (NVFP4DynamicActivationNVFP4WeightConfig(use_triton_kernel = False), None)
+        ],
+    )
+    assert qes.prepare_expert_stacks_for_qat(model, config) == 4
+    return model
+
+
+def _train(
+    model,
+    steps = 2,
+    ga = 4,
+    dtype = torch.float32,
+):
+    gen = torch.Generator().manual_seed(1)
+    batches = [torch.randn(2, 5, H, generator = gen).to(dtype) for _ in range(steps * ga)]
+    targets = [torch.randint(0, 8, (2, 5), generator = gen) for _ in range(steps * ga)]
+    opt = torch.optim.AdamW(model.parameters(), lr = 1e-2)
+    losses, grads = [], []
+    for s in range(steps):
+        for m in range(ga):
+            i = s * ga + m
+            logits = model(batches[i])
+            loss = torch.nn.functional.cross_entropy(
+                logits.float().flatten(0, 1), targets[i].flatten()
+            )
+            (loss / ga).backward()
+            losses.append(loss.detach())
+        grads.append([p.grad.clone() for p in model.parameters()])
+        opt.step()
+        opt.zero_grad(set_to_none = True)
+    return losses, grads, [p.detach().clone() for p in model.parameters()]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_one_amax_per_stack_per_step_and_bitwise_identical(counted, monkeypatch, dtype):
+    stacks, ga, steps = 4, 4, 2
+    model = _model(dtype)
+    counted.clear()  # prepare's one-expert shape probe
+    cache.clear_nvfp4_amax_cache()
+    hits0 = cache.nvfp4_amax_cache_stats()["hits"]
+    on = _train(model, steps, ga, dtype)
+    on_calls = len(counted)
+    # Forward + checkpoint recompute per micro batch would be 2 * ga per stack; the cache keeps one per step.
+    assert on_calls == stacks * steps, on_calls
+    hits = cache.nvfp4_amax_cache_stats()["hits"] - hits0
+    assert hits == stacks * steps * (2 * ga - 1), hits
+
+    counted.clear()
+    monkeypatch.setenv(cache.NVFP4_AMAX_CACHE_ENV, "0")
+    model = _model(dtype)
+    counted.clear()
+    off = _train(model, steps, ga, dtype)
+    assert len(counted) == stacks * steps * 2 * ga
+
+    for a, b in zip(on[0], off[0]):
+        assert torch.equal(a, b)
+    for ga_on, ga_off in zip(on[1], off[1]):
+        for a, b in zip(ga_on, ga_off):
+            assert torch.equal(a, b)
+    for a, b in zip(on[2], off[2]):
+        assert torch.equal(a, b)
+
+
+@torch.no_grad()  # as the fake quantizers call it: an amax carrying a graph is never cached
+def test_invalidation():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    a1 = cache.cached_weight_amax(p, amax)
+    assert cache.cached_weight_amax(p, amax) is a1
+    # A transposed view of the same parameter: its own entry, then a hit.
+    v = cache.cached_weight_amax(p.transpose(1, 2), amax)
+    assert cache.cached_weight_amax(p.transpose(1, 2), amax) is v
+    # An in-place write bumps the version: recomputed, new value.
+    p.mul_(2)
+    a2 = cache.cached_weight_amax(p, amax)
+    assert a2 is not a1 and torch.equal(a2, a1 * 2)
+
+    # Any optimizer step drops the cache, also one that writes without bumping the version.
+    class RawWrite(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self, closure = None):
+            for group in self.param_groups:
+                for q in group["params"]:
+                    q.data.mul_(3)  # .data: no version bump on q
+
+    before = p._version
+    RawWrite([p]).step()
+    assert p._version == before
+    a3 = cache.cached_weight_amax(p, amax)
+    assert torch.equal(a3, a1 * 6)
+
+
+@torch.no_grad()
+def test_not_cached():
+    amax = fused.nvfp4_expert_amax
+    frozen = torch.nn.Parameter(torch.randn(E, 16, 32), requires_grad = False)
+    plain = torch.randn(E, 16, 32, requires_grad = True)  # merged QAT-LoRA's W + delta
+    for t in (frozen, plain):
+        assert cache.cached_weight_amax(t, amax) is not cache.cached_weight_amax(t, amax)
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    os.environ[cache.NVFP4_AMAX_CACHE_ENV] = "0"
+    try:
+        assert cache.cached_weight_amax(p, amax) is not cache.cached_weight_amax(p, amax)
+    finally:
+        del os.environ[cache.NVFP4_AMAX_CACHE_ENV]
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+    with torch.inference_mode():
+        inf = torch.nn.Parameter(torch.randn(E, 16, 32))
+        assert cache.cached_weight_amax(inf, amax) is not cache.cached_weight_amax(inf, amax)
+    with torch.enable_grad():  # an amax with a graph (amax outside no_grad) is not kept
+        assert cache.cached_weight_amax(p, amax) is not cache.cached_weight_amax(p, amax)
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)

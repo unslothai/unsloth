@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team.
+
+"""Step-scoped cache of the NVFP4 per-tensor / per-expert weight amax for fake quantized QAT.
+
+NVFP4 QAT fake quantizes a trainable weight on every forward: each gradient accumulation micro batch and each
+gradient checkpointing recompute first reads the whole weight once just for its amax (the per-tensor scale),
+then again to quantize it. The weight only changes at optimizer.step(), so the amax is kept (a few bytes per
+weight or expert) and reused until then: every later micro batch and recompute skips the extra full-weight read.
+The cached value is the one the same call would compute, so losses and gradients are bitwise identical.
+
+An entry is served only while all of these still hold: the weight is the same live nn.Parameter (or a view of
+one) that requires grad, with the same storage pointer, offset, shape, strides, dtype, device, version counter
+(any in-place write bumps it) and CUDA stream. Every optimizer step (any torch.optim.Optimizer, also ones that
+write weights through raw pointers without bumping the version) drops the whole cache. Frozen weights, plain
+tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference tensors, torch.compile traces and
+fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
+
+import os
+import weakref
+
+import torch
+
+__all__ = [
+    "NVFP4_AMAX_CACHE_ENV",
+    "nvfp4_amax_cache_enabled",
+    "cached_weight_amax",
+    "clear_nvfp4_amax_cache",
+    "nvfp4_amax_cache_stats",
+]
+
+NVFP4_AMAX_CACHE_ENV = "UNSLOTH_NVFP4_AMAX_CACHE"
+
+# (id(root parameter), amax function name, view key) -> (weakref to the root parameter, version, amax tensor)
+_CACHE = {}
+_STATS = {"hits": 0, "misses": 0, "clears": 0}
+_HOOK = []
+
+
+def nvfp4_amax_cache_enabled() -> bool:
+    return os.environ.get(NVFP4_AMAX_CACHE_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
+def clear_nvfp4_amax_cache():
+    if _CACHE:
+        _CACHE.clear()
+        _STATS["clears"] += 1
+
+
+def nvfp4_amax_cache_stats():
+    return dict(_STATS, entries = len(_CACHE))
+
+
+def _on_optimizer_step(optimizer, args, kwargs):
+    clear_nvfp4_amax_cache()
+
+
+def _install_hook():
+    if _HOOK:
+        return True
+    try:
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+        _HOOK.append(register_optimizer_step_post_hook(_on_optimizer_step))
+        return True
+    except Exception:
+        # No global optimizer hook: caching could outlive a weight update, so never cache.
+        return False
+
+
+def _cacheable_root(w):
+    """The live trainable nn.Parameter `w` is (or views), else None."""
+    if type(w) not in (torch.Tensor, torch.nn.Parameter):
+        return None
+    root = w if w._base is None else w._base
+    if type(root) is not torch.nn.Parameter or not root.requires_grad:
+        return None
+    if w.is_inference() or root.is_inference():
+        return None
+    return root
+
+
+def _declined(w):
+    if torch.compiler.is_compiling() or torch.jit.is_tracing():
+        return True
+    stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if stack is not None and stack() != 0:
+        return True
+    try:
+        from torch._C._functorch import is_functorch_wrapped_tensor
+        if is_functorch_wrapped_tensor(w):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def cached_weight_amax(w, amax_fn):
+    """amax_fn(w), served from the step-scoped cache when `w` is an unchanged trainable parameter (or a view)."""
+    if not nvfp4_amax_cache_enabled() or _declined(w):
+        return amax_fn(w)
+    root = _cacheable_root(w)
+    if root is None or not _install_hook():
+        return amax_fn(w)
+    stream = torch.cuda.current_stream(w.device).cuda_stream if w.is_cuda else 0
+    key = (
+        id(root),
+        getattr(amax_fn, "__qualname__", repr(amax_fn)),
+        w.data_ptr(),
+        w.storage_offset(),
+        tuple(w.shape),
+        tuple(w.stride()),
+        w.dtype,
+        w.device,
+        stream,
+    )
+    version = w._version
+    entry = _CACHE.get(key)
+    if entry is not None and entry[0]() is root and entry[1] == version:
+        _STATS["hits"] += 1
+        return entry[2]
+    _STATS["misses"] += 1
+    amax = amax_fn(w)
+    if amax.requires_grad:  # a graph would be kept alive and reused across steps
+        return amax
+    # One entry per weight view: a newer version replaces the old one.
+    _CACHE[key] = (weakref.ref(root), version, amax)
+    return amax

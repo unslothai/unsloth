@@ -11115,18 +11115,28 @@ def _nvfp4_qat_linear_op():
 
     from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
 
-    def quantize(t, per_tensor, swizzled):
+    from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+    def quantize(
+        t,
+        per_tensor,
+        swizzled,
+        weight = False,
+    ):
         scale = None
         if per_tensor:
             from .qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
-            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(nvfp4_amax(t)))
+
+            # A trainable weight's amax is reused until optimizer.step() (micro batches, recomputes).
+            amax = cached_weight_amax(t, nvfp4_amax) if weight else nvfp4_amax(t)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         fused = to_nvfp4_fused(t, scale, swizzled)
         if fused is not None:
             return fused
         return NVFP4Tensor.to_nvfp4(t, per_tensor_scale = scale, is_swizzled_scales = swizzled)
 
     def quantize_weight(weight, per_tensor, swizzled, triton):
-        weight = quantize(weight, per_tensor, swizzled)
+        weight = quantize(weight, per_tensor, swizzled, weight = True)
         weight.use_triton_kernel = triton
         return weight
 
