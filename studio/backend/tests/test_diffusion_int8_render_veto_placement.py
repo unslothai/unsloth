@@ -402,3 +402,20 @@ def test_another_owners_cancel_keeps_the_noted_placement(disk):
         with defer.allow():  # a nested arm (another owner) failing
             g8.cancel_deferred_race(owner = defer.current_owner())
         assert g8._NOTED_PLACE == {"place": "streaming"}
+
+
+def test_a_cancelled_h3_load_forgets_the_placement_it_noted():
+    """The H3 image load notes its placement before its own cancel check and has no generic-path rollback: a cancel
+    there must drop what it noted, as the generic load's rollback does."""
+    import ast
+    import inspect
+    import textwrap
+    from core.inference import diffusion as dif
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(dif.DiffusionBackend._load_h3_image_locked)))
+    calls = {
+        n.func.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert {"note_int8_placement", "_cancel_int8_defer_of_this_load"} <= calls

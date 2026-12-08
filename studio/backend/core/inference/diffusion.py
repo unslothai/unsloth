@@ -14972,10 +14972,18 @@ class DiffusionBackend:
         note_int8_placement(
             pipe, policy, logger, residency = plan.placement if policy == OFFLOAD_STREAMING else None
         )
-        with self._load_cancel_lock:
-            self._raise_if_load_cancelled(load_token)
-            self._publish_state_locked(state)
-            commit_load_budget_fraction("image")
+        published = False
+        try:
+            with self._load_cancel_lock:
+                self._raise_if_load_cancelled(load_token)
+                self._publish_state_locked(state)
+                published = True
+                commit_load_budget_fraction("image")
+        except BaseException:
+            if not published:
+                # cancelled before publishing: its deferred race shapes and noted placement go with it
+                _cancel_int8_defer_of_this_load()
+            raise
         logger.info("diffusion.loaded: repo=%s family=%s %s", repo_id, fam.name, report.as_dict())
         return self.status()
 
