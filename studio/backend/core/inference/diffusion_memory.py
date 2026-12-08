@@ -4942,11 +4942,9 @@ def refine_plan_from_loaded_weights(
                     _resident_dit_mib(off) > _resident_dit_mib(on)
                     or _headroom_mib(off) > _headroom_mib(on)
                 ):
+                    # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
+                    setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
                     labels = off_labels
-                    try:
-                        setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
-                    except Exception:  # noqa: BLE001
-                        pass
                     if logger is not None:
                         logger.info(
                             "diffusion.memory: placed from the graph-free peak (the denoiser stays "
