@@ -31,6 +31,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     defer._reset_for_tests()
     monkeypatch.setattr(g8, "_NOTED_PLACE", {})
+    monkeypatch.setattr(g8, "_NOTED_OWNER", {})
     for d in _cut_dicts():
         d.pop(_IDX, None)
     yield
@@ -354,3 +355,87 @@ def test_streaming_reads_the_denoiser_residency_as_group_offload_does(disk, monk
     monkeypatch.setattr(dif, "denoiser_offload", lambda pipe, p: seen.append(p) or "resident")
     dif.note_int8_placement(object(), "streaming")
     assert g8._NOTED_PLACE == {"place": "streaming:resident"} and seen == [dif.OFFLOAD_GROUP]
+
+
+def test_a_layer_split_load_is_its_own_placement(disk, monkeypatch):
+    """A layer-split load runs per-block graphs and copies activations across cards every step, and its render check
+    stores one verdict per card: that veto is no verdict on a later single-card resident load ("none") of the card."""
+    from core.inference import diffusion as dif
+    from core.inference import diffusion_layer_split as ls
+
+    class _Pipe:
+        transformer = object()
+
+    pipe = _Pipe()
+    monkeypatch.setattr(ls, "is_layer_split", lambda m: m is pipe.transformer)
+    dif.note_int8_placement(pipe, "none")
+    assert g8._NOTED_PLACE == {"place": "none:layer_split"}
+    dif.note_int8_placement(object(), "none")
+    assert g8._NOTED_PLACE == {"place": "none"}
+
+
+def test_a_layer_split_veto_does_not_reach_a_single_card_resident_load(disk):
+    _veto_under("none:layer_split")
+    assert _load("none") == 0
+    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+
+
+def test_a_cancelled_load_forgets_the_placement_it_noted(disk):
+    """note_int8_placement runs before the load's cancel check: a cancelled or failed load cleans up under its own
+    owner (no unload), so the placement it noted must not reach the next swap (a video load, unarmed)."""
+    _veto_under("streaming")
+    with defer.allow():
+        g8.note_placement("streaming", None, indices = [])
+        g8.cancel_deferred_race(owner = defer.current_owner())
+    assert g8._NOTED_PLACE == {}
+    _load()
+    g8._swap_reset(_IDX)  # the next swap, no defer owner
+    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
+    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
+    assert g8._CUT_PLACE.get(_IDX) is None
+    assert g8._step_apply(_IDX, None) == 0 and g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+
+
+def test_another_owners_cancel_keeps_the_noted_placement(disk):
+    with defer.allow():
+        g8.note_placement("streaming", None, indices = [])
+        with defer.allow():  # a nested arm (another owner) failing
+            g8.cancel_deferred_race(owner = defer.current_owner())
+        assert g8._NOTED_PLACE == {"place": "streaming"}
+
+
+def test_a_failed_h3_load_forgets_the_placement_it_noted(disk, monkeypatch):
+    """The H3 image load returns before the generic load's rollback: a failure anywhere before it publishes (here
+    while building the pipeline, after an earlier step of this load noted a placement) drops what this load noted."""
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as dif
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    def _boom(*a, **k):
+        raise RuntimeError("load failed")
+
+    monkeypatch.setattr(h3i, "load_minimax_h3_image_pipeline", _boom)
+    fake = SimpleNamespace(
+        _h3_image_dit_source_hook = lambda token: None,
+        _h3_image_te_source_hook = lambda token: None,
+        _raise_if_load_cancelled = lambda token: None,
+    )
+    kwargs = dict(
+        repo_id = "r",
+        display_repo_id = None,
+        base = "r",
+        fetch_base = "r",
+        fam = SimpleNamespace(name = "h3"),
+        target = SimpleNamespace(dtype = None, device = "cpu"),
+        hf_token = None,
+        local_files_only = True,
+        transformer_quant = None,
+        text_encoder_quant = None,
+        load_token = 1,
+    )
+    with defer.allow():
+        g8.note_placement("streaming", None, indices = [])
+        with pytest.raises(RuntimeError, match = "load failed"):
+            dif.DiffusionBackend._load_h3_image_locked(fake, **kwargs)
+        assert g8._NOTED_PLACE == {} and g8._NOTED_OWNER == {}
