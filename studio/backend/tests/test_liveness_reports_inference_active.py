@@ -298,7 +298,7 @@ def test_liveness_covers_a_model_load_in_flight():
 
 
 def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
-    """The watchdog reads the count from stdout; it must cover start and end, under the event name commands.rs reads."""
+    """The watchdog reads the count from stdout; it must cover start and end, under the event name process.rs parses."""
     import ast
     import importlib
 
@@ -312,7 +312,8 @@ def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
     monkeypatch.setattr(routes_inference, "logger", _Recorder())
     routes_inference._log_model_loads_in_flight(2)
     assert calls == [("model_loads_in_flight", {"count": 2})]
-    assert '"model_loads_in_flight"' in _COMMANDS_RS.read_text(encoding = "utf-8").replace("\\", "")
+    process_rs = (_COMMANDS_RS.parent / "process.rs").read_text(encoding = "utf-8")
+    assert 'const EVENT: &str = "\\"model_loads_in_flight\\"";' in process_rs
 
     source = Path(routes_inference.__file__).read_text(encoding = "utf-8")
     gated = next(

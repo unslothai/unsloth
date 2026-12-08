@@ -84,34 +84,10 @@ fn watchdog_may_still_act(
     current_generation == watched_generation && has_owned && !shutting_down
 }
 
-/// Latest `model_loads_in_flight` count on backend stdout: a load can stall the backend before any
-/// probe reports the busy marker (#22198).
-fn backend_logs_show_model_load<'a>(logs: impl DoubleEndedIterator<Item = &'a String>) -> bool {
-    const EVENT: &str = "\"model_loads_in_flight\"";
-    const COUNT: &str = "\"count\":";
-    for line in logs.rev() {
-        let Some(at) = line.find(EVENT) else {
-            continue;
-        };
-        let Some(count_at) = line[at..].find(COUNT) else {
-            return false;
-        };
-        let digits: String = line[at + count_at + COUNT.len()..]
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        return digits
-            .parse::<u64>()
-            .map(|count| count > 0)
-            .unwrap_or(false);
-    }
-    false
-}
-
+/// A load can stall the backend before any probe reports the busy marker (#22198).
 fn backend_model_load_in_flight(state: &BackendState) -> bool {
     match state.lock() {
-        Ok(proc) => backend_logs_show_model_load(proc.logs.iter()),
+        Ok(proc) => proc.model_loads_in_flight > 0,
         Err(_) => false,
     }
 }
@@ -1580,23 +1556,21 @@ mod tests {
 
     #[test]
     fn a_model_load_logged_on_stdout_widens_the_stall_budget() {
-        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        use crate::process::model_loads_in_flight_count as count;
         let started = r#"[backend] {"timestamp": "2026-12-08T08:26:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 1}"#;
         let finished = r#"[backend] {"timestamp": "2026-12-08T08:29:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 0}"#;
         let other =
             r#"[backend] {"event": "inference_load_progress", "phase": "mmap", "percent": 0}"#;
-        assert!(!super::backend_logs_show_model_load(lines(&[]).iter()));
-        assert!(!super::backend_logs_show_model_load(lines(&[other]).iter()));
-        assert!(super::backend_logs_show_model_load(
-            lines(&[started, other]).iter()
-        ));
-        assert!(!super::backend_logs_show_model_load(
-            lines(&[started, finished, other]).iter()
-        ));
-        assert!(super::backend_logs_show_model_load(
-            lines(&[started, finished, started]).iter()
-        ));
-        let loading = super::backend_logs_show_model_load(lines(&[started]).iter());
+        assert_eq!(count(started), Some(1));
+        assert_eq!(count(finished), Some(0));
+        assert_eq!(count(other), None);
+        assert_eq!(count(r#"{"event": "model_loads_in_flight"}"#), None);
+
+        let state: super::BackendState = Default::default();
+        assert!(!super::backend_model_load_in_flight(&state));
+        state.lock().unwrap().model_loads_in_flight = 1;
+        let loading = super::backend_model_load_in_flight(&state);
+        assert!(loading);
         assert_eq!(
             super::watchdog_failure_budget(false || loading, true),
             super::HEALTH_WATCHDOG_MAX_FAILURES_BUSY

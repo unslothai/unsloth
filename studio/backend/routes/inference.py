@@ -19828,7 +19828,7 @@ def model_load_in_flight() -> bool:
 
 
 def _log_model_loads_in_flight(count: int) -> None:
-    """Read from stdout by the desktop watchdog (commands.rs), which may see no probe answer before the stall."""
+    """Read from stdout by the desktop watchdog (process.rs), which may see no probe answer before the stall."""
     logger.info("model_loads_in_flight", count = count)
 
 
