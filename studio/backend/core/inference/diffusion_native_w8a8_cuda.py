@@ -123,6 +123,7 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
         with torch.inference_mode(False):
             if not prepare(torch.device("cuda", index)):
                 return False
+            _tma_load_retry(index)
         return gemm_enabled_for(index) and index in _STATE["tiles"]
     except Exception:  # noqa: BLE001 - unknown keeps AUTO's bf16
         return False
@@ -866,6 +867,26 @@ def _gemm_probe(index: int) -> Optional[str]:
     # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
     _STATE.setdefault("gemm_probing", set()).add(index)
     _STATE["gemm"][index] = True
+    for a, w, xs, ws, b, cfg in _gemm_probe_cases(index):
+        if not torch.equal(
+            g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True),
+            reference_gemm(a, w, xs, ws, b),
+        ):
+            return f"native epilogue differs (tile {cfg}, {tuple(a.shape)} x {tuple(w.shape)})"
+        a = w = xs = ws = b = None  # released before the next case (or the TMA probe) allocates
+    _tma_verdict(index, "tma", lambda: _tma_probe(index))
+    torch.cuda.synchronize(torch.device("cuda", index))
+    return None
+
+
+def _gemm_probe_cases(index: int) -> Any:
+    """``_GEMM_PROBE_SHAPES`` plus the rounding-tie operands, on card ``index`` one case at a time as (a, w, xs, ws,
+    bias, tile): the cases this card's native tile covers. Seeded, so every call yields the same operands; nothing
+    stays resident past the case the caller holds."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
@@ -876,8 +897,9 @@ def _gemm_probe(index: int) -> Optional[str]:
         cases.append((a, w, b))
     ta, tw = g8.tie_operands(dev)
     cases.append((ta.cpu(), tw.cpu(), None))
-    runs = []
-    for a, w, b in cases:
+    del ta, tw
+    while cases:
+        a, w, b = cases.pop(0)
         a, w = a.to(dev), w.to(dev)
         b = b.to(dev) if b is not None else None
         xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
@@ -885,35 +907,89 @@ def _gemm_probe(index: int) -> Optional[str]:
         cfg = _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
         if cfg is None or not g8._aligned(a, w):
             continue
-        if not torch.equal(
-            g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True),
-            reference_gemm(a, w, xs, ws, b),
-        ):
-            return f"native epilogue differs (tile {cfg}, {tuple(a.shape)} x {tuple(w.shape)})"
-        runs.append((a, w, xs, ws, b))
-    _STATE["tma"][index] = _tma_probe(index, runs)
-    torch.cuda.synchronize(dev)
-    return None
+        yield a, w, xs, ws, b, cfg
+        del a, w, b, xs, ws
 
 
-def _tma_probe(index: int, runs: list) -> Optional[tuple]:
+def _tma_probe(index: int) -> Optional[tuple]:
     """This arch's TMA tile (``g8.tma_config``: sm_120, ``UNSLOTH_DIFFUSION_INT8_GEMM_TMA=0`` off) when the TMA kernel
-    with the native epilogue equals ``reference_gemm`` bit for bit on every ``_gemm_probe`` case, else None."""
+    with the native epilogue equals ``reference_gemm`` bit for bit on every ``_gemm_probe`` case, else None. Other
+    archs return before any operand is built. Out of memory raises: no verdict (``_tma_verdict``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8
 
     try:
         tile = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
-        if tile is None or g8._tensor_descriptor() is None or not runs:
+        if tile is None or g8._tensor_descriptor() is None:
             return None
-        for a, w, xs, ws, b in runs:
+        tried = False
+        for a, w, xs, ws, b, _cfg in _gemm_probe_cases(index):
+            tried = True
             out = g8._launch_tma(a, w, xs.reshape(-1), ws, b, tile, native = True)
             if not torch.equal(out, reference_gemm(a, w, xs, ws, b)):
                 return None
-        return tile
-    except Exception:  # noqa: BLE001 - pointer loads stay
+            a = w = xs = ws = b = out = None
+        return tile if tried else None
+    except Exception as exc:  # noqa: BLE001 - pointer loads stay
+        if g8._is_oom(exc):
+            raise
         return None
+
+
+def _tma_verdict(index: int, key: str, probe: Any) -> None:
+    """``_STATE[key][index] = probe()``. Out of memory is no verdict: the entry stays unset (``_tma_tile``: pointer
+    loads) and the card's next load probes it again (``_tma_load_retry``), as the launches re-raise it."""
+    from . import diffusion_int8_gemm as g8
+
+    _STATE[key].pop(index, None)
+    try:
+        _STATE[key][index] = probe()
+    except Exception as exc:  # noqa: BLE001
+        if not g8._is_oom(exc):
+            raise
+        _STATE.setdefault("tma_retry", set()).add(index)
+        _log().info(
+            "diffusion.native_rotq: TMA probe (%s) ran out of memory on cuda:%s; pointer loads until the next load",
+            key,
+            index,
+        )
+
+
+def _tma_folds(index: int) -> None:
+    """The TMA verdicts of the epilogue folds this card armed, once the TMA tile's own verdict is in."""
+    if index not in _STATE["tma"]:
+        return
+    for kind, key in (("res", "tma_res"), ("act", "tma_act")):
+        if _STATE[kind].get(index) and index not in _STATE[key]:
+            _tma_verdict(index, key, lambda kind = kind: _tma_fold_probe(index, kind))
+
+
+def _tma_load_retry(index: int) -> None:
+    """Once per load (``install``, ``eager_route_ready``), never from ``prepare``: every Linear's constructor calls that,
+    so a card short of memory would re-run the probe per layer."""
+    if gemm_disabled() or index not in _STATE.get("tma_retry", ()):
+        return
+    try:
+        if _thread_compiling() or _capturing(index):
+            return
+        with _LOCK:
+            _tma_retry(index)
+    except Exception:  # noqa: BLE001 - pointer loads stay; the next load retries an OOM again
+        pass
+
+
+def _tma_retry(index: int) -> None:
+    """Caller holds ``_LOCK``: the TMA verdicts an out-of-memory error left unset on card ``index``, probed again."""
+    retry = _STATE.get("tma_retry")
+    if not retry or index not in retry:
+        return
+    retry.discard(index)
+    if not _STATE["gemm"].get(index):
+        return
+    if index not in _STATE["tma"]:
+        _tma_verdict(index, "tma", lambda: _tma_probe(index))
+    _tma_folds(index)
 
 
 def _tma_fold_probe(index: int, kind: str) -> bool:
@@ -959,7 +1035,9 @@ def _tma_fold_probe(index: int, kind: str) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if g8._is_oom(exc):
+            raise  # no verdict (``_tma_verdict``)
         return False
 
 
@@ -1060,10 +1138,9 @@ def prepare_gemm(index: int) -> bool:
             _STATE["gemm_op"] = _gemm_op()
             if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):
                 _STATE["res"][index] = True
-                _STATE["tma_res"][index] = _tma_fold_probe(index, "res")
             if fold_enabled("gelu") and _gemm_gelu_op() is not None and _act_probe(index):
                 _STATE["act"][index] = True
-                _STATE["tma_act"][index] = _tma_fold_probe(index, "act")
+            _tma_folds(index)
     if why is None:
         _log().info(
             "diffusion.native_rotq: int8 W8A8 Linears on cuda:%d run the fused-dequant GEMM when compiled",
@@ -1546,6 +1623,7 @@ def install(
         return 0
     try:
         import torch
+
         if device is None:
             for m in transformer.modules():
                 w = getattr(m, "weight_q", None)
@@ -1554,6 +1632,8 @@ def install(
                     break
         if not prepare(device):
             return 0
+        index = torch.device(device).index if device is not None else None
+        _tma_load_retry(int(torch.cuda.current_device()) if index is None else int(index))
     except Exception:  # noqa: BLE001
         return 0
     shared = _install_share_pass(logger)

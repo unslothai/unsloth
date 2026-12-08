@@ -298,6 +298,47 @@ def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
     assert by_id[tall.json()["video_id"]].size == f"{width}x{height}"
     # A size the request gives is kept.
     assert by_id[sized.json()["video_id"]].clip_key[1:3] == (768, 512)
+
+
+def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
+    client, backend, monkeypatch
+):
+    import types
+
+    from core.inference import video_batch
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    running = _busy(client, backend)
+    fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    assert fam.name in video_batch.BATCH_FAMILIES
+    backend._state = types.SimpleNamespace(
+        family = fam, h3_task = None, engine = "diffusers", repo_id = "unsloth/LTX-2.3-GGUF"
+    )
+    page = client.post(PAGE, json = {"prompt": "page"})
+    assert page.status_code == 200, page.json()
+    blank = _queue(client, "blank")
+    named = _queue(client, "named", model = "unsloth/LTX-2.3-GGUF")
+    # Rebuilt at another precision: a clip admitted on it is judged on that build.
+    backend._state = types.SimpleNamespace(
+        family = fam,
+        h3_task = None,
+        engine = "diffusers",
+        repo_id = "unsloth/LTX-2.3-GGUF",
+        transformer_quant = "fp8",
+    )
+    other_build = _queue(client, "other build")
+    ordered = video_routes._ordered_queue()
+    by_id = {entry.id: entry for entry in ordered}
+    head = by_id[page.json()["video_id"]]
+    assert head.kind == "page" and head.pinned_model is not None
+    shapes = {routes_id: video_routes._batch_shape(by_id[routes_id]) for routes_id in by_id}
+    assert shapes[blank["id"]] == shapes[named["id"]] == shapes[head.id] is not None
+    assert shapes[other_build["id"]] not in (None, shapes[head.id])
+    rows = video_batch.admitted_rows(fam.name, 3, backend._state)
+    assert rows >= 2
+    mates = video_routes._batch_mates(head, ordered)
+    assert [e.id for e in mates] == [blank["id"], named["id"]][: rows - 1]
     backend.loaded = True
     _finish_running(client, backend, running)
 

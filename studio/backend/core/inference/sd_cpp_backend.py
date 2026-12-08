@@ -119,6 +119,10 @@ from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.card_names import (
+    normalized_card_name as _normalized_card_name,
+    without_driver_tag as _without_driver_tag,
+)
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -1007,24 +1011,6 @@ def sd_cpp_vulkan_device_is_uma(
 
 # Every namespace ggml names a device in; the narrower list above is physical-index schemes only.
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
-
-
-_TRADEMARK_RE = re.compile(r"\((?:tm|r)\)|[\u2122\u00ae]", re.IGNORECASE)
-
-
-def _normalized_card_name(text: str) -> str:
-    """Letters and digits only, lowercased, trademark marks dropped (HIP's `AMD Radeon(TM) Graphics` is RADV's
-    `AMD Radeon Graphics`): `AMD Radeon RX 7900 XTX (RADV NAVI31)` then contains `AMD Radeon RX 7900 XTX`."""
-    text = _TRADEMARK_RE.sub(" ", text)
-    return "".join(character for character in text.lower() if character.isalnum())
-
-
-_DRIVER_TAG_RE = re.compile(r"\s*\([^()]*\)\s*$")
-
-
-def _without_driver_tag(text: str) -> str:
-    """The ICD's trailing driver tag removed, so the rest can be compared for EQUALITY: containment cannot, `RX 7600` is inside `RX 7600 XT`."""
-    return _DRIVER_TAG_RE.sub("", text).strip()
 
 
 # ROCR filters agents, then HIP (CUDA_VISIBLE_DEVICES) indexes the rest; GPU_DEVICE_ORDINAL is declined.

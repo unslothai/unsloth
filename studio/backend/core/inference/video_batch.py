@@ -474,6 +474,11 @@ def request_decline_reason(
     return None
 
 
+def batch_guidance_2(fam: Any, guidance_2: Any) -> Any:
+    """Only a second-expert family (cfg2_kwarg) reads guidance_2; elsewhere None, so it never splits a batch key."""
+    return guidance_2 if getattr(fam, "cfg2_kwarg", None) else None
+
+
 def request_key(
     *,
     width: Any,

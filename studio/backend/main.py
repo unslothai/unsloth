@@ -2908,6 +2908,7 @@ def _get_cached_system_gpu_info(
         get_backend_visible_gpu_info,
         get_cross_vendor_inference_gpu_info,
         get_mixed_vulkan_inference_gpu_info,
+        mark_displayed_vulkan_devices,
         get_visible_gpu_utilization,
         get_vulkan_inference_gpu_info,
         gpu_query,
@@ -3024,6 +3025,11 @@ def _get_cached_system_gpu_info(
                     # Pinnable only once the probe enumerated devices: without ordinals there is nothing to offer.
                     "gguf_gpu_ids_supported": bool(vulkan_info.get("devices")),
                 }
+                try:
+                    # The Live monitor bills a Vulkan model's buffers to the displayed cards they sit on.
+                    mark_displayed_vulkan_devices(gpu_info, inference_gpu_info)
+                except Exception as e:
+                    logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
                 # SMI row numbers, not the ordinals a pin is applied in.
                 inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}

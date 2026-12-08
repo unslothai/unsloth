@@ -941,6 +941,7 @@ async def _queue_page_video(
         batch_fps = display.batch_fps,
         arrival = arrival,
         pinned_model = display.pinned_model,
+        batch_shifts = display.batch_shifts,
         payload_bytes = _payload_bytes(request.model_dump()),
     )
     try:
@@ -2875,6 +2876,9 @@ class _QueuedVideo:
     arrival: int = 0
     # A Video page clip's resident at admission (_resident_identity); its start refuses another.
     pinned_model: Optional[tuple] = None
+    # An API or chat clip's build at admission (its resident or switch checkpoint), judged as pinned_model is.
+    batch_target: Optional[tuple] = None
+    batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
 
@@ -3145,6 +3149,7 @@ class _PageQueueDisplay:
     pinned_model: Optional[tuple] = None
     batch_guidance: Optional[float] = None
     batch_fps: Optional[int] = None
+    batch_shifts: Optional[tuple] = None
 
 
 def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
@@ -3221,6 +3226,9 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         pinned_model = pinned,
         batch_guidance = _queued_guidance(fam, defaults, request.guidance),
         batch_fps = key_fps,
+        batch_shifts = _queued_batch_shifts(
+            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift
+        ),
     )
 
 
@@ -3231,6 +3239,29 @@ def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
     if fam is None:
         return frames, None
     return video_batch.resolved_frames_fps(fam, frames, fps)
+
+
+def _queued_batch_shifts(
+    fam: Any, guidance_2: Any, flow_shift: Any, audio_flow_shift: Any
+) -> Optional[tuple]:
+    """Guidance and shifts as the engine runs them: a blank shift keys the same as its family default."""
+    from core.inference import video_batch
+
+    if fam is None:
+        return None
+
+    def _f(value: Any) -> Optional[float]:
+        return None if value is None else float(value)
+
+    return (
+        _f(video_batch.batch_guidance_2(fam, guidance_2)),
+        _f(flow_shift if flow_shift is not None else getattr(fam, "default_flow_shift", None)),
+        _f(
+            audio_flow_shift
+            if audio_flow_shift is not None
+            else getattr(fam, "default_audio_flow_shift", None)
+        ),
+    )
 
 
 def _queued_guidance(fam: Any, defaults: dict, guidance: Optional[float]) -> Optional[float]:
@@ -3393,13 +3424,24 @@ def _queued_job_display(
     )
     if resident_renders and account_access.managed_account():
         account_access.require_media_generation_access(status, "video")
+    target = None
     if resident_renders:
-        state = backend.generation_snapshot()[1]
+        snapshot, state = backend.generation_snapshot()
         fam, h3_task = getattr(state, "family", None), getattr(state, "h3_task", None)
+        if state is not None:
+            target = _resident_identity(snapshot, state)
     else:
         pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
+        if fam:
+            target = (
+                "switch",
+                str(pick.model_path),
+                pick.gguf_filename,
+                getattr(pick, "model_kind", None),
+                h3_task,
+            )
     canvas = None
     if fam is not None:
         try:
@@ -3448,6 +3490,8 @@ def _queued_job_display(
         body.steps or defaults.get("steps") or getattr(fam, "default_steps", None),
         _queued_guidance(fam, defaults, body.guidance),
         key_fps,
+        target,
+        _queued_batch_shifts(fam, None, None, None),
     )
     return model, size, seconds, clip
 
@@ -3520,6 +3564,8 @@ async def _queue_openai_video(
         steps = clip[1],
         batch_guidance = clip[2],
         batch_fps = clip[3],
+        batch_target = clip[4] if len(clip) > 4 else None,
+        batch_shifts = clip[5] if len(clip) > 5 else None,
         arrival = arrival,
         payload_bytes = _payload_bytes(
             [body.model_dump(), reference, list(inputs.reference_audios or [])]
@@ -3735,14 +3781,14 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
             )
         ):
             return None
-        controls = (
-            request.guidance if resolved is None else resolved,
+        fps = request.fps if resolved_fps is None else resolved_fps
+        guidance = request.guidance if resolved is None else resolved
+        raw_shifts = (
             request.guidance_2,
             request.flow_shift,
-            request.fps if resolved_fps is None else resolved_fps,
-            request.model,
-            entry.pinned_model,
+            getattr(request, "audio_flow_shift", None),
         )
+        target = entry.pinned_model
     else:
         body = entry.body
         inputs = entry.inputs
@@ -3757,14 +3803,16 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
             or (getattr(inputs, "decoded_images", None) is not None and not first_frame)
         ):
             return None
-        controls = (
-            body.guidance if resolved is None else resolved,
-            None,
-            None,
-            body.fps if resolved_fps is None else resolved_fps,
-            body.model,
-            None,
-        )
+        fps = body.fps if resolved_fps is None else resolved_fps
+        guidance = body.guidance if resolved is None else resolved
+        # /v1/videos and the chat tool cannot set these: the engine runs the family's own.
+        raw_shifts = (None, None, None)
+        target = getattr(entry, "batch_target", None)
+    # Keyed on the build and the engine-resolved shifts, raw fields only as a fallback.
+    if target is None:
+        return None
+    shifts = getattr(entry, "batch_shifts", None)
+    controls = (guidance, *(raw_shifts if shifts is None else shifts), fps, target)
     return (tuple(entry.clip_key), entry.steps, controls, first_frame)
 
 

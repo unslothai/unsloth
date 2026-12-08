@@ -39,6 +39,8 @@ export interface GpuDevice {
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
+  /** Separate inference inventory only: proven one of /api/system's displayed GPUs (true), proven not (false); absent or null: unknown. */
+  is_displayed_gpu?: boolean | null;
 }
 
 export interface SystemGpuInfo {
