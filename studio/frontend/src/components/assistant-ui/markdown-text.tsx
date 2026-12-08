@@ -155,6 +155,7 @@ import {
   FINISHED_TEXT_REMEND,
   IncrementalMarkdownCache,
   LITERAL_LINK_REMEND,
+  SETTLED_FRAGMENT_REMEND,
   hasIncompleteLinkRepair,
   markdownRenderKey,
   parseMarkdownIntoRenderableBlocks,
@@ -598,16 +599,11 @@ const STREAMDOWN_COMPONENTS = {
   img: MarkdownMedia,
   table: MarkdownTable,
 };
+const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
 const FINISHED_TEXT_STREAMDOWN_REMEND =
   mathSafeRemendOptions(FINISHED_TEXT_REMEND);
-const CUT_REPLY_STREAMDOWN_REMEND = {
-  default: mathSafeRemendOptions(),
-  literalLink: mathSafeRemendOptions(LITERAL_LINK_REMEND),
-};
-const SETTLED_FRAGMENT_STREAMDOWN_REMEND = {
-  default: { htmlTags: false },
-  literalLink: { ...LITERAL_LINK_REMEND, htmlTags: false },
-};
+const LITERAL_LINK_STREAMDOWN_REMEND =
+  mathSafeRemendOptions(LITERAL_LINK_REMEND);
 
 const STREAMDOWN_ALLOWED_TAGS = {
   [SEARCH_IMAGE_TAG]: ["token"],
@@ -1594,7 +1590,7 @@ type MarkdownTextRendererProps = {
   messageTextKey: string;
   precedingText: string;
   cut?: boolean;
-  cutRemend?: typeof CUT_REPLY_STREAMDOWN_REMEND;
+  settledFragment?: boolean;
   searchImagesKey: string;
   statusType: string;
   text: string;
@@ -1607,7 +1603,7 @@ function MarkdownTextRenderer({
   messageTextKey,
   precedingText,
   cut = !isStreaming,
-  cutRemend = CUT_REPLY_STREAMDOWN_REMEND,
+  settledFragment = false,
   searchImagesKey,
   statusType,
   text,
@@ -1706,11 +1702,13 @@ function MarkdownTextRenderer({
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={
-              !cut
-                ? FINISHED_TEXT_STREAMDOWN_REMEND
-                : hasIncompleteLinkRepair(processedText)
-                  ? cutRemend.literalLink
-                  : cutRemend.default
+              settledFragment
+                ? SETTLED_FRAGMENT_REMEND
+                : !cut
+                  ? FINISHED_TEXT_STREAMDOWN_REMEND
+                  : hasIncompleteLinkRepair(processedText)
+                    ? LITERAL_LINK_STREAMDOWN_REMEND
+                    : DEFAULT_STREAMDOWN_REMEND
             }
             parseMarkdownIntoBlocksFn={
               incrementalRender?.parseMarkdownIntoBlocks ??
@@ -1801,7 +1799,7 @@ const MarkdownTextSourceImpl = ({
   streaming,
 }: MarkdownTextSourceProps) => (
   <MarkdownTextRenderer
-    cutRemend={SETTLED_FRAGMENT_STREAMDOWN_REMEND}
+    settledFragment={!streaming}
     isStreaming={streaming}
     messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
     messageId={messageId}

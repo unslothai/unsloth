@@ -910,15 +910,19 @@ export function hasIncompleteLinkRepair(
 // Skips only remend's link pass, whose placeholder renders as "[blocked]"; every other repair still runs.
 export const LITERAL_LINK_REMEND = { links: false, images: false } as const;
 
+export const SETTLED_FRAGMENT_REMEND = {
+  ...LITERAL_LINK_REMEND,
+  htmlTags: false,
+} as const;
+
 // A finished reply keeps remend's literal escapes (`- > 25`, `20~25`) but not its marker completions.
 export const FINISHED_TEXT_REMEND = {
-  ...LITERAL_LINK_REMEND,
+  ...SETTLED_FRAGMENT_REMEND,
   bold: false,
   boldItalic: false,
   inlineCode: false,
   italic: false,
   strikethrough: false,
-  htmlTags: false,
 } as const;
 
 export function repairStreamingMarkdown(source: string): string {

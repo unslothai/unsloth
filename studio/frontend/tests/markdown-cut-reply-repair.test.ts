@@ -143,7 +143,7 @@ test("finished replies render as written; cut replies are still repaired", async
     message(
       [
         text(
-          "Since a<b and b<c, it follows that a<c.\n\nThe answer is **42**.",
+          "Since a<b and b<c, it follows that a<c.\n\nThe answer is **42**.\n\n<div cla\n\nPress <kbd>x</kbd><br>to continue.\nUse <your name and press Enter.",
         ),
       ],
       COMPLETE,
@@ -161,7 +161,7 @@ test("finished replies render as written; cut replies are still repaired", async
       "cancelled",
     ),
     message(
-      [text("Since a<b and b<c, it follows that a<c.\n\nTherefore the answer")],
+      [text("Since a<b and b<c, it follows that a<c. Therefore the answer")],
       { type: "incomplete", reason: "cancelled" },
       "cancelled",
     ),
@@ -188,6 +188,9 @@ test("finished replies render as written; cut replies are still repaired", async
     /Since a&lt;b and b&lt;c, it follows that a&lt;c\./,
   );
   assert.match(finishedLessThan, /The answer is <span[^>]*>42</);
+  assert.match(finishedLessThan, /&lt;div cla/);
+  assert.match(finishedLessThan, /<kbd>x<\/kbd><br\/>to continue/);
+  assert.match(finishedLessThan, /Use &lt;your name and press Enter\./);
   assert.match(finishedThinkingLessThan, /while i&lt;n, so it takes n steps\./);
   assert.match(stoppedTag, /See the box/);
   assert.doesNotMatch(stoppedTag, /&lt;div/);
