@@ -2434,6 +2434,11 @@ export const zhTW = {
         timeFormatSystem: "跟隨系統",
         timeFormat12: "12 小時制",
         timeFormat24: "24 小時制",
+        timeZone: "時區",
+        timeZoneDescription: "以所選時區顯示時間。",
+        timeZoneSystem: "跟隨系統",
+        timeZoneSearch: "搜尋時區",
+        timeZoneNoResults: "沒有符合的時區",
       },
       notifications: {
         sectionTitle: "通知",

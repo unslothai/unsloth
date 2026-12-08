@@ -2499,6 +2499,11 @@ export const sv = {
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-timmars",
         timeFormat24: "24-timmars",
+        timeZone: "Tidszon",
+        timeZoneDescription: "Visa tider i den tidszon du väljer.",
+        timeZoneSystem: "Systemstandard",
+        timeZoneSearch: "Sök tidszoner",
+        timeZoneNoResults: "Inga matchande tidszoner",
       },
       notifications: {
         sectionTitle: "Aviseringar",

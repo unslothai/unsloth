@@ -43,7 +43,7 @@ def test_h3_triton_stays_off_on_rocm(monkeypatch):
 def test_rocm_eligibility_follows_the_kernel_source():
     import inspect
 
-    h3 = inspect.getsource(H3._kernel)
+    h3 = inspect.getsource(H3._kernels)
     ltx = inspect.getsource(L._kernel)
     assert "inline_asm_elementwise" in h3 and "_rn(" in h3
     assert "inline_asm" not in ltx and "libdevice" not in ltx and "_rn(" not in ltx

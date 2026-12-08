@@ -2458,6 +2458,11 @@ export const th = {
         timeFormatSystem: "ค่าเริ่มต้นของระบบ",
         timeFormat12: "12 ชั่วโมง",
         timeFormat24: "24 ชั่วโมง",
+        timeZone: "เขตเวลา",
+        timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
+        timeZoneSystem: "ค่าเริ่มต้นของระบบ",
+        timeZoneSearch: "ค้นหาเขตเวลา",
+        timeZoneNoResults: "ไม่มีเขตเวลาที่ตรงกัน",
       },
       notifications: {
         sectionTitle: "การแจ้งเตือน",

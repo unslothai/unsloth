@@ -2566,6 +2566,11 @@ export const vi = {
         timeFormatSystem: "Mặc định hệ thống",
         timeFormat12: "12 giờ",
         timeFormat24: "24 giờ",
+        timeZone: "Múi giờ",
+        timeZoneDescription: "Hiển thị giờ theo múi giờ bạn chọn.",
+        timeZoneSystem: "Mặc định hệ thống",
+        timeZoneSearch: "Tìm múi giờ",
+        timeZoneNoResults: "Không có múi giờ phù hợp",
       },
       notifications: {
         sectionTitle: "Thông báo",

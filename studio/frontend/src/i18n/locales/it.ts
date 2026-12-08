@@ -2258,6 +2258,11 @@ export const it = {
         timeFormatSystem: "Predefinito di sistema",
         timeFormat12: "12 ore",
         timeFormat24: "24 ore",
+        timeZone: "Fuso orario",
+        timeZoneDescription: "Mostra gli orari nel fuso orario che scegli.",
+        timeZoneSystem: "Predefinito di sistema",
+        timeZoneSearch: "Cerca fusi orari",
+        timeZoneNoResults: "Nessun fuso orario corrispondente",
       },
       notifications: {
         sectionTitle: "Notifiche",

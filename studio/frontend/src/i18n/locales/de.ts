@@ -2393,6 +2393,11 @@ export const de = {
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-Stunden",
         timeFormat24: "24-Stunden",
+        timeZone: "Zeitzone",
+        timeZoneDescription: "Uhrzeiten in der gewählten Zeitzone anzeigen.",
+        timeZoneSystem: "Systemstandard",
+        timeZoneSearch: "Zeitzonen suchen",
+        timeZoneNoResults: "Keine passenden Zeitzonen",
       },
       notifications: {
         sectionTitle: "Benachrichtigungen",
