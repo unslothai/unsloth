@@ -16,15 +16,18 @@ from core.research.redaction import _escape_link_destination
 # unrolling avoids catastrophic backtracking on unclosed [Document: that would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
 _MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)\]\((https?://)", re.IGNORECASE)
-_SOURCES_HEADING = re.compile(
-    r"^(?:#{1,6}\s+|\*\*)?"
-    r"(?:Sources?|References?|Bibliography|Works\s+Cited|Source\s+List)"
-    r"(?:\*\*)?\s*$",
+_SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
+_SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)
+_HEADING = re.compile(
+    rf"^ {{0,3}}(?:(?P<atx>#{{1,6}})[ \t]+(?P<title>\S[^\r\n]*)"
+    rf"|(?:\*\*(?P<bold>[^*\r\n]+)\*\*|(?P<bare>{_SOURCE_TITLE}))[ \t]*)\r?$",
     re.IGNORECASE | re.MULTILINE,
 )
-_HEADING = re.compile(r"^(?:#{1,6}\s+\S.*|\*\*[^*\n]+\*\*\s*)$", re.MULTILINE)
-_SOURCE_ENTRY = re.compile(r"\s*(?:[-*+]|\d+[.)]|\[\^?\d+\]:?)\s")
-_SOURCE_LINK = re.compile(r"https?://|\[(?:Document|MCP):", re.IGNORECASE)
+_SOURCE_ENTRY_PREFIX = re.compile(r"^(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)]|\[\^?\d+\]:?)[ \t]+)?")
+_SOURCE_LINK = re.compile(
+    r"(?:\[[^\]]+\]\(https?://[^\s<>\x00]+\)|<https?://[^\s<>\x00]+>|https?://[^\s<>\x00]+)[.,]?",
+    re.IGNORECASE,
+)
 _NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 stops a URL glued to masked code from swallowing its placeholder.
@@ -187,41 +190,41 @@ def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(restore, text)
 
 
-def _heading_level(heading: re.Match) -> int:
-    text = heading.group(0)
-    return len(text) - len(text.lstrip("#")) or 7
-
-
 def _is_source_list(body: str) -> bool:
-    lines = [line for line in body.splitlines() if line.strip()]
-    return any(_SOURCE_LINK.search(line) for line in lines) and all(
-        _SOURCE_LINK.search(line)
-        or _SOURCE_ENTRY.match(line)
-        or _HEADING.match(line)
-        or line[0].isspace()
-        for line in lines
-    )
+    has_reference = False
+    for line in body.splitlines():
+        text = line.strip()
+        if not text or _HEADING.fullmatch(line):
+            continue
+        entry = _SOURCE_ENTRY_PREFIX.sub("", text).removeprefix("**").removesuffix("**")
+        if not (_SOURCE_LINK.fullmatch(entry) or _DOCUMENT_CITATION.fullmatch(entry)):
+            return False
+        has_reference = True
+    return has_reference
 
 
 def _strip_source_lists(report: str) -> str:
     pieces = []
     cursor = 0
-    for heading in _SOURCES_HEADING.finditer(report):
+    for heading in _HEADING.finditer(report):
         if heading.start() < cursor:
             continue
-        level = _heading_level(heading)
+        rank = len(heading["atx"] or "")
+        title = (heading["title"] or heading["bold"] or heading["bare"]).strip()
+        if rank:
+            title = re.sub(r"(?<!\S)#+$", "", title).rstrip()
+        if not _SOURCES_HEADING.fullmatch(title.removeprefix("**").removesuffix("**")):
+            continue
+        # Standalone bold labels have no Markdown heading rank.
         end = next(
             (
                 match.start()
                 for match in _HEADING.finditer(report, heading.end())
-                if _heading_level(match) <= level
+                if not rank or len(match["atx"] or "") <= rank
             ),
-            None,
+            len(report),
         )
-        if end is None:
-            pieces.append(report[cursor : heading.start()])
-            return "".join(pieces)
-        if _is_source_list(report[heading.end() : end]):
+        if end == len(report) or _is_source_list(report[heading.end() : end]):
             pieces.append(report[cursor : heading.start()])
             cursor = end
     pieces.append(report[cursor:])
