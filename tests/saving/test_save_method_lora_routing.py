@@ -712,7 +712,8 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
-        _save_mtp_head_beside_adapter = lambda model, directory: None,
+        _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
+        time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
     ), uploads

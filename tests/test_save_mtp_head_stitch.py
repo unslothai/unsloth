@@ -43,7 +43,7 @@ def _calls(node):
             "unsloth_save_model",
             {
                 "_stitch_mtp_head",
-                "_save_mtp_head_beside_adapter",
+                "_save_mtp_head_beside_saved_adapters",
                 "_push_with_mtp_head",
                 "_mtp_head_tensor_names",
             },
@@ -657,6 +657,39 @@ def test_named_peft_adapter_save_keeps_the_head(save_module, tmp_path, adapter_n
     assert (folder / "adapter_config.json").is_file()
     assert (folder / "mtp_head.safetensors").is_file()
     assert not list(out.glob("model*.safetensors"))
+
+    reloaded = attach_saved_mtp_head(_tiny_glm(tmp_path, torch), str(folder))
+    assert reloaded is not None
+    assert all(torch.equal(reloaded.mtp_state_dict()[k], v) for k, v in expected.items())
+
+
+@pytest.mark.parametrize("adapter_name", ["default", "task"])
+def test_lora_save_method_keeps_the_head_beside_a_named_adapter(
+    save_module, tmp_path, adapter_name
+):
+    """`save_method = "lora"` places the head like a plain save: beside `<out>/<adapter_name>/`."""
+    import torch
+    from peft import LoraConfig, get_peft_model
+
+    pytest.importorskip("unsloth_zoo.speculative.nextn")
+    from unsloth.models.speculative import attach_saved_mtp_head, get_mtp_head
+
+    model = get_peft_model(
+        _tiny_glm(tmp_path, torch),
+        LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj"]),
+        adapter_name = adapter_name,
+    )
+    head = get_mtp_head(model, random_init = True)
+    with torch.no_grad():
+        for p in head.parameters():
+            p.add_(0.01)
+    expected = {k: v.detach().clone() for k, v in head.mtp_state_dict().items()}
+
+    out = tmp_path / "saved"
+    save_module.unsloth_save_model(model, None, str(out), save_method = "lora")
+    folder = out if adapter_name == "default" else out / adapter_name
+    assert (folder / "adapter_config.json").is_file()
+    assert [p.parent for p in out.rglob("mtp_head.safetensors")] == [folder]
 
     reloaded = attach_saved_mtp_head(_tiny_glm(tmp_path, torch), str(folder))
     assert reloaded is not None

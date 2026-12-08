@@ -54,6 +54,7 @@ import json
 import shutil
 import pickle
 import gc
+import time
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
@@ -1469,6 +1470,13 @@ def _save_mtp_head_beside_adapter(model, save_directory):
     return path
 
 
+def _save_mtp_head_beside_saved_adapters(model, save_directory, started):
+    """PEFT writes a named adapter under `<dir>/<name>/`; the head goes beside the active one."""
+    from .models.speculative import _save_head_beside_fresh_adapters
+    if _save_head_beside_fresh_adapters(model, save_directory, started) is None:
+        _save_mtp_head_beside_adapter(model, save_directory)
+
+
 def _push_with_mtp_head(save_kwargs):
     """Push for `unsloth_save_model` with a trained MTP head: save locally, stitch, upload the folder.
 
@@ -2004,10 +2012,13 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
+        started = time.time()
         with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
-            _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
+            _save_mtp_head_beside_saved_adapters(
+                model, save_pretrained_settings["save_directory"], started
+            )
         else:
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
