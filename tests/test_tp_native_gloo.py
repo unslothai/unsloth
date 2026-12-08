@@ -1196,8 +1196,69 @@ def _case_coalesced_adapter_gather(rank, world, tmp, arch):
     return {"head": head, "base": base, "sharded": sharded}
 
 
+def _case_replica_adapters_tight_memory(rank, world, tmp):
+    """A rank without room for every adapter at once (the non-writer of a save too) makes all ranks gather
+    per tensor: same collectives everywhere, same result."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    calls = {"gather": 0, "full_tensor": 0}
+    orig_gather, orig_full, orig_room = (
+        dist.all_gather_into_tensor,
+        DTensor.full_tensor,
+        tp_replica._room,
+    )
+    squeeze = []
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def full_tensor(self, *a, **k):
+        calls["full_tensor"] += 1
+        return orig_full(self, *a, **k)
+
+    def room(need, free, device):
+        if squeeze:  # rank 1 refuses the first (coalesced) budget only
+            squeeze.pop()
+            free = 0
+        return orig_room(need, free, device)
+
+    def adapters(tight):
+        squeeze[:] = [True] if tight and rank == 1 else []
+        calls.update(gather = 0, full_tensor = 0)
+        tp_replica.gather_replica(model, select = "adapters", keep = rank == 0)
+        out = {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
+        if rank == 0:
+            tp_replica.release_replica(model)
+        return out, dict(calls)
+
+    dist.all_gather_into_tensor, DTensor.full_tensor, tp_replica._room = gather, full_tensor, room
+    try:
+        roomy, roomy_calls = adapters(False)
+        tight, tight_calls = adapters(True)
+    finally:
+        dist.all_gather_into_tensor, DTensor.full_tensor, tp_replica._room = (
+            orig_gather,
+            orig_full,
+            orig_room,
+        )
+    same = rank != 0 or (
+        list(roomy) == list(tight) and all(torch.equal(roomy[k], tight[k]) for k in roomy)
+    )
+    return {"roomy": roomy_calls, "tight": tight_calls, "same": same}
+
+
 CASES = {
     "coalesced_adapter_gather": _case_coalesced_adapter_gather,
+    "replica_adapters_tight_memory": _case_replica_adapters_tight_memory,
     "parity": _case_parity,
     "save_subgroup": _case_save_subgroup,
     "fused": _case_fused,
@@ -1821,3 +1882,10 @@ def test_tp2_adapter_gathers_coalesced_bitwise(arch):
                 assert torch.equal(
                     head[key].view(-1).view(torch.uint8), base[key].view(-1).view(torch.uint8)
                 ), (name, key)
+
+
+def test_replica_adapters_fall_back_per_tensor_when_a_rank_lacks_room():
+    for res in _spawn("replica_adapters_tight_memory", 2):
+        assert res["roomy"] == {"gather": 1, "full_tensor": 0}, res
+        assert res["tight"]["gather"] == 0 and res["tight"]["full_tensor"] > 4, res
+        assert res["same"], res

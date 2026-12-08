@@ -14,7 +14,7 @@ import types
 import torch
 import torch.nn as nn
 
-from . import _store_codec
+from . import _store_codec, coalesced_gather
 from . import tp_native as tpn
 
 __all__ = [
@@ -339,16 +339,23 @@ def _short(room):
 
 
 def _plan(root, select, keep, what, allow_cpu):
-    """(items, device) once every rank agreed the gather fits; raises with the numbers otherwise."""
+    """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
     items = _items(root, select)
     kept = sum(_bytes(p) for p, _ in items) if keep else 0
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
+    if select == "adapters" and coalesced_gather._enabled():
+        # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
+        # bucket's send / receive buffers; without room for that, gather per tensor.
+        sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+        need = (kept if keep else sharded) + 2 * min(sharded, coalesced_gather._bucket_bytes())
+        if _short(_room(need + workspace, free, device)) is None:
+            return items, device, True
     room = _room(kept + workspace, free, device)
     short = _short(room)
     if short is None:
-        return items, device
+        return items, device, False
     if allow_cpu and device.type != "cpu":
         staging = _room(_merge_workspace(items), free, device)
         cpu_room = _room(kept, _host_free(), device)
@@ -358,7 +365,7 @@ def _plan(root, select, keep, what, allow_cpu):
                     f"Unsloth: tensor parallel `{what}`: the whole model ({_gib(kept)}) does not fit "
                     f"{device} ({_gib(free)} free); gathering it to the CPU instead."
                 )
-            return items, torch.device("cpu")
+            return items, torch.device("cpu"), False
         where = f"{where}, {_gib(cpu_room[short][1])} of available host RAM"
     need_s, free_s = room[short]
     detail = (
@@ -395,13 +402,12 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    items, device = _plan(root, select, keep, what, allow_cpu)
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu)
     layouts = tpn._param_layouts(root)
     replica = _Replica(select, device) if keep else None
     with torch.no_grad():
-        # Adapters are small: one coalesced all_gather for all of them instead of one per tensor.
         pre = {}
-        if select == "adapters":
+        if coalesce:  # adapters: one all_gather for all of them instead of one per tensor
             sharded = [param for param, _ in items if tpn._is_dtensor(param)]
             fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
             pre = {id(p): full for p, full in zip(sharded, fulls)}
