@@ -2958,7 +2958,12 @@ def default_momentum_8bit(args, model):
     if len({p.device for p in trainable}) != 1:
         return False
     floor = _muon_8bit_min_numel()
-    return any(_on_gpu(p) and p.ndim in (2, 3) and p.numel() >= floor for p in trainable)
+    large = [p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor]
+    # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
+    fused = fused_blocks_for(model) if _split_fused_on() else {}
+    if any(id(p) in fused for p in large):
+        return False
+    return any(_on_gpu(p) for p in large)
 
 
 def _on_gpu(p):

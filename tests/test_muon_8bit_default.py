@@ -97,3 +97,28 @@ def test_state_pricing_follows_the_default(tmp_path, gpu):
     assert off(p) == p.numel() * 4
     kwargs_only = S.state_bytes_fn("muon", model, options = {"adamw_param_ids": set()})
     assert kwargs_only(p) == p.numel() * 4
+
+
+def test_fused_weights_keep_float32_momentum(tmp_path, gpu, monkeypatch):
+    model = _big_model()
+    monkeypatch.setattr(
+        M, "fused_blocks_for", lambda m: {id(m.proj.weight): (0, [slice(0, 512), slice(512, 1024)])}
+    )
+    _, kwargs = M.get_muon_cls_and_kwargs(_args(tmp_path), model)
+    assert kwargs.get("momentum_8bit", False) is False
+    monkeypatch.setenv("UNSLOTH_MUON_SPLIT_FUSED", "0")
+    assert M.default_momentum_8bit(_args(tmp_path), model) is True
+
+
+def test_custom_kwargs_price_class_default(tmp_path, gpu):
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_default_state_size_custom", os.path.join(_OPT, "state_size.py")
+    )
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    S._sibling("muon")._on_gpu = lambda p: True
+    model = _big_model()
+    p = model.proj.weight
+    assert S.state_bytes_fn("muon", model, options = {"lr": 1e-3})(p) == p.numel() * 4
+    assert S.state_bytes_fn("muon", model, options = {})(p) == p.numel() * 4
+    assert S.state_bytes_fn("muon", model)(p) == p.numel() + 4 * (p.numel() // 256)
