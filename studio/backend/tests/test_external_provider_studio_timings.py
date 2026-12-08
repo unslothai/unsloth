@@ -144,6 +144,20 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     assert "prompt_ms" not in t and "prompt_per_second" not in t
 
 
+def test_reasoning_streamed_in_full_before_a_short_answer_is_rated_with_it(clock):
+    # 382 reasoning tokens at ~4 chars/token, then a 42-token answer at ~8 chars/token.
+    clock.extend([0.0, 1.0, 2.0, 3.0])
+    chunks = _run(
+        [
+            _delta(reasoning = "r" * 758),
+            _delta(reasoning = "r" * 758),
+            _delta(content = "a" * 342),
+            _usage(completion_tokens = 424, completion_tokens_details = {"reasoning_tokens": 382}),
+        ]
+    )
+    assert chunks[-1]["timings"]["predicted_n"] == 424
+
+
 def test_reasoning_repeated_in_aliases_counts_once(clock):
     # OpenRouter sends one thought as both `reasoning` and `reasoning_details` text.
     clock.extend([0.0, 1.0, 2.0])

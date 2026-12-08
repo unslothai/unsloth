@@ -191,6 +191,7 @@ export {
   useCompactRequestStore,
 } from "./stores/compact-request-store";
 export { countContext } from "./api/context-breakdown";
+export { studioAnswerTokens } from "./api/generation-length";
 export {
   contextReportBranch,
   shownContextReport,

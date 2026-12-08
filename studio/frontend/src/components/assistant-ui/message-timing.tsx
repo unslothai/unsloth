@@ -6,6 +6,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { studioAnswerTokens } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { FC } from "react";
@@ -101,6 +102,9 @@ export const MessageTiming: FC<{
     Number.isFinite(st.predicted_per_second)
       ? st.predicted_per_second
       : undefined;
+
+  // Hidden or summarized reasoning: the speed covers the answer, Tokens the whole reply.
+  const answerTokens = hasPredicted ? studioAnswerTokens(st, timing.tokenCount) : null;
 
   const badgeText = predictedRate != null
     ? `${predictedRate.toFixed(1)} tok/s`
@@ -265,6 +269,14 @@ export const MessageTiming: FC<{
                   <span className="text-muted-foreground">{t("generationStats.timing.speed")}</span>
                   <span className="font-mono tabular-nums">
                     {predictedRate.toFixed(1)} tok/s
+                  </span>
+                </div>
+              )}
+              {answerTokens != null && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">{t("generationStats.timing.answerTokens")}</span>
+                  <span className="font-mono tabular-nums">
+                    {formatNumber(answerTokens)}
                   </span>
                 </div>
               )}

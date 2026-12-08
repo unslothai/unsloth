@@ -8544,6 +8544,7 @@ def _int_field(container: Any, field: str) -> Optional[int]:
 
 _MIN_RATE_WINDOW_S = 0.05
 _RAW_REASONING_SHARE = 0.5
+_CHARS_PER_TOKEN = 4.0
 
 
 class _Span:
@@ -8580,12 +8581,16 @@ def _studio_timings(
         return None
     reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
     split = reasoning is not None and 0 < reasoning <= completion
-    if split and answer.chars and completion > reasoning:
+    if split:
         # Reasoning streamed at about its counted length is the reasoning itself: rate the
         # whole reply. A summary or hidden reasoning is far shorter: rate the answer alone.
-        streamed_reasoning = (
-            (streamed.chars - answer.chars) * (completion - reasoning) / answer.chars
-        )
+        # A short answer's chars/token is noisy, so a fixed prior also counts.
+        reasoning_chars = streamed.chars - answer.chars
+        streamed_reasoning = reasoning_chars / _CHARS_PER_TOKEN
+        if answer.chars and completion > reasoning:
+            streamed_reasoning = max(
+                streamed_reasoning, reasoning_chars * (completion - reasoning) / answer.chars
+            )
         split = streamed_reasoning < _RAW_REASONING_SHARE * reasoning
     span = answer if split else streamed
     tokens = completion - reasoning if split else completion
