@@ -148,7 +148,8 @@ PY
             [[ -f "${conf}" ]] && grep -qE '^/.*/compat/?$' "${conf}" || continue
             sed -i -E 's@^(/.*/compat/?)$@# disabled by unsloth-entrypoint (UNSLOTH_CUDA_COMPAT): \1@' "${conf}"
         done
-        printf '%s\n' "${shim}" > /etc/ld.so.conf.d/000-unsloth-host-libcuda.conf
+        # "0-" sorts before the toolkit's 00-*.conf files, and the cache keeps the config order
+        printf '%s\n' "${shim}" > /etc/ld.so.conf.d/0-unsloth-host-libcuda.conf
         ldconfig || true
     fi
     export LD_LIBRARY_PATH="${shim}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
