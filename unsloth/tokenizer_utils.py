@@ -171,9 +171,7 @@ def _as_id_set(ids):
 
 
 def _stored_weight(module):
-    """The module's registered weight tensor, without computing one: a GGUF packed head's `weight` property
-    dequantizes the whole matrix on every read (2.5 GB on GPU for Qwen3.8-27B's head), and a weight decoded per
-    read never shares storage with an embedding anyway."""
+    """Registered weight, never computed: a GGUF packed head's `weight` property dequantizes the whole matrix per read."""
     if module is None:
         return None
     params = getattr(module, "_parameters", None)
