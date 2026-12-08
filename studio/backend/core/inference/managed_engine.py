@@ -1218,6 +1218,7 @@ class ManagedEngine:
                 options = dict(options or {}),
                 hub_cache = hub_cache,
                 model_data_dir = model_data_dir,
+                cancelled = lambda: self._cancel.is_set() or bool(cancel_event and cancel_event.is_set()),
             )
         )
         child_env.update(command.env)

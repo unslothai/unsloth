@@ -26,6 +26,7 @@ class Launch:
     options: dict = field(default_factory = dict)
     hub_cache: Optional[Path] = None
     model_data_dir: Optional[Path] = None
+    cancelled: Optional[Callable[[], bool]] = None
 
 
 @dataclass
