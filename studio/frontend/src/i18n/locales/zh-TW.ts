@@ -2433,18 +2433,19 @@ export const zhTW = {
         timeFormatDescription: "以 12 小時制或 24 小時制顯示時間。",
         timeFormatSystem: "跟隨系統",
         timeFormat12: "12 小時制",
-        timeFormat24: "24 小時制",
+        timeFormat24: "24 小時制時間",
         timeZone: "時區",
         timeZoneDescription: "以所選時區顯示時間。",
+        time: "時間",
+        timeDescription: "Unsloth 中所有時間的時鐘格式與時區。",
         timeZoneSystem: "跟隨系統",
         timeZoneSearch: "搜尋時區",
         timeZoneNoResults: "沒有符合的時區",
       },
       notifications: {
         sectionTitle: "通知",
-        showLoadedModels: "已載入模型卡片",
-        showLoadedModelsDescription:
-          "顯示所有已載入模型的角落卡片，按一下即可卸載。",
+        showLoadedModels: "顯示已載入模型卡片",
+        showLoadedModelsDescription: "在角落顯示一張小卡片，列出記憶體中的模型，一鍵即可卸載任一個。",
         updateReminders: "更新提醒",
         updateRemindersDescription: "有新版本可用時提醒的頻率。",
         llamaHint: "聊天與 GGUF 模型",
@@ -2473,6 +2474,12 @@ export const zhTW = {
         menuBarIconSaveError: "無法更新選單列圖示設定。",
         loadError: "無法載入「登入時啟動」設定。",
         saveError: "無法更新「登入時啟動」設定。",
+      },
+      desktopApp: {
+        sectionTitle: "桌面應用程式",
+      },
+      transfers: {
+        sectionTitle: "下載與上傳",
       },
       power: {
         sectionTitle: "電源",

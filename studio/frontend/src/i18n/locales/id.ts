@@ -2560,18 +2560,19 @@ export const id = {
         timeFormatDescription: "Tampilkan waktu dalam format 12 jam atau 24 jam.",
         timeFormatSystem: "Default sistem",
         timeFormat12: "12 jam",
-        timeFormat24: "24 jam",
+        timeFormat24: "Format 24 jam",
         timeZone: "Zona waktu",
         timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
+        time: "Waktu",
+        timeDescription: "Format jam dan zona waktu untuk semua waktu yang ditampilkan di Unsloth.",
         timeZoneSystem: "Default sistem",
         timeZoneSearch: "Cari zona waktu",
         timeZoneNoResults: "Tidak ada zona waktu yang cocok",
       },
       notifications: {
         sectionTitle: "Notifikasi",
-        showLoadedModels: "Kartu model yang dimuat",
-        showLoadedModelsDescription:
-          "Kartu di sudut yang berisi setiap model yang dimuat, untuk melepasnya dengan sekali klik.",
+        showLoadedModels: "Tampilkan kartu model yang dimuat",
+        showLoadedModelsDescription: "Kartu kecil di sudut yang menampilkan model di memori, agar Anda bisa membongkar salah satunya dengan sekali klik.",
         updateReminders: "Pengingat pembaruan",
         updateRemindersDescription:
           "Seberapa sering menawarkan versi baru saat tersedia.",
@@ -2602,6 +2603,12 @@ export const id = {
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikasi desktop",
+      },
+      transfers: {
+        sectionTitle: "Unduhan dan unggahan",
       },
       power: {
         sectionTitle: "Daya",

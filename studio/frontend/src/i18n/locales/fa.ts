@@ -2547,18 +2547,19 @@ export const fa = {
         timeFormatDescription: "نمایش زمان به صورت ۱۲ ساعته یا ۲۴ ساعته.",
         timeFormatSystem: "پیش‌فرض سیستم",
         timeFormat12: "۱۲ ساعته",
-        timeFormat24: "۲۴ ساعته",
+        timeFormat24: "ساعت ۲۴ ساعته",
         timeZone: "منطقه زمانی",
         timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
+        time: "زمان",
+        timeDescription: "قالب ساعت و منطقه زمانی برای همه زمان‌های نمایش‌داده‌شده در Unsloth.",
         timeZoneSystem: "پیش‌فرض سیستم",
         timeZoneSearch: "جستجوی منطقه‌های زمانی",
         timeZoneNoResults: "هیچ منطقه زمانی منطبقی وجود ندارد",
       },
       notifications: {
         sectionTitle: "اعلان‌ها",
-        showLoadedModels: "کارت مدل‌های بارگذاری‌شده",
-        showLoadedModelsDescription:
-          "یک کارت گوشه‌ای با همهٔ مدل‌های بارگذاری‌شده، برای تخلیهٔ هر کدام با یک کلیک.",
+        showLoadedModels: "نمایش کارت مدل‌های بارگذاری‌شده",
+        showLoadedModelsDescription: "یک کارت کوچک در گوشه که مدل‌های موجود در حافظه را نشان می‌دهد تا هر کدام را با یک کلیک تخلیه کنید.",
         updateReminders: "یادآوری‌های به‌روزرسانی",
         updateRemindersDescription:
           "هر چند وقت یک بار نسخهٔ جدید، وقتی آماده است، پیشنهاد شود.",
@@ -2589,6 +2590,12 @@ export const fa = {
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
+      },
+      desktopApp: {
+        sectionTitle: "برنامه دسکتاپ",
+      },
+      transfers: {
+        sectionTitle: "دانلودها و بارگذاری‌ها",
       },
       power: {
         sectionTitle: "انرژی",

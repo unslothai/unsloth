@@ -2392,17 +2392,19 @@ export const de = {
         timeFormatDescription: "Uhrzeiten im 12- oder 24-Stunden-Format anzeigen.",
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-Stunden",
-        timeFormat24: "24-Stunden",
+        timeFormat24: "24-Stunden-Format",
         timeZone: "Zeitzone",
         timeZoneDescription: "Uhrzeiten in der gewählten Zeitzone anzeigen.",
+        time: "Uhrzeit",
+        timeDescription: "Uhrformat und Zeitzone für alle Zeitangaben in Unsloth.",
         timeZoneSystem: "Systemstandard",
         timeZoneSearch: "Zeitzonen suchen",
         timeZoneNoResults: "Keine passenden Zeitzonen",
       },
       notifications: {
         sectionTitle: "Benachrichtigungen",
-        showLoadedModels: "Karte geladener Modelle",
-        showLoadedModelsDescription: "Eine Eckkarte mit allen geladenen Modellen, mit einem Klick entladbar.",
+        showLoadedModels: "Karte mit geladenen Modellen anzeigen",
+        showLoadedModelsDescription: "Eine kleine Karte in der Ecke listet die Modelle im Speicher auf, damit du jedes mit einem Klick entladen kannst.",
         updateReminders: "Update-Erinnerungen",
         updateRemindersDescription: "Wie oft eine neue Version angeboten wird, sobald sie bereit ist.",
         llamaHint: "Chat- und GGUF-Modelle",
@@ -2436,6 +2438,12 @@ export const de = {
         loadError: "Die Autostart-Einstellung konnte nicht geladen werden.",
         saveError:
           "Die Autostart-Einstellung konnte nicht aktualisiert werden.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktop-App",
+      },
+      transfers: {
+        sectionTitle: "Downloads und Uploads",
       },
       power: {
         sectionTitle: "Energie",

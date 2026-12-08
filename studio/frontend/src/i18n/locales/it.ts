@@ -2257,17 +2257,19 @@ export const it = {
         timeFormatDescription: "Mostra gli orari nel formato a 12 o 24 ore.",
         timeFormatSystem: "Predefinito di sistema",
         timeFormat12: "12 ore",
-        timeFormat24: "24 ore",
+        timeFormat24: "Formato 24 ore",
         timeZone: "Fuso orario",
         timeZoneDescription: "Mostra gli orari nel fuso orario che scegli.",
+        time: "Ora",
+        timeDescription: "Formato dell'orologio e fuso orario per tutti gli orari mostrati in Unsloth.",
         timeZoneSystem: "Predefinito di sistema",
         timeZoneSearch: "Cerca fusi orari",
         timeZoneNoResults: "Nessun fuso orario corrispondente",
       },
       notifications: {
         sectionTitle: "Notifiche",
-        showLoadedModels: "Scheda dei modelli caricati",
-        showLoadedModelsDescription: "Una scheda nell'angolo con ogni modello caricato, da scaricare con un clic.",
+        showLoadedModels: "Mostra la scheda dei modelli caricati",
+        showLoadedModelsDescription: "Una piccola scheda nell'angolo elenca i modelli in memoria, così puoi scaricarne uno con un clic.",
         updateReminders: "Promemoria di aggiornamento",
         updateRemindersDescription: "Ogni quanto proporre una nuova versione quando è pronta.",
         llamaHint: "Modelli di chat e GGUF",
@@ -2301,6 +2303,12 @@ export const it = {
         loadError: "Impossibile caricare l'impostazione di avvio all'accesso.",
         saveError:
           "Impossibile aggiornare l'impostazione di avvio all'accesso.",
+      },
+      desktopApp: {
+        sectionTitle: "App desktop",
+      },
+      transfers: {
+        sectionTitle: "Download e caricamenti",
       },
       power: {
         sectionTitle: "Alimentazione",

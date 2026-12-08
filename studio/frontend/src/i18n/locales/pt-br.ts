@@ -2375,17 +2375,19 @@ export const ptBR = {
         timeFormatDescription: "Mostrar horários no formato de 12 ou 24 horas.",
         timeFormatSystem: "Padrão do sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
         timeZone: "Fuso horário",
         timeZoneDescription: "Mostrar horários no fuso horário que você escolher.",
+        time: "Hora",
+        timeDescription: "Formato do relógio e fuso horário de todos os horários exibidos no Unsloth.",
         timeZoneSystem: "Padrão do sistema",
         timeZoneSearch: "Pesquisar fusos horários",
         timeZoneNoResults: "Nenhum fuso horário correspondente",
       },
       notifications: {
         sectionTitle: "Notificações",
-        showLoadedModels: "Cartão de modelos carregados",
-        showLoadedModelsDescription: "Um cartão no canto com cada modelo carregado, para descarregá-lo com um clique.",
+        showLoadedModels: "Mostrar cartão de modelos carregados",
+        showLoadedModelsDescription: "Um pequeno cartão no canto lista os modelos na memória, para descarregar qualquer um com um clique.",
         updateReminders: "Lembretes de atualização",
         updateRemindersDescription: "Com que frequência oferecer uma versão nova quando estiver pronta.",
         llamaHint: "Modelos de chat e GGUF",
@@ -2420,6 +2422,12 @@ export const ptBR = {
           "Não foi possível carregar a configuração de inicialização no login.",
         saveError:
           "Não foi possível atualizar a configuração de inicialização no login.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplicativo para desktop",
+      },
+      transfers: {
+        sectionTitle: "Downloads e uploads",
       },
       power: {
         sectionTitle: "Energia",
