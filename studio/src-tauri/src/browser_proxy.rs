@@ -1786,11 +1786,12 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
             assert!(!seen.is_finished());
         }
+        // Checked without a request: past the hook, the private-answer check resolves the real
+        // host, and a DNS-level ad blocker answers it with a private address.
         crate::browser_adblock::browser_adblock_set(false);
-        let (proxies, _) = system_proxy_answering("HTTP/1.1 200 OK\r\n\r\nok").await;
-        let response = exchange(proxies, &tunnel("pagead2.googlesyndication.com:443")).await;
+        let blocked = crate::browser_adblock::blocks("pagead2.googlesyndication.com");
         crate::browser_adblock::browser_adblock_set(true);
-        assert_eq!(response, "HTTP/1.1 200 Connection Established\r\n\r\nok");
+        assert!(!blocked);
     }
 
     /// Opens a tunnel to `target`, then sends `inner` through it once the tunnel is up.
