@@ -4215,14 +4215,11 @@ VOCAB_PARALLEL_CALLS = {
     "cross_entropy": 0,
     "rows": 0,
     "label_checks": 0,
-    # vocab_parallel_log_probs_and_entropy calls / scored rows, and RL scorer calls that fell back to one
-    # gathered whole head weight (sampler-support kwargs the vocab-parallel statistics do not cover).
     "log_probs": 0,
     "log_prob_rows": 0,
     "weight_gather": 0,
 }
-# Live vocab-parallel heads, so an RL scorer handed only a head's (possibly float32-cast) DTensor weight can
-# find the module, and with it the LoRA adapters the weight alone leaves out.
+# Live vocab-parallel heads: lets an RL scorer handed only a (cast) weight find its module, and so its LoRA.
 _VOCAB_HEADS = weakref.WeakSet()
 _VOCAB_LOGPROB_ENV = "UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
@@ -4381,8 +4378,6 @@ def _vocab_head_local(
     x,
     dtype = None,
 ):
-    """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype (or ``dtype``: the
-    projection itself runs in it, e.g. float32 for an fp32 lm_head scorer)."""
     if dtype is not None and torch.is_autocast_enabled(x.device.type):
         with torch.autocast(device_type = x.device.type, enabled = False):
             return _vocab_head_local(head, x, dtype)
@@ -4588,33 +4583,26 @@ def _all_reduce_sum(tensor, group):
     return wait() if callable(wait) else out
 
 
-# Row statistics _VocabParallelSoftmaxStats can return beside log p(target): entropy, then the no-grad extras.
 _VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
 
 
 class _VocabParallelSoftmaxStats(torch.autograd.Function):
-    """Whole-vocabulary softmax statistics of float32 logits z whose columns are sharded over tp, from this rank's
-    [rows, vocab / tp] slice: one MAX all-reduce of the row max and one SUM all-reduce of the stacked [k, rows]
-    partials (sum of exp, target logit from its owning rank, entropy and extras), never the whole logits.
-    Outputs [rows] float32: log p(target), entropy (zeros unless asked), mean logit, log sum p^2, argmax == target.
-    Backward needs no collective: every rank holds the same outputs and upstream gradients, so the reduced row
-    statistics give d loss / d z for this rank's columns exactly."""
+    """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
 
     @staticmethod
     def forward(ctx, z, local_target, owned, group, vocab, want):
         with torch.no_grad():
             m = _all_reduce_max(z.amax(-1), group)
             m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
-            d = z - m.unsqueeze(-1)  # <= 0
+            d = z - m.unsqueeze(-1)
             e = torch.exp(d)
             index = local_target.unsqueeze(-1)
             d_target = torch.where(owned, d.gather(-1, index).squeeze(-1), 0.0)
-            # The row max contributes exactly 1 per tie: sum it apart (n_max) from the tail of exp(d < 0), so a
-            # confident row's log S = log1p(n_max - 1 + tail) keeps the tail that 1 + tail would round away.
+            # sum max ties apart (1 each): log1p(n_max - 1 + tail) keeps the tail that 1 + tail rounds away.
             at_max = d == 0
             parts = [torch.where(at_max, 0.0, e).sum(-1), at_max.sum(-1).to(z.dtype), d_target]
             if want["entropy"]:
-                # sum e * (z - m) on the shifted logits: entropy = log S - sum(e d) / S, no lse - E[z] cancellation.
+                # entropy from shifted logits, log S - sum(e d) / S: no lse - E[z] cancellation.
                 parts.append(torch.where(e > 0, e * d, 0.0).sum(-1))
             if want["mean_logits"]:
                 parts.append(z.sum(-1))
@@ -4655,12 +4643,11 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
         p = torch.exp(log_p)
         index = local_target.unsqueeze(-1)
-        # d log p_t / d z_j = [j == t] - p_j; d H / d z_j = -p_j (log p_j + H).
         grad = torch.zeros_like(z)
         target_grad = torch.zeros_like(logp)
         if grad_logp is not None:
             grad = grad - p * grad_logp.unsqueeze(-1)
-            # 1 - p_t as -expm1(log p_t): exact for a confident target, where 1 - p_t would round to 0.
+            # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
             target_grad = target_grad + grad_logp * -torch.expm1(logp)
         if grad_entropy is not None:
             plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
@@ -4669,14 +4656,13 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
             target_grad = target_grad - grad_entropy * torch.where(
                 p_t > 0, p_t * (logp + entropy), 0.0
             )
-        # The owned target column is written whole, not assembled as 1 + (-p_t).
+        # write the owned target column whole, not as 1 + (-p_t), which rounds.
         kept = grad.gather(-1, index).squeeze(-1)
         grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
         return grad, None, None, None, None, None
 
 
 def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
-    """One tile of rows: this rank's logits slice, the logit transforms, then the reduced softmax statistics."""
     multiply, divide, softcap, temperature = transforms
     z = _vocab_head_local(head, x, dtype).float()
     if multiply:
@@ -4708,13 +4694,7 @@ def vocab_parallel_log_probs_and_entropy(
     dtype = None,
     return_stats = (),
 ):
-    """Per-token log p(target) (and the entropy) of ``transform(lm_head(hidden_states)) / temperature`` for a
-    vocab-parallel lm_head, without the whole-vocabulary logits: rows go in tiles, each projected onto this rank's
-    vocab slice only (LoRA included) and recomputed in backward; per tile one MAX and one SUM all-reduce of
-    [k, tile_rows] statistics combine the slices. hidden_states [..., hidden], targets [...] (ids in [0, vocab));
-    returns float32 [...] tensors, the same on every tp rank. ``dtype``: the projection dtype (None = the head's,
-    float32 for an fp32-head scorer). ``return_stats``: names from ("entropy", "mean_logits", "log_sum_sq_probs",
-    "is_top1"); when given, a dict with "logps" and those is returned."""
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
     group = head.__dict__["_unsloth_tp_group"]
     lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     lead = targets.shape
@@ -4781,7 +4761,7 @@ def vocab_parallel_log_probs_and_entropy(
 
 
 def _same_first_row(own, weight):
-    # A dtype cast of the head's weight keeps its values; an unrelated DTensor of the same layout does not.
+    # a dtype cast of the weight keeps its values; an unrelated same-layout DTensor does not.
     a, b = _local(own), _local(weight)
     if a.shape[0] == 0:
         return True
@@ -4790,8 +4770,6 @@ def _same_first_row(own, weight):
 
 
 def vocab_parallel_head_for(weight):
-    """The live vocab-parallel head that ``weight`` (its sharded weight, or a dtype cast of it, as the RL scorers
-    pass) belongs to, else None."""
     if weight is None or not _is_dtensor(weight):
         return None
     matches = []
@@ -4812,9 +4790,7 @@ def vocab_parallel_head_for(weight):
 
 
 def vocab_parallel_full_weight(head, dtype = None):
-    """The head's whole effective [vocab, hidden] weight (LoRA merged in, its dropout aside), all-gathered with
-    autograd (backward keeps each rank's rows): the fallback for RL scorer options the vocab-parallel statistics
-    do not cover."""
+    """Whole effective weight (LoRA merged, all-gathered): the fallback for options the vocab-parallel path lacks."""
     weight, _ = _weight(head)
     group = head.__dict__["_unsloth_tp_group"]
     rank, tp = head.__dict__["_unsloth_tp_coord"]
@@ -4847,7 +4823,6 @@ def _vocab_scorer_dtype(
     weight,
     fp32 = False,
 ):
-    """float32 when the scorer asks for an fp32 head (flag, or handed a float32 cast of a half weight)."""
     if _weight(head)[0].dtype == torch.float32:
         return None
     if fp32 is True or weight.dtype == torch.float32:
@@ -4874,8 +4849,6 @@ def vocab_parallel_masked_logprobs(
     head = None,
     **_,
 ):
-    """unsloth_zoo ``fused_linear_logprobs``'s contract for a vocab-parallel head's ``weight``: rows outside ``mask``
-    or with an out-of-range target are 0, extras follow log-probs in the same order."""
     head = head if head is not None else vocab_parallel_head_for(weight)
     vocab = head.__dict__["_unsloth_vocab_rows"][2]
     if bias is not None:
@@ -4913,8 +4886,7 @@ def vocab_parallel_masked_logprobs(
     return result[0] if len(result) == 1 else tuple(result)
 
 
-# Keyword arguments of the RL hidden-state scorers the vocab-parallel path honours: None = any value, "none" =
-# only None, else the one value it supports (the sampler-support defaults: the whole vocabulary).
+# kwargs the vocab-parallel path honours: None = any value, "none" = only None, else only the default shown.
 _VOCAB_SCORER_KWARGS = {
     "chunks": None,
     "logit_scale_multiply": None,
@@ -4945,9 +4917,6 @@ _VOCAB_SCORER_POSITIONAL = (
 
 
 def _vocab_rl_scorer(original):
-    """Wrap an unsloth_zoo GRPO hidden-state scorer ``f(hidden_states, lm_head, index, chunks, multiply, divide,
-    softcap, temperature, ...)``: handed a vocab-parallel head's weight it scores with
-    vocab_parallel_log_probs_and_entropy (other sampler options: one gathered whole weight), else unchanged."""
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
@@ -4988,8 +4957,6 @@ def _vocab_rl_scorer(original):
 
 
 def _vocab_rl_weight_fallback(original):
-    """Wrap a scorer ``f(hidden_states, lm_head, ...)`` with no vocab-parallel form: a vocab-parallel head's weight
-    becomes the gathered whole effective weight."""
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
@@ -5005,8 +4972,7 @@ def _vocab_rl_weight_fallback(original):
 
 
 def _vocab_rl_refuse(original):
-    """Wrap a GRPO route predicate taking ``lm_head =``: False for a vocab-parallel head's weight (the fused GRPO
-    loss and the logit-keeping scorers read the whole weight), else unchanged."""
+    """False for a vocab-parallel head's weight: the fused GRPO loss and logit-keeping scorers need the whole weight."""
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
@@ -5021,7 +4987,6 @@ def _vocab_rl_refuse(original):
 
 
 def _vocab_rl_admit(original):
-    """Wrap a ``f(weight, ...) -> bool`` fused-kernel admission check: True for a vocab-parallel head's weight."""
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
@@ -5036,8 +5001,6 @@ def _vocab_rl_admit(original):
 
 
 def _vocab_kernel_wrapper(original, native):
-    """Wrap a head kernel ``f(hidden, weight, ...)``: a vocab-parallel head's weight goes to ``native`` (or, with
-    UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS=0, to the original on the gathered whole weight)."""
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
@@ -5128,9 +5091,6 @@ _VOCAB_RL_INSTALLED = []
 
 
 def install_vocab_parallel_rl_scorers():
-    """Route unsloth_zoo's RL head scorers (GRPO / RLOO log-probs and entropy, the preference-loss kernels DPO and
-    on-policy distillation use) to the vocab-parallel statistics whenever they are handed a vocab-parallel head's
-    weight; every other head keeps the original function. Idempotent; a zoo without a given function is skipped."""
     if _VOCAB_RL_INSTALLED:
         return
     import importlib
@@ -5184,7 +5144,6 @@ def apply_tensor_parallel(
     plan = None,
     config: Optional[TPConfig] = None,
 ) -> nn.Module:
-    """Shard every decoder attention / MLP of `model` over `tp_mesh` (None = all ranks), in place."""
     if is_tensor_parallel(model):
         return model
     if any(level.__dict__.get("_unsloth_ep") is not None for level in _tp_chain(model)):
@@ -5214,8 +5173,7 @@ def apply_tensor_parallel(
             "load it without tp_plan before apply_tensor_parallel."
         )
     if any(level.__dict__.get("_unsloth_pp") is not None for level in _tp_chain(model)):
-        # pp x tp (torchtitan order): each pipeline stage is tensor parallel over the tp dimension of the
-        # same mesh. Checked before any change.
+        # pp x tp is checked before anything is sharded.
         _check_pp_tp_composition(model, tp_mesh)
     from .tp_vllm import adopt_vllm_tp_views, prepare_vllm_tp_views
 

@@ -1,21 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vocab-parallel RL log-probs / entropy (tp_native.vocab_parallel_log_probs_and_entropy) on a 2-rank gloo CPU world
-vs the same untied model in one process in float64: log-probs, entropy, the DPO statistics, and hidden-state /
-lm_head / LoRA gradients; the GRPO / RLOO, DPO and on-policy distillation scorers route a vocab-parallel head there
-and never all-gather the whole logits (VOCAB_PARALLEL_CALLS["gather"] stays 0)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = (
-        "1"  # unsloth_zoo's scorers import on a CPU-only rank
-    )
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = "1"
 
 import ast  # noqa: E402
 import sys  # noqa: E402
@@ -40,7 +33,7 @@ def _build(head):
     if head == "lora":
         with (
             torch.no_grad()
-        ):  # a nonzero lora_B, so the adapter changes the logits and gets a lora_A gradient
+        ):  # nonzero lora_B, else the adapter is a no-op and lora_A gets no gradient
             for p in lm_head.lora_B.parameters():
                 p.normal_(0, 0.5)
     return model
@@ -100,7 +93,6 @@ def _case_parity(rank, world, tmp, head):
     h, t, w_logp, w_ent = _inputs(model)
     out = {}
 
-    # Reference: whole logits in float64.
     hr = h.double().requires_grad_(True)
     z = _ref_logits(_head(ref), hr)
     logp_all = torch.log_softmax(z, -1)
@@ -117,7 +109,6 @@ def _case_parity(rank, world, tmp, head):
         "top1": z.detach().argmax(-1) == t,
     }
 
-    # Vocab-parallel, tiled (3 rows a tile over 10 rows), float32.
     gathers = tpn.VOCAB_PARALLEL_CALLS["gather"]
     ht = h.clone().requires_grad_(True)
     stats = tpn.vocab_parallel_log_probs_and_entropy(
@@ -143,7 +134,7 @@ def _case_parity(rank, world, tmp, head):
     out["gathers"] = tpn.VOCAB_PARALLEL_CALLS["gather"] - gathers
     out["log_probs"] = tpn.VOCAB_PARALLEL_CALLS["log_probs"]
 
-    # A confident target: 1 - p_t underflows in float32 arithmetic; -expm1(log p) keeps its gradient.
+    # confident target: 1 - p_t is lost to float32 rounding; -expm1(log p) must keep its gradient.
     zc = torch.zeros(1, _head(model).weight.shape[0], dtype = torch.float64)
     zc[0, 7] = 25.0
     ref_grad = torch.autograd.functional.jacobian(lambda v: torch.log_softmax(v, -1)[0, 7], zc)[
@@ -167,8 +158,6 @@ def _case_parity(rank, world, tmp, head):
 
 
 def _case_scorers(rank, world, tmp, head):
-    """The RL entry points a trainer uses, on a vocab-parallel head: zoo GRPO scorers, DPO's head and kernels,
-    the OPD route, and the GRPO hooked-head check."""
     from torch.distributed.device_mesh import init_device_mesh
 
     ref, model = _build(head), _build(head)
@@ -206,7 +195,6 @@ def _case_scorers(rank, world, tmp, head):
             grads,
         )
 
-    # The unsharded reference runs the same zoo function on the plain (LoRA-merged for "lora") weight.
     def ref_weight():
         if head != "lora":
             return ref_head.weight
@@ -244,7 +232,7 @@ def _case_scorers(rank, world, tmp, head):
     for name, fn in cases.items():
         run(name, fn, model, weight)
     after_native = dict(tpn.VOCAB_PARALLEL_CALLS)
-    # A sampler-support option has no vocab-parallel form: one gathered whole weight, still no gathered logits.
+    # support_top_k has no vocab-parallel form: it gathers the whole weight once, never the logits.
     support = lambda x, w: zoo_rl.chunked_hidden_states_selective_log_softmax(  # noqa: E731
         x, w, t, 4, 0.0, 0.0, 0.0, 1.0, support_top_k = 5, fused_linear = False
     )
@@ -258,7 +246,7 @@ def _case_scorers(rank, world, tmp, head):
     out["keeps_logits"] = zoo_rl.grpo_scorer_keeps_logits({"support_top_k": 5}, lm_head = weight)
     out["use_fused_linear"] = preference_loss._use_fused_linear(weight)
 
-    # GRPO's hooked-head check (inlined into generated trainers, so run from its source).
+    # GRPO's hooked-head check is inlined into generated trainers, so load it from source.
     path = os.path.join(os.path.dirname(tpn.__file__), "rl_replacements.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     fn = next(
@@ -270,7 +258,6 @@ def _case_scorers(rank, world, tmp, head):
     exec(compile(ast.Module([fn], []), path, "exec"), scope)
     out["hooked_tp"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
 
-    # DPO (TRL 0.22 - 0.28 route): the head is admitted and scored without gathered logits.
     import unsloth.models.dpo as dpo
 
     trainer = types.SimpleNamespace(accelerator = types.SimpleNamespace(unwrap_model = lambda m: m))
@@ -290,7 +277,6 @@ def _case_scorers(rank, world, tmp, head):
         lr = torch.log_softmax(zr, -1).gather(-1, t.unsqueeze(-1)).squeeze(-1)
         out["dpo_v1_ref"] = (torch.where(mask, lr, 0.0), torch.where(mask, zr.mean(-1), 0.0))
 
-    # On-policy distillation route.
     if "unsloth.models.rl_replacements" not in sys.modules:
         stub = types.ModuleType("unsloth.models.rl_replacements")
         stub._unsloth_pref_logit_transforms = lambda m: (0.0, 0.0, 0.0)
@@ -304,7 +290,7 @@ def _case_scorers(rank, world, tmp, head):
             out["opd_logps"] = opd._hidden_state_logps(route, h, t, mask, 1.0)
     out["dpo_opd_gathers"] = tpn.VOCAB_PARALLEL_CALLS["gather"] - gathers
 
-    # teacher_model = "base": the head projects with the adapter off, as the teacher's forward ran.
+    # teacher_model="base": the teacher's head projects with the adapter off.
     if head == "lora":
         teacher_route = opd._vocab_parallel_route(opd.AdapterOffTeacher(model))
         with torch.no_grad():
@@ -318,7 +304,6 @@ def _case_scorers(rank, world, tmp, head):
     finally:
         del os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"]
 
-    # Terminal tokens: the per-terminal-id path, never a column gather on the sharded weight.
     prompt = torch.randint(
         0, vp_head.weight.shape[0], (2, 3), generator = torch.Generator().manual_seed(5)
     )
@@ -331,14 +316,13 @@ def _case_scorers(rank, world, tmp, head):
             m, prompt, torch.ones_like(prompt), completion, cmask, terminal_ids = terminal
         )
 
-    # A user hook on the head keeps GRPO on the head's own forward.
     handle = vp_head.register_forward_hook(lambda mod, args, output: output)
     try:
         out["hooked_with_hook"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
     finally:
         handle.remove()
 
-    # Head lookup: a cast of the head's weight resolves to it, a look-alike DTensor of the same layout does not.
+    # a dtype cast of the head's weight resolves to the head; a same-layout look-alike does not.
     from torch.distributed.tensor import distribute_tensor
 
     look_alike = distribute_tensor(
@@ -349,7 +333,6 @@ def _case_scorers(rank, world, tmp, head):
     out["head_for_cast"] = tpn.vocab_parallel_head_for(weight.detach().double()) is vp_head
     out["head_for_look_alike"] = tpn.vocab_parallel_head_for(look_alike)
 
-    # Entropy gradient on a confident row: [32, 18, 0, -1] split over the ranks, against float64.
     z_full = torch.tensor([[32.0, 18.0, 0.0, -1.0]])
     width = 4 // world
     z = z_full[:, rank * width : (rank + 1) * width].clone().requires_grad_(True)
@@ -458,7 +441,7 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
     for rank, res in enumerate(results):
         assert res["calls"]["gather"] == 0, res["calls"]
         assert res["native_calls"]["weight_gather"] == 0 and res["native_calls"]["log_probs"] >= 5
-        assert res["calls"]["weight_gather"] == 1  # only the support_top_k call
+        assert res["calls"]["weight_gather"] == 1
         assert res["fused_route_ok"] is False and res["keeps_logits"] is False
         assert res["use_fused_linear"] is True
         assert res["hooked_tp"] is False

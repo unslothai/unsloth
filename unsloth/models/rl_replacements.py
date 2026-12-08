@@ -7296,8 +7296,7 @@ def _unsloth_grpo_head_hooked(model):
         and type(weight).__name__ == "DTensor"
         and not (head._forward_hooks or head._forward_pre_hooks or head._backward_hooks)
     ):
-        # Tensor parallel vocab-parallel head: the zoo scorers route its weight (LoRA included) to
-        # tp_native.vocab_parallel_log_probs_and_entropy, which never gathers the whole logits.
+        # tp_native sets head.forward, which the check below would read as a hook; this head is not hooked.
         return False
     if "forward" in vars(head) and not hasattr(head, "_hf_hook"):
         return True

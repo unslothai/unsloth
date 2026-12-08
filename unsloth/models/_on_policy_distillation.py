@@ -514,8 +514,6 @@ def _hidden_state_route(model):
 
 
 def _vocab_parallel_route(model):
-    """The route for a tensor parallel vocab-parallel lm_head: tp_native's vocab-parallel statistics score each rank's
-    vocab slice (LoRA included) and never gather the whole logits; None for any other head."""
     from .dpo import _global_module_hooks
     from .rl_replacements import _unsloth_pref_logit_transforms
     from .tp_native import (
@@ -526,7 +524,7 @@ def _vocab_parallel_route(model):
 
     if not _vocab_logprobs_enabled():
         return None
-    # teacher_model = "base" holds no modules: its head is the student's (adapter disabled while it scores).
+    # teacher_model="base" holds no modules: its head is the student's.
     unwrapped = _unwrap(model.__dict__.get("_unsloth_student", model))
     get_head = getattr(unwrapped, "get_output_embeddings", None)
     head = get_head() if get_head is not None else None
@@ -547,7 +545,7 @@ def _vocab_parallel_route(model):
     adapter_off = student is not None and getattr(model, "_unsloth_adapter_off_teacher", False)
 
     def kernel(hidden, weight, targets, **kwargs):
-        # The base teacher's forward ran with the adapter off; its head projection must too.
+        # the base teacher runs with the adapter off, and so must its head projection.
         with _adapter_off(student) if adapter_off else contextlib.nullcontext():
             return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
 
@@ -682,7 +680,7 @@ def score_completion_logps(
     # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
     # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
-    # A vocab-sharded head cannot gather terminal columns: it takes the per-terminal-id log-prob path.
+    # a vocab-sharded head cannot gather terminal columns: per-terminal-id log-probs instead.
     gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0" and not (
         route is not None and getattr(route[2], "_unsloth_vocab_parallel", False)
     )

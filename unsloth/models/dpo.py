@@ -140,8 +140,6 @@ def _global_module_hooks():
 
 
 def _vocab_parallel_head(unwrapped, head):
-    """``(unwrapped, (weight, None))`` for a tensor parallel vocab-parallel lm_head still holding its shard: the
-    zoo kernels route its weight to tp_native's vocab-parallel statistics (LoRA included, no whole logits)."""
     if head is None or not head.__dict__.get("_unsloth_vocab_parallel"):
         return None
     weight = getattr(head, "weight", None)
