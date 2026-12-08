@@ -1047,26 +1047,70 @@ def _refetch_gguf_training_base(checkpoint_path: str, token) -> Tuple[Optional[s
             "cache, and Hugging Face is unreachable. Download it again (or point Studio back at the "
             "cache it was trained from) and retry."
         )
-    split = _SPLIT_GGUF_FIRST_SHARD.match(filename)
-    names = [filename]
-    if split:
-        count = int(split.group("count"))
-        width = len(split.group("count"))
-        names = [
-            f"{split.group('stem')}-{i:0{width}d}-of-{split.group('count')}.gguf"
-            for i in range(1, count + 1)
-        ]
+    names = _split_gguf_names(filename)
     from huggingface_hub import hf_hub_download
 
     logger.info("Base GGUF %s is not in the Hugging Face cache; downloading it again", where)
+    size = _trained_on_size(checkpoint_path)
     try:
         paths = [hf_hub_download(repo, name, revision = revision, token = token) for name in names]
+        base = gguf_training_base(checkpoint_path)
+        if base is None and size is not None and not _gguf_size_matches(paths[0], size):
+            # A cached copy at that revision that is not the trained-on file (truncated, replaced): fetch it afresh.
+            paths = [
+                hf_hub_download(repo, name, revision = revision, token = token, force_download = True)
+                for name in names
+            ]
+            base = gguf_training_base(checkpoint_path)
     except Exception as exc:
         return (
             None,
             f"This adapter was trained on the GGUF {where}, which is no longer in the Hugging Face cache, and downloading it again failed: {exc}",
         )
-    return gguf_training_base(checkpoint_path) or paths[0], None
+    if base is None and size is not None and not _gguf_size_matches(paths[0], size):
+        return None, (
+            f"This adapter was trained on the GGUF {where}, and the copy downloaded again does not match "
+            "the file it was trained on."
+        )
+    return base or paths[0], None
+
+
+def _split_gguf_names(filename: str) -> List[str]:
+    """Every shard of a split GGUF named by its first shard, else just ``filename``."""
+    split = _SPLIT_GGUF_FIRST_SHARD.match(filename)
+    if not split:
+        return [filename]
+    count, width = int(split.group("count")), len(split.group("count"))
+    return [
+        f"{split.group('stem')}-{i:0{width}d}-of-{split.group('count')}.gguf"
+        for i in range(1, count + 1)
+    ]
+
+
+def _missing_split_shards(gguf_base: str) -> bool:
+    """A split GGUF base whose later shards are not beside its first (an interrupted re-download)."""
+    from utils.models.model_config import colocated_split_shards
+    return not colocated_split_shards(Path(gguf_base))[1]
+
+
+def _trained_on_size(checkpoint_path: str) -> Optional[int]:
+    """Size of the base stamped in a GGUF run's LoRA GGUF (the run folder or a checkpoint-N's parent), else None."""
+    try:
+        from utils.models.gguf_lora import lora_stamp_identity
+        from utils.models.gguf_training import read_gguf_lora_record
+    except ImportError:
+        return None
+    folder = Path(checkpoint_path).expanduser()
+    for candidate in (folder, folder.parent):
+        record = read_gguf_lora_record(candidate)
+        if record:
+            return lora_stamp_identity(candidate, record)[0]
+    return None
+
+
+def _gguf_size_matches(path: str, size: int) -> bool:
+    from utils.models.gguf_lora import _size_matches
+    return _size_matches(Path(path), size)
 
 
 @contextlib.contextmanager
@@ -1294,10 +1338,11 @@ class ExportBackend:
             checkpoint_path_obj = Path(checkpoint_path)
 
             gguf_base = _gguf_training_base(checkpoint_path)
-            if gguf_base is None and not _IS_MLX:
-                gguf_base, refusal = _refetch_gguf_training_base(checkpoint_path, token)
+            if not _IS_MLX and (gguf_base is None or _missing_split_shards(gguf_base)):
+                fetched, refusal = _refetch_gguf_training_base(checkpoint_path, token)
                 if refusal:
                     return False, refusal
+                gguf_base = fetched or gguf_base
             if gguf_base is not None and not _IS_MLX:
                 placement = (
                     _multi_gpu_device_map_kwargs()

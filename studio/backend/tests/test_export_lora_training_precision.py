@@ -405,3 +405,77 @@ def test_split_gguf_base_downloads_every_shard(tmp_path, monkeypatch):
 
     assert refusal is None and base == str(tmp_path / fetched[0])
     assert fetched == [f"Q4_K_M/Model-Q4_K_M-0000{i}-of-00003.gguf" for i in (1, 2, 3)]
+
+
+def test_export_reload_of_a_split_gguf_run_fetches_shards_an_interrupted_download_missed(
+    tmp_path, monkeypatch
+):
+    import huggingface_hub
+
+    run = _gguf_run_after_cache_move(tmp_path)
+    config = json.loads((run / "adapter_config.json").read_text())
+    config["unsloth_gguf_file"] = config["unsloth_gguf_file"].replace(
+        "Model-Q4_K_M.gguf", "Model-Q4_K_M-00001-of-00002.gguf"
+    )
+    (run / "adapter_config.json").write_text(json.dumps(config))
+    snap = tmp_path / "new_hub" / "models--org--Model-GGUF" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    (snap / "Model-Q4_K_M-00001-of-00002.gguf").write_bytes(b"GGUF")
+    fetched = []
+
+    def hf_hub_download(
+        repo,
+        filename,
+        revision = None,
+        token = None,
+        force_download = False,
+    ):
+        fetched.append(filename)
+        (snap / filename).write_bytes(b"GGUF")
+        return str(snap / filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: False)
+    backend, calls = _gguf_reload(monkeypatch, str(snap / "Model-Q4_K_M-00001-of-00002.gguf"))
+
+    ok, message = backend.load_checkpoint(str(run))
+
+    assert ok, message
+    assert fetched == ["Model-Q4_K_M-00001-of-00002.gguf", "Model-Q4_K_M-00002-of-00002.gguf"]
+    assert calls[0]["gguf_found"] and calls[0]["base"] == str(snap)
+
+
+def test_refetch_replaces_a_cached_base_that_is_not_the_trained_on_file(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    run = _gguf_run_after_cache_move(tmp_path)
+    good = b"GGUF" * 4
+    cached = tmp_path / "Model-Q4_K_M.gguf"
+    cached.write_bytes(b"GG")  # truncated copy at the pinned revision
+    forced = []
+
+    def hf_hub_download(
+        repo,
+        filename,
+        revision = None,
+        token = None,
+        force_download = False,
+    ):
+        forced.append(force_download)
+        if force_download:
+            cached.write_bytes(good)
+        return str(cached)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: False)
+    monkeypatch.setattr("utils.models.gguf_training.gguf_training_base", lambda _p: None)
+    monkeypatch.setattr(export_mod, "_trained_on_size", lambda _p: len(good))
+
+    base, refusal = export_mod._refetch_gguf_training_base(str(run), None)
+    assert refusal is None and base == str(cached) and forced == [False, True]
+
+    # Still not the trained-on file after a fresh download: refuse instead of loading it.
+    monkeypatch.setattr(export_mod, "_trained_on_size", lambda _p: len(good) + 1)
+    forced.clear()
+    base, refusal = export_mod._refetch_gguf_training_base(str(run), None)
+    assert base is None and "does not match" in refusal and forced == [False, True]

@@ -353,6 +353,11 @@ def gguf_training_origin(checkpoint_path: str | os.PathLike) -> Optional[dict]:
             origin = hf_cache_origin(base)
         if origin is not None:
             architecture = record.get("architecture")
+            if not isinstance(architecture, str) and candidate == folder:
+                # A checkpoint-N stores only the base path; its run's record holds the architecture.
+                parent = read_gguf_lora_record(folder.parent) or {}
+                if os.path.basename(str(parent.get("base_gguf"))) == os.path.basename(base):
+                    architecture = parent.get("architecture")
             origin["architecture"] = architecture if isinstance(architecture, str) else None
         return origin
     return None

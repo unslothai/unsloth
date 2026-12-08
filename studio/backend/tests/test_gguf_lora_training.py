@@ -712,3 +712,26 @@ def test_reloading_a_gguf_run_whose_base_left_the_cache_activates_its_recorded_s
     assert called == [(None, "inkling2")]
     assert tv._gguf_sidecar(architecture = "inkling2")[0] == tv.TRANSFORMERS_GGUF_524_VERSION
     assert tv._gguf_sidecar(architecture = "qwen3")[0] == tv.TRANSFORMERS_GGUF_VERSION
+
+
+def test_a_checkpoint_of_a_gguf_run_whose_base_left_the_cache_reads_its_run_architecture(tmp_path):
+    from utils.models.gguf_training import GGUF_LORA_RECORD, gguf_training_origin
+
+    gone = tmp_path / "old_hub" / "models--unsloth--Inkling-2-Mini-GGUF" / "snapshots" / "rev1"
+    base = str(gone / "Inkling-2-Mini-UD-IQ1_S.gguf")
+    run = tmp_path / "run"
+    checkpoint = run / "checkpoint-10"
+    checkpoint.mkdir(parents = True)
+    (checkpoint / "adapter_config.json").write_text(json.dumps({"unsloth_gguf_file": base}))
+    (run / GGUF_LORA_RECORD).write_text(
+        json.dumps(
+            {
+                "base_gguf": base,
+                "lora_gguf": "Inkling-2-Mini-UD-IQ1_S-lora-q8_0.gguf",
+                "architecture": "inkling2",
+            }
+        )
+    )
+    origin = gguf_training_origin(checkpoint)
+    assert origin["repo"] == "unsloth/Inkling-2-Mini-GGUF" and origin["revision"] == "rev1"
+    assert origin["architecture"] == "inkling2"
