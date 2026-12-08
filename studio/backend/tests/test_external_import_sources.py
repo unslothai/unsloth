@@ -382,7 +382,11 @@ def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks
 
 def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
     ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
-    block = re.search(r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]", ts.read_text(), re.S)
+    block = re.search(
+        r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]",
+        ts.read_text(encoding = "utf-8"),
+        re.S,
+    )
     assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
 
 
