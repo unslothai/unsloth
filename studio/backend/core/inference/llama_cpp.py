@@ -30695,6 +30695,20 @@ class LlamaCppBackend:
                             and not _extra_args_draft_offloaded_to_cpu(
                                 _depth_extras, env = _depth_env
                             )
+                            # The launch's spilled guards (fit verdicts are handled at the spill branches).
+                            and not _args_put_experts_on_cpu(_depth_extras, _depth_env)
+                            and not self._partially_offloads_layers(
+                                [
+                                    *(
+                                        ["--gpu-layers", str(gpu_layers)]
+                                        if gpu_memory_mode == "manual" and gpu_layers >= 0
+                                        else []
+                                    ),
+                                    *(_depth_extras or []),
+                                ],
+                                _depth_env,
+                                fit_implies_partial = False,
+                            )
                         ) and self._qwen4_new_mtp_head(
                             (model_identifier, hf_repo, self._gguf_path),
                             model_path,

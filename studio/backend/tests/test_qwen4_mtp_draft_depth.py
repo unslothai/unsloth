@@ -1053,3 +1053,12 @@ def test_gpu_ids_price_the_depth_they_launch_over_a_stale_device(tmp_path, monke
     depth, charged = _launched_and_priced(tmp_path / "g", Q4, gpu_ids = [0])
     assert depth == NEW_N
     assert charged == _priced_at(tmp_path, Q4, NEW_N) != _priced_at(tmp_path, Q4, QWEN4_N)
+
+
+@pytest.mark.parametrize("extras", [["--n-cpu-moe", "4"], ["--cpu-moe"]])
+def test_experts_on_cpu_price_the_depth_they_launch(tmp_path, monkeypatch, extras):
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+    depth, charged = _launched_and_priced(tmp_path / "e", Q4, extra_args = extras)
+    assert depth == QWEN4_N
+    assert charged == _priced_at(tmp_path, Q4, QWEN4_N) != _priced_at(tmp_path, Q4, NEW_N)
