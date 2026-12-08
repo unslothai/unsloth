@@ -266,8 +266,6 @@ def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
 def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
     client, backend, monkeypatch
 ):
-    """Through real admission: a Video page clip (pinned to the resident) and /v1/videos clips that name the
-    resident or nothing get one batch key; a clip admitted on another build of the same repo does not."""
     import types
 
     from core.inference import video_batch
@@ -284,7 +282,7 @@ def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
     assert page.status_code == 200, page.json()
     blank = _queue(client, "blank")
     named = _queue(client, "named", model = "unsloth/LTX-2.3-GGUF")
-    # The resident is rebuilt at another precision: a clip admitted on it is judged on that build.
+    # Rebuilt at another precision: a clip admitted on it is judged on that build.
     backend._state = types.SimpleNamespace(
         family = fam,
         h3_task = None,
@@ -300,7 +298,6 @@ def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
     shapes = {routes_id: video_routes._batch_shape(by_id[routes_id]) for routes_id in by_id}
     assert shapes[blank["id"]] == shapes[named["id"]] == shapes[head.id] is not None
     assert shapes[other_build["id"]] not in (None, shapes[head.id])
-    # Auto takes the measured sizes (two of the three here); the riders are the API clips right behind it.
     rows = video_batch.admitted_rows(fam.name, 3, backend._state)
     assert rows >= 2
     mates = video_routes._batch_mates(head, ordered)

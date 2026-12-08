@@ -1036,7 +1036,6 @@ def _entry(
         clip_key = ("wan2.2-ti2v-5b", 1280, 704, frames),
         steps = steps,
         pinned_model = ("wan",),
-        # An API or chat clip's build at admission; a page clip's is its pin.
         batch_target = ("wan",),
         starting = False,
         arrival = 0,
@@ -1105,13 +1104,10 @@ def kind(request):
     return request.param
 
 
-# ---- a Video page clip and an API or chat clip on one resident share a denoise ----------------------
-
 _RESIDENT = ("Lightricks/LTX-2.5", "pipeline", None, None, "ltx-2.5", ())
 _LTX25 = detect_video_family("Lightricks/LTX-2.5-Diffusers")
 _A14B = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
-# No batch family ships a flow-shift control today (the request validator refuses one): this stands in for one
-# that does, so the key is shown to compare the resolved shift, not the raw field.
+# A stand-in: no batch family ships a flow-shift control yet (the request validator refuses one).
 _SHIFTED = dataclasses.replace(_LTX25, default_flow_shift = 12.0, default_audio_flow_shift = 3.0)
 
 
@@ -1122,8 +1118,6 @@ def _admitted(
     target = _RESIDENT,
     **fields,
 ):
-    """A clip as admission leaves it: the Video page pins its resident, an API or chat clip records the build
-    it renders on; both carry the guidance and shifts the engine resolves."""
     entry, routes = _entry(name, name, kind = kind)
     entry.clip_key = (fam.name, 768, 512, 121)
     page = entry.page
@@ -1158,7 +1152,6 @@ def test_a_page_clip_and_an_api_clip_on_one_resident_share_a_denoise(
     monkeypatch, other, page_first
 ):
     monkeypatch.delenv(video_batch.ENV, raising = False)
-    # The page names nothing (its pin is the resident); the API or chat clip names the model.
     page, routes = _admitted("p", "page")
     api, _ = _admitted("a", other, model = "ltx-2.5")
     head, mate = (page, api) if page_first else (api, page)
@@ -1171,7 +1164,6 @@ def test_a_page_clip_and_an_api_clip_on_one_resident_share_a_denoise(
     [
         (_LTX25, {}, _RESIDENT, True),
         (_LTX25, {"model": "Lightricks/LTX-2.5"}, _RESIDENT, True),
-        # guidance_2 is read only by a second expert: elsewhere it never splits.
         (_LTX25, {"guidance_2": 2.0}, _RESIDENT, True),
         (_LTX25, {}, ("Lightricks/LTX-2.5", "gguf", "Q4_K_M", None, "ltx-2.5", ()), False),
         (_LTX25, {}, ("switch", "Lightricks/LTX-2.5", None, "pipeline", None), False),

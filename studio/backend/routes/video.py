@@ -2876,10 +2876,8 @@ class _QueuedVideo:
     arrival: int = 0
     # A Video page clip's resident at admission (_resident_identity); its start refuses another.
     pinned_model: Optional[tuple] = None
-    # An API or chat clip's build at admission, judged as pinned_model is (the resident's _resident_identity),
-    # or the checkpoint a switch would load: it batches only with clips on the same one (_batch_shape).
+    # An API or chat clip's build at admission (its resident or switch checkpoint), judged as pinned_model is.
     batch_target: Optional[tuple] = None
-    # (guidance_2, flow_shift, audio_flow_shift) as the engine resolves them (_queued_batch_shifts).
     batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
@@ -3234,10 +3232,7 @@ def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
 def _queued_batch_shifts(
     fam: Any, guidance_2: Any, flow_shift: Any, audio_flow_shift: Any
 ) -> Optional[tuple]:
-    """(guidance_2, flow_shift, audio_flow_shift) as the engine runs them: a blank shift is the family's
-    released one (VideoBackend._resolve_flow_shifts) and guidance_2 only exists on a family with a second
-    expert (video_batch.batch_guidance_2), so a Video page clip that spells out the defaults and an API clip
-    that cannot set them share a key. None without a family."""
+    """Guidance and shifts as the engine runs them: a blank shift keys the same as its family default."""
     from core.inference import video_batch
 
     if fam is None:
@@ -3422,14 +3417,12 @@ def _queued_job_display(
         snapshot, state = backend.generation_snapshot()
         fam, h3_task = getattr(state, "family", None), getattr(state, "h3_task", None)
         if state is not None:
-            # The build it renders on, judged as a Video page clip's pin is, so the two can share a denoise.
             target = _resident_identity(snapshot, state)
     else:
         pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
         if fam:
-            # A switch: only clips that would load this same checkpoint ride with it.
             target = (
                 "switch",
                 str(pick.model_path),
@@ -3803,8 +3796,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
         # /v1/videos and the chat tool cannot set these: the engine runs the family's own.
         raw_shifts = (None, None, None)
         target = getattr(entry, "batch_target", None)
-    # Canonical across entry points: the build it renders on (a Video page clip's pin, an API clip's resident
-    # or switch target) and the shifts the engine resolves, not the raw request fields. No known build: alone.
+    # Keyed on the build and the engine-resolved shifts, raw fields only as a fallback.
     if target is None:
         return None
     shifts = getattr(entry, "batch_shifts", None)
