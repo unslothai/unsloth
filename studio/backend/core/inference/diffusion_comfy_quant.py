@@ -1092,7 +1092,7 @@ def _apply_key_map(
     """``state`` (file keys) renamed and row-split by ``key_map``; kept layers become ``(codes, scale, group, format)``.
     A packed W4A8 / W6A8 source (``grouped_src``, by index into ``kept``) also lands in ``grouped_conv`` row-split
     the same way; ``full_precision`` collects the new names of the sources indexed in ``full_precision_sources``. Row selections are views where they are one contiguous run, so no layer is copied except a
-    reordered one. Undecoded (meta) sources land in ``lazy_rows`` as ``[(source index, first row, n rows)]``."""
+    reordered one."""
     import torch
 
     sources = {
@@ -1726,7 +1726,6 @@ def load_comfy_quant_transformer(
 
         layer, qdata, steps, codebook = lazy_src[index]
         charge_host_ram(decode_host_bytes(n, int(steps.shape[1]) * layer.group_size))
-        # row-wise decode: these rows are exactly the same rows of the whole layer's int8 grid
         return decode_int8_torch(
             qdata[first : first + n],
             steps[first : first + n],
@@ -1766,7 +1765,6 @@ def load_comfy_quant_transformer(
                 codebook = codebook.to(torch.float32)
             packed_parts = (codes, s_rel.view(torch.uint8), codebook)
             if grouped_packed:
-                # Kept packed: a meta stand-in, decoded by ``_lazy_codes`` only if the layer does not stay packed.
                 codes = torch.empty(
                     (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
                     dtype = torch.int8,
@@ -1982,7 +1980,6 @@ def load_comfy_quant_transformer(
             lazy_rows.clear()
             converted = _convert_tagged(None)
     del state
-    # Converted weights hold slices or copies, so the sources can go; only packed ones a lazy weight decodes from stay.
     for segments in lazy_rows.values():
         for index in {i for i, _r, _n in segments}:
             lazy_refs[index] = lazy_refs.get(index, 0) + 1

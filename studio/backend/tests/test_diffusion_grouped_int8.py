@@ -879,9 +879,7 @@ def test_weight_mixing_packed_and_int8_rows_decodes_only_its_packed_rows(tmp_pat
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_split_qkv_convert, _sfm()))
     torch.manual_seed(6)
     dense = _Tiny()
-    cut = (
-        DIM + DIM // 2
-    )  # to_k takes its first half from the packed source, its second from the int8 one
+    cut = DIM + DIM // 2
     tensors = {}
     for b, block in enumerate(dense.blocks):
         qkv = torch.cat([block.to_q.weight, block.to_k.weight, block.to_v.weight]).detach()
