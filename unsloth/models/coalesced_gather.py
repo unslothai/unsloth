@@ -1,19 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DTensor.full_tensor() for many small tensors with one all_gather per (process group, device) bucket.
-
-Many sharded LoRA tensors gathered one by one cost one collective each (hundreds per weight sync). Here
-the local shards of every eligible tensor are packed as bytes into one flat buffer per bucket, gathered
-with a single all_gather_into_tensor, and each whole tensor is rebuilt from the per-rank slices. The
-result is bitwise equal to full_tensor(): only bytes move. Uneven Shard(d) splits (torch.chunk sizes)
-are padded to the chunk size on the wire and trimmed on rebuild.
-
-Eligible: a DTensor whose placements are Replicate except at most one plain Shard(d). Everything else
-(Partial, _StridedShard, two sharded mesh dims) takes the per-tensor full_tensor() path. Eligibility only
-reads metadata every rank shares, so all ranks issue the same collectives in the same order.
-UNSLOTH_COALESCED_GATHER=0 turns the coalescing off; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps one bucket
-(default 256 MiB of gathered bytes)."""
+"""DTensor.full_tensor() for many tensors with one byte all_gather per (process group, device) bucket, bitwise
+equal to the per-tensor path. Only DTensors that are Replicate except at most one plain Shard(d) are coalesced
+(decided from metadata every rank shares, so ranks issue the same collectives); others use full_tensor().
+UNSLOTH_COALESCED_GATHER=0 disables it; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps a bucket (default 256)."""
 
 __all__ = ["coalesced_full_tensors"]
 
@@ -21,7 +12,7 @@ import os
 
 import torch
 
-_ALIGN = 16  # bytes: every segment starts aligned, so a byte slice views back as any dtype
+_ALIGN = 16  # segment start alignment, so a byte slice views back as any dtype
 
 
 def _enabled():
@@ -35,17 +26,20 @@ def _enabled():
 
 def _bucket_bytes():
     try:
-        mb = float(os.environ.get("UNSLOTH_COALESCED_GATHER_BUCKET_MB", "256"))
-    except ValueError:
-        mb = 256.0
-    return max(int(mb * (1 << 20)), 1)
+        return max(
+            int(float(os.environ.get("UNSLOTH_COALESCED_GATHER_BUCKET_MB", "256")) * (1 << 20)), 1
+        )
+    except (ValueError, OverflowError):
+        return 256 << 20
 
 
 def _plan(t):
-    """(group, world, coordinate, shard dim or None) for an eligible DTensor, else None."""
+    """(group, world, coordinate, shard dim or None), or None if not coalescible."""
     from torch.distributed.tensor import Replicate, Shard
 
     mesh = t.device_mesh
+    if mesh.get_coordinate() is None:  # this rank is outside the mesh
+        return None
     shard = None
     for i, placement in enumerate(t.placements):
         if type(placement) is Replicate:
@@ -69,9 +63,8 @@ def _chunk(n, world):
 
 
 def coalesced_full_tensors(tensors, fallback = None):
-    """[t.full_tensor() if DTensor else t for t in tensors], with the gathers coalesced. Collective:
-    every rank of every involved mesh must call it with the same list (shapes, dtypes, placements).
-    fallback(t) replaces t.full_tensor() for a tensor that is not coalesced."""
+    """[t.full_tensor() if DTensor else t for t in tensors]. Collective: every rank must pass the same list
+    (shapes, dtypes, placements). fallback(t) replaces full_tensor() for tensors not coalesced."""
     tensors = list(tensors)
     try:
         from torch.distributed.tensor import DTensor
@@ -91,7 +84,7 @@ def coalesced_full_tensors(tensors, fallback = None):
             slow.append(i)
             continue
         group, world, coord, dim = plan
-        if dim is None:  # fully replicated: every rank already holds the whole tensor
+        if dim is None:  # replicated
             out[i] = t.to_local()
             continue
         shape = list(t.shape)
@@ -101,10 +94,13 @@ def coalesced_full_tensors(tensors, fallback = None):
         for s in padded:
             nbytes *= s
         seg = -(-nbytes // _ALIGN) * _ALIGN
+        if seg * world > limit:  # larger than a bucket: gathered alone, no extra send / recv copies
+            slow.append(i)
+            continue
         device = t.to_local().device
         key = (id(group), device)
         open_ = buckets.setdefault(key, [])
-        if not open_ or (open_[-1]["row"] + seg) * world > limit and open_[-1]["items"]:
+        if not open_ or (open_[-1]["row"] + seg) * world > limit:
             open_.append(
                 {
                     "group": group,
