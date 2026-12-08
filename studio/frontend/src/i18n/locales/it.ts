@@ -6052,6 +6052,7 @@ export const it = {
       title: "Ricompense",
       description: "Come viene valutata ogni risposta generata",
       empty: "Nessuna ricompensa selezionata. GRPO ne richiede almeno una.",
+      allZeroWeights: "Tutti i pesi delle ricompense sono 0. Assegna ad almeno una ricompensa un peso diverso da 0.",
       add: "Aggiungi ricompensa",
       import: "Importa",
       importTitle: "Importa una ricompensa",

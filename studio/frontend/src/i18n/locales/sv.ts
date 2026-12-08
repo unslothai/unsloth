@@ -6224,6 +6224,7 @@ export const sv = {
       title: "Belöningar",
       description: "Hur varje genererat svar bedöms",
       empty: "Inga belöningar valda. GRPO behöver minst en.",
+      allZeroWeights: "Alla belöningsvikter är 0. Ge minst en belöning en vikt som inte är 0.",
       add: "Lägg till belöning",
       import: "Importera",
       importTitle: "Importera en belöning",

@@ -5953,6 +5953,7 @@ export const ko = {
       title: "보상",
       description: "생성된 각 답변을 채점하는 방법",
       empty: "선택된 보상이 없습니다. GRPO에는 최소 하나가 필요합니다.",
+      allZeroWeights: "모든 보상 가중치가 0입니다. 최소 하나의 보상에 0이 아닌 가중치를 지정하세요.",
       add: "보상 추가",
       import: "가져오기",
       importTitle: "보상 가져오기",

@@ -6364,6 +6364,7 @@ export const vi = {
       title: "Phần thưởng",
       description: "Cách chấm điểm từng câu trả lời được sinh",
       empty: "Chưa chọn phần thưởng nào. GRPO cần ít nhất một phần thưởng.",
+      allZeroWeights: "Mọi trọng số phần thưởng đều bằng 0. Hãy đặt cho ít nhất một phần thưởng trọng số khác 0.",
       add: "Thêm phần thưởng",
       import: "Nhập",
       importTitle: "Nhập phần thưởng",

@@ -6057,6 +6057,7 @@ export const es = {
       title: "Recompensas",
       description: "Cómo se califica cada respuesta generada",
       empty: "No hay recompensas seleccionadas. GRPO necesita al menos una.",
+      allZeroWeights: "Todos los pesos de recompensa son 0. Da a al menos una recompensa un peso distinto de 0.",
       add: "Añadir recompensa",
       import: "Importar",
       importTitle: "Importar una recompensa",

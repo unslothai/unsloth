@@ -6363,6 +6363,7 @@ export const tr = {
       title: "Ödüller",
       description: "Üretilen her yanıtın nasıl puanlandığı",
       empty: "Seçili ödül yok. GRPO en az bir ödül gerektirir.",
+      allZeroWeights: "Tüm ödül ağırlıkları 0. En az bir ödüle 0 dışında bir ağırlık verin.",
       add: "Ödül ekle",
       import: "İçe aktar",
       importTitle: "Ödül içe aktar",

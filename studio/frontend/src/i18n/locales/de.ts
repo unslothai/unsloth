@@ -6060,6 +6060,7 @@ export const de = {
       title: "Belohnungen",
       description: "Wie jede generierte Antwort bewertet wird",
       empty: "Keine Belohnungen ausgewählt. GRPO braucht mindestens eine.",
+      allZeroWeights: "Alle Belohnungsgewichte sind 0. Gib mindestens einer Belohnung ein Gewicht ungleich 0.",
       add: "Belohnung hinzufügen",
       import: "Importieren",
       importTitle: "Belohnung importieren",

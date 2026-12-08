@@ -6365,6 +6365,7 @@ export const id = {
       title: "Reward",
       description: "Cara setiap jawaban yang dihasilkan dinilai",
       empty: "Tidak ada reward yang dipilih. GRPO memerlukan setidaknya satu.",
+      allZeroWeights: "Semua bobot reward bernilai 0. Beri setidaknya satu reward bobot selain 0.",
       add: "Tambah reward",
       import: "Impor",
       importTitle: "Impor reward",
