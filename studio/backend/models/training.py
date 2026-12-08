@@ -633,12 +633,10 @@ class TrainingStartRequest(BaseModel):
             "Global gradient norm clipping threshold. Unset keeps the training "
             "backend's own default; 0 turns global-norm clipping off, which on "
             "MLX leaves per-parameter clipping in force unless max_grad_leaf_norm "
-            "is also 0. Honored on MLX and on the CUDA trainer (SFT, DPO, ORPO, GRPO)."
+            "is also 0. Honored on MLX; the CUDA path trains with its own fixed "
+            "thresholds."
         ),
     )
-    # TRL's AdamW defaults.
-    adam_beta1: float = Field(0.9, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta1")
-    adam_beta2: float = Field(0.999, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta2")
     max_grad_value: Optional[float] = Field(
         None,
         ge = 0,
@@ -956,6 +954,9 @@ class TrainingStartRequest(BaseModel):
             )
         if objective == "grpo" and not self.grpo_rewards:
             raise ValueError("GRPO needs at least one reward.")
+        if objective == "grpo" and not any(r.weight for r in self.grpo_rewards):
+            # Zero weights leave every group advantage at 0: no learning signal.
+            raise ValueError("GRPO needs at least one reward with a weight other than 0.")
         if objective == "grpo" and len(
             {_normalized_reward_name(r.name) for r in self.grpo_rewards}
         ) != len(self.grpo_rewards):

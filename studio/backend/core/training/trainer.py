@@ -151,12 +151,6 @@ _STUDIO_DEFAULT_TARGETS = (
 _CPT_EMBEDDING_TARGETS = ("embed_tokens", "lm_head")
 
 
-def _optimizer_overrides(training_args) -> dict:
-    """Explicit clipping and AdamW betas; unset keeps each branch's own default."""
-    keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
-    return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
-
-
 def _build_report_targets(training_args) -> list[str] | str:
     report_to: list[str] = []
     if training_args.get("enable_wandb", False):
@@ -1651,7 +1645,6 @@ class UnslothTrainer:
         )
         if extra_args:
             config.update(extra_args)
-        config.update(_optimizer_overrides(training_args))
         self._apply_muon_scale(config, training_args)
 
         return config
@@ -5646,8 +5639,6 @@ class UnslothTrainer:
                     logger.info(
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
-
-            config_args.update(_optimizer_overrides(training_args))
 
             self._apply_muon_scale(config_args, training_args)
 
