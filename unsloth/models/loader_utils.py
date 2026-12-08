@@ -941,6 +941,24 @@ def _placement_report(plan):
     return summary()
 
 
+def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
+    """`plan_device_map` on the caller's meta model and sizes, as `plan_device_map_for_pretrained` runs it."""
+    from unsloth_zoo.device_map_planner import plan_device_map
+
+    model, hf_quantizer, dropped = planner_inputs()
+    accepted = inspect.signature(plan_device_map).parameters
+    plan = plan_device_map(
+        model,
+        max_memory = max_memory,
+        hf_quantizer = hf_quantizer,
+        **{k: v for k, v in planner_kwargs.items() if k in accepted and k != "hf_quantizer"},
+    )
+    if plan is not None and dropped:
+        from unsloth_zoo.device_map_planner import unmap_dropped_modules
+        plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
+    return plan
+
+
 def resolve_unsloth_device_map(
     device_map,
     model_name,
@@ -951,9 +969,10 @@ def resolve_unsloth_device_map(
     skip_reason = None,
     planner_config = None,
     planner_config_reason = None,
+    planner_inputs = None,
     **config_kwargs,
 ):
-    """Plan a head-aware multi-GPU map for `device_map = "unsloth"`, else return as-is. Opt-in only, so nothing an existing caller passes changes meaning, and the plan is built on the meta device: no GPU memory, no weight download. Falls back to "sequential" wherever a plan cannot apply, since a model that loads the old way beats one that refuses to load at all; `DeviceMapInfeasible` is the exception, raised rather than spilling a bitsandbytes model to CPU, and swallowing it would hand the user an OOM instead of a diagnosis. `skip_reason` is the caller's veto, for when only the caller can tell the planner would describe a different model than the load builds."""
+    """Plan a head-aware multi-GPU map for `device_map = "unsloth"`, else return as-is. Opt-in only, so nothing an existing caller passes changes meaning, and the plan is built on the meta device: no GPU memory, no weight download. Falls back to "sequential" wherever a plan cannot apply, since a model that loads the old way beats one that refuses to load at all; `DeviceMapInfeasible` is the exception, raised rather than spilling a bitsandbytes model to CPU, and swallowing it would hand the user an OOM instead of a diagnosis. `skip_reason` is the caller's veto, for when only the caller can tell the planner would describe a different model than the load builds. `planner_inputs`, a callable returning `(meta model, sizes quantizer, dropped module paths)`, is planned in place of a model rebuilt from `model_name`, for loads whose weights only the caller can size (a packed GGUF keeps its layers as GGUF blocks)."""
     # isinstance first: a caller's explicit dict is unhashable, so `in` alone raises.
     if not isinstance(device_map, str) or device_map not in _PLANNED_DEVICE_MAPS:
         return device_map
@@ -1027,7 +1046,7 @@ def resolve_unsloth_device_map(
         return _fallback(f"the planner is unavailable ({error})")
 
     # Older planners without `config` would forward it to AutoConfig and plan the full repo model.
-    if planner_config is not None:
+    if planner_config is not None and planner_inputs is None:
         try:
             _planner_params = inspect.signature(plan_device_map_for_pretrained).parameters
         except (TypeError, ValueError):
@@ -1061,9 +1080,12 @@ def resolve_unsloth_device_map(
         max_memory = budgets
 
     try:
-        plan = plan_device_map_for_pretrained(
-            model_name, max_memory = max_memory, **planner_kwargs, **config_kwargs
-        )
+        if planner_inputs is not None:
+            plan = _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs)
+        else:
+            plan = plan_device_map_for_pretrained(
+                model_name, max_memory = max_memory, **planner_kwargs, **config_kwargs
+            )
     except Exception as error:
         if type(error).__name__ == "DeviceMapInfeasible":
             raise

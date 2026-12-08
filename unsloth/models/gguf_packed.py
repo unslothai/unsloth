@@ -4077,13 +4077,15 @@ def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kw
         )
 
 
-def gguf_packed_block_swap_plan_kwargs(
+def gguf_packed_planner_inputs(
     model_name,
     gguf_file,
     config,
     dtype,
     hub_kwargs = None,
 ):
+    """(meta model, sizes, dropped module paths) for the planner: decoder layers cost their GGUF bytes, since a model
+    rebuilt from the config sizes them dense (an IQ1_S file several times over)."""
     from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
     paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
@@ -4098,10 +4100,21 @@ def gguf_packed_block_swap_plan_kwargs(
         model, _, _ = build_meta_model(model_name, config = config)
     finally:
         torch.set_default_dtype(previous)
-    drop_no_placement_modules(model)
+    dropped = drop_no_placement_modules(model)
     sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
+    return model, sizes, dropped
+
+
+def gguf_packed_block_swap_plan_kwargs(
+    model_name,
+    gguf_file,
+    config,
+    dtype,
+    hub_kwargs = None,
+):
+    model, sizes, _ = gguf_packed_planner_inputs(model_name, gguf_file, config, dtype, hub_kwargs)
     out = {"model": model, "hf_quantizer": sizes}
     # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
     # not halfway through the load.

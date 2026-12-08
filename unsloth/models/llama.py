@@ -187,6 +187,7 @@ from .vision import (
     restore_input_embedding,
     settle_gguf_host_embedding,
 )
+from .gguf_packed import gguf_packed_planner_inputs as _gguf_packed_planner_inputs
 from .loader_utils import is_distributed as _is_distributed
 
 from transformers.models.llama.modeling_llama import (
@@ -4613,6 +4614,24 @@ class FastLlamaModel:
             # Re-quantized packed checkpoint: config.json would size it as compressed-tensors and refuse bnb flags.
             planner_config = compressed_tensors_prepared_config(model_config),
             planner_config_reason = "this unsloth_zoo cannot plan from the prepared config of a re-quantized checkpoint",
+            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+            planner_inputs = (
+                lambda: _gguf_packed_planner_inputs(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    model_config,
+                    dtype if isinstance(dtype, torch.dtype) else None,
+                    dict(
+                        subfolder = kwargs.get("subfolder"),
+                        revision = revision,
+                        token = token,
+                        cache_dir = kwargs.get("cache_dir"),
+                        local_files_only = kwargs.get("local_files_only") or None,
+                    ),
+                )
+            )
+            if kwargs.get("gguf_file") and kwargs.get("gguf_packed")
+            else None,
             **planner_config_overrides(kwargs),
             token = token,
             trust_remote_code = trust_remote_code,
