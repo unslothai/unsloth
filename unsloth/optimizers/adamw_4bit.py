@@ -984,7 +984,9 @@ class AdamW4bit(torch.optim.Optimizer):
             if i in dense:
                 moments = dense.pop(i)
                 if isinstance(moments[0], dict):
-                    raw, eps = moments
+                    # Decoded on the host: the dense moments are 8 B per element where the packed state was ~1.
+                    raw = {k: v.cpu() if torch.is_tensor(v) else v for k, v in moments[0].items()}
+                    eps = moments[1]
                     if "m_codes" in raw:
                         moments = _dequantize_4bit(raw, _local(p).numel(), self._table, eps)
                     else:
