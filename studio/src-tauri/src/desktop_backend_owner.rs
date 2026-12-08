@@ -1293,9 +1293,8 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
     })
 }
 
-/// For a backend the app did not start: the port can change hands between two connections, so the
-/// secret goes only over the connection whose peer first named this install's root id and no
-/// desktop owner (a desktop-owned backend is its own app's to stop).
+/// The port can change hands between connections, so the secret goes only over the connection whose
+/// liveness named this install's root id and no desktop owner.
 pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let expected = read_expected_studio_root_id()
         .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
@@ -1370,7 +1369,6 @@ fn desktop_shutdown_via(
 /// Long enough for a Windows refusal (~2s); a timeout or any other error is not proof of a free port.
 pub(crate) const PORT_REFUSAL_BUDGET: Duration = Duration::from_secs(3);
 
-/// True only for an explicit refusal: the one answer that proves nothing listens on `port`.
 pub(crate) fn port_refuses_connections_blocking(port: u16, budget: Duration) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     connect_was_refused(&TcpStream::connect_timeout(&addr, budget))
@@ -1457,8 +1455,7 @@ fn http_request_blocking(
 
 const MAX_LOCAL_HTTP_RESPONSE: usize = 1 << 20;
 
-/// One request on a kept-alive connection. Only Content-Length framing is accepted; anything
-/// else fails closed rather than guessing where the response ends.
+/// One request on a kept-alive connection; anything but Content-Length framing fails closed.
 fn http_exchange_on(
     stream: &mut TcpStream,
     port: u16,
@@ -2633,8 +2630,7 @@ mod tests {
         );
     }
 
-    /// Serves `bodies` in order on ONE accepted connection; returns the request lines it saw and
-    /// how many connections it accepted.
+    /// Serves `bodies` on ONE connection; returns the request lines seen and connections accepted.
     fn keep_alive_server(
         bodies: Vec<&'static str>,
     ) -> (u16, std::thread::JoinHandle<(Vec<String>, usize)>) {

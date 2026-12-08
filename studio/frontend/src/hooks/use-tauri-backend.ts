@@ -133,7 +133,6 @@ export function useTauriBackend() {
   // Guard against double startServer calls
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
-  // Set by stopAttachedServerAndUpdate; the update layer, remounted on our own server, takes it once.
   const updateAfterTakeoverRef = useRef(false);
   const takeoverRef = useRef(false);
   const mountedRef = useRef(false);
@@ -496,9 +495,7 @@ export function useTauriBackend() {
     await startManagedServer();
   }
 
-  // Attached to a server this app did not start, so it cannot update: stop that server, start our
-  // own, and leave a one-shot intent for the remounted update layer. Each step is the ordinary one,
-  // so a refused stop keeps the app attached and a failed start shows the usual startup error.
+  // Stop the attached server, start ours, and leave a one-shot intent for the remounted update layer.
   async function stopAttachedServerAndUpdate() {
     const port = externalServerPort;
     // Claimed before the first await, so a second click cannot run beside this one.
@@ -529,8 +526,7 @@ export function useTauriBackend() {
     }
   }
 
-  // The update's checks, asked while the attached server and its work are still there. The blocker
-  // also re-checks that the port still serves that server, since the stop sends it the desktop secret.
+  // The blocker re-checks the port's identity last: the stop sends it the desktop secret.
   async function attachedUpdateAllowed(port: number) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");

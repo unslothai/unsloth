@@ -266,8 +266,7 @@ pub async fn mutation_blocking_backend_ignoring(
         })
 }
 
-/// Whether `port` still serves a backend the app would attach to: this install's, with no other
-/// desktop owner. The probe sends only an invalid desktop secret, so it is safe against any listener.
+/// Whether `port` still serves a backend the app would attach to; the probe sends no real secret.
 pub async fn attachable_backend_on(port: u16) -> bool {
     backend::probe_backend_ports(&[])
         .await

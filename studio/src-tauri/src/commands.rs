@@ -814,10 +814,8 @@ fn backend_update_confirmed(
     }
 }
 
-/// Asked before the app stops the server it attached to on `port` in order to update. First the
-/// update's conflict check with that port ignored, so the server is not interrupted for an update
-/// another server would block. Last, right before the stop, a check that the port still serves a
-/// backend of this install: the attachment is cached and the stop sends the desktop secret.
+/// Before stopping the attached server to update: the conflict check with `port` ignored, then, last,
+/// that `port` still serves this install's backend, since the stop sends it the desktop secret.
 #[tauri::command]
 pub async fn attached_update_blocker(port: u16) -> Option<String> {
     if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {

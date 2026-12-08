@@ -323,8 +323,6 @@ test("a stop the server refuses keeps the app attached and its health poll runni
   assert.deepEqual(stop.calls, ["mark-intent", "stop_server:8890", "clear-intent"]);
 });
 
-// "Stop server and update" while attached: the ordinary stop, the ordinary start, then a one-shot
-// intent the update layer takes once it remounts on the app's own server.
 function takeoverFromSource({
   stopError,
   startStatus = "running",
@@ -338,10 +336,8 @@ function takeoverFromSource({
   startStatus?: string;
   confirmed?: boolean;
   blocker?: string | null;
-  // Holds the confirmation open, to click again while the first takeover waits.
   confirmGate?: Promise<void>;
   ipcError?: Error;
-  // stopServer returns at once because another stop (the tray's) is in flight.
   stopElsewhere?: boolean;
 } = {}) {
   const hook = USE_TAURI_BACKEND;
@@ -487,8 +483,7 @@ test("the update layer routes an attached install to the takeover and continues 
     provider,
     /const takesOver =\s*externalServerPort !== null &&\s*hookUpdate\.updatePolicyMode !== "manual_linux_package";[\s\S]*installUpdate: takesOver\s*\?\s*stopAttachedServerAndUpdate\s*:\s*hookUpdate\.installUpdate/,
   );
-  // Taken only on our own server, at the first settled check: a missing offer drops it rather
-  // than installing a later one unasked, and an attached render can never re-enter the takeover.
+  // A missing offer drops the intent rather than installing a later one unasked.
   assert.match(
     provider,
     /if \(externalServerPort !== null \|\| !hasChecked \|\| updateStatus === "checking"\) \{\s*return;\s*\}\s*if \(takeUpdateIntent\(\) && updateStatus === "available"\) \{\s*installUpdate\(\)/,

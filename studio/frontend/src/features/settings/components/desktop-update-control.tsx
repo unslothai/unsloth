@@ -34,7 +34,6 @@ export function DesktopUpdateControl(): ReactElement | null {
     label = t("settings.about.update.desktopAvailable", {
       version: formatDesktopVersion(update.info.version),
     });
-    // Manual first, as in the banner: Open release page stops nothing.
     description =
       update.updatePolicyMode === "manual_linux_package"
         ? t("settings.about.update.desktopManualInstall")

@@ -577,8 +577,7 @@ function TauriUpdateLayer({
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
   const hookUpdate = useTauriUpdate(externalServerPort);
-  // Attached: updating means first moving to our own server; this layer remounts on it. A manual
-  // Linux package only opens the release page, which needs no server change.
+  // Attached: Update stops that server first; a manual Linux package only opens the release page.
   const takesOver =
     externalServerPort !== null &&
     hookUpdate.updatePolicyMode !== "manual_linux_package";
