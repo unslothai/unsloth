@@ -4948,6 +4948,9 @@ export const he = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "עומק טעינה מוקדמת",
       offloadPanelPinned: "נעול בזיכרון",
+      offloadPanelRunning: "רץ",
+      offloadPanelLayer: "שכבה {index}",
+      offloadPanelOrder: "השכבות רצות משמאל לימין. שכבה שהועברה ממתינה ב-RAM ומועתקת ל-GPU רגע לפני שהיא רצה.",
       offloadPanelSweepNote: "החלון הנע מראה את הסדר שבו השכבות נטענות, מואט כדי שיהיה אפשר לראותו; המספרים נמדדו בצעד האחרון.",
       gradCheckpoint: "נקודות ביקורת לגרדיאנט",
       gradCheckpointTooltip:

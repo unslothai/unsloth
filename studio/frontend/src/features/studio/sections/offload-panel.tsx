@@ -47,7 +47,10 @@ const GIB = 1024 ** 3;
 // One sweep of the window takes about this long on screen; real layers run in milliseconds.
 const SWEEP_MS = 4000;
 
-export function useOffloadState(enabled: boolean, intervalMs = 2000): OffloadState {
+export function useOffloadState(
+  enabled: boolean,
+  intervalMs = 2000,
+): OffloadState {
   const [data, setData] = useState<OffloadState>({ active: false });
   useEffect(() => {
     if (!enabled) {
@@ -103,14 +106,29 @@ function useSweep(count: number): number {
   return pos;
 }
 
-const CELL = {
-  resident: "bg-control-accent/70",
-  running: "bg-control-accent ring-2 ring-control-accent/40",
-  copying: "bg-amber-500/80",
-  host: "border border-border bg-transparent",
-} as const;
+type Cell = ReturnType<typeof layerPlacement>[number];
 
-function Stat({ label, value }: { label: string; value: string }): ReactElement {
+// Neutral by default: only layers that are doing something carry colour. A layer is a column with two
+// slots, GPU above and system RAM below, and an offloaded layer lifts from the lower slot to the upper one.
+const GPU_SLOT: Record<Cell, string> = {
+  resident: "bg-foreground/15",
+  running:
+    "bg-control-accent shadow-[0_0_10px_color-mix(in_oklab,var(--control-accent)_55%,transparent)]",
+  copying: "bg-amber-500/80 motion-safe:animate-pulse",
+  host: "border border-dashed border-foreground/10",
+};
+const RAM_SLOT: Record<Cell, string> = {
+  resident: "",
+  running: "border border-dashed border-foreground/25",
+  copying: "border border-dashed border-foreground/25",
+  host: "bg-foreground/15",
+};
+const SLOT = "h-4 rounded-[3px] transition-colors duration-200";
+
+function Stat({
+  label,
+  value,
+}: { label: string; value: string }): ReactElement {
   return (
     <div className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2">
       <span className="text-ui-11 text-muted-foreground">{label}</span>
@@ -149,29 +167,57 @@ function VramBar({
   );
 }
 
-function LayerGrid({
+function LayerStrip({
   cells,
   layers,
   label,
+  cellName,
+  layerName,
 }: {
   cells: ReturnType<typeof layerPlacement>;
   layers: number[];
   label: string;
+  cellName: (cell: Cell) => string;
+  layerName: (layer: number) => string;
 }): ReactElement {
+  const columns = {
+    gridTemplateColumns: `auto repeat(${layers.length}, minmax(0, 1fr))`,
+  };
   return (
-    <div className="grid w-fit grid-cols-8 gap-1" aria-label={label}>
-      {layers.map((layer) => (
-        <div
-          key={layer}
-          title={`${layer}`}
-          className={cn("size-4 rounded-[3px] transition-colors", CELL[cells[layer]])}
-        />
-      ))}
+    <div className="flex flex-col gap-1.5" role="img" aria-label={label}>
+      <div className="grid items-center gap-x-[3px] gap-y-1" style={columns}>
+        <span className="pr-2 font-mono text-ui-10 text-muted-foreground">
+          GPU
+        </span>
+        {layers.map((layer) => (
+          <div
+            key={layer}
+            title={`${layerName(layer)} · ${cellName(cells[layer])}`}
+            className={cn(SLOT, GPU_SLOT[cells[layer]])}
+          />
+        ))}
+        <span className="pr-2 font-mono text-ui-10 text-muted-foreground">
+          RAM
+        </span>
+        {layers.map((layer) => (
+          <div key={layer} className={cn(SLOT, RAM_SLOT[cells[layer]])} />
+        ))}
+      </div>
+      {layers.length > 0 && (
+        <div className="flex items-center gap-2 pl-9 text-ui-10 text-muted-foreground">
+          <span>{layerName(layers[0])}</span>
+          <span aria-hidden="true" className="h-px flex-1 bg-border" />
+          <span aria-hidden="true">→</span>
+          <span>{layerName(layers[layers.length - 1])}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-export function OffloadPanel({ isTrainingRunning }: { isTrainingRunning: boolean }): ReactElement | null {
+export function OffloadPanel({
+  isTrainingRunning,
+}: { isTrainingRunning: boolean }): ReactElement | null {
   const t = useT();
   const s = useOffloadState(isTrainingRunning);
   const swapped = s.swapped ?? [];
@@ -189,6 +235,22 @@ export function OffloadPanel({ isTrainingRunning }: { isTrainingRunning: boolean
   const cards = s.vram_devices ?? [];
   const multi = cards.length > 1;
   const ms = (v: number | null) => (v == null ? "--" : `${v.toFixed(1)} ms`);
+  const cellLabel: Record<Cell, string> = {
+    resident: t("studio.params.offloadPanelGpu"),
+    host: t("studio.params.offloadPanelHost"),
+    copying: t("studio.params.offloadPanelCopying"),
+    running: t("studio.params.offloadPanelRunning"),
+  };
+  const cellName = (cell: Cell) => cellLabel[cell];
+  // Numbered from 1 on screen; the placement arrays index from 0.
+  const layerName = (layer: number) =>
+    t("studio.params.offloadPanelLayer", { index: layer + 1 });
+  const legend: { cell: Cell; swatch: string }[] = [
+    { cell: "resident", swatch: "bg-foreground/15" },
+    { cell: "host", swatch: "border border-dashed border-foreground/30" },
+    { cell: "copying", swatch: "bg-amber-500/80" },
+    { cell: "running", swatch: "bg-control-accent" },
+  ];
 
   return (
     <SectionCard
@@ -199,81 +261,100 @@ export function OffloadPanel({ isTrainingRunning }: { isTrainingRunning: boolean
       )} ${depth}${s.auto_depth ? ` (${t("studio.params.offloadAuto")})` : ""}`}
       className="shadow-border border border-border/60 bg-card/90 ring-0 backdrop-blur-sm"
     >
-      <div className="flex flex-wrap items-start gap-6">
-        {multi ? (
-          <div className="flex flex-col gap-4">
-            {groupLayersByCard(total, s.layer_device, cards).map(({ card, layers }) => {
-              const name = card
-                ? t("studio.params.offloadPanelCard", { index: card.gpu_id ?? card.index })
-                : t("studio.params.offloadPanelCardUnknown");
-              return (
-                <div key={card?.index ?? "unplaced"} className="flex w-44 flex-col gap-2">
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-4">
+          {groupLayersByCard(
+            total,
+            multi ? s.layer_device : undefined,
+            multi ? cards : [],
+          ).map(({ card, layers }) => {
+            const name = card
+              ? t("studio.params.offloadPanelCard", {
+                  index: card.gpu_id ?? card.index,
+                })
+              : t("studio.params.offloadPanelTitle");
+            return (
+              <div key={card?.index ?? "all"} className="flex flex-col gap-2">
+                {multi && (
                   <div className="flex items-baseline gap-1.5 text-ui-11">
-                    <span className="font-medium">{name}</span>
+                    <span className="font-medium">
+                      {card ? name : t("studio.params.offloadPanelCardUnknown")}
+                    </span>
                     {card?.name && (
-                      <span className="truncate text-muted-foreground" title={card.name}>
+                      <span
+                        className="truncate text-muted-foreground"
+                        title={card.name}
+                      >
                         {card.name}
                       </span>
                     )}
                   </div>
-                  <LayerGrid cells={cells} layers={layers} label={name} />
-                  {card && (card.total_bytes ?? 0) > 0 && (
-                    <VramBar
-                      label={t("studio.params.offloadPanelVram")}
-                      {...vramUsage(card.total_bytes, card.peak_bytes, card.allocated_bytes, card.fraction)}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="grid grid-cols-8 gap-1" aria-label={t("studio.params.offloadPanelTitle")}>
-            {cells.map((cell, layer) => (
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: one cell per decoder layer, fixed order
-                key={layer}
-                title={`${layer}`}
-                className={cn("size-4 rounded-[3px] transition-colors", CELL[cell])}
-              />
-            ))}
-          </div>
-        )}
-        <div className="flex min-w-48 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap gap-3 text-ui-11 text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className={cn("size-2.5 rounded-[2px]", CELL.resident)} />
-              {t("studio.params.offloadPanelGpu")}
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className={cn("size-2.5 rounded-[2px]", CELL.copying)} />
-              {t("studio.params.offloadPanelCopying")}
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className={cn("size-2.5 rounded-[2px]", CELL.host)} />
-              {t("studio.params.offloadPanelHost")}
-            </span>
-          </div>
-          {!multi && vramTotal > 0 && (
-            <VramBar
-              label={t("studio.params.offloadPanelVram")}
-              {...vramUsage(vramTotal, s.vram_peak_bytes, s.vram_allocated_bytes, s.vram_fraction)}
-            />
-          )}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Stat label={t("studio.params.offloadPanelCopy")} value={ms(perCopy)} />
-            <Stat label={t("studio.params.offloadPanelCompute")} value={ms(perLayer)} />
-            <Stat
-              label={t("studio.params.offloadPanelStall")}
-              value={waiting == null ? "--" : `${waiting.toFixed(1)}%`}
-            />
-            <Stat
-              label={t("studio.params.offloadPanelPinned")}
-              value={`${((s.pinned_bytes ?? 0) / GIB).toFixed(1)} / ${((s.host_bytes ?? 0) / GIB).toFixed(1)} GiB`}
-            />
-          </div>
-          <p className="text-ui-11 text-muted-foreground">{t("studio.params.offloadPanelSweepNote")}</p>
+                )}
+                <LayerStrip
+                  cells={cells}
+                  layers={layers}
+                  label={name}
+                  cellName={cellName}
+                  layerName={layerName}
+                />
+                {multi && card && (card.total_bytes ?? 0) > 0 && (
+                  <VramBar
+                    label={t("studio.params.offloadPanelVram")}
+                    {...vramUsage(
+                      card.total_bytes,
+                      card.peak_bytes,
+                      card.allocated_bytes,
+                      card.fraction,
+                    )}
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-ui-11 text-muted-foreground">
+          {legend.map(({ cell, swatch }) => (
+            <span key={cell} className="flex items-center gap-1.5">
+              <span className={cn("size-2.5 rounded-[2px]", swatch)} />
+              {cellName(cell)}
+            </span>
+          ))}
+        </div>
+        {!multi && vramTotal > 0 && (
+          <VramBar
+            label={t("studio.params.offloadPanelVram")}
+            {...vramUsage(
+              vramTotal,
+              s.vram_peak_bytes,
+              s.vram_allocated_bytes,
+              s.vram_fraction,
+            )}
+          />
+        )}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Stat
+            label={t("studio.params.offloadPanelCopy")}
+            value={ms(perCopy)}
+          />
+          <Stat
+            label={t("studio.params.offloadPanelCompute")}
+            value={ms(perLayer)}
+          />
+          <Stat
+            label={t("studio.params.offloadPanelStall")}
+            value={waiting == null ? "--" : `${waiting.toFixed(1)}%`}
+          />
+          <Stat
+            label={t("studio.params.offloadPanelPinned")}
+            value={`${((s.pinned_bytes ?? 0) / GIB).toFixed(1)} / ${((s.host_bytes ?? 0) / GIB).toFixed(1)} GiB`}
+          />
+        </div>
+        <p className="text-ui-11 text-muted-foreground">
+          {t("studio.params.offloadPanelOrder")}
+        </p>
+        <p className="text-ui-11 text-muted-foreground">
+          {t("studio.params.offloadPanelSweepNote")}
+        </p>
       </div>
     </SectionCard>
   );

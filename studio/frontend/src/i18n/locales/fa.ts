@@ -5180,6 +5180,9 @@ export const fa = {
         "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "کارت ناشناخته",
+      offloadPanelRunning: "در حال اجرا",
+      offloadPanelLayer: "لایه {index}",
+      offloadPanelOrder: "لایه‌ها از چپ به راست اجرا می‌شوند. لایهٔ انتقال‌یافته در RAM منتظر می‌ماند و درست پیش از اجرا به GPU کپی می‌شود.",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "با محاسبهٔ دوبارهٔ فعال‌سازی‌ها، محاسبهٔ بیشتر را با حافظهٔ کمتر معاوضه می‌کند.",

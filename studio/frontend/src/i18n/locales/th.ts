@@ -4991,6 +4991,9 @@ export const th = {
         "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "การ์ดที่ไม่รู้จัก",
+      offloadPanelRunning: "กำลังทำงาน",
+      offloadPanelLayer: "เลเยอร์ {index}",
+      offloadPanelOrder: "เลเยอร์ทำงานจากซ้ายไปขวา เลเยอร์ที่ออฟโหลดจะรอใน RAM และถูกคัดลอกไปยัง GPU ก่อนทำงานไม่นาน",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "แลกการประมวลผลกับหน่วยความจำด้วยการคำนวณค่า Activation ใหม่",

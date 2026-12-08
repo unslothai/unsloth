@@ -5203,6 +5203,9 @@ export const tr = {
         "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Bilinmeyen kart",
+      offloadPanelRunning: "Çalışıyor",
+      offloadPanelLayer: "Katman {index}",
+      offloadPanelOrder: "Katmanlar soldan sağa çalışır. Boşaltılan katman RAM'de bekler ve çalışmadan hemen önce GPU'ya kopyalanır.",
       gradCheckpoint: "Gradyan Kontrol Noktası Oluşturma",
       gradCheckpointTooltip:
         "Aktivasyonları yeniden hesaplayarak bellekten tasarruf için hesaplama gücünden ödün verir.",

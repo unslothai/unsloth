@@ -5198,6 +5198,9 @@ export const vi = {
         "Cửa sổ chuyển động cho thấy thứ tự các lớp được tải, đã làm chậm lại để dễ quan sát; các con số được đo ở bước gần nhất.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Card không xác định",
+      offloadPanelRunning: "Đang chạy",
+      offloadPanelLayer: "Lớp {index}",
+      offloadPanelOrder: "Các lớp chạy từ trái sang phải. Lớp được offload chờ trong RAM và được sao chép sang GPU ngay trước khi chạy.",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Đánh đổi tính toán lấy bộ nhớ bằng cách tính lại các activation.",

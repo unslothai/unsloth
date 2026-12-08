@@ -5250,6 +5250,9 @@ export const nl = {
         "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Onbekende kaart",
+      offloadPanelRunning: "Actief",
+      offloadPanelLayer: "Laag {index}",
+      offloadPanelOrder: "Lagen worden van links naar rechts uitgevoerd. Een uitgeladen laag wacht in het RAM en wordt vlak voor uitvoering naar de GPU gekopieerd.",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Ruil rekenkracht in voor geheugen door activaties opnieuw te berekenen.",

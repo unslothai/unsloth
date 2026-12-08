@@ -5252,6 +5252,9 @@ export const pl = {
         "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Nieznana karta",
+      offloadPanelRunning: "Działa",
+      offloadPanelLayer: "Warstwa {index}",
+      offloadPanelOrder: "Warstwy działają od lewej do prawej. Przeniesiona warstwa czeka w RAM i tuż przed uruchomieniem jest kopiowana na GPU.",
       gradCheckpoint: "Punkty kontrolne gradientu",
       gradCheckpointTooltip:
         "Wymień moc obliczeniową na pamięć przez ponowne obliczanie aktywacji.",
