@@ -1159,7 +1159,7 @@ def parse_tool_calls_from_text(
         func_name = fm.group(1)
         body_start = fm.end()
         next_func = func_starts[idx + 1].start() if idx + 1 < len(func_starts) else len(content)
-        # First wrapper close outside an open parameter; bounded at the next opener, where body_end is capped anyway.
+        # Bounded at the next opener, where body_end is capped anyway.
         end_tag = None
         for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
             if not inside(cm.start()):
@@ -1183,8 +1183,7 @@ def parse_tool_calls_from_text(
             span_end = body_end
 
         arguments: dict = {}
-        # An opener inside an open value is literal text, unless that value then lacks its own close and
-        # the opener starts a line: a dropped ``</parameter>`` (``a.py\n<parameter=content>x``) still splits.
+        # Openers inside an open value are literal, unless a line-start one sits in a value missing its own close (dropped </parameter>).
         param_starts = list(_TC_PARAM_START_RE.finditer(body))
         body_inside = _OpenParameterIndex(body).inside
         outer = [pm for pm in param_starts if not body_inside(pm.start())]
