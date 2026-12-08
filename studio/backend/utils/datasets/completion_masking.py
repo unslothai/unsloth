@@ -96,13 +96,18 @@ def _map_labels(trainer, mask):
 
 def _train_role_headers(trainer, header_ids):
     """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
-    width = len(header_ids)
+    width, first = len(header_ids), header_ids[0]
 
     def mask(batch):
         all_labels = []
         for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
             input_ids, labels = list(input_ids), list(labels)
-            for i in range(len(input_ids) - width):
+            i, stop = -1, len(input_ids) - width
+            while True:
+                try:
+                    i = input_ids.index(first, i + 1, stop)
+                except ValueError:
+                    break
                 # Only a header opening a trained reply: the reply's first token (or its tag) is trained.
                 if (
                     labels[i] == -100
