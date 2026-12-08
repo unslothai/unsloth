@@ -123,6 +123,7 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
         with torch.inference_mode(False):
             if not prepare(torch.device("cuda", index)):
                 return False
+            _tma_load_retry(index)
         return gemm_enabled_for(index) and index in _STATE["tiles"]
     except Exception:  # noqa: BLE001 - unknown keeps AUTO's bf16
         return False
@@ -507,7 +508,6 @@ def prepare(device: Any = None) -> bool:
         return False
     with _LOCK:
         if index in _STATE["devices"]:
-            _tma_retry(index)
             return _STATE["devices"][index] is None
         why: Optional[str] = None
         try:
@@ -929,6 +929,7 @@ def _tma_probe(index: int) -> Optional[tuple]:
             out = g8._launch_tma(a, w, xs.reshape(-1), ws, b, tile, native = True)
             if not torch.equal(out, reference_gemm(a, w, xs, ws, b)):
                 return None
+            a = w = xs = ws = b = out = None
         return tile if tried else None
     except Exception as exc:  # noqa: BLE001 - pointer loads stay
         if g8._is_oom(exc):
@@ -938,7 +939,7 @@ def _tma_probe(index: int) -> Optional[tuple]:
 
 def _tma_verdict(index: int, key: str, probe: Any) -> None:
     """``_STATE[key][index] = probe()``. Out of memory is no verdict: the entry stays unset (``_tma_tile``: pointer
-    loads) and the card's next ``prepare`` probes it again (``_tma_retry``), as the launches re-raise it."""
+    loads) and the card's next load probes it again (``_tma_load_retry``), as the launches re-raise it."""
     from . import diffusion_int8_gemm as g8
 
     _STATE[key].pop(index, None)
@@ -962,6 +963,20 @@ def _tma_folds(index: int) -> None:
     for kind, key in (("res", "tma_res"), ("act", "tma_act")):
         if _STATE[kind].get(index) and index not in _STATE[key]:
             _tma_verdict(index, key, lambda kind = kind: _tma_fold_probe(index, kind))
+
+
+def _tma_load_retry(index: int) -> None:
+    """Once per load (``install``, ``eager_route_ready``), never from ``prepare``: every Linear's constructor calls that,
+    so a card short of memory would re-run the probe per layer."""
+    if gemm_disabled() or index not in _STATE.get("tma_retry", ()):
+        return
+    try:
+        if _thread_compiling() or _capturing(index):
+            return
+        with _LOCK:
+            _tma_retry(index)
+    except Exception:  # noqa: BLE001 - pointer loads stay; the next load retries an OOM again
+        pass
 
 
 def _tma_retry(index: int) -> None:
@@ -1608,6 +1623,7 @@ def install(
         return 0
     try:
         import torch
+
         if device is None:
             for m in transformer.modules():
                 w = getattr(m, "weight_q", None)
@@ -1616,6 +1632,8 @@ def install(
                     break
         if not prepare(device):
             return 0
+        index = torch.device(device).index if device is not None else None
+        _tma_load_retry(int(torch.cuda.current_device()) if index is None else int(index))
     except Exception:  # noqa: BLE001
         return 0
     shared = _install_share_pass(logger)

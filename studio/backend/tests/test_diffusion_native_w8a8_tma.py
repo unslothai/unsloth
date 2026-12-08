@@ -367,6 +367,33 @@ def test_tma_fold_probe_oom_is_no_verdict_and_retried(cr, monkeypatch):
     assert cr._STATE["tma_res"][0] is True and cr._STATE["tma_act"][0] is True
 
 
+def test_oom_retry_runs_once_per_load_not_per_linear(cr, monkeypatch):
+    """Every Linear's constructor calls ``prepare``: a pending retry must wait for the load hook, not re-probe per layer
+    on a card still short of memory; the GEMM kill switch keeps it pending."""
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    _Probe(cr, monkeypatch, (12, 0))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    calls = []
+    monkeypatch.setattr(g8, "_launch_tma", lambda *a, **kw: calls.append(1) or _oom())
+    assert cr._gemm_probe(0) is None
+    assert 0 in cr._STATE["tma_retry"] and len(calls) == 1
+    cr._STATE["devices"][0] = None
+    for _ in range(5):
+        cr.prepare()
+    assert len(calls) == 1
+    monkeypatch.setenv(cr.NATIVE_GEMM_ENV, "0")
+    cr._tma_load_retry(0)
+    assert len(calls) == 1 and 0 in cr._STATE["tma_retry"]
+    monkeypatch.delenv(cr.NATIVE_GEMM_ENV)
+    cr._tma_load_retry(0)  # still out of memory: pending for the next load, probed once here
+    assert len(calls) == 2 and 0 in cr._STATE["tma_retry"]
+
+
 def test_tma_probe_non_oom_failure_stays_a_verdict(cr, monkeypatch):
     from core.inference import diffusion_int8_gemm as g8
 
