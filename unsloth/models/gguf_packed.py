@@ -3983,16 +3983,23 @@ def _dequantized_tensor_names(header, config):
         return set()
     mapping = builder(config)
     mixed = _mixed_type_sources(header, mapping)
-    if not mixed:
-        return set()
     mapping = copy.deepcopy(mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
-    return {
-        info.name
-        for info in header.tensors
-        if rename_source_key(info.name, renamings, converters)[0] in mixed
+    by_pattern = {
+        pattern: converter for converter in converters for pattern in converter.source_patterns
     }
+    out = set()
+    for info in header.tensors:
+        param, pattern = rename_source_key(info.name, renamings, converters)
+        operations = getattr(by_pattern.get(pattern), "operations", ())
+        # get_gguf_plan's rule: one conversion op that cannot run on packed bytes (a K/V join) unpacks it.
+        if param in mixed or (
+            int(info.ggml_type) not in _UNPACKED_TYPES
+            and not all(getattr(op, "supports_packed", False) for op in operations)
+        ):
+            out.add(info.name)
+    return out
 
 
 def gguf_layer_bytes(
