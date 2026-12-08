@@ -23,6 +23,7 @@ __all__ = [
     "drop_inkling2_quantization_config",
     "register_inkling2_expert_dequantization",
     "inkling2_expert_dequantization_available",
+    "raise_if_inkling2_unsupported",
     "patch_inkling2_model",
     "checkpoint_inkling2_message_inputs",
     "inkling2_lora_target_modules",
@@ -843,6 +844,20 @@ def inkling2_expert_dequantization_available() -> bool:
         return False
     dequant = [t for t in loop_text or () if _is_expert_transform(t)]
     return len(dequant) == 2 and all(_has_dequant_op(t) for t in dequant)
+
+
+def raise_if_inkling2_unsupported() -> None:
+    """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
+    if inkling2_expert_dequantization_available():
+        return
+    from transformers import __version__ as transformers_version
+
+    raise ImportError(
+        f"Unsloth: Your transformers version of {transformers_version} does not support Inkling 2.\n"
+        f"The minimum required version is 5.24.0.\n"
+        f'Try `pip install --upgrade "transformers>=5.24.0"`\n'
+        f"to obtain the latest transformers build, then restart this session."
+    )
 
 
 def register_inkling2_expert_dequantization() -> bool:

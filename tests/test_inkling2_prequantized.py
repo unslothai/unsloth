@@ -368,15 +368,12 @@ def test_in_place_4bit_merge_keeps_resolving_the_recorded_base(monkeypatch):
 def test_released_checkpoint_names_transformers_minimum(monkeypatch, model_type):
     from types import SimpleNamespace
 
-    from unsloth_zoo.utils import Version
-
     from unsloth.models import inkling2 as ink
 
     quant = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
-    monkeypatch.setattr(loader_utils, "transformers_version", Version("5.23.0"))
     monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: False)
     config = SimpleNamespace(model_type = model_type, quantization_config = dict(quant))
-    with pytest.raises(ImportError, match = r"5\.23\.0 does not support Inkling 2(.|\n)*>=5\.24\.0"):
+    with pytest.raises(ImportError, match = r"does not support Inkling 2(.|\n)*>=5\.24\.0"):
         loader_utils.check_and_disable_bitsandbytes_loading(
             config, load_in_4bit = True, verbose = False
         )

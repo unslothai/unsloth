@@ -453,6 +453,10 @@ def _inkling2_config(
     prefix = "inkling2",
 ):
     """transformers' Inkling 2 text config from the GGUF metadata llama.cpp writes (conversion/inkling2.py)."""
+    # Every loader (GPU and CPU) builds the config here: older transformers fail later on unknown types or shapes.
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()
     get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E731
     layers = get("block_count")
     sliding = [bool(v) for v in _per_layer(get("attention.sliding_window_pattern"), layers)]

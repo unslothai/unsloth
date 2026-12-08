@@ -389,6 +389,19 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
         assert torch.equal(loaded(input_ids = ids).logits, model(input_ids = ids).logits)
 
 
+@pytest.mark.parametrize("prefix", ["inkling2", "inkling2_loop"])
+def test_config_names_the_transformers_minimum(monkeypatch, prefix):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models import gguf_packed_archs as archs
+    from unsloth.models import inkling2 as ink
+
+    # transformers 5.18 - 5.23: the config builder runs (CPU loader included), the model would not load.
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: False)
+    with pytest.raises(ImportError, match = r"does not support Inkling 2(.|\n)*>=5\.24\.0"):
+        archs._inkling2_config({}, [], prefix = prefix)
+
+
 def test_gguf_without_the_router_bias_is_refused(tmp_path):
     # e_score_correction_bias is a buffer: leaving it out used to load silently at zero.
     _skip_unless_supported()
