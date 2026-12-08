@@ -820,7 +820,7 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
 
 
 # Try it's sample when there is no dataset row yet.
-_SAMPLE_ROW = {"prompt": "", "answer": "72"}
+_SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 
 def preview_scores(

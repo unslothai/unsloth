@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isTextDiffusionModelId } from "@/features/hub/lib/model-capabilities";
 import type { TrainingObjective } from "@/types/training";
 
 export type RlObjective = Exclude<TrainingObjective, "sft">;
@@ -8,6 +9,7 @@ export type RlObjective = Exclude<TrainingObjective, "sft">;
 /** RL needs a text dataset and a text or vision-language model; the backend refuses the rest. */
 export function rlObjectiveSupported(s: {
   modelType: string | null;
+  selectedModel?: string | null;
   isEmbeddingModel?: boolean;
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
@@ -18,12 +20,14 @@ export function rlObjectiveSupported(s: {
     !s.isDatasetAudio &&
     s.modelType !== "decision" &&
     s.modelType !== "embeddings" &&
-    s.modelType !== "audio"
+    s.modelType !== "audio" &&
+    !isTextDiffusionModelId(s.selectedModel)
   );
 }
 
 export function effectiveTrainingObjective(s: {
   modelType: string | null;
+  selectedModel?: string | null;
   isEmbeddingModel?: boolean;
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
