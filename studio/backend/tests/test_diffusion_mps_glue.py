@@ -13,7 +13,7 @@ torch = pytest.importorskip("torch")
 F = torch.nn.functional
 f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
-try:  # FLUX.3 ships in diffusers 0.42+; the py3.10 pin (0.41.0) has no transformer_flux3
+try:
     from diffusers.models.transformers import transformer_flux3 as f3
 except ImportError:
     f3 = None
@@ -915,7 +915,6 @@ def _flux3_pipe():
 
 
 def _flux3_blocks(dtype):
-    """Cast like Flux3Transformer2DModel: q / k norms stay fp32 (_keep_in_fp32_modules)."""
     torch.manual_seed(0)
     blocks = []
     for cls in (f3.Flux3ModeTransformerBlock, f3.Flux3SingleTransformerBlock):

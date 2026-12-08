@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Metal glue kernels for eager MPS FLUX.2 / FLUX.3 / Qwen-Image-2.1; fp32 inside, not bit-identical to eager."""
-
 from __future__ import annotations
 
 import inspect
@@ -26,7 +24,6 @@ _FLUX2_CLASS = "Flux2Transformer2DModel"
 _Q21_CLASS = "QwenImage21Transformer2DModel"
 _FLUX3_CLASS = "Flux3Transformer2DModel"
 
-# source_digest of the stock diffusers code these copies come from (diffusers 0.42.1; prepare also 0.41.0; FLUX.3 0.42+).
 _FINGERPRINTS: dict[str, frozenset] = {
     "flux2.apply_rotary_emb": frozenset({"bc906783c8746f59"}),
     "flux2.Flux2TransformerBlock.forward": frozenset({"a87cbb93bf2fd084"}),
@@ -1039,7 +1036,6 @@ def _make_flux3_single(prev: Callable) -> Callable:
     ):
         spanned = unsloth_cond_mod is not None or unsloth_cond_span is not None
         if spanned or not _active(hidden_states):
-            # span kwargs only ever reach the span forward; stock would reject them (as it does unwrapped)
             extra = (
                 {"unsloth_cond_mod": unsloth_cond_mod, "unsloth_cond_span": unsloth_cond_span}
                 if spanned
