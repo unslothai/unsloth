@@ -870,15 +870,38 @@ _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
+def llama_server_effort(
+    effort: str,
+    served_template: Optional[str],
+    model: str = "",
+) -> str:
+    """The level llama-server gets: one the served template names (clamped as a Studio load does), else low | medium | high."""
+    if effort not in _REASONING_EFFORT_LEVELS:
+        return effort
+    if served_template:
+        from core.inference.llama_cpp import (
+            _clamp_reasoning_effort_to_levels,
+            detect_reasoning_flags,
+        )
+        levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
+            "reasoning_effort_levels"
+        ]
+        if levels:
+            return _clamp_reasoning_effort_to_levels(effort, levels) or effort
+    return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+
+
 def llama_cpp_template_controls(
     enable_thinking: Optional[bool],
     reasoning_effort: Optional[str],
     preserve_thinking: Optional[bool],
+    served_template: Optional[str] = None,
+    model: str = "",
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
     controls = _local_template_controls(
-        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+        enable_thinking, llama_server_effort(effort, served_template, model)
     )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
@@ -896,10 +919,17 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
 
 
 async def self_hosted_template_controls(
-    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    client,
+    provider_type: str,
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    model: str = "",
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
-    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+    if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
+        # The template llama-server reports says which levels it takes (Qwen4: xhigh | high | low).
+        effort = llama_server_effort(effort, await client.served_chat_template(model), model)
+    elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
@@ -2042,7 +2072,7 @@ class ExternalProviderClient:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
             controls = await self_hosted_template_controls(
-                self, self.provider_type, enable_thinking, reasoning_effort
+                self, self.provider_type, enable_thinking, reasoning_effort, model
             )
             effort = controls.pop("reasoning_effort", None)
             if controls:
