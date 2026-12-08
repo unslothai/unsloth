@@ -110,8 +110,13 @@ def _dequantize_8bit(codes, absmax, code):
     return out
 
 
-def _quantize_8bit(x, code):
-    """(uint8 codes, float32 absmax per 256) of flat float32 x: nearest map value of x / absmax."""
+def _quantize_8bit(
+    x,
+    code,
+    floor = False,
+):
+    """(uint8 codes, float32 absmax per 256) of flat float32 x: nearest map value of x / absmax. floor: positive
+    values keep the smallest positive code (v: a zero code under a live m makes the update m / eps)."""
     x = x.reshape(-1).float()
     n = x.numel()
     blocks = -(n // -BLOCK_8BIT)
@@ -122,7 +127,10 @@ def _quantize_8bit(x, code):
     normed = padded / absmax.clamp(min = torch.finfo(torch.float32).tiny)[:, None]
     code = code.to(x.device)
     mids = (code[1:] + code[:-1]) * 0.5
-    q = torch.searchsorted(mids, normed.reshape(-1).contiguous())
+    normed = normed.reshape(-1).contiguous()
+    q = torch.searchsorted(mids, normed)
+    if floor:
+        q = torch.where((normed > 0) & (q == 0), torch.ones_like(q), q)
     return q[:n].to(torch.uint8), absmax
 
 
@@ -132,7 +140,7 @@ def _chunks_8bit(n):
 
 
 def _store_8bit(st, key, x, e0, e1, code):
-    codes, absmax = _quantize_8bit(x, code)
+    codes, absmax = _quantize_8bit(x, code, floor = key == "2")
     st["state" + key].view(-1)[e0:e1].copy_(codes)
     st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
 
@@ -674,7 +682,11 @@ class AdamW4bit(torch.optim.Optimizer):
                 plan = MultiTensorPlan([p], [{**st, "step": int(st["step"]) - 1}], [0], True)
                 plan.set_grads([g])
                 plan.set_seeds([seed] if p.dtype is torch.bfloat16 else None)
-                plan.launch([(group["lr"], b1, b2, eps, group["weight_decay"])], decay_before = True)
+                plan.launch(
+                    [(group["lr"], b1, b2, eps, group["weight_decay"])],
+                    decay_before = True,
+                    v_floor = True,
+                )
                 bump_versions([p])
                 self.kernel_8bit_calls = getattr(self, "kernel_8bit_calls", 0) + 1
                 return

@@ -330,3 +330,30 @@ def test_load_keeps_the_live_group_state_bits():
 
 def test_bitsandbytes_32bit_state_names_are_not_read_as_8bit():
     assert A._saved_bits({"state1": torch.zeros(4), "state2": torch.zeros(4)}) is None
+
+
+def _tiny_v_jump(device, triton):
+    """A coordinate whose v falls below the block's smallest code while m stays live: the next zero-gradient step
+    must not divide m by eps alone."""
+    p = torch.nn.Parameter(torch.zeros(1, 256, device = device))
+    opt = _make(p, (p.numel(),))
+    opt._use_triton = triton
+    g = torch.zeros(1, 256, device = device)
+    g[0, 0], g[0, 1] = 0.1, 1e-5
+    p.grad = g
+    opt.step()
+    before = p.detach().clone()
+    p.grad = torch.zeros_like(g)
+    opt.step()
+    return opt, (p.detach() - before)[0, 1].abs().item()
+
+
+def test_8bit_tiny_second_moment_does_not_jump_the_weight():
+    _, jump = _tiny_v_jump("cpu", False)
+    assert jump < 1e-2  # float64 AdamW: ~7e-4; a zero v code gives ~0.4
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
+def test_8bit_tiny_second_moment_does_not_jump_the_weight_triton():
+    opt, jump = _tiny_v_jump("cuda", True)
+    assert opt.kernel_8bit_calls == 2 and jump < 1e-2

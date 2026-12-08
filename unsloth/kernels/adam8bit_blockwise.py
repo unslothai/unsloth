@@ -468,6 +468,7 @@ def _adam8bit_multi_kernel(
     ROWS: tl.constexpr,  # 256-element blocks per program, as the per-tensor kernel
     BLOCK: tl.constexpr,  # 256
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    V_FLOOR: tl.constexpr,  # positive v keeps the smallest positive code (not bitsandbytes)
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -535,6 +536,8 @@ def _adam8bit_multi_kernel(
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
 
@@ -1058,9 +1061,11 @@ class MultiTensorPlan:
         group_scalars,
         gnorm_scale = 1.0,
         decay_before = None,
+        v_floor = False,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
-        decay_first() (bitsandbytes' installed order), True / False pins it."""
+        decay_first() (bitsandbytes' installed order), True / False pins it. v_floor: a positive second moment never
+        encodes to zero (m / eps would jump the weight)."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1086,6 +1091,7 @@ class MultiTensorPlan:
                     ROWS = _ROWS,
                     BLOCK = BLOCKSIZE,
                     EXACT = _EXACT,
+                    V_FLOOR = bool(v_floor),
                 )  # fmt: skip
             else:
                 _run(
