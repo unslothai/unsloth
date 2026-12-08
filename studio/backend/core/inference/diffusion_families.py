@@ -793,7 +793,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "unsloth/flux-3-image-klein-base-FP8",
             "vae/diffusion_pytorch_model.safetensors",
         ),
-        # The FLUX.2 VAE (see the distilled entry), so it takes FLUX.2's Metal VAE direct conv default.
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         sd_cpp_sampling_method = "euler",

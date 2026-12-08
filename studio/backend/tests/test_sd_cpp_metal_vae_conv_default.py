@@ -301,7 +301,6 @@ def test_flux3_klein_takes_the_metal_vae_default(tmp_path, monkeypatch, repo, na
 
     fam = detect_family(repo)
     assert fam is not None and fam.name == name
-    # Off macOS (CUDA, Vulkan, ROCm, CPU) the start kwargs and the server argv stay exactly as before.
     assert _family_start_kwargs(fam) == {}
     linux = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "cuda", "off", False)
     assert "--conv-direct" not in linux
@@ -311,7 +310,6 @@ def test_flux3_klein_takes_the_metal_vae_default(tmp_path, monkeypatch, repo, na
     for speed in ("off", "default", "max"):
         server = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "metal", speed, True)
         assert _pair(server, "--conv-direct") == "off,vae=on" and server.count("--conv-direct") == 1
-    # The kill switch and an Intel Mac still restore the old Metal argv.
     monkeypatch.setenv(_ENV, "0")
     assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
     monkeypatch.delenv(_ENV)
