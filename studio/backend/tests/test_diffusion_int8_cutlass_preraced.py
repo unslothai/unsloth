@@ -515,3 +515,61 @@ def test_the_kill_switch_drops_a_chain_of_lent_buckets(monkeypatch, card):
     _restart(monkeypatch, kill = True)
     _image_load(0, [_rec()])
     assert SKEY not in table[CKEY] and SKEY not in table[CKEY + "|inherited"]
+
+
+def test_the_kill_switch_forgets_the_seeded_plan_on_every_card_of_the_key(monkeypatch, card):
+    """Two cards of one model share the race cache key: the switch drops the seeded plan on both, not only the first."""
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    # cuda:1 planned the same shape from the seeded entry
+    g8._CUT_CKEY[1] = CKEY
+    g8._CUT_PLAN[1] = {_key(): dict(g8._CUT_PLAN[0][_key()])}
+    monkeypatch.setenv(pre.PRERACED_ENV, "0")
+    defer._reset_for_tests()
+    g8._step_reset(0)
+    _image_load(0, [_rec()])
+    assert SKEY not in table[CKEY]
+    assert _key() not in g8._CUT_PLAN.get(0, {}) and _key() not in g8._CUT_PLAN[1]
+
+
+@pytest.mark.parametrize(
+    "hit, rows",
+    [
+        # raced only at a row bucket whose row record was lent: a fresh card asks the 4096-row point
+        ({"512": None, "4224": 8, "16384": 2}, [4160]),
+        # raced with the huge race off: a default card asks the 16384-row point
+        ({"512": None, "4224": 8}, [4224]),
+    ],
+)
+def test_export_skips_a_shape_a_fresh_card_would_race(hit, rows):
+    table = {
+        CKEY: {SKEY: dict(hit, **{"4160": 8})},
+        CKEY + "|rows": {SKEY: rows},
+        CKEY + "|inherited": {SKEY: {"4160": 4224}},
+    }
+    assert pre.export(table, 24) == []
+
+
+def test_the_exporter_writes_nothing_when_it_refuses(tmp_path):
+    """Two entries of one build (another driver) give one table: refused, and no file is written."""
+    other = CKEY.replace("driver=580.95.05", "driver=590.1")
+    raced = {"512": None, "4224": 8, "16384": "unseen"}
+    table = {
+        CKEY: {SKEY: dict(raced)},
+        CKEY + "|rows": {SKEY: [4224]},
+        other: {SKEY: dict(raced)},
+        other + "|rows": {SKEY: [4224]},
+    }
+    src = tmp_path / "race.json"
+    src.write_text(json.dumps(table), encoding = "utf-8")
+    out = tmp_path / "out"
+    assert pre._main([str(src), "--mem-gib", "24", "--out", str(out), "--force"]) == 2
+    assert list(out.glob("*.json")) == []
+
+
+def test_the_table_file_name_is_a_plain_file_name():
+    doc = {"card": {"name": "NVIDIA A100-SXM4/80GB: x", "mem_gib": 80}, "key": "k"}
+    name = pre.file_name(doc)
+    assert "/" not in name and ":" not in name and name.startswith("a100-sxm4_80gb_x_80g_")

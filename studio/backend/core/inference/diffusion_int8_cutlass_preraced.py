@@ -237,7 +237,9 @@ def seed(
                 touched = _unseed(table, ckey)
                 if touched is not None:
                     g8._cut_cache_write(table)
-                    _forget(g8, index, touched)
+                    # every card of this process on the key planned from the seeded entry, not only this one
+                    for i in {index} | {i for i, k in list(g8._CUT_CKEY.items()) if k == ckey}:
+                        _forget(g8, i, touched)
             return 0
         mem = _mem_gib(index)
         found = tables().get(seed_key(ckey, mem))
@@ -334,19 +336,40 @@ def export(
         rows = table.get(_rows_cache_key(ckey))
         rows = rows if isinstance(rows, dict) else {}
         race: dict = {}
-        first = str(min(cut._RACE_M))
+        kept_rows: dict = {}
+        first = min(cut._RACE_M)
+        huge = str(cut._RACE_M_HUGE)
         for skey, hit in entry.items():
             if not isinstance(hit, dict):
                 continue
             # neither a point seeded here and never re-raced, nor a bucket lent from another point
             mine = _seeded_points(hit, never_raced.get(skey)) | set(lent.get(skey) or {})
             hit = {m: v for m, v in hit.items() if m not in mine}
-            # a shape without its first point would race in full on a seeded card
-            if _valid_hit(hit) and first in hit and hit[first] not in _MARKERS:
+            if not _valid_hit(hit):
+                continue
+            # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
+            got = rows.get(skey)
+            got = [
+                x
+                for x in (got if isinstance(got, list) else [])
+                if type(x) is int and hit.get(str(x), _MARKERS[0]) not in _MARKERS
+            ]
+            # every point a fresh card reads back (``_cut_misses``), else the shape would race there anyway
+            need = {first, *cut.large_points(got or None)}
+            if all(hit.get(str(m), _MARKERS[0]) not in _MARKERS for m in need) and hit.get(
+                huge
+            ) not in (
+                None,
+                _MARKERS[0],
+            ):
                 race[skey] = hit
+                if got:
+                    kept_rows[skey] = got
         if not race:
             continue
         fields = ckey.split("|")
+        if len(fields) < 2:
+            continue
         card = {
             f.split("=", 1)[0]: f.split("=", 1)[1] for f in fields if f.startswith(_LOCAL_FIELDS)
         }
@@ -359,16 +382,7 @@ def export(
             "race_code": _sources_digest(None),
             "key_code": key_code(),
             "race": race,
-            # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
-            "rows": {
-                s: [
-                    x
-                    for x in b
-                    if type(x) is int and race[s].get(str(x), _MARKERS[0]) not in _MARKERS
-                ]
-                for s, b in rows.items()
-                if s in race and isinstance(b, list)
-            },
+            "rows": kept_rows,
         }
         if _valid(doc):  # e.g. no power limit read (no NVML): unmatchable, never shipped
             out.append(doc)
@@ -378,8 +392,11 @@ def export(
 def file_name(doc: dict) -> str:
     """``<card>_<GiB>g_<key hash>.json``: one file per card model and build."""
     import hashlib
+    import re
 
-    name = doc["card"]["name"].replace("NVIDIA ", "").replace(" ", "_").lower()
+    name = re.sub(r"[^a-z0-9_-]+", "_", doc["card"]["name"].replace("NVIDIA ", "").lower()).strip(
+        "_"
+    )
     return f"{name}_{doc['card']['mem_gib']}g_{hashlib.sha256(doc['key'].encode()).hexdigest()[:10]}.json"
 
 
@@ -449,12 +466,22 @@ def _main(argv: Optional[list] = None) -> int:
     table = json.loads(Path(a.cache).read_text(encoding = "utf-8"))
     os.makedirs(a.out, exist_ok = True)
     docs = export(table, a.mem_gib, {"note": a.source} if a.source else None)
-    for doc in docs:
-        path = Path(a.out) / file_name(doc)
+    # check every table before writing any: no partial output on a refusal
+    names = [file_name(doc) for doc in docs]
+    for doc, name in zip(docs, names):
         why = stale_reasons(doc)
         if why and not a.force:
-            print(f"refused {path.name}: {'; '.join(why)} (export with the build that raced)")
+            print(f"refused {name}: {'; '.join(why)} (export with the build that raced)")
             return 2
+    dups = sorted({n for n in names if names.count(n) > 1})
+    if dups:
+        # two cache entries of one build (another driver or power limit): which one to ship is the exporter's call
+        print(
+            f"refused {', '.join(dups)}: several race cache entries give one table (export one entry per build)"
+        )
+        return 2
+    for doc, name in zip(docs, names):
+        path = Path(a.out) / name
         path.write_text(json.dumps(doc, indent = 1, sort_keys = True) + "\n", encoding = "utf-8")
         print(path, len(doc["race"]), "shape(s)")
     return 0 if docs else 1
