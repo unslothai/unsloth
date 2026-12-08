@@ -805,6 +805,8 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_VETO,
         _CUT_PLACE,
         _CUT_VETOED,
+        _CUT_LOAD_OWNER,
+        _CUT_STEP_SESSION,
     ):
         d.pop(index, None)
 
@@ -1824,7 +1826,7 @@ def _plan_or_defer(
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
     if ready or missed:
-        _STEP_CARDS.add(index)
+        _CUT_STEP_SESSION[index] = True
         _CUT_LIVE_LATER[index] = {
             "want": [],
             "hooked": False,
@@ -1895,12 +1897,13 @@ _CUT_STEP_LOWMEM: dict = {}
 # index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
 _CUT_PLACE: dict = {}
 # "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
-# noted it) keeps it; an unload (``cancel_deferred_race``) clears it and the next two sets
+# noted it) keeps it; an unload (``cancel_deferred_race``) clears it
 _NOTED_PLACE: dict = {}
-# cards this load swapped INT8 Linears on (``_swap_reset``)
-_LOAD_CARDS: set = set()
-# cards this load runs an image step session on (``_plan_or_defer``): the ones a noted placement re-checks
-_STEP_CARDS: set = set()
+# index -> the defer owner (one per armed load / render, ``defer.current_owner``) whose swap last reset the card: a
+# swap under another owner (or none) is a new load's first, so a failed load's leftovers never count as this load's
+_CUT_LOAD_OWNER: dict = {}
+# index -> True once that owner's swap runs an image step session on the card (``_plan_or_defer``)
+_CUT_STEP_SESSION: dict = {}
 # index -> shape keys a step / render veto sent back; the next load plans them from the race cache again, as a new
 # process would, so only its own placement's vetoes apply
 _CUT_VETOED: dict = {}
@@ -1997,9 +2000,13 @@ def _step_reset(index: int) -> None:
 
 def _swap_reset(index: int) -> None:
     """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
-    if index not in _LOAD_CARDS:
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
+    if owner is None or _CUT_LOAD_OWNER.get(index) != owner:
         # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
         # denoiser on the card keeps this load's vetoes)
+        _CUT_STEP_SESSION.pop(index, None)
         vetoed = _CUT_VETOED.pop(index, None) or ()
         plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
         for key in vetoed:
@@ -2008,7 +2015,7 @@ def _swap_reset(index: int) -> None:
             if done is not None:
                 done.discard(key)
     _step_reset(index)
-    _LOAD_CARDS.add(index)
+    _CUT_LOAD_OWNER[index] = owner
     if "place" in _NOTED_PLACE:
         _CUT_PLACE[index] = _NOTED_PLACE["place"]
 
@@ -2240,11 +2247,16 @@ def note_placement(
     check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
     another placement do not (``_verdict_holds``). Returns the plan entries moved."""
     moved = 0
-    place = None if placement is None else str(placement)
+    place = (str(placement).strip() or None) if placement is not None else None
     _NOTED_PLACE["place"] = place
     if indices is None:
-        # this load's cards with an image step session (``_plan_or_defer``): never a card an earlier load left
-        indices = [i for i in _LOAD_CARDS if i in _STEP_CARDS]
+        # cards this load (its defer owner) swapped and runs an image step session on: never one an earlier or a
+        # failed load left
+        from . import diffusion_int8_cutlass_defer as defer
+        owner = defer.current_owner()
+        indices = [
+            i for i in _CUT_STEP_SESSION if owner is not None and _CUT_LOAD_OWNER.get(i) == owner
+        ]
     for index in list(indices):
         _CUT_PLACE[index] = place
         try:
@@ -3082,8 +3094,6 @@ def cancel_deferred_race(owner: Any = None) -> None:
         pass
     if owner is None:
         _CUT_DEFER_KEYS.clear()
-        _LOAD_CARDS.clear()
-        _STEP_CARDS.clear()
         _NOTED_PLACE.clear()
         return
     for index in list(_CUT_DEFER_KEYS):

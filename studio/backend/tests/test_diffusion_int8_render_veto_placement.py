@@ -31,8 +31,6 @@ def _clean(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     defer._reset_for_tests()
     monkeypatch.setattr(g8, "_NOTED_PLACE", {})
-    monkeypatch.setattr(g8, "_LOAD_CARDS", set())
-    monkeypatch.setattr(g8, "_STEP_CARDS", set())
     for d in _cut_dicts():
         d.pop(_IDX, None)
     yield
@@ -264,48 +262,69 @@ def test_a_pruned_vetoed_shape_is_planned_again(disk):
 
 def test_a_second_denoiser_on_the_card_keeps_this_loads_vetoes(disk):
     """MoE experts / an unconditional DiT on one card: the second swap must not undo the first's vetoes."""
-    _next_load_first_swap()
+    with defer.allow():  # one load: one defer owner
+        g8._swap_reset(_IDX)
+        g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
+        g8._CUT_DONE[_IDX] = {_KEY}
+        g8._step_back(_IDX, [(_KEY, 4096)])
+        g8._swap_reset(_IDX)  # the second denoiser
+    assert g8._CUT_PLAN[_IDX] == {} and _KEY in g8._CUT_DONE[_IDX]
+
+
+def _swap_with_session():
+    g8._swap_reset(_IDX)
     g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
     g8._CUT_DONE[_IDX] = {_KEY}
-    g8._step_back(_IDX, [(_KEY, 4096)])
-    g8._swap_reset(_IDX)  # the second denoiser
-    assert g8._CUT_PLAN[_IDX] == {} and _KEY in g8._CUT_DONE[_IDX]
+    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
 
 
 def test_note_placement_reaches_only_this_loads_image_cards(disk):
     _veto_under("streaming")
-    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
-    g8._STEP_CARDS.add(_IDX)
-    g8.cancel_deferred_race()  # the next load: a card no swap of it touched is left alone
-    assert g8.note_placement("streaming") == 0
-    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
-    g8._swap_reset(_IDX)
-    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
-    g8._CUT_DONE[_IDX] = {_KEY}
-    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
-    assert g8.note_placement("streaming") == 0  # swapped, but no image step session on it
-    g8._STEP_CARDS.add(_IDX)
-    g8._swap_reset(_IDX)  # a second denoiser's swap keeps the card's step session
-    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
-    assert g8.note_placement("streaming") == 1
+    with defer.allow():  # an earlier load ran a step session on the card
+        _swap_with_session()
+        g8._CUT_STEP_SESSION[_IDX] = True
+    with defer.allow():  # the next load: a card no swap of it touched is left alone
+        assert g8.note_placement("streaming") == 0
+        assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+        _swap_with_session()
+        assert g8.note_placement("streaming") == 0  # swapped, but no image step session on it
+        g8._CUT_STEP_SESSION[_IDX] = True
+        g8._swap_reset(_IDX)  # a second denoiser's swap keeps the card's step session
+        g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
+        assert g8.note_placement("streaming") == 1
     assert g8._CUT_PLAN.get(_IDX, {}) == {}
 
 
-def test_an_unload_forgets_the_loads_cards_and_placement(disk):
-    g8._swap_reset(_IDX)
-    g8._STEP_CARDS.add(_IDX)
+def test_a_failed_loads_card_is_a_new_load_for_the_next_swap(disk):
+    """A failed or cancelled load cleans up under its own owner (no unload): the next load, image or video, still
+    re-plans the shapes it vetoed and never re-checks its card."""
+    with defer.allow():
+        _swap_with_session()
+        g8._CUT_STEP_SESSION[_IDX] = True
+        g8._step_back(_IDX, [(_KEY, 4096)])
+        g8.cancel_deferred_race(owner = defer.current_owner())
+    assert g8.note_placement("streaming") == 0  # unarmed: no card
+    g8._swap_reset(_IDX)  # a video load: no defer owner
+    assert _KEY not in g8._CUT_DONE[_IDX] and _IDX not in g8._CUT_STEP_SESSION
+
+
+def test_an_unload_forgets_the_noted_placement(disk):
     g8.note_placement("streaming", None, indices = [])
     g8.cancel_deferred_race()
-    assert g8._LOAD_CARDS == set() and g8._STEP_CARDS == set() and g8._NOTED_PLACE == {}
+    assert g8._NOTED_PLACE == {}
 
 
-def test_every_denoiser_of_one_load_keeps_its_card(disk):
-    """Two denoisers (MoE experts, an unconditional DiT): the second ``install`` must not drop the first's card."""
-    g8.cancel_deferred_race()
-    g8.install(None)
-    g8._swap_reset(_IDX)
-    g8.install(None)
-    assert _IDX in g8._LOAD_CARDS
+def test_forgetting_a_card_drops_its_load_markers(disk):
+    with defer.allow():
+        g8._swap_reset(_IDX)
+        g8._CUT_STEP_SESSION[_IDX] = True
+    g8._cut_forget_card(_IDX)
+    assert _IDX not in g8._CUT_LOAD_OWNER and _IDX not in g8._CUT_STEP_SESSION
+
+
+def test_an_empty_placement_is_no_placement(disk):
+    g8.note_placement("  ", None, indices = [])
+    assert g8._NOTED_PLACE == {"place": None}
 
 
 def test_a_policy_less_load_never_names_a_residency(disk):
