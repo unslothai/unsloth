@@ -1101,8 +1101,6 @@ def test_a_compact_storage_load_holds_block_layers_at_their_file_size(block_file
 def test_full_precision_block_layers_stay_packed_and_widen_per_forward(
     block_file, fmt, monkeypatch
 ):
-    """A layer declared full_precision_matrix_mult stays packed (no activation quantization) where packing runs,
-    and its forward matches the load-time dequant."""
     import core.inference.diffusion_packed_block as pb
 
     built = []

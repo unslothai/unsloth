@@ -25,7 +25,6 @@ _TRITON_STATE: dict = {"kernel": None, "failed": None}
 _BF16_NAN: dict = {}
 # Specialisations launched once in eager, so a CUDA-graph capture may replay-record them.
 _WARM: set = set()
-# (device index, dtype, fmt) compiles started by prewarm_triton.
 _PREWARMED: set = set()
 _FMT_ID = {None: 0, "float8_e4m3fn": 1, "float8_e5m2": 2}
 
@@ -93,8 +92,6 @@ def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
 
 
 def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
-    """Compile the widen kernel for stored ``fmts`` on a side thread (compile only, no launch), so the first
-    render does not pay the JIT. True when a compile was started."""
     import threading
 
     import torch
@@ -108,7 +105,6 @@ def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
         if dtype not in (torch.bfloat16, torch.float16, torch.float32):
             return False
         index = device.index if device.index is not None else torch.cuda.current_device()
-        # BF16_NAN is a constexpr of the specialisation: read it here (cached for the first launch too)
         nan = _bf16_nan(torch.device("cuda", index)) if dtype == torch.bfloat16 else 0
     except Exception:  # noqa: BLE001 - the first launch compiles as before
         return False
@@ -125,7 +121,7 @@ def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
                 kernel = _TRITON_STATE["kernel"] = _build_kernel()
             with torch.cuda.device(index):
                 for _index, out_dtype, fmt in todo:
-                    # same specialisation as launch_triton on a uint8 weight_q, fp32 scale, cols % 16 == 0
+                    # same specialisation as launch_triton: uint8 codes, fp32 scale, cols % 16 == 0
                     kernel.warmup(
                         torch.uint8,
                         torch.float32,

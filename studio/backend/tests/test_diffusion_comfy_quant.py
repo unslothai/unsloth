@@ -497,9 +497,6 @@ def _fp8_file(
     record = None,
     full_precision = (),
 ):
-    """A ComfyUI fp8 file of ``_Tiny`` (fused qkv, per-tensor or per-row ``weight_scale``) and its dense source;
-    the layers named in ``full_precision`` (``qkv`` / ``out`` / ``adaLN_modulation.0``) declare
-    ``full_precision_matrix_mult``."""
     torch.manual_seed(2)
     dense = _Tiny()
     tensors = {}
@@ -1811,7 +1808,6 @@ def test_int8_storage_stays_off_under_a_lora(monkeypatch):
     )
 
 
-# ------------------------------------------------------------------------------------- full_precision_matrix_mult
 def _fp8_layer(
     tmp_path,
     name,
@@ -1843,7 +1839,6 @@ def test_full_precision_matrix_mult_is_read_per_layer_and_from_the_legacy_marker
     for path in (per_layer, header):
         layers = cq.refuse_comfy_quant(path).layers
         assert layers["a"].full_precision_mm and not layers["b"].full_precision_mm
-    # ComfyUI's legacy convention: a 2-element scaled_fp8 marker runs the whole file at full precision
     two = cq.refuse_comfy_quant(_fp8_layer(tmp_path, "l2", marker = 2)).layers
     assert two["a"].full_precision_mm and two["b"].full_precision_mm
     for n in (0, 1):
@@ -1856,8 +1851,6 @@ def _widened_twin(path):
 
 
 def test_full_precision_fp8_layers_stay_compact_and_run_a_bf16_matmul(tmp_path, monkeypatch):
-    """Declared layers are stored one byte wide and widened per forward: the output is bit-identical to the
-    load-time dequant, and no layer costs more resident memory than the fp8 runtime would. The rest keep fp8."""
     pytest.importorskip("torchao")
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
     path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("qkv",))
@@ -1888,11 +1881,10 @@ def test_a_legacy_full_precision_file_never_takes_the_fp8_runtime(tmp_path, monk
     assert info["fp8"] == 0 and info["dequantized"] == 0
     assert info["full_precision_mm"] == 10 and info["fp8_stored"] == 10
     assert not any(type(p).__name__ == "Float8Tensor" for p in model.parameters())
-    # a LoRA load needs dense Linears: storage is refused, so the layers keep the fp8 runtime as before
+    # LoRA load: no full-precision storage, so the layers keep the fp8 runtime
     model = _load_bf16(path, fp8_backend = "torchao", full_precision_storage = False)
     assert model._unsloth_comfy_quant["fp8"] == 10
     assert "full_precision_mm" not in model._unsloth_comfy_quant
-    # the kill switch keeps every layer on the fp8 runtime, as before
     monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "0")
     model = _load_bf16(path, fp8_backend = "torchao")
     assert model._unsloth_comfy_quant["fp8"] == 10
@@ -1900,7 +1892,6 @@ def test_a_legacy_full_precision_file_never_takes_the_fp8_runtime(tmp_path, monk
 
 
 def test_full_precision_fp8_layers_stay_stored_under_fp8_storage(tmp_path, monkeypatch):
-    """Storage keeps a declared layer one byte wide and widens it per forward: never the fp8 GEMM."""
     pytest.importorskip("torchao")
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
     path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("out",))
@@ -1912,7 +1903,6 @@ def test_full_precision_fp8_layers_stay_stored_under_fp8_storage(tmp_path, monke
 
 
 def test_full_precision_layers_are_priced_at_their_compact_size(tmp_path):
-    """Kept compact, a declared layer costs what the runtime's copy costs: the plan is unchanged by the flag."""
     path, _dense, _tensors = _fp8_file(tmp_path)
     (tmp_path / "marked").mkdir()
     marked, _dense, _tensors = _fp8_file(
@@ -1927,8 +1917,6 @@ def test_full_precision_layers_are_priced_at_their_compact_size(tmp_path):
 
 
 def test_stored_layers_read_host_memory_once(tmp_path, monkeypatch):
-    """Each host RAM charge reads live memory (/proc, cgroup): the stored row scales are charged in one call,
-    not one per layer (839 per-layer reads cost 3-25 s on a Qwen-Image load)."""
     pytest.importorskip("torchao")
     from core.inference import diffusion_single_file_converters as sfc
 
@@ -2109,8 +2097,7 @@ def test_hosted_fp8_comfy_file_installs_the_fp8_route_once(tmp_path, monkeypatch
 
 
 def test_a_fully_marked_fp8_prequant_keeps_the_fp8_runtime(tmp_path, monkeypatch):
-    """A prequant source runs its scheme's runtime: layers declared full precision are not stored there, so a
-    fully marked file is not refused as 'no layer could be rebuilt'."""
+    """A fully marked prequant file keeps the fp8 runtime and is not refused as 'no layer could be rebuilt'."""
     pytest.importorskip("torchao")
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
     path, _dense, _tensors = _fp8_file(
