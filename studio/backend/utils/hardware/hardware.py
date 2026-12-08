@@ -6798,7 +6798,9 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     algo = str(algo or "").upper()
     if algo == "NVFP4":
         # Core's off switch for its packed NVFP4 linears decompresses them instead.
-        if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0":
+        if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0" or os.environ.get(
+            "UNSLOTH_PACKED_EXPERTS", "1"
+        ).strip().lower() in ("0", "false", "off", "no"):
             return None
         return "nvfp4"
     return "fp8" if algo in _MODELOPT_FP8_ALGOS else None

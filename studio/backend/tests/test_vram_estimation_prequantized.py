@@ -167,9 +167,11 @@ def test_dequantize_flag_and_nvfp4_kernels_off_stay_16bit(estimate, monkeypatch)
         _config({**FP8_QUANT, "dequantize": True}), FP8_BYTES, load_in_4bit = False
     )
     assert quantized == plain and "prequantized_weight_gb" not in meta
-    monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "0")
-    _, quantized, meta = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)
-    assert quantized == plain and "prequantized_weight_gb" not in meta
+    for env in ("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "UNSLOTH_PACKED_EXPERTS"):
+        monkeypatch.setenv(env, "0")
+        _, quantized, meta = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)
+        assert quantized == plain and "prequantized_weight_gb" not in meta
+        monkeypatch.delenv(env)
 
 
 def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
