@@ -84,6 +84,39 @@ fn watchdog_may_still_act(
     current_generation == watched_generation && has_owned && !shutting_down
 }
 
+/// The backend logs `model_loads_in_flight` with a count on every model load start and end. A
+/// large GGUF load can stall the backend before any probe answers with the busy marker (#22198),
+/// so the watchdog also reads the latest count from the backend's own stdout.
+fn backend_logs_show_model_load<'a>(logs: impl DoubleEndedIterator<Item = &'a String>) -> bool {
+    const EVENT: &str = "\"model_loads_in_flight\"";
+    const COUNT: &str = "\"count\":";
+    for line in logs.rev() {
+        let Some(at) = line.find(EVENT) else {
+            continue;
+        };
+        let Some(count_at) = line[at..].find(COUNT) else {
+            return false;
+        };
+        let digits: String = line[at + count_at + COUNT.len()..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        return digits
+            .parse::<u64>()
+            .map(|count| count > 0)
+            .unwrap_or(false);
+    }
+    false
+}
+
+fn backend_model_load_in_flight(state: &BackendState) -> bool {
+    match state.lock() {
+        Ok(proc) => backend_logs_show_model_load(proc.logs.iter()),
+        Err(_) => false,
+    }
+}
+
 fn watchdog_failure_budget(inference_active: bool, probe_timed_out: bool) -> u32 {
     if inference_active && probe_timed_out {
         HEALTH_WATCHDOG_MAX_FAILURES_BUSY
@@ -1547,6 +1580,38 @@ mod tests {
     }
 
     #[test]
+    fn a_model_load_logged_on_stdout_widens_the_stall_budget() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // The exact line the backend prints when a load starts and ends.
+        let started = r#"[backend] {"timestamp": "2026-12-08T08:26:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 1}"#;
+        let finished = r#"[backend] {"timestamp": "2026-12-08T08:29:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 0}"#;
+        let other =
+            r#"[backend] {"event": "inference_load_progress", "phase": "mmap", "percent": 0}"#;
+        assert!(!super::backend_logs_show_model_load(lines(&[]).iter()));
+        assert!(!super::backend_logs_show_model_load(lines(&[other]).iter()));
+        assert!(super::backend_logs_show_model_load(
+            lines(&[started, other]).iter()
+        ));
+        assert!(!super::backend_logs_show_model_load(
+            lines(&[started, finished, other]).iter()
+        ));
+        // A second load that starts after the first one ended.
+        assert!(super::backend_logs_show_model_load(
+            lines(&[started, finished, started]).iter()
+        ));
+        let loading = super::backend_logs_show_model_load(lines(&[started]).iter());
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, true),
+            super::HEALTH_WATCHDOG_MAX_FAILURES_BUSY
+        );
+        // A refused port keeps the plain budget even mid-load.
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, false),
+            super::HEALTH_WATCHDOG_MAX_FAILURES
+        );
+    }
+
+    #[test]
     fn the_probe_budget_fits_inside_one_watchdog_interval() {
         // A probe that outlives the interval would let the next tick start on top of it.
         assert!(super::HEALTH_PROBE_TIMEOUT < super::HEALTH_WATCHDOG_INTERVAL);
@@ -2671,17 +2736,22 @@ async fn health_watchdog(
                 port
             );
         } else {
-            let budget = watchdog_failure_budget(was_generating, liveness.probe_timed_out);
+            // Only a stall: a refused port is death whether or not a load was running.
+            let loading = liveness.probe_timed_out && backend_model_load_in_flight(&state);
+            let budget =
+                watchdog_failure_budget(was_generating || loading, liveness.probe_timed_out);
             consecutive_failures += 1;
             warn!(
                 "Health watchdog: failure {}/{} on port {}{}",
                 consecutive_failures,
                 budget,
                 port,
-                if budget > HEALTH_WATCHDOG_MAX_FAILURES {
-                    " (backend last seen generating, probe timed out)"
-                } else {
+                if budget <= HEALTH_WATCHDOG_MAX_FAILURES {
                     ""
+                } else if loading {
+                    " (model load in flight, probe timed out)"
+                } else {
+                    " (backend last seen generating, probe timed out)"
                 }
             );
             if watchdog_should_confirm_before_death(
