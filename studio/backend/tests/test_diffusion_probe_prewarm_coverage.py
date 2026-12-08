@@ -331,18 +331,38 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
     )
     test = ast.unparse(kick_if.test)
     assert "self._state is None" in test and "self._active_generate_cancel is None" in test
-    handler = next(
-        h
+    outer = next(
+        t
         for t in ast.walk(run_load)
         if isinstance(t, ast.Try)
-        for h in t.handlers
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "logger.error"
+            for h in t.handlers
+            for c in ast.walk(h)
+        )
+    )
+    handler = next(
+        h
+        for h in outer.handlers
         if any(
             isinstance(c, ast.Call) and ast.unparse(c.func) == "logger.error" for c in ast.walk(h)
         )
     )
-    first = [
-        ast.unparse(c.func)
-        for c in ast.walk(ast.Module(body = handler.body[:2], type_ignores = []))
-        if isinstance(c, ast.Call)
+    # The handler flags the failure and stamps the error without waiting on the compiles.
+    assert ast.unparse(handler.body[0]) == "load_failed = True"
+    assert not any(
+        isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+        for c in ast.walk(handler)
+    )
+    # The join runs afterwards in finally (also after a superseded load's early return), only for a failed load.
+    joins = [
+        n
+        for n in outer.finalbody
+        if isinstance(n, ast.If)
+        and ast.unparse(n.test) == "load_failed"
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+            for c in ast.walk(n)
+        )
     ]
-    assert "join_early_probe_prewarm" in first
+    assert len(joins) == 1

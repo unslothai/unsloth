@@ -7614,6 +7614,7 @@ class DiffusionBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
+        load_failed = False
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -8087,13 +8088,7 @@ class DiffusionBackend:
                 if self._load_token == token:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
-            # A load that failed or was cancelled before load_pipeline's own stop leaves no warm-up compiling
-            # beside whatever runs next (its timed probes join only their own load's warm-up).
-            try:
-                from .diffusion_int8_gemm import join_early_probe_prewarm
-                join_early_probe_prewarm()
-            except Exception:  # noqa: BLE001
-                pass
+            load_failed = True
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
@@ -8135,6 +8130,15 @@ class DiffusionBackend:
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
                 self._draining_repos.pop(token, None)
+            if load_failed:
+                # A load that failed or was cancelled before load_pipeline's own stop leaves no warm-up compiling
+                # beside whatever runs next. Joined after the error is stamped: a download failure is not held
+                # back by the probe compiles the load started beside it.
+                try:
+                    from .diffusion_int8_gemm import join_early_probe_prewarm
+                    join_early_probe_prewarm()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def load_progress(self) -> dict[str, Any]:
         """Phase + downloaded/total bytes for the in-flight load (cache-scan based)."""
