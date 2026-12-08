@@ -2584,15 +2584,16 @@ export const uk = {
         timeFormat24: "24-годинний",
         timeZone: "Часовий пояс",
         timeZoneDescription: "Показувати час у вибраному часовому поясі.",
+        time: "Час",
+        timeDescription: "Формат годинника й часовий пояс для всього часу в Unsloth.",
         timeZoneSystem: "Як у системі",
         timeZoneSearch: "Шукати часові пояси",
         timeZoneNoResults: "Немає відповідних часових поясів",
       },
       notifications: {
         sectionTitle: "Сповіщення",
-        showLoadedModels: "Картка завантажених моделей",
-        showLoadedModelsDescription:
-          "Картка в кутку з усіма завантаженими моделями, щоб вивантажити будь-яку одним клацанням.",
+        showLoadedModels: "Показувати завантажені моделі",
+        showLoadedModelsDescription: "Невелика картка в кутку зі списком моделей у пам’яті, щоб вивантажити будь-яку одним клацанням.",
         updateReminders: "Нагадування про оновлення",
         updateRemindersDescription:
           "Як часто пропонувати нову версію, коли вона доступна.",
@@ -2624,6 +2625,12 @@ export const uk = {
           "Не вдалося оновити параметр піктограми в рядку меню.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
+      },
+      desktopApp: {
+        sectionTitle: "Застосунок для комп’ютера",
+      },
+      transfers: {
+        sectionTitle: "Завантаження та вивантаження",
       },
       power: {
         sectionTitle: "Живлення",

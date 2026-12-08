@@ -2335,14 +2335,16 @@ export const zhCN = {
         timeFormat24: "24 小时制",
         timeZone: "时区",
         timeZoneDescription: "以所选时区显示时间。",
+        time: "时间",
+        timeDescription: "Unsloth 中所有时间的时钟格式和时区。",
         timeZoneSystem: "跟随系统",
         timeZoneSearch: "搜索时区",
         timeZoneNoResults: "没有匹配的时区",
       },
       notifications: {
         sectionTitle: "通知",
-        showLoadedModels: "已加载模型卡片",
-        showLoadedModelsDescription: "角落卡片列出每个已加载的模型，一键卸载。",
+        showLoadedModels: "显示已加载的模型",
+        showLoadedModelsDescription: "在角落显示一张小卡片，列出内存中的模型，一键即可卸载任意一个。",
         updateReminders: "更新提醒",
         updateRemindersDescription: "新版本就绪时多久提醒一次。",
         llamaHint: "聊天和 GGUF 模型",
@@ -2373,6 +2375,12 @@ export const zhCN = {
         menuBarIconSaveError: "无法更新菜单栏图标设置。",
         loadError: "无法加载登录时启动设置。",
         saveError: "无法更新登录时启动设置。",
+      },
+      desktopApp: {
+        sectionTitle: "桌面应用",
+      },
+      transfers: {
+        sectionTitle: "下载与上传",
       },
       power: {
         sectionTitle: "电源",

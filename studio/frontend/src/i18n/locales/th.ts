@@ -2460,15 +2460,16 @@ export const th = {
         timeFormat24: "24 ชั่วโมง",
         timeZone: "เขตเวลา",
         timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
+        time: "เวลา",
+        timeDescription: "รูปแบบนาฬิกาและเขตเวลาสำหรับทุกเวลาที่แสดงใน Unsloth",
         timeZoneSystem: "ค่าเริ่มต้นของระบบ",
         timeZoneSearch: "ค้นหาเขตเวลา",
         timeZoneNoResults: "ไม่มีเขตเวลาที่ตรงกัน",
       },
       notifications: {
         sectionTitle: "การแจ้งเตือน",
-        showLoadedModels: "การ์ดโมเดลที่โหลดอยู่",
-        showLoadedModelsDescription:
-          "การ์ดที่มุมจอแสดงโมเดลทั้งหมดที่โหลดอยู่ เพื่อยกเลิกการโหลดได้ในคลิกเดียว",
+        showLoadedModels: "แสดงโมเดลที่โหลดอยู่",
+        showLoadedModelsDescription: "การ์ดเล็กๆ ที่มุมจอแสดงโมเดลในหน่วยความจำ เพื่อยกเลิกการโหลดโมเดลใดก็ได้ในคลิกเดียว",
         updateReminders: "การเตือนให้อัปเดต",
         updateRemindersDescription: "ความถี่ในการเสนอเวอร์ชันใหม่เมื่อพร้อมใช้งาน",
         llamaHint: "โมเดลแชทและ GGUF",
@@ -2497,6 +2498,12 @@ export const th = {
         menuBarIconSaveError: "อัปเดตการตั้งค่าไอคอนแถบเมนูไม่สำเร็จ",
         loadError: "โหลดการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
         saveError: "อัปเดตการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
+      },
+      desktopApp: {
+        sectionTitle: "แอปเดสก์ท็อป",
+      },
+      transfers: {
+        sectionTitle: "ดาวน์โหลดและอัปโหลด",
       },
       power: {
         sectionTitle: "พลังงาน",

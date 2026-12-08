@@ -2389,14 +2389,16 @@ export const es = {
         timeFormat24: "24 horas",
         timeZone: "Zona horaria",
         timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
+        time: "Hora",
+        timeDescription: "Formato de reloj y zona horaria de todas las horas que muestra Unsloth.",
         timeZoneSystem: "Predeterminado del sistema",
         timeZoneSearch: "Buscar zonas horarias",
         timeZoneNoResults: "No hay zonas horarias que coincidan",
       },
       notifications: {
         sectionTitle: "Notificaciones",
-        showLoadedModels: "Tarjeta de modelos cargados",
-        showLoadedModelsDescription: "Una tarjeta en la esquina con cada modelo cargado, para descargarlo con un clic.",
+        showLoadedModels: "Mostrar modelos cargados",
+        showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription: "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",
         llamaHint: "Modelos de chat y GGUF",
@@ -2429,6 +2431,12 @@ export const es = {
           "No se pudo actualizar el ajuste del icono de la barra de menús.",
         loadError: "No se pudo cargar el ajuste de inicio automático.",
         saveError: "No se pudo actualizar el ajuste de inicio automático.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplicación de escritorio",
+      },
+      transfers: {
+        sectionTitle: "Descargas y subidas",
       },
       power: {
         sectionTitle: "Energía",

@@ -3,7 +3,7 @@
 
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type MlWarmupFeature,
   type MlWarmupSettings,
@@ -24,7 +24,7 @@ const FEATURE_ROWS = [
 ] as const;
 
 /** Installation-wide choices; mounted only for the owner and applied on restart. */
-export function MlWarmupSection() {
+export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
   const t = useT();
   const [settings, setSettings] = useState<MlWarmupSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,12 +105,16 @@ export function MlWarmupSection() {
             />
           </SettingsRow>
         );
+        // Rows passed in (Helper LLM pre-cache) sit with the main toggles, above Advanced.
         return feature === "quantization" ? (
-          <div key={feature} className="mt-1 border-t border-border/60 pt-3">
-            <p className="text-xs font-medium text-muted-foreground">
-              {t("settings.general.mlWarmup.advanced")}
-            </p>
-            {row}
+          <div key={feature}>
+            {children}
+            <div className="mt-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t("settings.general.mlWarmup.advanced")}
+              </p>
+              {row}
+            </div>
           </div>
         ) : (
           <div key={feature}>{row}</div>

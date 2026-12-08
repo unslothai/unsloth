@@ -2559,15 +2559,16 @@ export const tr = {
         timeFormat24: "24 saat",
         timeZone: "Saat dilimi",
         timeZoneDescription: "Saatleri seçtiğiniz saat diliminde göster.",
+        time: "Saat",
+        timeDescription: "Unsloth'ta gösterilen tüm saatler için saat biçimi ve saat dilimi.",
         timeZoneSystem: "Sistem varsayılanı",
         timeZoneSearch: "Saat dilimlerinde ara",
         timeZoneNoResults: "Eşleşen saat dilimi yok",
       },
       notifications: {
         sectionTitle: "Bildirimler",
-        showLoadedModels: "Yüklü modeller kartı",
-        showLoadedModelsDescription:
-          "Yüklü tüm modelleri gösteren, tek tıklamayla bellekten kaldırmanızı sağlayan bir köşe kartı.",
+        showLoadedModels: "Yüklü modelleri göster",
+        showLoadedModelsDescription: "Köşedeki küçük bir kart bellekteki modelleri listeler; herhangi birini tek tıkla kaldırabilirsiniz.",
         updateReminders: "Güncelleme anımsatıcıları",
         updateRemindersDescription:
           "Yeni bir sürüm hazır olduğunda ne sıklıkla önerileceği.",
@@ -2597,6 +2598,12 @@ export const tr = {
         menuBarIconSaveError: "Menü çubuğu simgesi ayarı güncellenemedi.",
         loadError: "Oturum açıldığında başlatma ayarı yüklenemedi.",
         saveError: "Oturum açıldığında başlatma ayarı güncellenemedi.",
+      },
+      desktopApp: {
+        sectionTitle: "Masaüstü uygulaması",
+      },
+      transfers: {
+        sectionTitle: "İndirmeler ve yüklemeler",
       },
       power: {
         sectionTitle: "Güç",

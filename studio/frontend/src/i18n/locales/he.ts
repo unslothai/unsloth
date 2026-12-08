@@ -2432,14 +2432,16 @@ export const he = {
         timeFormat24: "24 שעות",
         timeZone: "אזור זמן",
         timeZoneDescription: "הצגת שעות באזור הזמן שתבחרו.",
+        time: "שעה",
+        timeDescription: "תבנית השעון ואזור הזמן לכל הזמנים המוצגים ב-Unsloth.",
         timeZoneSystem: "ברירת המחדל של המערכת",
         timeZoneSearch: "חיפוש אזורי זמן",
         timeZoneNoResults: "לא נמצאו אזורי זמן תואמים",
       },
       notifications: {
         sectionTitle: "התראות",
-        showLoadedModels: "כרטיס מודלים טעונים",
-        showLoadedModelsDescription: "כרטיס בפינה עם כל מודל טעון, לפריקה בלחיצה.",
+        showLoadedModels: "הצגת מודלים טעונים",
+        showLoadedModelsDescription: "כרטיס קטן בפינה שמציג את המודלים בזיכרון, כדי לפרוק כל אחד מהם בלחיצה אחת.",
         updateReminders: "תזכורות עדכון",
         updateRemindersDescription: "באיזו תדירות להציע גרסה חדשה כשהיא מוכנה.",
         llamaHint: "מודלי צ'אט ו-GGUF",
@@ -2469,6 +2471,12 @@ export const he = {
         menuBarIconSaveError: "עדכון הגדרת סמל שורת התפריטים נכשל.",
         loadError: "טעינת הגדרת ההפעלה בכניסה למערכת נכשלה.",
         saveError: "עדכון הגדרת ההפעלה בכניסה למערכת נכשל.",
+      },
+      desktopApp: {
+        sectionTitle: "אפליקציית שולחן העבודה",
+      },
+      transfers: {
+        sectionTitle: "הורדות והעלאות",
       },
       power: {
         sectionTitle: "חשמל",

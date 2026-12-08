@@ -2501,14 +2501,16 @@ export const sv = {
         timeFormat24: "24-timmars",
         timeZone: "Tidszon",
         timeZoneDescription: "Visa tider i den tidszon du väljer.",
+        time: "Tid",
+        timeDescription: "Klockformat och tidszon för alla tider som visas i Unsloth.",
         timeZoneSystem: "Systemstandard",
         timeZoneSearch: "Sök tidszoner",
         timeZoneNoResults: "Inga matchande tidszoner",
       },
       notifications: {
         sectionTitle: "Aviseringar",
-        showLoadedModels: "Kort för inlästa modeller",
-        showLoadedModelsDescription: "Ett hörnkort med varje inläst modell, mata ut med ett klick.",
+        showLoadedModels: "Visa inlästa modeller",
+        showLoadedModelsDescription: "Ett litet kort i hörnet listar modellerna i minnet, så att du kan ta bort vilken som helst med ett klick.",
         updateReminders: "Uppdateringspåminnelser",
         updateRemindersDescription: "Hur ofta en ny version erbjuds när den är klar.",
         llamaHint: "Chatt- och GGUF-modeller",
@@ -2542,6 +2544,12 @@ export const sv = {
           "Det gick inte att läsa in inställningen för start vid inloggning.",
         saveError:
           "Det gick inte att uppdatera inställningen för start vid inloggning.",
+      },
+      desktopApp: {
+        sectionTitle: "Skrivbordsapp",
+      },
+      transfers: {
+        sectionTitle: "Nedladdningar och uppladdningar",
       },
       power: {
         sectionTitle: "Energi",

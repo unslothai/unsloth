@@ -2578,15 +2578,16 @@ export const cs = {
         timeFormat24: "24hodinový",
         timeZone: "Časové pásmo",
         timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
+        time: "Čas",
+        timeDescription: "Formát hodin a časové pásmo pro všechny časy zobrazené v Unsloth.",
         timeZoneSystem: "Podle systému",
         timeZoneSearch: "Hledat časová pásma",
         timeZoneNoResults: "Žádná odpovídající časová pásma",
       },
       notifications: {
         sectionTitle: "Oznámení",
-        showLoadedModels: "Karta načtených modelů",
-        showLoadedModelsDescription:
-          "Karta v rohu se všemi načtenými modely, které lze jedním kliknutím uvolnit.",
+        showLoadedModels: "Zobrazit načtené modely",
+        showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:
           "Jak často nabízet novou verzi, když je k dispozici.",
@@ -2619,6 +2620,12 @@ export const cs = {
         loadError: "Nastavení spouštění po přihlášení se nepodařilo načíst.",
         saveError:
           "Nastavení spouštění po přihlášení se nepodařilo aktualizovat.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktopová aplikace",
+      },
+      transfers: {
+        sectionTitle: "Stahování a nahrávání",
       },
       power: {
         sectionTitle: "Napájení",

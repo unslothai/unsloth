@@ -13,15 +13,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { useT } from "@/i18n";
+import { Switch } from "@/components/ui/switch";
+import { getLocale, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import {
   type TimeZoneChoice,
   browserTimeZone,
+  setTimeFormat,
   setTimeZone,
   timeZoneChoices,
+  useTimeFormat,
   useTimeZone,
+  withTimeFormat,
 } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -29,16 +33,26 @@ import { useState } from "react";
 
 const SYSTEM = "system";
 
+/** Time zone picker with the 24-hour clock switch at its foot, so one control sets both. */
 export function TimeZoneSelect() {
   const t = useT();
   const zone = useTimeZone();
+  // Subscribes: the switch reads the stored clock through withTimeFormat.
+  useTimeFormat();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlighted, setHighlighted] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const checked = zone ?? SYSTEM;
   const systemLabel = t("settings.general.display.timeZoneSystem");
-  const label = t("settings.general.display.timeZone");
+  const label = t("settings.general.display.time");
+  // The clock in force, so "System default" on a 24-hour locale reads as on.
+  const locale = getLocale();
+  const hourCycle = new Intl.DateTimeFormat(
+    locale,
+    withTimeFormat({ hour: "numeric" }, locale),
+  ).resolvedOptions().hourCycle;
+  const is24Hour = hourCycle === "h23" || hourCycle === "h24";
   const [zones, setZones] = useState<TimeZoneChoice[]>([]);
   const browserZone = browserTimeZone();
 
@@ -86,10 +100,10 @@ export function TimeZoneSelect() {
           type="button"
           aria-label={label}
           aria-expanded={open}
-          className="flex h-8 w-48 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
+          className="flex h-8 w-auto min-w-48 max-w-72 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
         >
           <span data-time-zone-label={true} className="min-w-0 truncate">
-            {zone ? zone.replaceAll("_", " ") : systemLabel}
+            {(zone ?? browserZone).replaceAll("_", " ")}
           </span>
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
@@ -161,6 +175,13 @@ export function TimeZoneSelect() {
             </div>
           </CommandList>
         </Command>
+        <label className="mt-1 flex cursor-pointer items-center justify-between gap-3 border-t border-border/60 px-2 pt-2 pb-1 text-sm">
+          {t("settings.general.display.timeFormat24")}
+          <Switch
+            checked={is24Hour}
+            onCheckedChange={(next) => setTimeFormat(next ? "24h" : "12h")}
+          />
+        </label>
       </PopoverContent>
     </Popover>
   );

@@ -2591,15 +2591,16 @@ export const pl = {
         timeFormat24: "24-godzinny",
         timeZone: "Strefa czasowa",
         timeZoneDescription: "Pokazuj godziny w wybranej strefie czasowej.",
+        time: "Czas",
+        timeDescription: "Format zegara i strefa czasowa dla wszystkich godzin wyświetlanych w Unsloth.",
         timeZoneSystem: "Domyślna systemowa",
         timeZoneSearch: "Szukaj stref czasowych",
         timeZoneNoResults: "Brak pasujących stref czasowych",
       },
       notifications: {
         sectionTitle: "Powiadomienia",
-        showLoadedModels: "Karta wczytanych modeli",
-        showLoadedModelsDescription:
-          "Karta w rogu ze wszystkimi wczytanymi modelami, aby zwolnić model jednym kliknięciem.",
+        showLoadedModels: "Pokaż załadowane modele",
+        showLoadedModelsDescription: "Mała karta w rogu z listą modeli w pamięci, aby zwolnić dowolny z nich jednym kliknięciem.",
         updateReminders: "Przypomnienia o aktualizacjach",
         updateRemindersDescription:
           "Jak często proponować nową wersję, gdy jest gotowa.",
@@ -2633,6 +2634,12 @@ export const pl = {
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:
           "Nie udało się zaktualizować ustawienia uruchamiania po zalogowaniu.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikacja desktopowa",
+      },
+      transfers: {
+        sectionTitle: "Pobieranie i przesyłanie",
       },
       power: {
         sectionTitle: "Zasilanie",

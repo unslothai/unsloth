@@ -2402,14 +2402,16 @@ export const en = {
         timeFormat24: "24-hour",
         timeZone: "Time zone",
         timeZoneDescription: "Show times in the time zone you choose.",
+        time: "Time",
+        timeDescription: "Clock style and time zone for every time shown in Unsloth.",
         timeZoneSystem: "System default",
         timeZoneSearch: "Search time zones",
         timeZoneNoResults: "No matching time zones",
       },
       notifications: {
         sectionTitle: "Notifications",
-        showLoadedModels: "Loaded models card",
-        showLoadedModelsDescription: "A corner card with every loaded model, to unload one in a click.",
+        showLoadedModels: "Show loaded models",
+        showLoadedModelsDescription: "A small corner card listing the models in memory, with one-click unload.",
         updateReminders: "Update reminders",
         updateRemindersDescription: "How often to offer a new version when one is ready.",
         llamaHint: "Chat and GGUF models",
@@ -2440,6 +2442,12 @@ export const en = {
         menuBarIconSaveError: "Failed to update the menu bar icon setting.",
         loadError: "Failed to load the launch at login setting.",
         saveError: "Failed to update the launch at login setting.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktop app",
+      },
+      transfers: {
+        sectionTitle: "Downloads & uploads",
       },
       power: {
         sectionTitle: "Power",

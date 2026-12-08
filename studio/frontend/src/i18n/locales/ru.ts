@@ -2376,14 +2376,16 @@ export const ru = {
         timeFormat24: "24-часовой",
         timeZone: "Часовой пояс",
         timeZoneDescription: "Показывать время в выбранном часовом поясе.",
+        time: "Время",
+        timeDescription: "Формат часов и часовой пояс для всего времени в Unsloth.",
         timeZoneSystem: "Как в системе",
         timeZoneSearch: "Поиск часового пояса",
         timeZoneNoResults: "Подходящих часовых поясов нет",
       },
       notifications: {
         sectionTitle: "Уведомления",
-        showLoadedModels: "Карточка загруженных моделей",
-        showLoadedModelsDescription: "Карточка в углу со всеми загруженными моделями, выгрузка одним щелчком.",
+        showLoadedModels: "Показывать загруженные модели",
+        showLoadedModelsDescription: "Небольшая карточка в углу со списком моделей в памяти, чтобы выгрузить любую одним щелчком.",
         updateReminders: "Напоминания об обновлениях",
         updateRemindersDescription: "Как часто предлагать новую версию, когда она готова.",
         llamaHint: "Чат-модели и GGUF",
@@ -2416,6 +2418,12 @@ export const ru = {
           "Не удалось обновить настройку значка в строке меню.",
         loadError: "Не удалось загрузить настройку автозапуска.",
         saveError: "Не удалось обновить настройку автозапуска.",
+      },
+      desktopApp: {
+        sectionTitle: "Приложение для компьютера",
+      },
+      transfers: {
+        sectionTitle: "Скачивание и загрузка",
       },
       power: {
         sectionTitle: "Питание",

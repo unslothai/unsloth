@@ -2369,14 +2369,16 @@ export const ar = {
         timeFormat24: "24 ساعة",
         timeZone: "المنطقة الزمنية",
         timeZoneDescription: "اعرض الأوقات بالمنطقة الزمنية التي تختارها.",
+        time: "الوقت",
+        timeDescription: "نمط الساعة والمنطقة الزمنية لكل الأوقات المعروضة في Unsloth.",
         timeZoneSystem: "افتراضي النظام",
         timeZoneSearch: "ابحث عن منطقة زمنية",
         timeZoneNoResults: "لا توجد مناطق زمنية مطابقة",
       },
       notifications: {
         sectionTitle: "الإشعارات",
-        showLoadedModels: "بطاقة النماذج المحمّلة",
-        showLoadedModelsDescription: "بطاقة في الزاوية بكل نموذج محمّل، لإخراجه بنقرة.",
+        showLoadedModels: "إظهار النماذج المحمّلة",
+        showLoadedModelsDescription: "إبقاء بطاقة صغيرة في الزاوية تعرض النماذج الموجودة في الذاكرة، لتتمكن من إلغاء تحميل أي منها بنقرة واحدة.",
         updateReminders: "تذكيرات التحديث",
         updateRemindersDescription: "عدد مرات عرض إصدار جديد عندما يكون جاهزًا.",
         llamaHint: "نماذج المحادثة وGGUF",
@@ -2407,6 +2409,12 @@ export const ar = {
         menuBarIconSaveError: "تعذّر تحديث إعداد أيقونة شريط القوائم.",
         loadError: "تعذر تحميل إعداد التشغيل عند تسجيل الدخول.",
         saveError: "تعذر تحديث إعداد التشغيل عند تسجيل الدخول.",
+      },
+      desktopApp: {
+        sectionTitle: "تطبيق سطح المكتب",
+      },
+      transfers: {
+        sectionTitle: "التنزيلات والرفع",
       },
       power: {
         sectionTitle: "الطاقة",
