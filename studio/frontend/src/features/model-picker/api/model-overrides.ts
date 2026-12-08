@@ -289,13 +289,10 @@ export async function fetchLoadExtraArgs(
 export const PICK_OVERRIDE_TIMEOUT_MS = 3_000;
 
 /**
- * The config a plain pick loads with. When the server holds settings for this load, they are the
- * whole config, read as the API auto-switch reads them: every save writes every field
- * (`toApiOverride`: absent means default), so a field the row lacks is a default, never this
- * browser's copy (the Run settings panel saves rows locally, and filling gaps from there would bring
- * back a field another client cleared). Only extra args, whose absence means "keep", stay local.
- * With no server settings, or when the server is slow or fails, this browser's settings load as
- * before; `readLocal` is read once the lookup settles. Nothing here is saved.
+ * The config a plain pick loads with. A server row with load settings is the whole config, as the API
+ * auto-switch reads it: a save omits default fields (`toApiOverride`), so filling gaps from the local
+ * copy would bring back a field another client cleared. Extra args stay local. No row, an error or a
+ * timeout loads the local copy, read once the lookup settles. Nothing is saved.
  */
 export async function resolvePickConfig(
   loadId: string,

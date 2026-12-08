@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A plain chat pick loads with the settings the server holds for the model, as an API load does;
-// with none, this browser's settings load as before. The Desktop app and a browser on one server
-// have separate localStorage, so reading only the local copy loaded one model two ways.
+// A plain chat pick loads with the server's saved settings, as an API load does: the Desktop app and
+// a browser on one server have separate localStorage, so the local copy alone loaded one model two ways.
 
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
