@@ -306,3 +306,26 @@ def test_the_reasoning_format_refuses_turns_its_template_drops():
     assert "developer" in reasoning_format_refusal(Dataset.from_list([{"prompt": developer}]))
     late_system = [user, {"role": "assistant", "content": "a"}, system, user]
     assert "system" in reasoning_format_refusal(Dataset.from_list([{"prompt": late_system}]))
+
+
+def test_the_reasoning_format_refuses_eval_rows_it_would_drop_turns_from(monkeypatch):
+    # Tool-free training rows don't vouch for a separate eval set.
+    from datasets import Dataset
+
+    from core.training import rl
+
+    train = Dataset.from_list([{"prompt": [{"role": "user", "content": "1+1?"}]}])
+    tool_turn = {"role": "tool", "content": "2"}
+    eval_rows = Dataset.from_list([{"prompt": [{"role": "user", "content": "1+1?"}, tool_turn]}])
+    monkeypatch.setattr(rl, "render_grpo_prompts", lambda *a, **k: pytest.fail("rendered"))
+    with pytest.raises(ValueError, match = "tool"):
+        rl.build_rl_trainer(
+            "grpo",
+            model = None,
+            tokenizer = None,
+            train_dataset = train,
+            eval_dataset = eval_rows,
+            config_args = {"output_dir": "o"},
+            settings = {"reasoning_format": True},
+            reward_specs = [{"name": "r", "kind": "rule", "rule": {"type": "length", "max": 10}}],
+        )
