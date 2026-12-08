@@ -1,0 +1,199 @@
+import copy
+import io
+import importlib.util
+import pathlib
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+_PATH = pathlib.Path(__file__).resolve().parents[2] / "unsloth" / "models" / "nf4_embedding.py"
+_spec = importlib.util.spec_from_file_location("nf4_embedding", _PATH)
+nf4 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(nf4)
+
+
+class ToyScaledWordEmbedding(nn.Embedding):
+    def __init__(self, n, d, scale):
+        super().__init__(n, d)
+        self.embed_scale = nn.Buffer(torch.tensor(scale), persistent = False)
+
+    def forward(self, ids):
+        return super().forward(ids) * self.embed_scale.to(self.weight.dtype)
+
+
+class Toy(nn.Module):
+    def __init__(
+        self,
+        V = 4096,
+        H = 256,
+        tie = False,
+    ):
+        super().__init__()
+        self.embed_tokens = nn.Embedding(V, H, dtype = torch.bfloat16)
+        self.per_layer = ToyScaledWordEmbedding(V, H * 2, 16.0).to(torch.bfloat16)
+        self.small = nn.Embedding(8, 64)
+        self.lm_head = nn.Linear(H, V, bias = False, dtype = torch.bfloat16)
+        if tie:
+            self.lm_head.weight = self.embed_tokens.weight
+        for p in self.parameters():
+            p.requires_grad_(False)
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+
+def _convert(model, monkeypatch):
+    monkeypatch.setattr(nf4, "_MIN_BYTES", 64 * 1024)
+    return nf4.quantize_frozen_embeddings_nf4(model, force = True, verbose = False)
+
+
+def test_roundtrip_codes_exact():
+    torch.manual_seed(0)
+    w = torch.randn(33, 128)
+    packed, absmax = nf4.quantize_rows_nf4(w)
+    assert packed.shape == (33, 64) and packed.dtype == torch.uint8 and absmax.shape == (33, 2)
+    deq = nf4.dequantize_rows_nf4(packed, absmax, torch.float32)
+    # Re-quantizing the dequantized values reproduces the same codes (fixed point).
+    p2, a2 = nf4.quantize_rows_nf4(deq)
+    assert torch.equal(p2, packed) and torch.allclose(a2, absmax)
+    rel = (deq - w).norm() / w.norm()
+    assert rel < 0.12, rel
+
+
+def test_matches_bitsandbytes_layout_if_available():
+    try:
+        import bitsandbytes.functional as bf
+        w = torch.randn(16, 128, dtype = torch.float32)
+        q, st = bf.quantize_4bit(w, blocksize = 64, compress_statistics = False, quant_type = "nf4")
+    except Exception:
+        import pytest
+        pytest.skip("bitsandbytes 4-bit quantize unavailable on this host")
+    packed, absmax = nf4.quantize_rows_nf4(w)
+    assert torch.allclose(absmax.reshape(-1), st.absmax.float().reshape(-1))
+    ref = bf.dequantize_4bit(q, st).float()
+    ours = nf4.dequantize_rows_nf4(packed, absmax, torch.float32)
+    assert torch.allclose(ours, ref, atol = 1e-6), (ours - ref).abs().max()
+
+
+def test_forward_gathers_rows_and_matches_full_table(monkeypatch):
+    torch.manual_seed(0)
+    model = Toy()
+    ref_e = model.embed_tokens.weight.detach().clone()
+    ref_p = model.per_layer.weight.detach().clone()
+    saved = _convert(model, monkeypatch)
+    assert saved > 0
+    assert nf4.is_nf4_embedding(model.embed_tokens) and nf4.is_nf4_embedding(model.per_layer)
+    assert not nf4.is_nf4_embedding(model.small)  # below the size floor
+    ids = torch.randint(0, 4096, (3, 17))
+    out = model.embed_tokens(ids)
+    full = model.embed_tokens.dequantize_weight()
+    assert out.dtype == torch.bfloat16 and out.shape == (3, 17, 256)
+    assert torch.equal(out, F.embedding(ids, full))
+    assert (out.float() - F.embedding(ids, ref_e).float()).norm() / F.embedding(
+        ids, ref_e
+    ).float().norm() < 0.12
+    outp = model.per_layer(ids)
+    assert torch.equal(
+        outp,
+        F.embedding(ids, model.per_layer.dequantize_weight())
+        * torch.tensor(16.0, dtype = torch.bfloat16),
+    )
+    assert torch.allclose(outp.float(), (F.embedding(ids, ref_p) * 16).float(), rtol = 0.3, atol = 2.0)
+    # Packed storage: 0.5 + 4/64 bytes per value.
+    e = model.embed_tokens
+    assert e.nf4_packed.numel() + 4 * e.nf4_absmax.numel() == int(4096 * 256 * 0.5625)
+    assert "weight" not in dict(model.named_parameters(remove_duplicate = False))
+
+
+def test_weight_metadata_is_free_and_values_dequantize(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    w = model.embed_tokens.weight
+    assert w.shape == (4096, 256) and w.dtype == torch.bfloat16 and w.device.type == "cpu"
+    assert w.requires_grad is False and w.dim() == 2 and w.numel() == 4096 * 256
+    assert w.data_ptr() != model.lm_head.weight.data_ptr()
+    full = model.embed_tokens.dequantize_weight()
+    assert torch.equal(w.data[:10], full[:10])
+    assert torch.equal(w.clone(), full) and type(w.clone()) is torch.Tensor
+    assert torch.equal(w.to(torch.float32), full.float())
+    assert torch.equal(copy.deepcopy(w), full)
+    try:
+        w.requires_grad_(True)
+        raise AssertionError("requires_grad_ should refuse")
+    except RuntimeError as e:
+        assert "NF4" in str(e)
+
+
+def test_state_dict_save_load_roundtrip(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    sd = model.state_dict()
+    assert "embed_tokens.weight" in sd and "per_layer.weight" in sd
+    assert "embed_tokens.nf4_packed" not in sd
+    full = model.embed_tokens.dequantize_weight()
+    buf = io.BytesIO()
+    torch.save(sd, buf)
+    buf.seek(0)
+    loaded = torch.load(buf, weights_only = True)
+    assert type(loaded["embed_tokens.weight"]) is torch.Tensor
+    assert torch.equal(loaded["embed_tokens.weight"], full)
+    # safetensors path
+    try:
+        from safetensors.torch import save as st_save, load as st_load
+        out = st_load(st_save({k: v.contiguous() for k, v in sd.items()}))
+        assert torch.equal(out["embed_tokens.weight"], full)
+    except ImportError:
+        pass
+    # Loading a state dict requantizes into the packed buffers.
+    other = Toy()
+    _convert(other, monkeypatch)
+    other.load_state_dict(loaded)
+    assert torch.equal(other.embed_tokens.dequantize_weight(), full)
+
+
+def test_tied_and_trainable_untouched(monkeypatch):
+    tied = Toy(tie = True)
+    _convert(tied, monkeypatch)
+    assert not nf4.is_nf4_embedding(tied.embed_tokens)
+    assert nf4.is_nf4_embedding(tied.per_layer)  # untied extra table still converts
+    trained = Toy()
+    trained.embed_tokens.weight.requires_grad_(True)
+    _convert(trained, monkeypatch)
+    assert not nf4.is_nf4_embedding(trained.embed_tokens)
+    assert trained.embed_tokens.weight.dtype == torch.bfloat16
+
+
+def test_assigning_weight_and_dequantize_restore_plain(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    full = model.embed_tokens.dequantize_weight()
+    model.embed_tokens.weight = nn.Parameter(full.clone() + 1, requires_grad = False)
+    assert type(model.embed_tokens) is nn.Embedding
+    assert torch.equal(model.embed_tokens.weight, full + 1)
+    assert "nf4_packed" not in dict(model.embed_tokens.named_buffers())
+    assert nf4.dequantize_nf4_embeddings(model) == 1  # per_layer
+    assert type(model.per_layer) is ToyScaledWordEmbedding and isinstance(
+        model.per_layer.weight, nn.Parameter
+    )
+
+
+def test_resize_token_embeddings_like_copy(monkeypatch):
+    # resize_token_embeddings builds a new table and copies old rows through .weight.data.
+    model = Toy()
+    _convert(model, monkeypatch)
+    old = model.embed_tokens
+    new = nn.Embedding(4100, 256, dtype = old.weight.dtype)
+    n = min(old.weight.shape[0], 4100)
+    new.weight.data[:n, :] = old.weight.data[:n, :]
+    assert torch.equal(new.weight.data[:n], old.dequantize_weight())
+
+
+def test_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_NF4_EMBEDDING", raising = False)
+    model = Toy()
+    assert nf4.quantize_frozen_embeddings_nf4(model) == 0
+    assert not nf4.is_nf4_embedding(model.embed_tokens)

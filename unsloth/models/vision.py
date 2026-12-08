@@ -246,6 +246,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
+from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
     __version__,
@@ -1276,6 +1277,8 @@ def offload_input_embedding(model, embeddings = None):
     head = getattr(out_embed, "weight", None)
     nbytes = 0
     for embedding in found if embeddings is None else embeddings:
+        if is_nf4_embedding(embedding):
+            continue  # already NF4 on the card; the CPU lookup path cannot read its packed rows
         weight = embedding.weight
         if weight.device.type == "cpu":
             # Streamed to host by the block swap load: hook it (home = head's card) and move its buffers (embed_scale).
@@ -1362,6 +1365,7 @@ def offload_spare_embeddings(model, require_frozen = True):
         weight = getattr(embedding, "weight", None)
         if (
             weight is None
+            or is_nf4_embedding(embedding)
             or weight.device.type == "meta"
             or (
                 weight.device.type == "cpu"
@@ -7115,6 +7119,8 @@ class FastBaseModel:
         model.max_seq_length = max_seq_length
         for module in model.modules():
             module.max_seq_length = max_seq_length
+        # UNSLOTH_NF4_EMBEDDING=1: frozen untied token tables in NF4 (before the auto offload looks at them).
+        quantize_frozen_embeddings_nf4(model)
         offload_embedding_if_tight(model)
         install_block_swap(
             model,

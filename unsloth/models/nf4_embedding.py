@@ -1,0 +1,380 @@
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""NF4 storage for frozen, untied input embeddings under 4-bit LoRA.
+
+bitsandbytes quantizes Linear layers only, so a 4-bit LoRA load keeps every token table in 16 bits:
+1.2 GiB for Qwen3-8B, 4.4 GiB for the Gemma 4 E2B per-layer table. When such a table is frozen and
+not shared with lm_head, it is stored here as NF4 (blocksize 64, one fp32 absmax per block: 0.5625
+bytes per value, 72% less than bf16). The forward gathers the packed rows of the looked-up ids and
+dequantizes only those rows; the full table is never materialized during training.
+
+Opt-in with UNSLOTH_NF4_EMBEDDING=1 (applied in get_peft_model, once the trainable set is known).
+Anything that reads the weight values (state_dict consumers, resize_token_embeddings, merges) sees the
+dequantized table; assigning a new weight restores a plain 16-bit embedding first."""
+
+import os
+import weakref
+import torch
+import torch.nn as nn
+from torch.utils._pytree import tree_map
+
+__all__ = [
+    "nf4_embedding_requested",
+    "quantize_frozen_embeddings_nf4",
+    "dequantize_nf4_embeddings",
+    "is_nf4_embedding",
+]
+
+NF4_BLOCKSIZE = 64
+# The bitsandbytes NF4 code book (normal-float quantiles), so the values match a Linear4bit's NF4.
+_NF4_CODE = (
+    -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453,
+    -0.28444138169288635, -0.18477343022823334, -0.09105003625154495, 0.0,
+    0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
+    0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+)  # fmt: skip
+# Tables smaller than this stay 16-bit: the saving would not matter.
+_MIN_BYTES = 64 * 2**20
+# Rows quantized per chunk, so the conversion never holds a second full-size float copy.
+_QUANT_CHUNK_ELEMENTS = 64 * 2**20
+
+
+def nf4_embedding_requested():
+    return os.environ.get("UNSLOTH_NF4_EMBEDDING", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _code(device):
+    return torch.tensor(_NF4_CODE, dtype = torch.float32, device = device)
+
+
+def quantize_rows_nf4(rows):
+    """[R, H] float -> (packed uint8 [R, H // 2], absmax fp32 [R, H // 64]). First value in the high nibble."""
+    R, H = rows.shape
+    x = rows.float().reshape(R, H // NF4_BLOCKSIZE, NF4_BLOCKSIZE)
+    absmax = x.abs().amax(dim = -1)
+    scale = torch.where(absmax > 0, absmax, torch.ones_like(absmax))
+    x = (x / scale.unsqueeze(-1)).reshape(R, H)
+    code = _code(rows.device)
+    mids = (code[1:] + code[:-1]) * 0.5
+    q = torch.bucketize(x, mids).to(torch.uint8)
+    packed = (q[:, 0::2] << 4) | q[:, 1::2]
+    return packed.contiguous(), absmax.contiguous()
+
+
+def dequantize_rows_nf4(packed, absmax, dtype):
+    """Inverse of quantize_rows_nf4 for any leading shape: [..., H // 2] uint8 -> [..., H] dtype."""
+    code = _code(packed.device)
+    hi = code[(packed >> 4).long()]
+    lo = code[(packed & 0x0F).long()]
+    x = torch.stack((hi, lo), dim = -1).reshape(*packed.shape[:-1], -1, NF4_BLOCKSIZE)
+    x = x * absmax.unsqueeze(-1)
+    return x.reshape(*packed.shape[:-1], packed.shape[-1] * 2).to(dtype)
+
+
+# ---------------------------------------------------------------------------------------------
+# The `weight` the module exposes: a zero-stride stand-in with the real shape / dtype / device, so
+# metadata reads (dtype, device, shape, requires_grad, data_ptr for tie checks) cost nothing. Any
+# other use (copying values, .to(), arithmetic, saving) runs on the dequantized table.
+
+_METADATA = set()
+for _name in ("shape", "dtype", "device", "requires_grad", "ndim", "is_cuda", "is_meta", "layout",
+              "is_leaf", "grad", "grad_fn", "is_sparse", "is_quantized", "is_nested", "names"):  # fmt: skip
+    _attr = getattr(torch.Tensor, _name, None)
+    if _attr is not None and hasattr(_attr, "__get__"):
+        _METADATA.add(_attr.__get__)
+for _name in ("size", "dim", "numel", "element_size", "data_ptr", "nelement", "get_device",
+              "is_floating_point", "is_contiguous", "stride", "__len__"):  # fmt: skip
+    _attr = getattr(torch.Tensor, _name, None)
+    if _attr is not None:
+        _METADATA.add(_attr)
+
+
+class _NF4EmbeddingWeight(torch.Tensor):
+    @staticmethod
+    def __new__(cls, owner):
+        packed = owner.nf4_packed
+        # One cached scalar per module (the forward reads weight.requires_grad every step).
+        base = owner.__dict__.get("_nf4_scalar")
+        if base is None or base.device != packed.device:
+            base = torch.zeros((), dtype = owner._nf4_dtype, device = packed.device)
+            object.__setattr__(owner, "_nf4_scalar", base)
+        base = base.expand(packed.shape[0], packed.shape[1] * 2)
+        self = torch.Tensor._make_subclass(cls, base, False)
+        self._nf4_owner = weakref.ref(owner)
+        return self
+
+    def _materialize(self):
+        owner = self._nf4_owner()
+        if owner is None:
+            raise RuntimeError("Unsloth: the NF4 embedding behind this weight no longer exists.")
+        return owner.dequantize_weight()
+
+    @classmethod
+    def __torch_function__(
+        cls,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        kwargs = kwargs or {}
+        if func in _METADATA:
+            with torch._C.DisableTorchFunctionSubclass():
+                return func(*args, **kwargs)
+        if func is torch.Tensor.requires_grad_ and (
+            (len(args) > 1 and args[1]) or kwargs.get("requires_grad", True)
+        ):
+            raise RuntimeError(
+                "Unsloth: this embedding is stored in NF4 because it was frozen. Call "
+                "`unsloth.models.nf4_embedding.dequantize_nf4_embeddings(model)` (or unset "
+                "UNSLOTH_NF4_EMBEDDING) before training it."
+            )
+        unwrap = lambda x: x._materialize() if isinstance(x, _NF4EmbeddingWeight) else x
+        args, kwargs = tree_map(unwrap, args), tree_map(unwrap, kwargs)
+        with torch._C.DisableTorchFunctionSubclass():
+            return func(*args, **kwargs)
+
+    def __reduce_ex__(self, protocol):
+        return self._materialize().__reduce_ex__(protocol)
+
+    def __deepcopy__(self, memo):
+        return self._materialize().clone()
+
+    def __repr__(self, *args, **kwargs):
+        return f"NF4EmbeddingWeight(shape={tuple(self.shape)}, dtype={self.dtype}, device={self.device})"
+
+
+# ---------------------------------------------------------------------------------------------
+
+
+def _nf4_forward(self, input):
+    packed = self.nf4_packed.index_select(0, input.reshape(-1).to(self.nf4_packed.device))
+    absmax = self.nf4_absmax.index_select(0, input.reshape(-1).to(self.nf4_absmax.device))
+    out = dequantize_rows_nf4(packed, absmax, self._nf4_dtype).reshape(*input.shape, -1)
+    scale = getattr(self, "embed_scale", None)
+    if (
+        scale is not None
+    ):  # Gemma *ScaledWordEmbedding: lookup * embed_scale cast to the weight dtype
+        out = out * scale.to(device = out.device, dtype = self._nf4_dtype)
+    return out
+
+
+def _nf4_weight_get(self):
+    if "weight" in self._parameters:
+        return self._parameters["weight"]
+    return _NF4EmbeddingWeight(self)
+
+
+def _nf4_setattr(self, name, value):
+    if name == "weight":
+        _restore_plain(self)
+    nn.Module.__setattr__(self, name, value)
+
+
+def _nf4_dequantize_weight(self, device = None):
+    """The full table in its original dtype (chunked, on `device`, default the packed buffer's)."""
+    device = self.nf4_packed.device if device is None else torch.device(device)
+    V = self.nf4_packed.shape[0]
+    out = torch.empty(V, self.nf4_packed.shape[1] * 2, dtype = self._nf4_dtype, device = device)
+    step = max(1, _QUANT_CHUNK_ELEMENTS // max(1, out.shape[1]))
+    for i in range(0, V, step):
+        out[i : i + step] = dequantize_rows_nf4(
+            self.nf4_packed[i : i + step], self.nf4_absmax[i : i + step], self._nf4_dtype
+        ).to(device)
+    return out
+
+
+def _nf4_extra_repr(self):
+    return nn.Embedding.extra_repr(self) + ", nf4"
+
+
+def _state_dict_hook(module, state_dict, prefix, local_metadata):
+    # Keep the original key and dtype for every saver; values dequantize only when read.
+    if is_nf4_embedding(module) and "weight" not in module._parameters:
+        state_dict[prefix + "weight"] = _NF4EmbeddingWeight(module)
+    return state_dict
+
+
+def _load_state_dict_pre_hook(module, state_dict, prefix, *args, **kwargs):
+    key = prefix + "weight"
+    if is_nf4_embedding(module) and key in state_dict:
+        value = state_dict.pop(key)
+        if isinstance(value, _NF4EmbeddingWeight):
+            value = value._materialize()
+        _quantize_into(module, value.to(module.nf4_packed.device))
+
+
+_NF4_CLASSES = {}
+
+
+def _nf4_class(base):
+    cls = _NF4_CLASSES.get(base)
+    if cls is None:
+        cls = type(
+            base.__name__,
+            (base,),
+            {
+                "forward": _nf4_forward,
+                "weight": property(_nf4_weight_get),
+                "__setattr__": _nf4_setattr,
+                "dequantize_weight": _nf4_dequantize_weight,
+                "extra_repr": _nf4_extra_repr,
+                "_unsloth_nf4_embedding": True,
+                "_unsloth_nf4_base_class": base,
+                "__module__": base.__module__,
+                "__qualname__": base.__qualname__,
+            },
+        )
+        _NF4_CLASSES[base] = cls
+    return cls
+
+
+def is_nf4_embedding(module):
+    return getattr(type(module), "_unsloth_nf4_embedding", False)
+
+
+def _supported(module):
+    """nn.Embedding itself, or a Gemma-style scaled embedding (lookup * embed_scale); nothing whose
+    forward does more, and no max_norm (it renormalizes the stored rows)."""
+    if not isinstance(module, nn.Embedding) or is_nf4_embedding(module):
+        return False
+    if module.max_norm is not None or module.sparse:
+        return False
+    forward = type(module).forward
+    if forward is nn.Embedding.forward:
+        return True
+    return type(module).__name__.endswith("ScaledWordEmbedding") and hasattr(module, "embed_scale")
+
+
+def _quantize_into(module, weight):
+    V, H = weight.shape
+    packed = torch.empty(V, H // 2, dtype = torch.uint8, device = weight.device)
+    absmax = torch.empty(V, H // NF4_BLOCKSIZE, dtype = torch.float32, device = weight.device)
+    step = max(1, _QUANT_CHUNK_ELEMENTS // H)
+    with torch.no_grad():
+        for i in range(0, V, step):
+            packed[i : i + step], absmax[i : i + step] = quantize_rows_nf4(weight[i : i + step])
+    module.register_buffer("nf4_packed", packed, persistent = False)
+    module.register_buffer("nf4_absmax", absmax, persistent = False)
+
+
+def _quantize_module(module):
+    weight = module._parameters["weight"]
+    dtype = weight.dtype
+    base = type(module)
+    _quantize_into(module, weight.detach())
+    del module._parameters["weight"]
+    object.__setattr__(module, "_nf4_dtype", dtype)
+    module.__class__ = _nf4_class(base)
+    if not getattr(module, "_unsloth_nf4_hooks", False):
+        module._register_state_dict_hook(_state_dict_hook)
+        module._register_load_state_dict_pre_hook(_load_state_dict_pre_hook, with_module = True)
+        object.__setattr__(module, "_unsloth_nf4_hooks", True)
+    return weight.numel() * weight.element_size(), (
+        module.nf4_packed.numel() + module.nf4_absmax.numel() * 4
+    )
+
+
+def _restore_plain(module):
+    if not is_nf4_embedding(module) or "weight" in module._parameters:
+        return
+    weight = module.dequantize_weight()
+    module.__class__ = type(module)._unsloth_nf4_base_class
+    del module._buffers["nf4_packed"]
+    del module._buffers["nf4_absmax"]
+    module.register_parameter("weight", nn.Parameter(weight, requires_grad = False))
+
+
+def dequantize_nf4_embeddings(model):
+    """Turn every NF4 embedding of `model` back into a plain 16-bit nn.Embedding (lossy: NF4 values)."""
+    n = 0
+    for module in model.modules():
+        if is_nf4_embedding(module):
+            _restore_plain(module)
+            n += 1
+    return n
+
+
+def _shared_with_output(weight, model):
+    try:
+        out = model.get_output_embeddings()
+    except Exception:
+        out = None
+    head = getattr(out, "weight", None)
+    if head is None:
+        return False
+    return head is weight or head.data_ptr() == weight.data_ptr()
+
+
+def quantize_frozen_embeddings_nf4(
+    model,
+    force = None,
+    verbose = True,
+):
+    """Store every frozen, untied, large nn.Embedding of a 4-bit loaded model in NF4. Returns bytes saved."""
+    if force is None and not nf4_embedding_requested():
+        return 0
+    if not force:
+        if not (
+            getattr(model, "is_loaded_in_4bit", False)
+            or getattr(getattr(model, "config", None), "quantization_config", None) is not None
+        ):
+            return 0
+        if (
+            getattr(model, "_unsloth_fast_inference", False)
+            or getattr(model, "vllm_engine", None) is not None
+        ):
+            return 0  # vLLM reads the 16-bit table directly
+    saved = 0
+    converted = []
+    for name, module in model.named_modules():
+        if not _supported(module):
+            continue
+        weight = module._parameters.get("weight", None)
+        if (
+            weight is None
+            or weight.requires_grad
+            or weight.device.type == "meta"
+            or (weight.device.type == "cpu" and not force)  # host tables were offloaded on purpose
+            or getattr(module, "_unsloth_offload_hooks_installed", False)
+            or getattr(module, "_hf_hook", None) is not None
+            or weight.dim() != 2
+            or weight.shape[1] % NF4_BLOCKSIZE != 0
+            or not weight.is_floating_point()
+            or weight.numel() * weight.element_size() < _MIN_BYTES
+            or _shared_with_output(weight, model)
+        ):
+            continue
+        # PEFT wrappers (modules_to_save copies, trainable tokens) are not nn.Embedding; their frozen
+        # originals sit under them and still feed the forward through the wrapper, so leave them.
+        if ".original_module" in name or ".modules_to_save." in name or "token_adapter" in name:
+            continue
+        before, after = _quantize_module(module)
+        saved += before - after
+        converted.append(name)
+    if converted:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if verbose:
+            print(
+                f"Unsloth: Stored {len(converted)} frozen embedding(s) in NF4 to save "
+                f"{round(saved / 2**30, 2)} GB of VRAM."
+            )
+    return saved
