@@ -5654,6 +5654,21 @@ def _args_put_experts_on_cpu(argv: Optional[Iterable[str]], env: Mapping[str, st
     return _is_positive_int(raw)
 
 
+def _args_keep_target_on_cpu(argv: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    """-ngl 0 (argv, else LLAMA_ARG_N_GPU_LAYERS) or a CPU device pick: no target layer is offloaded."""
+    argv = list(argv or ())
+    if _device_selection_is_cpu(argv, env):
+        return True
+    try:
+        requested = parse_gpu_layers_override(argv)
+    except ValueError:
+        return False
+    if requested is None:
+        raw = (env.get("LLAMA_ARG_N_GPU_LAYERS") or "").strip()
+        requested = int(raw) if raw.lstrip("-").isdigit() else None
+    return requested == 0
+
+
 def _extra_args_set_any_flag(extra_args: Optional[Iterable[str]], flags: Collection[str]) -> bool:
     if not extra_args:
         return False
@@ -30650,9 +30665,10 @@ class LlamaCppBackend:
                         _mtp_eff_n_max = spec_draft_n_max
                     _mtp_new_head = False
                     if _mtp_eff_n_max is None:
-                        _mtp_new_head = _mtp_effective not in (
-                            "dspark",
-                            "dflash",
+                        _mtp_new_head = (
+                            _mtp_effective not in ("dspark", "dflash")
+                            and not (gpu_memory_mode == "manual" and gpu_layers == 0)
+                            and not _args_keep_target_on_cpu(extra_args, os.environ)
                         ) and self._qwen4_new_mtp_head(
                             (model_identifier, hf_repo, self._gguf_path),
                             model_path,
@@ -36989,6 +37005,7 @@ class LlamaCppBackend:
                             ),
                         )
                         or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                        or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
                     ),
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,

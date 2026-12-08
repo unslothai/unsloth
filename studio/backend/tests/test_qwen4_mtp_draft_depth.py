@@ -21,16 +21,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_drafter_launch_flags import _backend as _flags_backend  # noqa: E402
-from test_llama_cpp_placement import (  # noqa: E402, F401 -- fixtures by name
-    _discrete_linux_host,
+import test_llama_cpp_placement as _placement  # noqa: E402
+from test_llama_cpp_placement import (  # noqa: E402
     _hybrid_reserve_backend,
-    _moe_cache_host,
-    _pinned_host_ram,
     _recorded_mtp_reserve_and_callbacks,
 )
 from test_memory_estimate import ri  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+
+# Fixtures resolve by module name.
+_discrete_linux_host = _placement._discrete_linux_host
+_moe_cache_host = _placement._moe_cache_host
+_pinned_host_ram = _placement._pinned_host_ram
 
 QWEN4_N = lc._QWEN4_MTP_DRAFT_N_MAX
 
@@ -931,3 +934,43 @@ def test_moe_layers_on_cpu_keep_two_with_the_new_head(tmp_path, monkeypatch):
 )
 def test_experts_on_cpu_count_as_a_spill(argv, env, expected):
     assert lc._args_put_experts_on_cpu(argv, env) is expected
+
+
+def test_a_manual_cpu_load_keeps_two_with_the_new_head(tmp_path, monkeypatch):
+    from test_spilled_moe_auto_context import _flag
+
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    backend, gguf = _placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._n_experts = 256
+
+    backend._read_gguf_metadata = read_qwen4exp
+    cmd = _placement._launch_auto_spec(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-GGUF",
+        speculative_type = "mtp",
+        gpu_memory_mode = "manual",
+        gpu_layers = 0,
+    )["cmd"]
+    assert _flag(cmd, "--gpu-layers") == "0", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(QWEN4_N), cmd
+
+
+@pytest.mark.parametrize(
+    "argv,env,expected",
+    [
+        ([], {}, False),
+        (["-ngl", "0"], {}, True),
+        (["--n-gpu-layers", "20"], {}, False),
+        ([], {"LLAMA_ARG_N_GPU_LAYERS": "0"}, True),
+        (["-ngl", "99"], {"LLAMA_ARG_N_GPU_LAYERS": "0"}, False),
+        (["--device", "none"], {}, True),
+    ],
+)
+def test_a_target_kept_on_cpu(argv, env, expected):
+    assert lc._args_keep_target_on_cpu(argv, env) is expected
