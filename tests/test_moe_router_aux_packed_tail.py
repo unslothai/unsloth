@@ -378,3 +378,57 @@ def test_statistics_install_leaves_context_parallel_chain(restore_globals):
     scope["load_balancing_loss_func"] = sentinel
     assert not moe_router_aux.install_statistics_load_balancing_loss(_model())
     assert scope["load_balancing_loss_func"] is sentinel
+
+
+def test_causal_lm_dropping_kwargs_still_excludes_the_tail(restore_globals):
+    """Qwen2-MoE's CausalLM (transformers 4.x) does not pass **kwargs to self.model: the CausalLM records."""
+    from transformers import Qwen2MoeConfig, Qwen2MoeForCausalLM
+    from transformers.models.qwen2_moe import modeling_qwen2_moe
+
+    config = Qwen2MoeConfig(
+        vocab_size = 97,
+        hidden_size = 32,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        shared_expert_intermediate_size = 16,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        num_experts = _E,
+        num_experts_per_tok = _K,
+        output_router_logits = True,
+        router_aux_loss_coef = 0.01,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    model = Qwen2MoeForCausalLM(config).eval()
+    scope = _forward_globals(model)
+    saved = scope["load_balancing_loss_func"]
+    base = getattr(saved, "_unsloth_packed_mask_original", saved)
+    scope["load_balancing_loss_func"] = base
+    try:
+        assert _install(model)
+        out = model(**_packed(_TAIL), output_router_logits = True)
+        rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+        want = base(rows, _E, _K, None)
+        torch.testing.assert_close(out.aux_loss, want)
+        assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
+    finally:
+        scope["load_balancing_loss_func"] = saved
+    assert modeling_qwen2_moe is not None
+
+
+def test_context_parallel_records_nothing(restore_globals, monkeypatch):
+    """Under cp the lengths are global and the shard local: the cp loss masks the tail, the wrapper stays out."""
+    from types import SimpleNamespace
+
+    from unsloth import context_parallel
+
+    monkeypatch.setattr(context_parallel, "_ACTIVE_MANAGER", SimpleNamespace(size = 2))
+    model = _model()
+    batch = _packed(_TAIL)
+    moe_router_aux._record_packed_rows(
+        model, model.model, (), dict(batch, output_router_logits = True)
+    )
+    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None

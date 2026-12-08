@@ -7,8 +7,8 @@ transformers' padded path divides by an int64 count that is inf in float16 past 
 UNSLOTH_MOE_AUX_STATISTICS=0 turns it off.
 
 Packed (padding-free) rows carry no attention_mask, so a pad_to_multiple_of filler tail after the last document
-would enter the load-balancing loss. install_packed_router_aux_mask hands the loss a mask over the real tokens
-from packed_seq_lengths when such a tail exists. UNSLOTH_MOE_AUX_PACKED_MASK=0 turns it off."""
+would enter the load-balancing loss. install_packed_router_aux_mask hands the loss each layer's router logits cut
+to the real-token prefix (sum of packed_seq_lengths) when such a tail exists. UNSLOTH_MOE_AUX_PACKED_MASK=0 turns it off."""
 
 from __future__ import annotations
 
@@ -118,18 +118,31 @@ _LOSS_PARAMETERS = ("gate_logits", "num_experts", "top_k", "attention_mask")
 
 def _packed_real_tokens(lengths):
     host = getattr(lengths, "_unsloth_lengths_tuple", None)
-    if host is not None:
+    if isinstance(host, tuple) and len(host) == lengths.numel():
         return sum(host)
     if lengths.device.type == "cpu":
         return int(lengths.sum())
     return int(lengths.sum().item())  # one scalar read per forward, only with router logits on
 
 
+def _cp_active() -> bool:
+    try:
+        from ..context_parallel import get_cp_manager
+        return getattr(get_cp_manager(), "size", 1) > 1
+    except Exception:
+        return False
+
+
 def _record_packed_rows(inner, module, args, kwargs):
-    _PACKED_ROWS.value = None
+    # Several modules record (the outer model, the CausalLM, its decoder): forwards that drop **kwargs before
+    # self.model (Qwen2-MoE, OLMoE on transformers 4.x) and PEFT's hook-less inner call each miss one of them.
+    # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
     lengths = kwargs.get("packed_seq_lengths")
     if not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel():
         return None
+    _PACKED_ROWS.value = None
+    if _cp_active():
+        return None  # shards hold global lengths: context parallel's own loss masks the tail
     wants = kwargs.get("output_router_logits")
     if wants is None:
         config = getattr(inner, "config", None)
@@ -246,14 +259,19 @@ def install_packed_router_aux_mask(model) -> bool:
             _wrap_packed_mask(vars(modeling_mixtral))
         except Exception:
             pass
-        if not getattr(decoder, "_unsloth_packed_rows_hook", False):
-            decoder.register_forward_pre_hook(
-                functools.partial(_record_packed_rows, inner), with_kwargs = True
-            )
-            decoder._unsloth_packed_rows_hook = True
-        if not getattr(inner, "_unsloth_packed_rows_clear_hook", False):
-            inner.register_forward_hook(_clear_packed_rows, always_call = True)
-            inner._unsloth_packed_rows_clear_hook = True
+        record = functools.partial(_record_packed_rows, inner)
+        for module in (model, inner, decoder):
+            if isinstance(module, torch.nn.Module) and not getattr(
+                module, "_unsloth_packed_rows_hook", False
+            ):
+                module.register_forward_pre_hook(record, with_kwargs = True)
+                module._unsloth_packed_rows_hook = True
+        for module in (model, inner):
+            if isinstance(module, torch.nn.Module) and not getattr(
+                module, "_unsloth_packed_rows_clear_hook", False
+            ):
+                module.register_forward_hook(_clear_packed_rows, always_call = True)
+                module._unsloth_packed_rows_clear_hook = True
         return True
     except Exception:
         return False
