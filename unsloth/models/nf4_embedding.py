@@ -385,6 +385,11 @@ def quantize_frozen_embeddings_nf4(
             or getattr(model, "vllm_engine", None) is not None
         ):
             return 0  # vLLM reads the 16-bit table directly
+        # Multi-rank (DDP / FSDP / DCP) handling of the packed buffers is unproven: keep 16-bit.
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or (
+            torch.distributed.is_available() and torch.distributed.is_initialized()
+        ):
+            return 0
     # The vocab table stays 16-bit: tokenizer fixes, pad zeroing and resizes edit it, and merged
     # exports read its live rows. Extra tables (Gemma per-layer) are only ever read from disk.
     try:
@@ -424,23 +429,10 @@ def quantize_frozen_embeddings_nf4(
         try:
             before, after = _quantize_module(module)
         except torch.OutOfMemoryError:
-            # Ranks must agree on the layout; a single process keeps the table 16-bit instead.
-            if int(os.environ.get("WORLD_SIZE", "1")) > 1 or (
-                torch.distributed.is_available() and torch.distributed.is_initialized()
-            ):
-                raise
-            continue
+            continue  # stays 16-bit; the embedding offload can still move it
         saved += before - after
         converted.append(name)
     if converted:
-        # Identical on every rank: keep them out of DDP's per-forward buffer broadcast.
-        ignore = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
-        for name in converted:
-            for buffer in ("nf4_packed", "nf4_absmax"):
-                fqn = f"{name}.{buffer}" if name else buffer
-                if fqn not in ignore:
-                    ignore.append(fqn)
-        model._ddp_params_and_buffers_to_ignore = ignore
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         if verbose:

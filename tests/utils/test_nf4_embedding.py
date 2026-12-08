@@ -205,18 +205,23 @@ def test_disabled_by_default(monkeypatch):
     assert not nf4.is_nf4_embedding(model.embed_tokens)
 
 
-def test_peft_base_layer_skipped_and_ddp_ignores_buffers(monkeypatch):
+def test_peft_base_layer_skipped(monkeypatch):
     model = Toy()
     wrapper = nn.Module()
     wrapper.base_layer = model.per_layer
     model.per_layer = wrapper
     _convert(model, monkeypatch)
     assert not nf4.is_nf4_embedding(model.per_layer.base_layer)
-    assert model._ddp_params_and_buffers_to_ignore == [
-        "embed_tokens.nf4_packed",
-        "embed_tokens.nf4_absmax",
-    ]
-    assert set(model._ddp_params_and_buffers_to_ignore) <= dict(model.named_buffers()).keys()
+    assert nf4.is_nf4_embedding(model.embed_tokens)
+
+
+def test_multi_rank_launch_stays_16bit(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_NF4_EMBEDDING", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setattr(nf4, "_MIN_BYTES", 64 * 1024)
+    model = Toy()
+    model.is_loaded_in_4bit = True
+    assert nf4.quantize_frozen_embeddings_nf4(model, verbose = False) == 0
 
 
 def test_weight_data_assignment_restores_plain_table(monkeypatch):
