@@ -226,11 +226,16 @@ test("password login posts only to the selected remote hub", async (t) => {
 });
 
 test("refresh posts only to the selected remote hub and stores its rotated pair", async (t) => {
-  writeProfileSession("office", {
-    accessToken: "old-access",
-    refreshToken: "old-refresh",
-    sessionMark: "office-mark",
-  });
+  writeProfileSession(
+    "office",
+    {
+      accessToken: "old-access",
+      refreshToken: "old-refresh",
+      sessionMark: "office-mark",
+    },
+    undefined,
+    "https://office.example.com",
+  );
   writeProfileSession("other", {
     accessToken: "other-access",
     refreshToken: "other-refresh",
@@ -666,11 +671,16 @@ for (const status of [307, 308] as const) {
   });
 
   test(`refresh refuses a credential-bearing ${status} redirect`, async (t) => {
-    writeProfileSession("office", {
-      accessToken: "old-access",
-      refreshToken: "refresh-secret",
-      sessionMark: "office-mark",
-    });
+    writeProfileSession(
+      "office",
+      {
+        accessToken: "old-access",
+        refreshToken: "refresh-secret",
+        sessionMark: "office-mark",
+      },
+      undefined,
+      "https://office.example.com",
+    );
     setRemoteApiBase("office", "https://office.example.com");
     const forwardedBodies: string[] = [];
     mockFetch(
@@ -751,11 +761,16 @@ test("auth-form login carries the active hub profile and offers Use this compute
 });
 
 test("authFetch refuses absolute foreign URLs instead of attaching the active token", async (t) => {
-  writeProfileSession("office", {
-    accessToken: "office-access",
-    refreshToken: "office-refresh",
-    sessionMark: "office-mark",
-  });
+  writeProfileSession(
+    "office",
+    {
+      accessToken: "office-access",
+      refreshToken: "office-refresh",
+      sessionMark: "office-mark",
+    },
+    undefined,
+    "https://office.example.com",
+  );
   setRemoteApiBase("office", "https://office.example.com");
   let fetches = 0;
   mockFetch(t, async () => {
@@ -771,11 +786,16 @@ test("authFetch refuses absolute foreign URLs instead of attaching the active to
 });
 
 test("authFetch refuses a foreign URL object from another browser realm", async (t) => {
-  writeProfileSession("office", {
-    accessToken: "office-access",
-    refreshToken: "office-refresh",
-    sessionMark: "office-mark",
-  });
+  writeProfileSession(
+    "office",
+    {
+      accessToken: "office-access",
+      refreshToken: "office-refresh",
+      sessionMark: "office-mark",
+    },
+    undefined,
+    "https://office.example.com",
+  );
   setRemoteApiBase("office", "https://office.example.com");
   const foreign = runInNewContext(`({
     href: "https://attacker.example/api/collect",
@@ -797,11 +817,18 @@ async function runSameOriginRetrySwitch(
   nextProfileId: string,
 ): Promise<void> {
   for (const profileId of ["office-a", "office-b"]) {
-    writeProfileSession(profileId, {
-      accessToken: `${profileId}-access`,
-      refreshToken: `${profileId}-refresh`,
-      sessionMark: `${profileId}-mark`,
-    });
+    writeProfileSession(
+      profileId,
+      {
+        accessToken: `${profileId}-access`,
+        refreshToken: `${profileId}-refresh`,
+        sessionMark: `${profileId}-mark`,
+      },
+      undefined,
+      profileId === "office-a"
+        ? "https://office.example.com/a"
+        : "https://office.example.com/b",
+    );
   }
   setRemoteApiBase("office-a", "https://office.example.com/a");
   let answerOriginal!: (response: Response) => void;
@@ -959,11 +986,16 @@ test("a remote password-change requirement redirects to the hub change-password 
 });
 
 test("authFetch still authenticates an absolute URL on the selected hub origin", async (t) => {
-  writeProfileSession("office", {
-    accessToken: "office-access",
-    refreshToken: "office-refresh",
-    sessionMark: "office-mark",
-  });
+  writeProfileSession(
+    "office",
+    {
+      accessToken: "office-access",
+      refreshToken: "office-refresh",
+      sessionMark: "office-mark",
+    },
+    undefined,
+    "https://office.example.com/studio",
+  );
   setRemoteApiBase("office", "https://office.example.com/studio");
   let authorization: string | null = null;
   mockFetch(t, async (_input, init) => {

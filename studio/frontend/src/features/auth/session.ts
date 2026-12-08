@@ -50,8 +50,14 @@ function activeProfileId(): string | null {
   return target.kind === "remote" ? target.profileId : null;
 }
 
+/** The active remote profile's normalized hub URL; null for local mode. */
+function activeProfileOrigin(): string | null {
+  const target = getApiTarget();
+  return target.kind === "remote" ? target.baseUrl : null;
+}
+
 function readActiveSession() {
-  return readProfileSession(activeProfileId());
+  return readProfileSession(activeProfileId(), undefined, activeProfileOrigin());
 }
 
 function newSessionMark(): string {
@@ -89,7 +95,12 @@ export function ensureAuthSessionMark(): string | null {
   const current = readActiveSession();
   if (current.sessionMark) return current.sessionMark;
   const sessionMark = newSessionMark();
-  writeProfileSession(activeProfileId(), { ...current, sessionMark });
+  writeProfileSession(
+    activeProfileId(),
+    { ...current, sessionMark },
+    undefined,
+    activeProfileOrigin(),
+  );
   return sessionMark;
 }
 
@@ -101,7 +112,8 @@ export function storeAuthTokens(
   // must_change_password is set via setMustChangePassword() so CodeQL does not flag the JWT writes.
   if (!canUseStorage()) return;
   const profileId = activeProfileId();
-  const current = readProfileSession(profileId);
+  const origin = activeProfileOrigin();
+  const current = readProfileSession(profileId, undefined, origin);
   const sessionStarted = !current.accessToken;
   let sessionMark = current.sessionMark;
   if (sessionStarted) {
@@ -111,12 +123,17 @@ export function storeAuthTokens(
     // fire a storage event). Not a new session, so no epoch bump.
     sessionMark = newSessionMark();
   }
-  writeProfileSession(profileId, {
-    ...current,
-    accessToken,
-    refreshToken,
-    sessionMark,
-  });
+  writeProfileSession(
+    profileId,
+    {
+      ...current,
+      accessToken,
+      refreshToken,
+      sessionMark,
+    },
+    undefined,
+    origin,
+  );
   if (sessionStarted) {
     authSessionEpoch += 1;
     window.dispatchEvent(new Event(AUTH_SESSION_STORED_EVENT));
@@ -140,10 +157,16 @@ export function mustChangePassword(): boolean {
 export function setMustChangePassword(required: boolean): void {
   if (!canUseStorage()) return;
   const profileId = activeProfileId();
-  writeProfileSession(profileId, {
-    ...readProfileSession(profileId),
-    mustChangePassword: required,
-  });
+  const origin = activeProfileOrigin();
+  writeProfileSession(
+    profileId,
+    {
+      ...readProfileSession(profileId, undefined, origin),
+      mustChangePassword: required,
+    },
+    undefined,
+    origin,
+  );
 }
 
 export function getPostAuthRoute(): PostAuthRoute {

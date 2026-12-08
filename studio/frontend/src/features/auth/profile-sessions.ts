@@ -28,7 +28,38 @@ export type ProfileSessionStorage = Pick<
   "getItem" | "setItem" | "removeItem"
 >;
 
-type StoredProfileSession = ProfileSession & { version: 1 };
+type StoredProfileSession = ProfileSession & {
+  version: 1;
+  /**
+   * Normalized hub origin this record was written for. A record written
+   * before origin binding has no origin and is unbound: a bound read must
+   * never reuse it for a remote profile whose origin is known.
+   */
+  origin?: string;
+};
+
+/**
+ * Normalize a hub URL to the form stored on a session record. Returns null
+ * for anything that is not an absolute HTTP(S) URL, so an unusable origin
+ * can never match a stored one.
+ */
+function normalizeSessionOrigin(origin: string | null | undefined): string | null {
+  if (typeof origin !== "string") return null;
+  const value = origin.trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.hostname
+    ) {
+      return null;
+    }
+    return parsed.href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
 
 function emptySession(): Required<ProfileSession> {
   return {
@@ -57,17 +88,27 @@ function normalizedSession(session: Partial<ProfileSession>): Required<ProfileSe
   };
 }
 
-function storedSession(raw: string | null): Required<ProfileSession> {
-  if (!raw) return emptySession();
+function storedSessionRecord(raw: string | null): {
+  session: Required<ProfileSession>;
+  origin: string | null;
+} {
+  if (!raw) return { session: emptySession(), origin: null };
   try {
     const record = JSON.parse(raw) as Partial<StoredProfileSession> | null;
     if (!record || typeof record !== "object" || record.version !== 1) {
-      return emptySession();
+      return { session: emptySession(), origin: null };
     }
-    return normalizedSession(record);
+    return {
+      session: normalizedSession(record),
+      origin: normalizeSessionOrigin(record.origin),
+    };
   } catch {
-    return emptySession();
+    return { session: emptySession(), origin: null };
   }
+}
+
+function storedSession(raw: string | null): Required<ProfileSession> {
+  return storedSessionRecord(raw).session;
 }
 
 function writeNullable(
@@ -79,12 +120,32 @@ function writeNullable(
   else storage.setItem(key, value);
 }
 
+/**
+ * Read a profile's session, bound to the profile's current hub origin.
+ *
+ * A remote session is keyed by {profileId, origin}: when `expectedOrigin`
+ * is given, a stored record is returned only if its recorded origin matches
+ * it. A record with no stored origin (written before origin binding) is
+ * unbound and is treated as empty for a remote profile whose origin is
+ * known, so changing a hub URL can never reuse the old hub's tokens.
+ * Omitting `expectedOrigin` returns the stored record unbound; only direct
+ * storage assertions use that form — every production call site passes the
+ * active profile's hub URL. Local (null profile) sessions are unchanged.
+ */
 export function readProfileSession(
   profileId: string | null,
   storage: ProfileSessionStorage | null = defaultStorage(),
+  expectedOrigin?: string | null,
 ): Required<ProfileSession> {
   if (profileId !== null) {
-    return storedSession(storage?.getItem(remoteSessionKey(profileId)) ?? null);
+    const { session, origin } = storedSessionRecord(
+      storage?.getItem(remoteSessionKey(profileId)) ?? null,
+    );
+    if (expectedOrigin !== undefined && expectedOrigin !== null) {
+      const expected = normalizeSessionOrigin(expectedOrigin);
+      if (expected === null || origin !== expected) return emptySession();
+    }
+    return session;
   }
   if (!storage) return emptySession();
   return {
@@ -95,16 +156,27 @@ export function readProfileSession(
   };
 }
 
+/**
+ * Write a profile's session, recording the hub origin it belongs to when
+ * `expectedOrigin` is given. A remote write without an origin stores a
+ * legacy unbound record, which a bound read treats as empty.
+ */
 export function writeProfileSession(
   profileId: string | null,
   session: ProfileSession,
   storage: ProfileSessionStorage | null = defaultStorage(),
+  expectedOrigin?: string | null,
 ): void {
   const normalized = normalizedSession(session);
   if (profileId !== null) {
     const key = remoteSessionKey(profileId);
     if (!storage) return;
-    const record: StoredProfileSession = { version: 1, ...normalized };
+    const origin = normalizeSessionOrigin(expectedOrigin);
+    const record: StoredProfileSession = {
+      version: 1,
+      ...normalized,
+      ...(origin !== null ? { origin } : {}),
+    };
     storage.setItem(key, JSON.stringify(record));
     return;
   }

@@ -122,11 +122,16 @@ test("the session facade activates a saved remote only with its hydrated API tar
     refreshToken: "local-refresh",
     sessionMark: "local-mark",
   });
-  writeProfileSession("office-hub", {
-    accessToken: "remote-access",
-    refreshToken: "remote-refresh",
-    sessionMark: "remote-mark",
-  });
+  writeProfileSession(
+    "office-hub",
+    {
+      accessToken: "remote-access",
+      refreshToken: "remote-refresh",
+      sessionMark: "remote-mark",
+    },
+    undefined,
+    "https://studio.example.com",
+  );
 
   assert.equal(session.getAuthToken(), "local-access");
   assert.equal(session.getRefreshToken(), "local-refresh");
@@ -169,6 +174,101 @@ test("profile session persistence drops password fields", () => {
     assert.equal(value.includes("never-persist-this"), false);
   }
   assert.equal("password" in readProfileSession("office-hub"), false);
+});
+
+test("a bound session is empty when the same profile moves to another hub URL", () => {
+  writeProfileSession(
+    "office-hub",
+    {
+      accessToken: "remote-access",
+      refreshToken: "remote-refresh",
+      sessionMark: "remote-mark",
+    },
+    undefined,
+    "https://studio.example.com/",
+  );
+
+  // The trailing slash is normalized away at write time.
+  assert.deepEqual(
+    readProfileSession("office-hub", undefined, "https://studio.example.com"),
+    {
+      accessToken: "remote-access",
+      refreshToken: "remote-refresh",
+      sessionMark: "remote-mark",
+      mustChangePassword: false,
+    },
+  );
+  assert.deepEqual(
+    readProfileSession("office-hub", undefined, "https://other.example.com"),
+    EMPTY_SESSION,
+  );
+
+  // The facade reads through the same binding: the moved hub sees no tokens.
+  setRemoteApiBase("office-hub", "https://other.example.com");
+  assert.equal(session.getAuthToken(), null);
+  assert.equal(session.getRefreshToken(), null);
+
+  setRemoteApiBase("office-hub", "https://studio.example.com");
+  assert.equal(session.getAuthToken(), "remote-access");
+  assert.equal(session.getRefreshToken(), "remote-refresh");
+  resetApiBase();
+});
+
+test("a legacy record with no stored origin is empty for a remote profile", () => {
+  // Written before origin binding, so no origin was recorded.
+  writeProfileSession("office-hub", {
+    accessToken: "legacy-access",
+    refreshToken: "legacy-refresh",
+    sessionMark: "legacy-mark",
+  });
+
+  assert.deepEqual(
+    readProfileSession("office-hub", undefined, "https://studio.example.com"),
+    EMPTY_SESSION,
+  );
+  setRemoteApiBase("office-hub", "https://studio.example.com");
+  assert.equal(session.getAuthToken(), null);
+  assert.equal(session.getRefreshToken(), null);
+  resetApiBase();
+
+  // The unbound direct read still exposes the stored record; only bound
+  // reads (every production call site) refuse to reuse it.
+  assert.equal(readProfileSession("office-hub").accessToken, "legacy-access");
+});
+
+test("rebinding a profile stores the new origin and drops the old one", () => {
+  writeProfileSession("office-hub", {
+    accessToken: "legacy-access",
+    refreshToken: "legacy-refresh",
+    sessionMark: "legacy-mark",
+  });
+  writeProfileSession(
+    "office-hub",
+    {
+      accessToken: "new-access",
+      refreshToken: "new-refresh",
+      sessionMark: "new-mark",
+    },
+    undefined,
+    "https://new.example.com",
+  );
+
+  assert.equal(
+    readProfileSession("office-hub", undefined, "https://new.example.com")
+      .accessToken,
+    "new-access",
+  );
+  assert.deepEqual(
+    readProfileSession("office-hub", undefined, "https://studio.example.com"),
+    EMPTY_SESSION,
+  );
+  // Local sessions are never origin-bound.
+  writeProfileSession(null, {
+    accessToken: "local-access",
+    refreshToken: "local-refresh",
+    sessionMark: "local-mark",
+  });
+  assert.equal(readProfileSession(null).accessToken, "local-access");
 });
 
 test("profile saves reject empty IDs without replacing valid records", () => {
@@ -482,11 +582,16 @@ test("the direct env health reader uses only the active profile access token", a
     refreshToken: "local-refresh",
     sessionMark: "local-mark",
   });
-  writeProfileSession("office-hub", {
-    accessToken: "remote-access",
-    refreshToken: "remote-refresh",
-    sessionMark: "remote-mark",
-  });
+  writeProfileSession(
+    "office-hub",
+    {
+      accessToken: "remote-access",
+      refreshToken: "remote-refresh",
+      sessionMark: "remote-mark",
+    },
+    undefined,
+    "https://studio.example.com",
+  );
   const calls: { url: string; authorization: string | null }[] = [];
   const previousFetch = globalThis.fetch;
   t.after(() => {
@@ -525,11 +630,16 @@ test("the direct hub request reader uses only the active profile access token", 
     refreshToken: "local-refresh",
     sessionMark: "local-mark",
   });
-  writeProfileSession("office-hub", {
-    accessToken: "remote-access",
-    refreshToken: "remote-refresh",
-    sessionMark: "remote-mark",
-  });
+  writeProfileSession(
+    "office-hub",
+    {
+      accessToken: "remote-access",
+      refreshToken: "remote-refresh",
+      sessionMark: "remote-mark",
+    },
+    undefined,
+    "https://studio.example.com",
+  );
   const relay = "https://studio.example.com/api/hub/proxy";
   setHfEndpoints(relay, undefined, "huggingface", { endpoint: true });
   const authorizations: (string | null)[] = [];
@@ -555,11 +665,16 @@ test("session-mark backfill writes only the active remote profile", () => {
     refreshToken: "local-refresh",
     sessionMark: "local-mark",
   });
-  writeProfileSession("hub-a", {
-    accessToken: "a-access",
-    refreshToken: "a-refresh",
-    sessionMark: null,
-  });
+  writeProfileSession(
+    "hub-a",
+    {
+      accessToken: "a-access",
+      refreshToken: "a-refresh",
+      sessionMark: null,
+    },
+    undefined,
+    "https://a.example.com",
+  );
   setRemoteApiBase("hub-a", "https://a.example.com");
 
   const mark = session.ensureAuthSessionMark();
@@ -760,16 +875,26 @@ test("session storage events follow the active profile and ignore refresh rotati
 });
 
 test("identical refresh tokens neither join nor write across profile generations", async (t) => {
-  writeProfileSession("hub-a", {
-    accessToken: "a-access",
-    refreshToken: "shared-opaque-refresh",
-    sessionMark: "a-mark",
-  });
-  writeProfileSession("hub-b", {
-    accessToken: "b-access",
-    refreshToken: "shared-opaque-refresh",
-    sessionMark: "b-mark",
-  });
+  writeProfileSession(
+    "hub-a",
+    {
+      accessToken: "a-access",
+      refreshToken: "shared-opaque-refresh",
+      sessionMark: "a-mark",
+    },
+    undefined,
+    "https://a.example.com",
+  );
+  writeProfileSession(
+    "hub-b",
+    {
+      accessToken: "b-access",
+      refreshToken: "shared-opaque-refresh",
+      sessionMark: "b-mark",
+    },
+    undefined,
+    "https://b.example.com",
+  );
   setRemoteApiBase("hub-a", "https://a.example.com");
 
   let answerA: ((response: Response) => void) | undefined;
