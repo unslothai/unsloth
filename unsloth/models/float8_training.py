@@ -893,7 +893,11 @@ def _cuda_index(device) -> Optional[int]:
     if isinstance(device, int) and not isinstance(device, bool):
         return device
     device = torch.device(device)
-    return device.index if device.index is not None else torch.cuda.current_device()
+    if device.type != "cuda":
+        raise _precision.PrecisionRefused(f"Unsloth: {device} is not a CUDA or ROCm GPU.")
+    if device.index is not None:
+        return device.index
+    return torch.cuda.current_device() if torch.cuda.is_available() else None
 
 
 def _target_cuda_index(device_map):

@@ -261,3 +261,19 @@ def test_fp8_availability_query_prints_nothing(monkeypatch, capsys):
     monkeypatch.setattr(av, "_gpu_class_of", lambda device: "sm100")
     P.fp8_lora_available()
     assert capsys.readouterr().out == ""
+
+
+def test_resolver_refuses_a_non_gpu_device():
+    with pytest.raises(P.PrecisionRefused, match = "not a CUDA or ROCm GPU"):
+        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = "cpu")
+
+
+def test_cpu_dequantize_takes_the_torch_path_on_rocm(monkeypatch):
+    # A CPU weight never reaches the Triton dequant kernel, whatever the current GPU's arch says.
+    monkeypatch.setattr(i8, "_arch", lambda device: i8._ROCM_ARCH)
+    w = torch.randn(256, 256)
+    wq, ws = i8.quantize_weight(w) if hasattr(i8, "quantize_weight") else (None, None)
+    if wq is None or wq.is_cuda:
+        pytest.skip("quantize_weight runs on CUDA here")
+    out = i8.dequantize_weight(wq, ws, torch.bfloat16)
+    assert out.dtype == torch.bfloat16 and out.shape == w.shape
