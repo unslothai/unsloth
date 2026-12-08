@@ -213,3 +213,77 @@ def test_end_of_turn_sharing_a_prefix_with_the_next_role_token_is_not_flagged():
     )
     assert calls == [{"instruction_part": "<|user|>\n", "response_part": "<|assistant|>\n"}]
     assert [n for n in notes if n[0] != "info"] == []
+
+
+def _inkling_gguf_tokenizer():
+    # The Inkling 2 GGUF ships its template without a generation prompt: the model writes the header.
+    tokenizer = family_tokenizer(INKLING)
+    template = tokenizer.chat_template
+    tail = '{%- if add_generation_prompt -%}\n    {{- "<|message_model|>" -}}\n{%- endif -%}'
+    assert tail in template
+    tokenizer.chat_template = template.replace(tail, "")
+    return tokenizer
+
+
+def _inkling_gguf_labels(detect_fn):
+    tokenizer = _inkling_gguf_tokenizer()
+    conversation = CONVERSATION[:2]
+    text = tokenizer.apply_chat_template(conversation, tokenize = False)
+    ids = tokenizer(text, add_special_tokens = False)["input_ids"]
+    datasets = pytest.importorskip("datasets")
+    calls, notes = [], []
+
+    def train_fn(trainer, **kwargs):
+        calls.append(kwargs)
+        kwargs.pop("num_proc", None)
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = types.SimpleNamespace(
+        processing_class = tokenizer,
+        train_dataset = datasets.Dataset.from_dict({"input_ids": [ids]}),
+        eval_dataset = None,
+    )
+    trainer, applied = apply_completion_masking(
+        trainer, INKLING, train_fn, notify = lambda *a: notes.append(a), detect_fn = detect_fn
+    )
+    assert applied is True
+    labels = trainer.train_dataset["labels"][0]
+    prompt = tokenizer.apply_chat_template(
+        conversation[:1], tokenize = False, add_generation_prompt = True
+    )
+    prompt_len = len(tokenizer(prompt, add_special_tokens = False)["input_ids"])
+    return tokenizer, ids, labels, prompt, prompt_len, calls, notes
+
+
+@pytest.mark.parametrize(
+    "detected",
+    [
+        ("<|message_user|><|content_text|>", "<|message_model|><|content_text|>"),
+        INKLING_GLUED,
+    ],
+)
+def test_inkling_gguf_template_trains_the_reply_header_the_model_emits(detected):
+    """Fails before the fix: the prompt ends at the user's <|end_message|>, the header after it
+    was masked, so the only trained transition out of <|end_message|> was end-of-sequence."""
+    tokenizer, ids, labels, prompt, prompt_len, calls, notes = _inkling_gguf_labels(
+        lambda p: detected
+    )
+    assert prompt.endswith("<|end_message|>")
+    assert ids[prompt_len] == tokenizer.convert_tokens_to_ids("<|message_model|>")
+    # The first token generated at inference is trained, and so is everything after it.
+    assert all(label == token for token, label in zip(ids[prompt_len:], labels[prompt_len:]))
+    assert all(label == -100 for label in labels[:prompt_len])
+    assert any("no generation prompt" in message for _, message in notes)
+
+
+def test_template_with_a_generation_prompt_keeps_the_header_masked():
+    tokenizer = family_tokenizer(INKLING)
+    probe = build_marker_probe(tokenizer, tokenizer)
+    assert probe["header"] == "<|message_model|>" and probe["emitted_header"] == ""
+    assert build_marker_probe(*[_inkling_gguf_tokenizer()] * 2)["emitted_header"] == (
+        "<|message_model|><|content_text|>"
+    )

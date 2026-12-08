@@ -78,6 +78,10 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
             all_labels.append(labels)
         return {"labels": all_labels}
 
+    return _map_labels(trainer, mask)
+
+
+def _map_labels(trainer, mask):
     for name in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, name, None)
         columns = (
@@ -88,6 +92,46 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
         if "labels" in (columns or ()):
             setattr(trainer, name, dataset.map(mask, batched = True))
     return trainer
+
+
+def _train_role_headers(trainer, header_ids):
+    """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
+    width = len(header_ids)
+
+    def mask(batch):
+        all_labels = []
+        for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+            input_ids, labels = list(input_ids), list(labels)
+            for i in range(len(input_ids) - width):
+                # Only a header opening a trained reply: the reply's first token (or its tag) is trained.
+                if (
+                    labels[i] == -100
+                    and input_ids[i : i + width] == header_ids
+                    and any(label != -100 for label in labels[i + 1 : i + width + 1])
+                ):
+                    labels[i : i + width] = input_ids[i : i + width]
+            all_labels.append(labels)
+        return {"labels": all_labels}
+
+    return _map_labels(trainer, mask)
+
+
+def _emitted_header_ids(probe, inner):
+    """Token ids of the reply header the model must generate itself, else None.
+
+    A template whose generation prompt renders nothing (Inkling 2's GGUF template) ends the
+    prompt at the user turn's end, so the model writes ``<|message_model|><|content_text|>``
+    itself; masked, a fine-tune learns only ``<|end_message|>`` -> end-of-sequence and replies
+    with an empty message.
+    """
+    header = (probe or {}).get("emitted_header") or ""
+    if not header.strip() or not any(header.startswith(s) for s in probe["specials"]):
+        return None
+    try:
+        ids = list(inner(header, add_special_tokens = False)["input_ids"])
+    except Exception:
+        return None
+    return ids or None
 
 
 _PROBE_SYSTEM = "Probe system note Kq7"
@@ -176,6 +220,7 @@ def build_marker_probe(processor, inner):
     tail = text[a2[1] :]
     eot = tail.strip()
     header = ""
+    emitted_header = ""
     try:
         prompt_off = render_tok.apply_chat_template(messages[:-1], tokenize = False)
         prompt_on = render_tok.apply_chat_template(
@@ -183,6 +228,9 @@ def build_marker_probe(processor, inner):
         )
         if prompt_on.startswith(prompt_off):
             header = prompt_on[len(prompt_off) :].strip()
+        if isinstance(prompt_on, str) and prompt_on == prompt_off and text.startswith(prompt_on):
+            # The model writes everything between the prompt and the reply text itself.
+            emitted_header = text[len(prompt_on) : a2[0]].strip(" \t")
     except Exception:
         header = ""
     return {
@@ -197,6 +245,7 @@ def build_marker_probe(processor, inner):
         "instruction_gap": text[a1[1] : u2[0]],
         "response_gap": text[u2[1] : a2[0]],
         "header": header,
+        "emitted_header": emitted_header,
         "specials": _special_texts(inner),
     }
 
@@ -426,12 +475,21 @@ def apply_completion_masking(
 
     def apply(instruction, response, message):
         notify("info", message)
-        return train_fn(
+        masked = train_fn(
             trainer,
             instruction_part = instruction,
             response_part = response,
             **kwargs,
-        ), True
+        )
+        header_ids = _emitted_header_ids(probe, inner)
+        if header_ids and type(masked).__name__ != "MLXTrainer":
+            masked = _train_role_headers(masked, header_ids)
+            notify(
+                "info",
+                f"The chat template adds no generation prompt, so the reply header "
+                f"{probe['emitted_header']!r} the model writes itself is trained too",
+            )
+        return masked, True
 
     auto_instruction = auto_response = None
     try:
