@@ -196,16 +196,14 @@ def test_a_larger_remote_revision_offers_an_update_for_a_completed_old_blob(
         gguf_variants, "list_gguf_variants", lambda *a, **kw: ([variant], False, [])
     )
     monkeypatch.setattr(gguf_variants, "_variant_requirement_cache_get", lambda *a: requirement)
-    if upstream_lookup_failed:
-        monkeypatch.setattr(gguf_variants, "_hf_update_requirements", lambda *a: {})
+    upstream_requirements = {} if upstream_lookup_failed else None
+    monkeypatch.setattr(gguf_variants, "_hf_update_requirements", lambda *a: upstream_requirements)
     inventory_scan.invalidate_hf_cache_scans()
 
     response = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id))
     [online] = [item for item in response.variants if item.quant == quant]
     assert online.downloaded is (blob_state in {"complete", "copy"})
-    assert online.update_available is (
-        blob_state in {"complete", "copy"} and not upstream_lookup_failed
-    )
+    assert online.update_available is (blob_state in {"complete", "copy"})
 
 
 def test_memory_estimate_uses_the_copy_selected_for_load(cache_locations):

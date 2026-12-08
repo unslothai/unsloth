@@ -108,11 +108,13 @@ _VARIANT_REQUIREMENT_NEG_TTL = 60.0
 # Fail fast on a slow link so the variant render isn't blocked for seconds.
 _GGUF_METADATA_TIMEOUT_SECONDS = 5.0
 _VARIANT_HASH_LOCK = threading.Lock()
-# Update checks under the ModelScope source: Hugging Face's hashes per repo, kept briefly. None marks a failed lookup.
-_HF_UPDATE_REQUIREMENTS: "OrderedDict[str, tuple[Optional[dict], float]]" = OrderedDict()
+_HF_UPDATE_REQUIREMENTS: "OrderedDict[tuple[str, str], tuple[Optional[dict], float]]" = (
+    OrderedDict()
+)
 _HF_UPDATE_POS_TTL = 300.0
 _HF_UPDATE_NEG_TTL = 120.0
 _HF_UPDATE_TIMEOUT_SECONDS = 3.0
+_HF_UPDATE_COOLDOWNS: dict[str, float] = {}
 
 
 class VariantIncompleteDeleteResult(NamedTuple):
@@ -380,27 +382,34 @@ def _gguf_all_variant_requirements(
 
 
 def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequirement]]:
-    """Hugging Face's file hashes for the update check while ModelScope serves the downloads.
-
-    The ModelScope mirror lags Hugging Face, so its hashes still match an old download and an update
-    would never show. None: the source is Hugging Face, so the normal requirements apply. An empty dict:
-    the lookup failed or the repo is private, so no update is claimed. Read anonymously, so a ModelScope
-    token never reaches another host; one short request per repo, then kept for minutes."""
+    """Return upstream plans for an additive verdict, {} for no verdict, or None outside ModelScope."""
     try:
         from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
+
         if active_source() != MODELSCOPE:
             return None
+        if hf_env_offline():
+            return {}
+        from hub.modelscope.upstream import has_explicit_repo_alias
+
+        if has_explicit_repo_alias("model", repo_id):
+            return {}
         endpoint = hugging_face_endpoint()
     except Exception:
-        return None
-    key = repo_id.lower()
+        return {}
+    key = (endpoint, repo_id.lower())
     now = time.monotonic()
     with _VARIANT_HASH_LOCK:
         cached = _HF_UPDATE_REQUIREMENTS.get(key)
-    if cached is not None:
-        known, stamp = cached
-        if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
-            return known or {}
+        if cached is not None:
+            known, stamp = cached
+            if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
+                return known or {}
+        if now < _HF_UPDATE_COOLDOWNS.get(endpoint, 0.0):
+            return {}
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    unreachable = False
     try:
         from huggingface_hub import HfApi
         info = HfApi(endpoint = endpoint, token = False).model_info(
@@ -409,10 +418,23 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
             timeout = _HF_UPDATE_TIMEOUT_SECONDS,
         )
         found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings)) or {}
+    except OfflineModeIsEnabled:
+        return {}
     except Exception as e:
+        from httpx import TransportError
+
+        from core.inference.hub_reachability import connection_failed
+
         logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
         found = None
+        unreachable = isinstance(e, TransportError) or connection_failed(e)
+    now = time.monotonic()
     with _VARIANT_HASH_LOCK:
+        if unreachable:
+            for host, retry_at in tuple(_HF_UPDATE_COOLDOWNS.items()):
+                if now >= retry_at:
+                    _HF_UPDATE_COOLDOWNS.pop(host)
+            _HF_UPDATE_COOLDOWNS[endpoint] = now + _HF_UPDATE_NEG_TTL
         _HF_UPDATE_REQUIREMENTS[key] = (found, now)
         _HF_UPDATE_REQUIREMENTS.move_to_end(key)
         while len(_HF_UPDATE_REQUIREMENTS) > _VARIANT_HASH_MAX:
@@ -750,6 +772,8 @@ def _variant_update_available_from_requirement(
     requirement: Optional[_GgufVariantRequirement],
     variant: str,
     alternates: Optional[dict[str, frozenset[str]]] = None,
+    *,
+    missing_is_update: bool = True,
 ) -> bool:
     if requirement is None or not local_blobs:
         return False
@@ -767,7 +791,9 @@ def _variant_update_available_from_requirement(
             continue
         local_set = local_by_posix.get(path)
         if not local_set:
-            return True
+            if missing_is_update:
+                return True
+            continue
         if remote_blob in local_set:
             continue
         # An earlier blob the repo declares equivalent (unsloth_alternates.json) is current too.
@@ -3009,7 +3035,6 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
-        # Only a download on disk can be out of date, so a repo with none costs no extra request.
         hf_update_requirements = (
             _hf_update_requirements(repo_id)
             if local_blobs_by_quant and not (prefer_local_cache or offline)
@@ -3018,26 +3043,27 @@ async def get_gguf_variants_answer(
 
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
-            requirement = requirements_by_quant.get(v.quant.lower())
-            local_blobs = local_blobs_by_quant.get(v.quant.lower(), {})
-            source_update = not is_partial and _variant_update_available_from_requirement(
+            key = v.quant.lower()
+            requirement = requirements_by_quant.get(key)
+            local_blobs = local_blobs_by_quant.get(key, {})
+            has_update = not is_partial and _variant_update_available_from_requirement(
                 local_blobs, requirement, v.quant, alternates
-            )
-            has_update = (
-                source_update
-                if hf_update_requirements is None
-                else not is_partial
-                and _variant_update_available_from_requirement(
-                    local_blobs, hf_update_requirements.get(v.quant.lower()), v.quant, alternates
-                )
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)
-                or ((has_update or source_update) and _has_previous_download(v.quant, requirement))
+                or (has_update and _has_previous_download(v.quant, requirement))
             )
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
             downloaded = downloaded or (bool(engram_ready) and not is_partial)
+            if downloaded and hf_update_requirements is not None:
+                has_update = has_update or _variant_update_available_from_requirement(
+                    local_blobs,
+                    hf_update_requirements.get(key),
+                    v.quant,
+                    alternates,
+                    missing_is_update = False,
+                )
             pending_drafter = _pending_drafter(requirement, v.quant)
             return GgufVariantDetail(
                 filename = v.filename,
