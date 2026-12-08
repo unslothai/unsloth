@@ -275,20 +275,51 @@ def _reward_worker_preexec() -> None:
             pass
 
 
-def _unlinked_open_bytes(pid: int) -> int:
-    """Bytes the worker tree holds in files it deleted but kept open (POSIX): no folder scan
-    sees them, and they still take disk."""
-    if os.name == "nt" or not shutil.which("lsof"):
-        return 0
+def _disk_bytes(st: os.stat_result) -> int:
+    # Allocated blocks too: fallocate(KEEP_SIZE) takes disk without growing st_size.
+    return max(st.st_size, getattr(st, "st_blocks", 0) * 512)
+
+
+def _worker_pids(pid: int) -> list[int]:
     pids = [pid]
     try:
         import psutil
+
         pids += [c.pid for c in psutil.Process(pid).children(recursive = True)]
     except Exception:  # noqa: BLE001 - the worker alone still counts
         pass
+    return pids
+
+
+def _unlinked_open_bytes(pid: int) -> int:
+    """Disk the worker tree holds in files it deleted but kept open: no folder scan sees them.
+    Linux reads /proc (always there, and gives allocated blocks); macOS asks its own lsof."""
+    if os.name == "nt":
+        return 0
+    if os.path.isdir("/proc/self/fd"):
+        seen, total = set(), 0
+        for p in _worker_pids(pid):
+            fd_dir = f"/proc/{p}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            for fd in fds:
+                path = os.path.join(fd_dir, fd)
+                try:
+                    if not os.readlink(path).endswith(" (deleted)"):
+                        continue
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) not in seen:
+                    seen.add((st.st_dev, st.st_ino))
+                    total += _disk_bytes(st)
+        return total
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     try:
         out = subprocess.run(
-            ["lsof", "-nP", "+L1", "-a", "-p", ",".join(map(str, pids)), "-Fs"],
+            [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid))), "-Fs"],
             capture_output = True,
             text = True,
             timeout = 10,
@@ -319,7 +350,7 @@ def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
                     if entry.is_dir(follow_symlinks = False):
                         stack.append(entry.path)
                     else:
-                        total += entry.stat(follow_symlinks = False).st_size
+                        total += _disk_bytes(entry.stat(follow_symlinks = False))
                 except OSError:
                     continue
                 if total > REWARD_WORKDIR_BYTES or entries > REWARD_WORKDIR_ENTRIES:
