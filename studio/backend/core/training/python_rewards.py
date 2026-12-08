@@ -283,7 +283,6 @@ def _unlinked_open_bytes(pid: int) -> int:
     pids = [pid]
     try:
         import psutil
-
         pids += [c.pid for c in psutil.Process(pid).children(recursive = True)]
     except Exception:  # noqa: BLE001 - the worker alone still counts
         pass
