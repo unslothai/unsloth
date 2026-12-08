@@ -497,6 +497,18 @@ def _zip_markdowns(data: bytes) -> list[str]:
     entries, directory_size = struct.unpack_from("<HI", data, end + 10)
     if entries > _MAX_ZIP_ENTRIES or directory_size > _MAX_ZIP_ENTRIES * 512:
         raise RewardError(f"The ZIP holds more than {_MAX_ZIP_ENTRIES} files.")
+    # The end record's count can lie: walk the records ZipFile will read, as it finds them.
+    at, records = end - directory_size, 0
+    if at < 0:
+        raise RewardError("The file is not a valid ZIP archive.")
+    while at < end:
+        if records == _MAX_ZIP_ENTRIES:
+            raise RewardError(f"The ZIP holds more than {_MAX_ZIP_ENTRIES} files.")
+        if data[at : at + 4] != b"PK\x01\x02" or at + 46 > end:
+            raise RewardError("The file is not a valid ZIP archive.")
+        name, extra, comment = struct.unpack_from("<HHH", data, at + 28)
+        at += 46 + name + extra + comment
+        records += 1
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
