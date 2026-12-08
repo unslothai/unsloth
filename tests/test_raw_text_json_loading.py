@@ -115,3 +115,11 @@ def test_utf8_bom_plain_text_and_csv(tmp_path):
     csv_path = tmp_path / "bom.csv"
     csv_path.write_text("text,other\nhello,x\n", encoding = "utf-8-sig")
     assert loader._read_file_by_format(str(csv_path), "csv_text_column") == "hello"
+
+
+def test_empty_text_field_falls_through_to_the_next_one(tmp_path):
+    """The CSV reader skips an empty column; the JSON reader must too, not lose the row."""
+    loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"text": "", "content": "real content"}\n{"text": "kept"}\n', encoding = "utf-8")
+    assert loader._read_file_by_format(str(path), "json_lines") == "real content\n\nkept"

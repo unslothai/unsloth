@@ -307,7 +307,7 @@ class RawTextDataLoader:
         if not isinstance(data, dict):
             return ""
         for field in self._TEXT_FIELDS:
-            if field in data and isinstance(data[field], str):
+            if field in data and isinstance(data[field], str) and data[field]:
                 return data[field]
         return ""
 
