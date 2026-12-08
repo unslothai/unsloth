@@ -38,6 +38,13 @@ def test_summary_all_fp8_has_no_fallback():
     assert "0.0%" in line
 
 
+def test_summary_under_compile_does_not_claim_a_share():
+    # Measured on Qwen3-0.6B: eager counted 1176 fallbacks, block compile counted 0 for the same steps.
+    line, fallback = fp8_lora_gemm_summary(_stats(fwd = 784, dgrad = 392), compiled = True)
+    assert fallback == 0
+    assert "%" not in line and "not counted" in line
+
+
 def test_summary_none_without_gemms_or_counters(monkeypatch):
     assert fp8_lora_gemm_summary(_stats(quantize = 5)) is None
     assert fp8_lora_gemm_summary({"fwd": "x"}) is None
@@ -53,11 +60,12 @@ def test_summary_reads_imported_core_module(monkeypatch):
     assert fallback == 1 and "25.0%" in line
 
 
-def _trainer(precision):
+def _trainer(precision, model = None):
     from core.training.trainer import UnslothTrainer
 
     trainer = object.__new__(UnslothTrainer)
     trainer.lora_base_precision = precision
+    trainer.model = model
     return trainer
 
 
@@ -82,7 +90,13 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
     assert records == []
     module.FP8_LORA_STATS = _stats(fwd = 3, dgrad = 3)
     _trainer("fp8_lora")._report_fp8_lora_gemms()
-    assert len(records) == 1 and records[0][0] == "i"
+    assert len(records) == 1 and records[0][0] == "i" and "0.0%" in records[0][1]
+    records.clear()
+    layer = types.SimpleNamespace()
+    layer._unsloth_block_compile_installed = True
+    compiled_model = types.SimpleNamespace(modules = lambda: [types.SimpleNamespace(), layer])
+    _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
+    assert len(records) == 1 and "not counted" in records[0][1] and "%" not in records[0][1]
 
 
 def test_finalize_reports_before_any_save():

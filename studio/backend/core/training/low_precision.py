@@ -88,9 +88,12 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
 _FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
 
 
-def fp8_lora_gemm_summary(stats: Optional[dict] = None) -> Optional[tuple[str, int]]:
+def fp8_lora_gemm_summary(
+    stats: Optional[dict] = None, compiled: bool = False
+) -> Optional[tuple[str, int]]:
     """(log line, 16-bit fallback count) from Core's FP8_LORA_STATS, or None when Core has no counters or
-    no fp8_lora GEMM ran. Reads the already imported kernel module only: never loads torch or Unsloth."""
+    no fp8_lora GEMM ran. Reads the already imported kernel module only: never loads torch or Unsloth.
+    compiled: Core counts 16-bit fallbacks only in eager code, so inside torch.compile'd layers they read 0."""
     if stats is None:
         import sys
         module = sys.modules.get(_FP8_LORA_KERNELS)
@@ -109,8 +112,11 @@ def fp8_lora_gemm_summary(stats: Optional[dict] = None) -> Optional[tuple[str, i
         f"16-bit fallbacks forward {int(stats.get('fwd_16bit', 0))}, "
         f"backward {int(stats.get('dgrad_16bit', 0))}",
     ]
-    share = 100.0 * fallback / (fp8 + fallback)
-    return f"FP8 LoRA: {'; '.join(parts)} ({share:.1f}% of base GEMMs ran in 16-bit)", fallback
+    if compiled:
+        note = "16-bit fallbacks inside compiled layers are not counted; UNSLOTH_BLOCK_COMPILE=0 counts them"
+    else:
+        note = f"{100.0 * fallback / (fp8 + fallback):.1f}% of base GEMMs ran in 16-bit"
+    return f"FP8 LoRA: {'; '.join(parts)} ({note})", fallback
 
 
 LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")

@@ -1120,7 +1120,11 @@ class UnslothTrainer:
         if (self.lora_base_precision or "default") != "fp8_lora":
             return
         try:
-            summary = fp8_lora_gemm_summary()
+            model = getattr(self, "model", None)
+            compiled = model is not None and any(
+                m.__dict__.get("_unsloth_block_compile_installed") for m in model.modules()
+            )
+            summary = fp8_lora_gemm_summary(compiled = compiled)
         except Exception as exc:  # noqa: BLE001 -- a stats line never fails the run
             logger.debug("FP8 LoRA stats unavailable: %s", exc)
             return
