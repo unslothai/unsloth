@@ -1078,7 +1078,7 @@ async def get_gguf_download_progress_response(
         variant_file_matcher = _variant_file_matcher,
         expected_files_resolver = _expected_files_resolver,
         manifest_accepts = _manifest_accepts,
-        # The variant worker writes the manifest before any transfer, or exits; a scoped one without metadata runs without it.
+        # The variant worker attempts to write the manifest before transfer; a scoped one without metadata does not.
         manifest_before_transfer = (
             progress_variant is not None and not progress_variant.startswith(_SCOPE_PREFIX)
         ),

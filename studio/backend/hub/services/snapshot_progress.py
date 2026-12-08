@@ -374,7 +374,7 @@ def compute_snapshot_progress(
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
     manifest_before_transfer: bool = False,
 ) -> dict:
-    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer`` is the caller's word that this job's worker writes its manifest before fetching anything, so a running job without one has not started."""
+    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer`` is the caller's word that this job's worker attempts to write its manifest before transfer, so a running job without one has usually not started; if the write fails, the reading stays at the blob tally."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty
