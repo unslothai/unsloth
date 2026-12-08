@@ -406,6 +406,11 @@ def _case_scorers(rank, world, tmp, head):
         out["hooked_kept_set_off"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
     finally:
         del os.environ["UNSLOTH_GRPO_KEPT_SET_RECOMPUTE"]
+    os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"] = "0"
+    try:
+        out["hooked_opt_out"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
+    finally:
+        del os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"]
 
     # The gathered fallback merges head LoRA in float32; fp32 flags resolve like the zoo's.
     out["fallback_dtype"] = tpn.vocab_parallel_full_weight(vp_head, weight.dtype).dtype
@@ -603,6 +608,7 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         if head == "lora":
             assert res["hooked_with_dropout"] is True
         assert res["hooked_kept_set_off"] is (head == "lora")
+        assert res["hooked_opt_out"] is True  # the opt-out keeps GRPO on the logits route
         if head == "lora":
             assert res["fallback_dtype"] == torch.float32
         assert res["fp32_flags"] == (True, False)
