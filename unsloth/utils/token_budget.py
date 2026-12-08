@@ -471,7 +471,7 @@ def _budget_plan(
     budget = int(budget)
     if input_ids.shape[0] == 1 and ("packed_seq_lengths" in batch or "position_ids" in batch):
         total = int(input_ids.shape[1])
-        if total <= budget and defer:
+        if 0 < total <= budget and defer:
             return _DEFERRED
         if total <= budget and not whole:
             return None
