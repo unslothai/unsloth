@@ -14859,133 +14859,138 @@ class DiffusionBackend:
             load_minimax_h3_image_pipeline,
         )
 
-        # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
-        te_scheme = h3_image_te_scheme(text_encoder_quant)
-        baked: tuple = ()
-        if _has_active_lora(loras):
-            baked = self._resolve_lora_set(
-                [(i, w) for (i, w) in loras if w != 0],
-                family = getattr(fam, "name", None),
-                hf_token = hf_token,
-            )
-        pipe = load_minimax_h3_image_pipeline(
-            fetch_base,
-            loras = [(path, weight) for _name, path, weight in baked],
-            dtype = target.dtype,
-            device = target.device,
-            transformer_quant = transformer_quant,
-            text_encoder_quant = te_scheme,
-            hf_token = hf_token,
-            cache_dir = hub_cache_dir(),
-            local_files_only = local_files_only,
-            check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
-            int8_policy = int8_policy,
-            attention_backend = attention_backend,
-            on_dit_source = self._h3_image_dit_source_hook(load_token),
-            on_te_source = self._h3_image_te_source_hook(load_token),
-        )
-        if baked:
-            pipe._unsloth_loras = baked
-            pipe._unsloth_loras_baked = True
-            # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
-            _record_baked_lora_specs(pipe, loras)
-            logger.info(
-                "diffusion.lora_bake: %d adapter(s) merged into the MiniMax-H3-Image DiT",
-                len(baked),
-            )
-        report = pipe._unsloth_h3_report
-        plan = report.plan
-        prompt_cache.install(
-            pipe,
-            identity = {
-                "family": fam.name,
-                "repo": str(repo_id),
-                "base": str(base or repo_id),
-                "dtype": str(target.dtype),
-                "te_quant": str(report.te_scheme),
-            },
-            logger = logger,
-        )
-        policy = (
-            OFFLOAD_NONE
-            if plan.placement == PLACE_RESIDENT
-            else OFFLOAD_MODEL
-            if plan.placement == PLACE_SEQUENTIAL
-            else OFFLOAD_STREAMING
-        )
-        resolved = {
-            "transformer_quant": {
-                "value": report.scheme or "bf16",
-                "source": "explicit" if transformer_quant not in (None, "", "auto") else "auto",
-                "reason": report.scheme_reason,
-            },
-            "text_encoder_quant": {
-                "value": report.te_scheme or "bf16",
-                "source": "explicit" if text_encoder_quant_explicit else "auto",
-                "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
-                if report.te_scheme == "int8"
-                else f"released bf16; {TE_BF16_AUTO_REASON}"
-                if te_bf16_auto
-                else "released bf16",
-            },
-            "memory_mode": {
-                "value": plan.placement,
-                "source": "auto",
-                "reason": "; ".join(plan.reasons),
-            },
-            **build_resolved_record(
-                {
-                    "int8_attention": int8_resolved_entry(int8_policy, pipe),
-                    # read off the DiT's attention modules: the blocks' checkpoint route, the rest the speed pick
-                    "attention_backend": attention_resolved_entry(
-                        attention_backend,
-                        _h3_image_attention_engaged(report.speed_levers),
-                        pipe,
-                        target = target,
-                    ),
-                }
-            ),
-        }
-        int8_annotate_resolved(resolved, int8_policy, pipe)
-        annotate_attention_resolved(resolved, pipe)
-        state = _LoadState(
-            pipe = pipe,
-            family = fam,
-            repo_id = repo_id,
-            display_repo_id = display_repo_id,
-            base_repo = base,
-            device = target.device,
-            gpu_ordinal = target.ordinal,
-            placed_ordinal = placed_cuda_ordinal(target),
-            dtype = str(target.dtype).replace("torch.", ""),
-            kind = "pipeline",
-            cpu_offload = policy != OFFLOAD_NONE,
-            offload_policy = policy,
-            memory_mode = plan.placement,
-            text_encoder_quant = report.te_scheme,
-            transformer_quant = report.scheme,
-            hf_token = hf_token,
-            resolved = resolved,
-            int8_policy = int8_policy,
-        )
-        # H3 streams with its own streamer: its plan says whether the DiT stays resident
-        note_int8_placement(
-            pipe, policy, logger, residency = plan.placement if policy == OFFLOAD_STREAMING else None
-        )
+        # an aborted load (failed or cancelled before publishing) takes its deferred INT8 race and noted placement
         published = False
         try:
+            # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
+            te_scheme = h3_image_te_scheme(text_encoder_quant)
+            baked: tuple = ()
+            if _has_active_lora(loras):
+                baked = self._resolve_lora_set(
+                    [(i, w) for (i, w) in loras if w != 0],
+                    family = getattr(fam, "name", None),
+                    hf_token = hf_token,
+                )
+            pipe = load_minimax_h3_image_pipeline(
+                fetch_base,
+                loras = [(path, weight) for _name, path, weight in baked],
+                dtype = target.dtype,
+                device = target.device,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = te_scheme,
+                hf_token = hf_token,
+                cache_dir = hub_cache_dir(),
+                local_files_only = local_files_only,
+                check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
+                int8_policy = int8_policy,
+                attention_backend = attention_backend,
+                on_dit_source = self._h3_image_dit_source_hook(load_token),
+                on_te_source = self._h3_image_te_source_hook(load_token),
+            )
+            if baked:
+                pipe._unsloth_loras = baked
+                pipe._unsloth_loras_baked = True
+                # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
+                _record_baked_lora_specs(pipe, loras)
+                logger.info(
+                    "diffusion.lora_bake: %d adapter(s) merged into the MiniMax-H3-Image DiT",
+                    len(baked),
+                )
+            report = pipe._unsloth_h3_report
+            plan = report.plan
+            prompt_cache.install(
+                pipe,
+                identity = {
+                    "family": fam.name,
+                    "repo": str(repo_id),
+                    "base": str(base or repo_id),
+                    "dtype": str(target.dtype),
+                    "te_quant": str(report.te_scheme),
+                },
+                logger = logger,
+            )
+            policy = (
+                OFFLOAD_NONE
+                if plan.placement == PLACE_RESIDENT
+                else OFFLOAD_MODEL
+                if plan.placement == PLACE_SEQUENTIAL
+                else OFFLOAD_STREAMING
+            )
+            resolved = {
+                "transformer_quant": {
+                    "value": report.scheme or "bf16",
+                    "source": "explicit" if transformer_quant not in (None, "", "auto") else "auto",
+                    "reason": report.scheme_reason,
+                },
+                "text_encoder_quant": {
+                    "value": report.te_scheme or "bf16",
+                    "source": "explicit" if text_encoder_quant_explicit else "auto",
+                    "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
+                    if report.te_scheme == "int8"
+                    else f"released bf16; {TE_BF16_AUTO_REASON}"
+                    if te_bf16_auto
+                    else "released bf16",
+                },
+                "memory_mode": {
+                    "value": plan.placement,
+                    "source": "auto",
+                    "reason": "; ".join(plan.reasons),
+                },
+                **build_resolved_record(
+                    {
+                        "int8_attention": int8_resolved_entry(int8_policy, pipe),
+                        # read off the DiT's attention modules: the blocks' checkpoint route, the rest the speed pick
+                        "attention_backend": attention_resolved_entry(
+                            attention_backend,
+                            _h3_image_attention_engaged(report.speed_levers),
+                            pipe,
+                            target = target,
+                        ),
+                    }
+                ),
+            }
+            int8_annotate_resolved(resolved, int8_policy, pipe)
+            annotate_attention_resolved(resolved, pipe)
+            state = _LoadState(
+                pipe = pipe,
+                family = fam,
+                repo_id = repo_id,
+                display_repo_id = display_repo_id,
+                base_repo = base,
+                device = target.device,
+                gpu_ordinal = target.ordinal,
+                placed_ordinal = placed_cuda_ordinal(target),
+                dtype = str(target.dtype).replace("torch.", ""),
+                kind = "pipeline",
+                cpu_offload = policy != OFFLOAD_NONE,
+                offload_policy = policy,
+                memory_mode = plan.placement,
+                text_encoder_quant = report.te_scheme,
+                transformer_quant = report.scheme,
+                hf_token = hf_token,
+                resolved = resolved,
+                int8_policy = int8_policy,
+            )
+            # H3 streams with its own streamer: its plan says whether the DiT stays resident
+            note_int8_placement(
+                pipe,
+                policy,
+                logger,
+                residency = plan.placement if policy == OFFLOAD_STREAMING else None,
+            )
             with self._load_cancel_lock:
                 self._raise_if_load_cancelled(load_token)
                 self._publish_state_locked(state)
                 published = True
                 commit_load_budget_fraction("image")
+            logger.info(
+                "diffusion.loaded: repo=%s family=%s %s", repo_id, fam.name, report.as_dict()
+            )
+            return self.status()
         except BaseException:
             if not published:
-                # cancelled before publishing: its deferred race shapes and noted placement go with it
                 _cancel_int8_defer_of_this_load()
             raise
-        logger.info("diffusion.loaded: repo=%s family=%s %s", repo_id, fam.name, report.as_dict())
-        return self.status()
 
     @staticmethod
     def _gguf_route_artifact(

@@ -404,18 +404,38 @@ def test_another_owners_cancel_keeps_the_noted_placement(disk):
         assert g8._NOTED_PLACE == {"place": "streaming"}
 
 
-def test_a_cancelled_h3_load_forgets_the_placement_it_noted():
-    """The H3 image load notes its placement before its own cancel check and has no generic-path rollback: a cancel
-    there must drop what it noted, as the generic load's rollback does."""
-    import ast
-    import inspect
-    import textwrap
-    from core.inference import diffusion as dif
+def test_a_failed_h3_load_forgets_the_placement_it_noted(disk, monkeypatch):
+    """The H3 image load returns before the generic load's rollback: a failure anywhere before it publishes (here
+    while building the pipeline, after an earlier step of this load noted a placement) drops what this load noted."""
+    from types import SimpleNamespace
 
-    tree = ast.parse(textwrap.dedent(inspect.getsource(dif.DiffusionBackend._load_h3_image_locked)))
-    calls = {
-        n.func.id
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-    }
-    assert {"note_int8_placement", "_cancel_int8_defer_of_this_load"} <= calls
+    from core.inference import diffusion as dif
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    def _boom(*a, **k):
+        raise RuntimeError("load failed")
+
+    monkeypatch.setattr(h3i, "load_minimax_h3_image_pipeline", _boom)
+    fake = SimpleNamespace(
+        _h3_image_dit_source_hook = lambda token: None,
+        _h3_image_te_source_hook = lambda token: None,
+        _raise_if_load_cancelled = lambda token: None,
+    )
+    kwargs = dict(
+        repo_id = "r",
+        display_repo_id = None,
+        base = "r",
+        fetch_base = "r",
+        fam = SimpleNamespace(name = "h3"),
+        target = SimpleNamespace(dtype = None, device = "cpu"),
+        hf_token = None,
+        local_files_only = True,
+        transformer_quant = None,
+        text_encoder_quant = None,
+        load_token = 1,
+    )
+    with defer.allow():
+        g8.note_placement("streaming", None, indices = [])
+        with pytest.raises(RuntimeError, match = "load failed"):
+            dif.DiffusionBackend._load_h3_image_locked(fake, **kwargs)
+        assert g8._NOTED_PLACE == {} and g8._NOTED_OWNER == {}
