@@ -4203,6 +4203,10 @@ export const nl = {
         "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Tokengebruik rapporteren",
+        description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
       title: "API",
       description:
         "Toegang tot Unsloth via de met OpenAI en Anthropic compatibele API.",
@@ -6124,6 +6128,7 @@ export const nl = {
       filter: "Filter",
       source: "Bron",
       fileType: "Bestandstype",
+      unfiledOnly: "Alleen items zonder map",
       clearFilters: "Filters wissen",
       workflow: "Gemaakt met",
       uploaded: "Geüpload",
@@ -6470,6 +6475,14 @@ export const nl = {
     },
   },
   projectsPage: {
+    newFolder: "Nieuwe map",
+    newSubfolder: "Nieuwe submap",
+    renameFolder: "Map hernoemen",
+    deleteFolder: "Map verwijderen",
+    folderName: "Mapnaam",
+    folderOptions: "Mapopties",
+    moveToFolder: "Naar map verplaatsen",
+    removeFromFolder: "Uit map verwijderen",
     title: "Projecten",
     search: "Projecten zoeken",
     importExport: "Projecten importeren / exporteren",

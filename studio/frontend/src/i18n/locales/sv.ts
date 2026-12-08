@@ -4150,6 +4150,10 @@ export const sv = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Rapportera tokenanvändning",
+        description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
       title: "API",
       description: "Anslut till Unsloth via det OpenAI-kompatibla API:et.",
       readDocs: "Läs API-dokumentationen",
@@ -5932,6 +5936,7 @@ export const sv = {
       filter: "Filtrera",
       source: "Källa",
       fileType: "Filtyp",
+      unfiledOnly: "Endast objekt utan mapp",
       clearFilters: "Rensa filter",
       workflow: "Skapad med",
       uploaded: "Uppladdade",
@@ -6266,6 +6271,14 @@ export const sv = {
     },
   },
   projectsPage: {
+    newFolder: "Ny mapp",
+    newSubfolder: "Ny undermapp",
+    renameFolder: "Byt namn på mapp",
+    deleteFolder: "Ta bort mapp",
+    folderName: "Mappnamn",
+    folderOptions: "Mappalternativ",
+    moveToFolder: "Flytta till mapp",
+    removeFromFolder: "Ta bort från mapp",
     title: "Projekt",
     search: "Sök projekt",
     importExport: "Importera / exportera projekt",

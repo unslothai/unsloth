@@ -74,14 +74,15 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
     prompt_budget,
-    compact_completed_tool_arguments,
     compact_executed_call_arguments,
+    compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
     evicted_messages,
+    first_changed_message,
     fit_rolling_context,
     has_unpriced_media,
     image_dimensions,
@@ -91,6 +92,7 @@ from core.inference.context_window import (
     fit_oversized_attachments,
     tool_result_budget,
     turn_is_servable,
+    turn_overflow_tokens,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -1729,6 +1731,19 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     """The extra-trim share this request's rolling fit actually used."""
     ratio = clamp_compaction_headroom_ratio(compaction_headroom_ratio)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+
+
+def _compaction_change_note(
+    before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
+) -> str:
+    index = first_changed_message(before, after)
+    if index is None:
+        return ""
+    try:
+        tokens = f", about token {int(count_prefix(after[:index]))}" if index else ", token 0"
+    except Exception:
+        tokens = ""
+    return f"; the prompt now changes from message {index} of {len(after)}{tokens}"
 
 
 def _boundary_metadata(
@@ -5131,6 +5146,9 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
+# above the worst loser; shares from 0.5 up to a full fit are unmeasured.
+_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
@@ -6723,12 +6741,45 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# Resident GPU depth with the 12-07 MTP head; the old head lost at 3.
-_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
-# Families (_mtp_draft_gpu_backend) where 3 won; Metal and unified SoCs gained nothing, Vulkan is unmeasured.
+# Not 3: 3 wins ~1-6% at d0 but loses 2-11% at 16K on every device measured (PR #22210).
+_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 2
+# Conservative: nothing between d0 and 16K is measured.
+_QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
+_QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
+_QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
+# DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
+# RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
+# (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
+# (3090 1.16-1.22, 4090 1.13-1.14, 5060 Ti 1.10-1.13); the integrated RTX Spark peaks at 5. Studio's MTP rule gave 2.
+# Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5}
+_DFLASH_DRAFT_N_MAX_SPILLED = 3
+_DFLASH_DRAFT_N_MAX_FALLBACK = 3
+
+
+def _dflash_block_size(path: Optional[str]) -> Optional[int]:
+    """dflash.block_size from the drafter header, None when unreadable."""
+    if not path:
+        return None
+    try:
+        from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+        value = read_gguf_ints(str(path), {"dflash.block_size"}).get("dflash.block_size")
+        return int(value) if value else None
+    except Exception:
+        return None
+
+
+def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: bool) -> int:
+    n = (
+        _DFLASH_DRAFT_N_MAX_SPILLED
+        if spilled
+        else _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+    )
+    block = _dflash_block_size(path)
+    return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
@@ -6768,20 +6819,31 @@ def _is_qwen4_family(
     )
 
 
+def _qwen4_new_head_draft_n_max(planned_ctx: Optional[int] = None) -> int:
+    raw = str(os.environ.get(_QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV) or "").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 0
+    if n > 0:
+        return n
+    if planned_ctx and 0 < int(planned_ctx) <= _QWEN4_NEW_HEAD_SHORT_CTX_MAX:
+        return _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX
+    return _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX
+
+
 def _mtp_default_draft_n_max(
     has_gpu: bool,
     model_names: Iterable[Optional[str]] = (),
     header_names: Iterable[Optional[str]] = (),
     *,
     new_head: bool = False,
+    planned_ctx: Optional[int] = None,
 ) -> int:
-    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 2 everywhere. Measured on
-    Qwen4, depth 2 beat 1 on Apple Silicon code (1.40x vs 1.33x) and datacenter GPU chat (216-219 vs 195-196
-    tok/s), while depths 3 and 4 were slower than 2 on every device tested. A Qwen4 file carrying the 12-07
-    head drafts 3 on GPU when new_head (_qwen4_new_mtp_head: the head and a discrete CUDA / ROCm GPU); CPU keeps 2."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
     if _is_qwen4_family(model_names, header_names):
         if new_head and has_gpu:
-            return _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX
+            return _qwen4_new_head_draft_n_max(planned_ctx)
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
 
@@ -30042,6 +30104,10 @@ class LlamaCppBackend:
                 # Seed safe defaults before probing so the except path has valid state.
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
+                # Taken before any fit shrinks the context, so pricing and launch share one depth.
+                _qwen4_planned_ctx = (
+                    requested_ctx if requested_ctx > 0 else (self._context_length or 0)
+                )
                 swa_full = _swa_full_from_args_or_env(extra_args)
 
                 # Size from the emitted batch (floor max(slots, 2)), not the requested one.
@@ -31106,14 +31172,22 @@ class LlamaCppBackend:
                             extra_args = extra_args,
                         )
                         # _detected_gpus, not gpus: manual empties gpus but still uses the GPU draft depth.
+                        # DFlash prices its resident depth, the deepest it launches at (_resolved_draft_n_max).
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
                             if _mtp_effective == "dspark"
+                            else _dflash_default_draft_n_max(
+                                mtp_draft_path,
+                                backend = self._mtp_draft_gpu_backend(binary),
+                                spilled = False,
+                            )
+                            if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
                                 getattr(self, "_gguf_general_names", ()),
                                 new_head = _mtp_new_head,
+                                planned_ctx = _qwen4_planned_ctx,
                             )
                         )
                     # A spill keeps main's depth: 3 lost to 2 under every spill measured.
@@ -32407,6 +32481,33 @@ class LlamaCppBackend:
                                     "with the drafter's VRAM taken), and with that many in "
                                     "system RAM decoding is faster without a drafter. Select "
                                     "DSpark in Settings to force it.",
+                                    int(_spill_shares[0] * 100),
+                                    int(_spill_shares[1] * 100),
+                                )
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "auto"
+                            and mtp_draft_path
+                            and self.n_moe_layers > 0
+                            and getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+                            and not self._is_qwen4_model(model_path)
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if (
+                                _spill_shares is not None
+                                and _spill_shares[0] < _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned MTP off for this load. "
+                                    "The GPU holds about %d%% of the model's MoE experts (%d%% "
+                                    "with the drafter's VRAM taken), and each drafted token "
+                                    "fetches more of the rest from system RAM than it saves. "
+                                    "Select MTP in Settings to force it.",
                                     int(_spill_shares[0] * 100),
                                     int(_spill_shares[1] * 100),
                                 )
@@ -37551,6 +37652,7 @@ class LlamaCppBackend:
                     _spec_split_gpus = 1
                 _spec_args = [*cmd, *(_spec_placement_extras or [])]
                 spec_flags = self._build_speculative_flags(
+                    planned_ctx = _qwen4_planned_ctx,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     spilled = bool(
                         self._partially_offloads_layers(
@@ -42035,6 +42137,7 @@ class LlamaCppBackend:
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
         spilled: bool = False,
+        planned_ctx: Optional[int] = None,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -42179,20 +42282,17 @@ class LlamaCppBackend:
                 extra_args = extra_args,
             )
 
-        def _note_new_head(n: int, old_n: int) -> int:
+        def _note_new_head(n: int, applied: bool) -> int:
             nonlocal new_head_logged
-            # Extras naming a depth override the emitted one (last wins): nothing to announce.
-            if (
-                n != old_n
-                and not new_head_logged
-                and _extra_args_spec_draft_n_max(extra_args) is None
-            ):
+            if applied and not new_head_logged and _extra_args_spec_draft_n_max(extra_args) is None:
                 new_head_logged = True
                 logger.info(
-                    "Qwen4 MTP head is the 12-07 update: drafting %d tokens (%s=off keeps %d).",
+                    "Qwen4 MTP head is the 12-07 update: drafting %d tokens (3 when the planned "
+                    "context is at most %d tokens; %s sets the depth, %s=off ignores the head).",
                     n,
+                    _QWEN4_NEW_HEAD_SHORT_CTX_MAX,
+                    _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV,
                     _QWEN4_MTP_NEW_HEAD_ENV,
-                    old_n,
                 )
             return n
 
@@ -42206,6 +42306,12 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
+            if self._spec_drafter_kind == "dflash" and gpus:
+                # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
+                # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
+                return _dflash_default_draft_n_max(
+                    dflash_draft_path, backend = self._mtp_draft_gpu_backend(binary), spilled = spilled
+                )
             if (
                 split_across_gpus
                 and self._spec_drafter_kind == "mtp"
@@ -42216,11 +42322,12 @@ class LlamaCppBackend:
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             names = (model_identifier, model_path)
             headers = getattr(self, "_gguf_general_names", ())
+            new_head = bool(gpus) and not spilled and _qwen4_new_head()
             return _note_new_head(
                 _mtp_default_draft_n_max(
-                    bool(gpus), names, headers, new_head = not spilled and _qwen4_new_head()
+                    bool(gpus), names, headers, new_head = new_head, planned_ctx = planned_ctx
                 ),
-                _mtp_default_draft_n_max(bool(gpus), names, headers),
+                new_head,
             )
 
         def _emit_dspark() -> None:
@@ -48306,18 +48413,32 @@ class LlamaCppBackend:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
                         if _prompt_now is not None and _prompt_now > _reply_target:
-                            _roomy, _n_roomy = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                            _roomy, _n_roomy = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _prompt_now - _reply_target,
+                                fits = lambda fitted: _fit_count_tokens(
+                                    fitted, safe_tools, _reasoning_kw
+                                )
+                                <= _reply_target,
                             )
                             if _n_roomy:
+                                _where = _compaction_change_note(
+                                    conversation,
+                                    _roomy,
+                                    lambda prefix: _fit_count_tokens(
+                                        prefix, safe_tools, _reasoning_kw
+                                    ),
+                                )
                                 conversation[:] = _roomy
                                 payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
-                                    "prompt was %d tokens against a %d-token budget",
+                                    "prompt was %d tokens against a %d-token budget%s",
                                     _n_roomy,
                                     _prompt_now,
                                     _reply_target,
+                                    _where,
                                 )
                 _budget = self._window_thinking_budget(
                     conversation,
@@ -49900,16 +50021,37 @@ class LlamaCppBackend:
                                     break
                                 if _attempt == 0:
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
-                                    _compacted, _n = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                    _compacted, _n = compact_newest_tool_arguments(
+                                        conversation,
+                                        protect_last = 1,
+                                        tokens_to_free = turn_overflow_tokens(
+                                            self._effective_context_length, _turn_tokens
+                                        ),
+                                        fits = lambda fitted: turn_is_servable(
+                                            self._effective_context_length,
+                                            max_tokens,
+                                            _fit_count_tokens(
+                                                [*fitted, _probe_message],
+                                                safe_tools,
+                                                _reasoning_kw,
+                                            ),
+                                        ),
                                     )
                                     if _n:
+                                        _where = _compaction_change_note(
+                                            conversation,
+                                            _compacted,
+                                            lambda prefix: _fit_count_tokens(
+                                                prefix, safe_tools, _reasoning_kw
+                                            ),
+                                        )
                                         conversation[:] = _compacted
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
-                                            "to fit the context window",
+                                            "to fit the context window%s",
                                             _n,
+                                            _where,
                                         )
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
@@ -50210,10 +50352,39 @@ class LlamaCppBackend:
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _roomier, _n_roomier = compact_completed_tool_arguments(
-                                            conversation, protect_last = 1
+                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
+                                        _roomier, _n_roomier = compact_newest_tool_arguments(
+                                            conversation,
+                                            protect_last = 1,
+                                            # Unclamped: the budget above stops at zero however far over the prompt is.
+                                            tokens_to_free = _wanted
+                                            + _spent
+                                            + _pending_args
+                                            - tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                0,
+                                            ),
+                                            fits = lambda fitted: tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _fit_count_tokens(
+                                                    [*fitted, _size_probe],
+                                                    safe_tools,
+                                                    _reasoning_kw,
+                                                )
+                                                + _pending_args,
+                                            )
+                                            >= _wanted,
                                         )
                                         if _n_roomier:
+                                            _where = _compaction_change_note(
+                                                conversation,
+                                                _roomier,
+                                                lambda prefix: _fit_count_tokens(
+                                                    prefix, safe_tools, _reasoning_kw
+                                                ),
+                                            )
                                             conversation[:] = _roomier
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
@@ -50246,11 +50417,15 @@ class LlamaCppBackend:
                                                 ) // (len(_pending) + 1)
                                                 logger.info(
                                                     "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d",
+                                                    "%d completed call(s) and it is now %d; "
+                                                    "prompt %d -> %d tokens%s",
                                                     decision.tool_name,
                                                     _result_budget,
                                                     _n_roomier,
                                                     _rescued,
+                                                    _spent,
+                                                    _spent_after,
+                                                    _where,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
                                     if (

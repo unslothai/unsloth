@@ -4022,6 +4022,10 @@ export const fr = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Signaler l’utilisation des jetons",
+        description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
+      },
       title: "API",
       description: "Accédez à Unsloth via l'API compatible OpenAI.",
       readDocs: "Lire la documentation de l'API",
@@ -5790,6 +5794,7 @@ export const fr = {
       filter: "Filtrer",
       source: "Source",
       fileType: "Type de fichier",
+      unfiledOnly: "Uniquement les éléments sans dossier",
       clearFilters: "Effacer les filtres",
       workflow: "Créé avec",
       uploaded: "Importés",
@@ -6112,6 +6117,14 @@ export const fr = {
     },
   },
   projectsPage: {
+    newFolder: "Nouveau dossier",
+    newSubfolder: "Nouveau sous-dossier",
+    renameFolder: "Renommer le dossier",
+    deleteFolder: "Supprimer le dossier",
+    folderName: "Nom du dossier",
+    folderOptions: "Options du dossier",
+    moveToFolder: "Déplacer vers un dossier",
+    removeFromFolder: "Retirer du dossier",
     title: "Projets",
     search: "Rechercher des projets",
     importExport: "Importer / exporter des projets",

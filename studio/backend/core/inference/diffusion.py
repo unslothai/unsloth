@@ -485,6 +485,10 @@ from .diffusion_te_prequant import (
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
 )
+from .diffusion_te_preload import (
+    bind_family as te_preload_bind_family,
+    scoped_load as te_preload_scoped_load,
+)
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -3276,6 +3280,46 @@ def _release_streamed_expandable() -> None:
         pass
 
 
+def note_int8_placement(
+    pipe: Any,
+    policy: Any,
+    logger: Any = None,
+    residency: Any = "",
+) -> None:
+    """INT8 render-check vetoes are per placement (offload policy, plus the denoiser's residency under group or
+    streaming offload; ``residency`` overrides it for a loader with its own streamer): this load's apply before the
+    first image, no other's. Call once the placement is final, before publishing."""
+    gemm = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+    if gemm is None:
+        return
+    try:
+        place = None if policy is None else str(policy)
+        if residency == "":
+            # streaming pins denoiser groups resident when only an encoder streams: read it as group offload does
+            residency = (
+                denoiser_offload(pipe, OFFLOAD_GROUP)
+                if policy in (OFFLOAD_GROUP, OFFLOAD_STREAMING)
+                else None
+            )
+        if _int8_layer_split(pipe):
+            # per-block graphs and cross-card copies every step: its renders are no verdict on a one-card load
+            residency = "layer_split"
+        gemm.note_placement(f"{place}:{residency}" if place and residency else place, logger)
+    except Exception:  # noqa: BLE001 - the race verdicts stand
+        pass
+
+
+def _int8_layer_split(pipe: Any) -> bool:
+    try:
+        from .diffusion_layer_split import is_layer_split
+        return any(
+            is_layer_split(getattr(pipe, name, None))
+            for name in ("transformer", "transformer_2", "unconditional_transformer", "unet")
+        )
+    except Exception:  # noqa: BLE001 - unreadable: the policy alone names the placement
+        return False
+
+
 def _cancel_int8_defer_of_this_load() -> None:
     """A failed load drops its deferred CUTLASS race shapes; its queued modules die with it."""
     owner = int8_defer.current_owner()
@@ -5798,10 +5842,13 @@ class DiffusionBackend:
         # The INDEXED string, so _resolve_device_target can rebuild a selection an override would erase.
         return target.torch_device, target.dtype
 
-    def _stop_load_prefetch(self) -> None:
-        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone."""
+    def _stop_load_prefetch(self, join_probes: bool = True) -> None:
+        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone.
+        ``join_probes=False`` only where a new prefetch starts and no timing follows (the warm-up keeps compiling)."""
         stop_prefetch(getattr(self, "_load_prefetch", None))
         self._load_prefetch = None
+        if not join_probes:
+            return
         from .diffusion_int8_gemm import join_early_probe_prewarm
 
         join_early_probe_prewarm()
@@ -7567,6 +7614,7 @@ class DiffusionBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
+        load_failed = False
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -7903,6 +7951,36 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
+            if kind == "pipeline" and kwargs.get("_pipeline_prequant_planned") == "int8":
+                # The probe compiles need only the card and the family: start them beside the downloads and the
+                # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
+                # read) then finds them running. Only on an idle engine and a live load: a resident model may still
+                # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                try:
+                    target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    # The slow cold imports first, outside the lock the cancel path takes.
+                    import torch  # noqa: F401
+                    from . import (  # noqa: F401
+                        diffusion_convrot_quant,
+                        diffusion_cuda_graph,
+                        diffusion_flux_convrot_fused,
+                        diffusion_int8_gemm,
+                        diffusion_probe_cache,
+                    )
+
+                    # Checked and started under the lock unload() bumps the token under: unload() then either stops
+                    # the kick or finds the thread registered and joins it.
+                    with self._load_cancel_lock:
+                        if (
+                            self._state is None
+                            and self._active_generate_cancel is None
+                            and self._load_token == token
+                            and not self._unload_waiters
+                            and not (cancel_event is not None and cancel_event.is_set())
+                        ):
+                            _kick_early_probe_prewarm(fam, target)
+                except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
+                    pass
             # Outside the lock: a disk scan, and nothing of ours has written to the artifact repo yet.
             asset_baseline = self._cache_bytes(dit_prequant[0]) if skip_transformer_weights else 0
             planned_files = _planned_progress_files(
@@ -8024,11 +8102,16 @@ class DiffusionBackend:
                 if self._load_token == token:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
+            load_failed = True
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
-            # exc_info: clients only get str(exc), so the traceback is only available here.
-            logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            try:
+                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            except Exception:  # noqa: BLE001
+                pass
             if self._state is not None:
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata
@@ -8061,6 +8144,16 @@ class DiffusionBackend:
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
                 self._draining_repos.pop(token, None)
+            if load_failed:
+                # A load that failed or was cancelled before load_pipeline's own stop leaves no warm-up compiling
+                # beside whatever runs next. Joined after the error is stamped: a download failure is not held
+                # back by the probe compiles the load started beside it.
+                try:
+                    int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                    if int8_gemm_mod is not None:
+                        int8_gemm_mod.join_early_probe_prewarm()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def load_progress(self) -> dict[str, Any]:
         """Phase + downloaded/total bytes for the in-flight load (cache-scan based)."""
@@ -10801,6 +10894,7 @@ class DiffusionBackend:
     @scoped_local_files_only
     @_with_supplied_components
     @vram_budget_scope("image", load = True)
+    @te_preload_scoped_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -10866,6 +10960,8 @@ class DiffusionBackend:
             family_override = family_override,
             model_kind = model_kind,
         )
+        # Text encoders this load builds skip their dead tail from here on (diffusion_te_preload).
+        te_preload_bind_family(getattr(fam, "name", None))
         _refuse_lora_without_loader(fam, loras)
         _refuse_escaping_component_weights(repo_id, base_repo)
         install_single_file_fp32_buffers(logger)
@@ -10937,6 +11033,11 @@ class DiffusionBackend:
             logger.debug("dynamo pre-import skipped: %r", exc)
 
         import diffusers
+
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
 
         # diffusers hard-codes _tqdm_active = True and ignores env vars; silence it so it cannot corrupt logs.
         from loggers.config import quiet_third_party_progress_bars
@@ -11017,6 +11118,13 @@ class DiffusionBackend:
             with self._lock:
                 try:
                     self._raise_if_load_cancelled(_load_token)
+                    if not (kind == "pipeline" and _pipeline_prequant_planned == "int8"):
+                        # A failed int8 load stamps its error before joining its early warm-up, so a GGUF /
+                        # single-file / H3 / other load can start beside it: none runs a probe or a GPU plan beside
+                        # it. An int8 pipeline load keeps compiling beside its own weight reads.
+                        int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                        if int8_gemm_mod is not None:
+                            int8_gemm_mod.join_early_probe_prewarm()
 
                     self._unload_locked()
                 finally:
@@ -12208,7 +12316,9 @@ class DiffusionBackend:
                                     base = base,
                                     skip = tuple(_te_replaced or ()),
                                 )
-                                self._stop_load_prefetch()
+                                # No timing follows: the warm-up kicked when the load started keeps compiling
+                                # beside the denoiser read (joined at the next stop, before any timed probe).
+                                self._stop_load_prefetch(join_probes = False)
                                 self._stop_te_prefetch()
                                 if pipeline_seed_scheme == "int8":
                                     _kick_early_probe_prewarm(fam, target)
@@ -14658,6 +14768,7 @@ class DiffusionBackend:
                         te_releaser = te_releaser,
                     )
                     _record_load_lora_specs(pipe, loras)
+                    note_int8_placement(pipe, effective_policy, logger)
                     with self._load_cancel_lock:
                         self._raise_if_load_cancelled(_load_token)
                         self._publish_state_locked(state)
@@ -14811,121 +14922,138 @@ class DiffusionBackend:
             load_minimax_h3_image_pipeline,
         )
 
-        # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
-        te_scheme = h3_image_te_scheme(text_encoder_quant)
-        baked: tuple = ()
-        if _has_active_lora(loras):
-            baked = self._resolve_lora_set(
-                [(i, w) for (i, w) in loras if w != 0],
-                family = getattr(fam, "name", None),
+        # an aborted load (failed or cancelled before publishing) takes its deferred INT8 race and noted placement
+        published = False
+        try:
+            # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
+            te_scheme = h3_image_te_scheme(text_encoder_quant)
+            baked: tuple = ()
+            if _has_active_lora(loras):
+                baked = self._resolve_lora_set(
+                    [(i, w) for (i, w) in loras if w != 0],
+                    family = getattr(fam, "name", None),
+                    hf_token = hf_token,
+                )
+            pipe = load_minimax_h3_image_pipeline(
+                fetch_base,
+                loras = [(path, weight) for _name, path, weight in baked],
+                dtype = target.dtype,
+                device = target.device,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = te_scheme,
                 hf_token = hf_token,
+                cache_dir = hub_cache_dir(),
+                local_files_only = local_files_only,
+                check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
+                int8_policy = int8_policy,
+                attention_backend = attention_backend,
+                on_dit_source = self._h3_image_dit_source_hook(load_token),
+                on_te_source = self._h3_image_te_source_hook(load_token),
             )
-        pipe = load_minimax_h3_image_pipeline(
-            fetch_base,
-            loras = [(path, weight) for _name, path, weight in baked],
-            dtype = target.dtype,
-            device = target.device,
-            transformer_quant = transformer_quant,
-            text_encoder_quant = te_scheme,
-            hf_token = hf_token,
-            cache_dir = hub_cache_dir(),
-            local_files_only = local_files_only,
-            check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
-            int8_policy = int8_policy,
-            attention_backend = attention_backend,
-            on_dit_source = self._h3_image_dit_source_hook(load_token),
-            on_te_source = self._h3_image_te_source_hook(load_token),
-        )
-        if baked:
-            pipe._unsloth_loras = baked
-            pipe._unsloth_loras_baked = True
-            # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
-            _record_baked_lora_specs(pipe, loras)
+            if baked:
+                pipe._unsloth_loras = baked
+                pipe._unsloth_loras_baked = True
+                # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
+                _record_baked_lora_specs(pipe, loras)
+                logger.info(
+                    "diffusion.lora_bake: %d adapter(s) merged into the MiniMax-H3-Image DiT",
+                    len(baked),
+                )
+            report = pipe._unsloth_h3_report
+            plan = report.plan
+            prompt_cache.install(
+                pipe,
+                identity = {
+                    "family": fam.name,
+                    "repo": str(repo_id),
+                    "base": str(base or repo_id),
+                    "dtype": str(target.dtype),
+                    "te_quant": str(report.te_scheme),
+                },
+                logger = logger,
+            )
+            policy = (
+                OFFLOAD_NONE
+                if plan.placement == PLACE_RESIDENT
+                else OFFLOAD_MODEL
+                if plan.placement == PLACE_SEQUENTIAL
+                else OFFLOAD_STREAMING
+            )
+            resolved = {
+                "transformer_quant": {
+                    "value": report.scheme or "bf16",
+                    "source": "explicit" if transformer_quant not in (None, "", "auto") else "auto",
+                    "reason": report.scheme_reason,
+                },
+                "text_encoder_quant": {
+                    "value": report.te_scheme or "bf16",
+                    "source": "explicit" if text_encoder_quant_explicit else "auto",
+                    "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
+                    if report.te_scheme == "int8"
+                    else f"released bf16; {TE_BF16_AUTO_REASON}"
+                    if te_bf16_auto
+                    else "released bf16",
+                },
+                "memory_mode": {
+                    "value": plan.placement,
+                    "source": "auto",
+                    "reason": "; ".join(plan.reasons),
+                },
+                **build_resolved_record(
+                    {
+                        "int8_attention": int8_resolved_entry(int8_policy, pipe),
+                        # read off the DiT's attention modules: the blocks' checkpoint route, the rest the speed pick
+                        "attention_backend": attention_resolved_entry(
+                            attention_backend,
+                            _h3_image_attention_engaged(report.speed_levers),
+                            pipe,
+                            target = target,
+                        ),
+                    }
+                ),
+            }
+            int8_annotate_resolved(resolved, int8_policy, pipe)
+            annotate_attention_resolved(resolved, pipe)
+            state = _LoadState(
+                pipe = pipe,
+                family = fam,
+                repo_id = repo_id,
+                display_repo_id = display_repo_id,
+                base_repo = base,
+                device = target.device,
+                gpu_ordinal = target.ordinal,
+                placed_ordinal = placed_cuda_ordinal(target),
+                dtype = str(target.dtype).replace("torch.", ""),
+                kind = "pipeline",
+                cpu_offload = policy != OFFLOAD_NONE,
+                offload_policy = policy,
+                memory_mode = plan.placement,
+                text_encoder_quant = report.te_scheme,
+                transformer_quant = report.scheme,
+                hf_token = hf_token,
+                resolved = resolved,
+                int8_policy = int8_policy,
+            )
+            # H3 streams with its own streamer: its plan says whether the DiT stays resident
+            note_int8_placement(
+                pipe,
+                policy,
+                logger,
+                residency = plan.placement if policy == OFFLOAD_STREAMING else None,
+            )
+            with self._load_cancel_lock:
+                self._raise_if_load_cancelled(load_token)
+                self._publish_state_locked(state)
+                published = True
+                commit_load_budget_fraction("image")
             logger.info(
-                "diffusion.lora_bake: %d adapter(s) merged into the MiniMax-H3-Image DiT",
-                len(baked),
+                "diffusion.loaded: repo=%s family=%s %s", repo_id, fam.name, report.as_dict()
             )
-        report = pipe._unsloth_h3_report
-        plan = report.plan
-        prompt_cache.install(
-            pipe,
-            identity = {
-                "family": fam.name,
-                "repo": str(repo_id),
-                "base": str(base or repo_id),
-                "dtype": str(target.dtype),
-                "te_quant": str(report.te_scheme),
-            },
-            logger = logger,
-        )
-        policy = (
-            OFFLOAD_NONE
-            if plan.placement == PLACE_RESIDENT
-            else OFFLOAD_MODEL
-            if plan.placement == PLACE_SEQUENTIAL
-            else OFFLOAD_STREAMING
-        )
-        resolved = {
-            "transformer_quant": {
-                "value": report.scheme or "bf16",
-                "source": "explicit" if transformer_quant not in (None, "", "auto") else "auto",
-                "reason": report.scheme_reason,
-            },
-            "text_encoder_quant": {
-                "value": report.te_scheme or "bf16",
-                "source": "explicit" if text_encoder_quant_explicit else "auto",
-                "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
-                if report.te_scheme == "int8"
-                else f"released bf16; {TE_BF16_AUTO_REASON}"
-                if te_bf16_auto
-                else "released bf16",
-            },
-            "memory_mode": {
-                "value": plan.placement,
-                "source": "auto",
-                "reason": "; ".join(plan.reasons),
-            },
-            **build_resolved_record(
-                {
-                    "int8_attention": int8_resolved_entry(int8_policy, pipe),
-                    # read off the DiT's attention modules: the blocks' checkpoint route, the rest the speed pick
-                    "attention_backend": attention_resolved_entry(
-                        attention_backend,
-                        _h3_image_attention_engaged(report.speed_levers),
-                        pipe,
-                        target = target,
-                    ),
-                }
-            ),
-        }
-        int8_annotate_resolved(resolved, int8_policy, pipe)
-        annotate_attention_resolved(resolved, pipe)
-        state = _LoadState(
-            pipe = pipe,
-            family = fam,
-            repo_id = repo_id,
-            display_repo_id = display_repo_id,
-            base_repo = base,
-            device = target.device,
-            gpu_ordinal = target.ordinal,
-            placed_ordinal = placed_cuda_ordinal(target),
-            dtype = str(target.dtype).replace("torch.", ""),
-            kind = "pipeline",
-            cpu_offload = policy != OFFLOAD_NONE,
-            offload_policy = policy,
-            memory_mode = plan.placement,
-            text_encoder_quant = report.te_scheme,
-            transformer_quant = report.scheme,
-            hf_token = hf_token,
-            resolved = resolved,
-            int8_policy = int8_policy,
-        )
-        with self._load_cancel_lock:
-            self._raise_if_load_cancelled(load_token)
-            self._publish_state_locked(state)
-            commit_load_budget_fraction("image")
-        logger.info("diffusion.loaded: repo=%s family=%s %s", repo_id, fam.name, report.as_dict())
-        return self.status()
+            return self.status()
+        except BaseException:
+            if not published:
+                _cancel_int8_defer_of_this_load()
+            raise
 
     @staticmethod
     def _gguf_route_artifact(
@@ -17821,6 +17949,7 @@ class DiffusionBackend:
         if _denoiser_hooked(state.pipe):
             compile_pipe_below_offload_hooks(state.pipe, logger)
         arm_graphs_after_placement(state.pipe, speed_applied, logger)
+        note_int8_placement(state.pipe, state.offload_policy, logger)
         # the speed layer just rewrapped vae.decode (a compiled decode guard): the OOM retry's scope goes back on top
         try:
             from .diffusion_vae_oom import ensure_outermost
@@ -20467,6 +20596,14 @@ class DiffusionBackend:
                     finally:
                         # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
                         self._release_teardown_locked()
+            # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
+            # probe kernels compiling or launching on the card it hands back.
+            try:
+                int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                if int8_gemm_mod is not None:
+                    int8_gemm_mod.join_early_probe_prewarm()
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             if fenced:
                 with self._load_cancel_lock:
@@ -20844,6 +20981,13 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
+    # before the TP-2 pass: a sharded mapped denoiser still keeps its prologue / epilogue Linears mapped and hooked
+    if small_host_mapped_denoiser(pipe):
+        return (
+            "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth reads "
+            "the transformer's weights from the file and casts them per layer (small-host route), which cannot "
+            "carry adapters. Use a host with more RAM, or name the LoRA in the API load request."
+        )
     if _tp2_carries_loras_on(pipe):
         return None
     if _small_host_int8(pipe):
@@ -20851,12 +20995,6 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth "
             "stored the transformer as int8 weights (small-host route), which cannot carry adapters. Use a host "
             "with more RAM, or name the LoRA in the API load request (Unsloth then keeps the dense transformer)."
-        )
-    if small_host_mapped_denoiser(pipe):
-        return (
-            "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth reads "
-            "the transformer's weights from the file and casts them per layer (small-host route), which cannot "
-            "carry adapters. Use a host with more RAM, or name the LoRA in the API load request."
         )
     if comfy_block_runtime_layers(getattr(pipe, "transformer", None)):
         return (

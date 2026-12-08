@@ -4159,6 +4159,10 @@ export const tr = {
         "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Token kullanımını bildir",
+        description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
       readDocs: "API belgelerini okuyun",
@@ -6072,6 +6076,7 @@ export const tr = {
       filter: "Filtrele",
       source: "Kaynak",
       fileType: "Dosya türü",
+      unfiledOnly: "Yalnızca klasör dışındaki öğeler",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -6413,6 +6418,14 @@ export const tr = {
     },
   },
   projectsPage: {
+    newFolder: "Yeni klasör",
+    newSubfolder: "Yeni alt klasör",
+    renameFolder: "Klasörü yeniden adlandır",
+    deleteFolder: "Klasörü sil",
+    folderName: "Klasör adı",
+    folderOptions: "Klasör seçenekleri",
+    moveToFolder: "Klasöre taşı",
+    removeFromFolder: "Klasörden çıkar",
     title: "Projeler",
     search: "Projelerde ara",
     importExport: "Projeleri içe / dışa aktar",

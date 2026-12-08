@@ -4044,6 +4044,10 @@ export const he = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "דיווח על שימוש בטוקנים",
+        description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",
       readDocs: "קרא את תיעוד ה-API",
@@ -5782,6 +5786,7 @@ export const he = {
       filter: "סינון",
       source: "מקור",
       fileType: "סוג קובץ",
+      unfiledOnly: "רק פריטים שאינם בתיקייה",
       clearFilters: "נקה מסננים",
       workflow: "נוצר באמצעות",
       uploaded: "הועלו",
@@ -6112,6 +6117,14 @@ export const he = {
     },
   },
   projectsPage: {
+    newFolder: "תיקייה חדשה",
+    newSubfolder: "תת-תיקייה חדשה",
+    renameFolder: "שינוי שם התיקייה",
+    deleteFolder: "מחיקת התיקייה",
+    folderName: "שם התיקייה",
+    folderOptions: "אפשרויות תיקייה",
+    moveToFolder: "העברה לתיקייה",
+    removeFromFolder: "הסרה מהתיקייה",
     title: "פרויקטים",
     search: "חיפוש פרויקטים",
     importExport: "ייבוא / ייצוא פרויקטים",

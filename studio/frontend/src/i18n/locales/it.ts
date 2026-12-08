@@ -3859,6 +3859,10 @@ export const it = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Segnala l'uso dei token",
+        description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
       title: "API",
       description: "Accedi a Unsloth tramite le API compatibili con OpenAI.",
       readDocs: "Leggi la documentazione delle API",
@@ -5771,6 +5775,7 @@ export const it = {
       filter: "Filtra",
       source: "Origine",
       fileType: "Tipo di file",
+      unfiledOnly: "Solo elementi senza cartella",
       clearFilters: "Rimuovi filtri",
       workflow: "Creato con",
       uploaded: "Caricati",
@@ -6093,6 +6098,14 @@ export const it = {
     },
   },
   projectsPage: {
+    newFolder: "Nuova cartella",
+    newSubfolder: "Nuova sottocartella",
+    renameFolder: "Rinomina cartella",
+    deleteFolder: "Elimina cartella",
+    folderName: "Nome cartella",
+    folderOptions: "Opzioni cartella",
+    moveToFolder: "Sposta nella cartella",
+    removeFromFolder: "Rimuovi dalla cartella",
     title: "Progetti",
     search: "Cerca progetti",
     importExport: "Importa / esporta progetti",
