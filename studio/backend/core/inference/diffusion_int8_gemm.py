@@ -1824,6 +1824,7 @@ def _plan_or_defer(
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
     if ready or missed:
+        _STEP_CARDS.add(index)
         _CUT_LIVE_LATER[index] = {
             "want": [],
             "hooked": False,
@@ -1893,13 +1894,15 @@ _CUT_STEP_HOOK: dict = {}
 _CUT_STEP_LOWMEM: dict = {}
 # index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
 _CUT_PLACE: dict = {}
-# "place" -> the placement the current load noted; ``install`` clears it, so a first-forward ``_swap_on`` (deferred
-# install, after the load noted it) keeps this load's placement and never a previous load's
+# "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
+# noted it) keeps it; an unload (``cancel_deferred_race``) clears it and the next two sets
 _NOTED_PLACE: dict = {}
-# cards this load swapped INT8 Linears on (``_swap_reset``); ``begin_load`` and an unload clear it
+# cards this load swapped INT8 Linears on (``_swap_reset``)
 _LOAD_CARDS: set = set()
-# index -> {shape key: its whole plan entry before a step / render veto of this load touched it}; the next load
-# starts from the race winners again, so only its own placement's vetoes apply
+# cards this load runs an image step session on (``_plan_or_defer``): the ones a noted placement re-checks
+_STEP_CARDS: set = set()
+# index -> shape keys a step / render veto sent back; the next load plans them from the race cache again, as a new
+# process would, so only its own placement's vetoes apply
 _CUT_VETOED: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
@@ -1978,12 +1981,7 @@ def _verdict_holds(verdict: dict, index: Any = None) -> bool:
 
 
 def _step_reset(index: int) -> None:
-    """A new load on card ``index``: drop step check state; the plan gets back the tiles last load's vetoes took."""
-    vetoed = _CUT_VETOED.pop(index, None)
-    if vetoed:
-        plan = _CUT_PLAN.setdefault(index, {})
-        for key, entry in vetoed.items():
-            plan[key] = dict(entry)
+    """A new load on card ``index``: drop step check state."""
     for d in (
         _CUT_MIX,
         _CUT_STEP,
@@ -1999,6 +1997,16 @@ def _step_reset(index: int) -> None:
 
 def _swap_reset(index: int) -> None:
     """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
+    if index not in _LOAD_CARDS:
+        # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
+        # denoiser on the card keeps this load's vetoes)
+        vetoed = _CUT_VETOED.pop(index, None) or ()
+        plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
+        for key in vetoed:
+            if plan is not None:
+                plan.pop(key, None)
+            if done is not None:
+                done.discard(key)
     _step_reset(index)
     _LOAD_CARDS.add(index)
     if "place" in _NOTED_PLACE:
@@ -2107,10 +2115,7 @@ def _step_back(index: int, losers: list) -> None:
     plan = _CUT_PLAN.get(index) or {}
     inherited = _CUT_INHERITED.get(index) or {}
     dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
-    saved = _CUT_VETOED.setdefault(index, {})
-    for key, _ in (*losers, *dropped):
-        if plan.get(key) and key not in saved:
-            saved[key] = dict(plan[key])  # buckets, None sentinels and all, as the race left them
+    _CUT_VETOED.setdefault(index, set()).update(key for key, _ in (*losers, *dropped))
     for key, b in losers:
         entry = plan.get(key)
         if entry:
@@ -2226,12 +2231,6 @@ def _step_apply(index: int, logger: Any) -> int:
     return len(losers)
 
 
-def begin_load() -> None:
-    """An image load starts (before any ``install`` of its denoisers): forget the cards and placement of the last."""
-    _LOAD_CARDS.clear()
-    _NOTED_PLACE.clear()
-
-
 def note_placement(
     placement: Any,
     logger: Any = None,
@@ -2245,7 +2244,7 @@ def note_placement(
     _NOTED_PLACE["place"] = place
     if indices is None:
         # this load's cards with an image step session (``_plan_or_defer``): never a card an earlier load left
-        indices = [i for i in _LOAD_CARDS if i in _CUT_LIVE_LATER]
+        indices = [i for i in _LOAD_CARDS if i in _STEP_CARDS]
     for index in list(indices):
         _CUT_PLACE[index] = place
         try:
@@ -3084,6 +3083,7 @@ def cancel_deferred_race(owner: Any = None) -> None:
     if owner is None:
         _CUT_DEFER_KEYS.clear()
         _LOAD_CARDS.clear()
+        _STEP_CARDS.clear()
         _NOTED_PLACE.clear()
         return
     for index in list(_CUT_DEFER_KEYS):

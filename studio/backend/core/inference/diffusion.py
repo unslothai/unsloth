@@ -3297,7 +3297,7 @@ def note_int8_placement(
                 if policy in (OFFLOAD_GROUP, OFFLOAD_STREAMING)
                 else None
             )
-        gemm.note_placement(f"{place}:{residency}" if residency else place, logger)
+        gemm.note_placement(f"{place}:{residency}" if place and residency else place, logger)
     except Exception:  # noqa: BLE001 - the race verdicts stand
         pass
 
@@ -7581,9 +7581,6 @@ class DiffusionBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
-        gemm = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
-        if gemm is not None:
-            gemm.begin_load()
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
