@@ -3342,7 +3342,8 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                     k: round(v, 1) for k, v in timing.items()
                                 }
                                 ok = timing["fused"] <= timing["stock"]
-                                _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
+                                if _latency_clear(timing):
+                                    _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001 - main's path stays; never stored
                                 ok = False
                         if index in _UNLISTED_TIMING:
@@ -3682,6 +3683,15 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+# A latency verdict sticks until the key changes, so a close race (noise on a busy card) is re-measured per process.
+_LATENCY_STORE_MARGIN = 0.05
+
+
+def _latency_clear(timing: dict) -> bool:
+    fused, stock = float(timing["fused"]), float(timing["stock"])
+    return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
 
 
 def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:

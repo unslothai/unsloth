@@ -177,3 +177,18 @@ def test_unlisted_failed_latency_run_is_not_stored(monkeypatch, card):
     monkeypatch.setattr(g8, "_unlisted_latency", broken)
     assert _load(monkeypatch, card)[0] is None
     assert _load(monkeypatch, card)[3] == 1  # measured again
+
+
+@pytest.mark.parametrize("fused", [11.9, 12.1])
+def test_unlisted_close_latency_race_is_not_stored(monkeypatch, card, fused):
+    card["cap"] = (12, 1)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_GEMM_RACE", "0")
+
+    def close(index, cfg):
+        card["latency"] += 1
+        return {"fused": fused, "stock": 12.0}
+
+    monkeypatch.setattr(g8, "_unlisted_latency", close)
+    cfg = _load(monkeypatch, card)[0]
+    assert (cfg == g8._FALLBACK_CONFIG) == (fused <= 12.0)
+    assert _load(monkeypatch, card)[3] == 1  # measured again
