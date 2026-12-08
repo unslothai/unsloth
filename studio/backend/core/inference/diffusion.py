@@ -3292,9 +3292,13 @@ def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     """A layer split replaced the one-card plan whose partial residency the measured reserve priced. Left in place, a
     conditioned request past it would give the split denoiser on-demand offload hooks onto the primary
     (``hook_resident_denoiser``), pulling every block off its card. True when dropped."""
-    if getattr(plan, "layer_split", None) is None or not getattr(
-        pipe, "_unsloth_measured_reserve", None
-    ):
+    from .diffusion_tp2 import is_installed as _tp2_installed
+
+    # TP-2 replaced the same one-card plan: its shards are resident, nothing streams past the reserve
+    split = getattr(plan, "layer_split", None) is not None or _tp2_installed(
+        getattr(pipe, "transformer", None)
+    )
+    if not split or not getattr(pipe, "_unsloth_measured_reserve", None):
         return False
     try:
         pipe._unsloth_measured_reserve = None
@@ -14296,10 +14300,11 @@ class DiffusionBackend:
                     from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
 
                     # the regional compile above ran on the unsplit blocks: eager TP-2 stages replaced them
-                    if speed_applied.get("compiled") and _tp2_uncompiled(
-                        getattr(pipe, "transformer", None)
-                    ):
+                    _tp_tr = getattr(pipe, "transformer", None)
+                    if speed_applied.get("compiled") and _tp2_uncompiled(_tp_tr):
                         speed_applied["compiled"] = False
+                        for _mark in ("_unsloth_regional_compile_kwargs", "_unsloth_compile_guard"):
+                            _tp_tr.__dict__.pop(_mark, None)
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
                     plan = applied_plan(pipe, plan)

@@ -312,3 +312,17 @@ def test_tp_plan_drops_the_one_card_encoder_pin():
     plan = dataclasses.replace(_plan(), resident_text_encoder_mib = 4096)
     out = tp2._tp_plan(plan, {"devices": ["cuda:0", "cuda:1"]})
     assert out.resident_text_encoder_mib is None and out.resident_transformer_mib is None
+
+
+def test_tp_drops_the_one_card_measured_reserve_and_decode_lend():
+    from core.inference import diffusion as D
+
+    m = _tiny()
+    tp2.install(m, CPU2)
+    pipe = SimpleNamespace(transformer = m, _unsloth_measured_reserve = 512)
+    setattr(pipe, D.DECODE_LEND_ATTR, object())
+    assert D._drop_measured_reserve_for_layer_split(pipe, _plan()) is True
+    assert pipe._unsloth_measured_reserve is None and getattr(pipe, D.DECODE_LEND_ATTR) is None
+    one_card = SimpleNamespace(transformer = _tiny(), _unsloth_measured_reserve = 512)
+    assert D._drop_measured_reserve_for_layer_split(one_card, _plan()) is False
+    assert one_card._unsloth_measured_reserve == 512
