@@ -5,7 +5,7 @@
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
 with explicit-rounding PTX (no FMA contraction). Engages per (device, dtype, hidden) only after a bit-exact check and
 a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it.
+disables it. A finished verdict persists per card (diffusion_probe_cache): a mismatch always, a race only when clear.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
@@ -28,6 +29,10 @@ _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 STATS = {"fused": 0, "stock": 0}
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
+_CHECK_ERRORS = [0]  # launch / JIT failures inside ``_check``: such a verdict is never stored
 
 
 def row_mod_enabled() -> bool:
@@ -257,6 +262,7 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
         raise
     except Exception:  # noqa: BLE001 - a JIT / launch failure keeps the stock math
         exact = False
+        _CHECK_ERRORS[0] += 1
     ms: dict = {}
     if exact:
         x, (s0, s1, s2, *_rest), idx, out = _probe(device, dtype, dim, 29, rows = 4096, table_rows = 3)
@@ -268,6 +274,46 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
         )
     use = bool(exact and ms.get("fused", float("inf")) < 0.98 * ms.get("stock", 0.0))
     return {"exact": exact, "use": use, "ms": {k: round(v, 5) for k, v in ms.items()}}
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION, "env": {ROW_MOD_ENV: os.environ.get(ROW_MOD_ENV)}}
+
+
+_STORE = CardStore("h3_rowmod", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict):
+        return None
+    exact, use, ms = got.get("exact"), got.get("use"), got.get("ms")
+    if not (isinstance(exact, bool) and isinstance(use, bool) and isinstance(ms, dict)):
+        return None
+    if exact and not race_clear(ms.get("fused"), ms.get("stock")):
+        return None
+    if use != bool(exact and ms["fused"] < 0.98 * ms["stock"]):  # not this module's pick rule
+        return None
+    return {"exact": exact, "use": use, "ms": dict(ms)}
+
+
+def _storable(found: Any) -> bool:
+    """A mismatch, or a match whose race was clear."""
+    if not isinstance(found, dict) or not isinstance(found.get("exact"), bool):
+        return False
+    ms = found.get("ms") or {}
+    return not found["exact"] or race_clear(ms.get("fused"), ms.get("stock"))
+
+
+def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
+    slot = f"{dtype}|{int(dim)}"
+    found = _stored(index, slot)
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, dim)
+        if _CHECK_ERRORS[0] == errors and _storable(found):
+            _STORE.put(index, slot, found)
+    return found
 
 
 def verdict(x: Any) -> Optional[dict]:
@@ -285,7 +331,7 @@ def verdict(x: Any) -> Optional[dict]:
             return None
         with _LOCK:
             if key not in _VERDICTS:
-                _VERDICTS[key] = _check(x.device, x.dtype, int(x.shape[-1]))
+                _VERDICTS[key] = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
     return _VERDICTS[key]
 
 

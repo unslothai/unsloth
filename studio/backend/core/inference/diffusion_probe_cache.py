@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -540,6 +541,23 @@ class Namespace:
 
     def forget(self) -> None:
         self._tables.clear()
+
+
+# A timed race is stored only when one side is at least this much faster and both timings are finite; a close or
+# broken race is used once and re-measured by the next process.
+RACE_STORE_MARGIN = 0.05
+
+
+def race_clear(
+    a: Any,
+    b: Any,
+    margin: float = RACE_STORE_MARGIN,
+) -> bool:
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+        return False
+    if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0):
+        return False
+    return abs(a - b) >= margin * max(a, b)
 
 
 class CardStore:
