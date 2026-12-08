@@ -4988,7 +4988,11 @@ def _resident_dit_mib(plan: Any) -> int:
 
 
 def _headroom_mib(plan: Any) -> int:
-    return int((getattr(plan, "estimates", None) or {}).get("measured_runtime_headroom_mib") or 0)
+    """The whole-render reserve the placement was sized from (a streamed placement reads its streamed peak)."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(
+        est.get("measured_streamed_headroom_mib") or est.get("measured_runtime_headroom_mib") or 0
+    )
 
 
 def _denoiser_partly_streamed(plan: Any) -> bool:
@@ -5015,12 +5019,9 @@ def _may_split_across_cards(plan: Any) -> bool:
     """A second card could take part of this load (refine_plan_for_multigpu sizes it from the same estimates, and a
     resident split arms graphs): keep the graph envelope there."""
     try:
-        from .diffusion_multigpu import best_secondary, current_selection  # noqa: PLC0415 - import cycle
-
+        from .diffusion_multigpu import current_selection  # noqa: PLC0415 - import cycle
         selection = current_selection()
-        if selection is None:
-            return False
-        return best_secondary(selection, mode = getattr(plan, "requested_mode", None)) is not None
+        return selection is not None and bool(selection.secondaries)
     except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
         return True
 
@@ -5355,6 +5356,11 @@ def prefer_whole_module_offload(
         if calibrated:
             # the generate guard prices it as main's flat whole-module plan
             kept.pop("calibrated_headroom_mib", None)
+        try:
+            # whole-module offload replaces any graph-free group placement: graphs may arm on it
+            pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+        except Exception:  # noqa: BLE001
+            pass
         return replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
@@ -5914,7 +5920,7 @@ def _refine_plan_from_loaded_weights(
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
             sink = _STARVED_HEADROOM.get()
             if sink is not None:
-                sink.append(int(headroom))
+                sink.append(int(estimates.get("measured_streamed_headroom_mib") or headroom))
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)

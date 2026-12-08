@@ -299,3 +299,35 @@ def test_uninstalled_block_graphs_report_the_graph_free_reason(monkeypatch):
     applied = {"cuda_graph": True}
     cg.arm_block_graphs(pipe, applied, target = None, family = None, hooked = True, pinned = True)
     assert pipe._unsloth_cuda_graph_reason == "placed from the graph-free peak"
+
+
+def test_a_graph_free_peak_that_would_pin_the_whole_denoiser_keeps_the_envelope(pipe):
+    # the envelope streams part of the denoiser, the graph-free peak would keep all of it: graphs arm there
+    _prime("step", 2488)
+    _prime("off", 1831, OFF_8G)
+    kept = _place(pipe, free = 11500, total = 12288)
+    assert kept.resident_transformer_mib < 6922
+    assert kept.estimates["measured_runtime_headroom_mib"] == 3072
+    assert not _planned(pipe)
+
+
+def test_the_reserve_compared_is_the_streamed_one():
+    plan = types.SimpleNamespace(
+        estimates = {"measured_runtime_headroom_mib": 7168, "measured_streamed_headroom_mib": 4096}
+    )
+    assert dm._headroom_mib(plan) == 4096
+    assert (
+        dm._headroom_mib(types.SimpleNamespace(estimates = {"measured_runtime_headroom_mib": 3072}))
+        == 3072
+    )
+
+
+def test_a_second_card_in_the_selection_keeps_the_graph_envelope(monkeypatch):
+    import core.inference.diffusion_multigpu as mg
+
+    monkeypatch.setattr(mg, "current_selection", lambda: types.SimpleNamespace(secondaries = (1,)))
+    assert dm._may_split_across_cards(None) is True
+    monkeypatch.setattr(mg, "current_selection", lambda: types.SimpleNamespace(secondaries = ()))
+    assert dm._may_split_across_cards(None) is False
+    monkeypatch.setattr(mg, "current_selection", lambda: None)
+    assert dm._may_split_across_cards(None) is False
