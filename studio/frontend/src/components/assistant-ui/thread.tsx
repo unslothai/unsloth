@@ -5995,7 +5995,7 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
-      // A half-streamed rewrite is not the prompt; later chunks would refill the cleared composer.
+      // Later rewrite chunks would refill the cleared composer.
       if (usePromptEnhanceRun.getState().running) {
         event.preventDefault();
         toast.error("Wait for the prompt rewrite to finish");

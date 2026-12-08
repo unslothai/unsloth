@@ -74,14 +74,13 @@ async function runEnhance(
   if (!before.trim() || usePromptEnhanceRun.getState().running) return;
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
-  // `shown` follows whichever chat is open; `own` stays on the starting chat, so restores land there.
+  // `own` stays on the starting chat; `shown` follows the open one.
   const target = (): Composer | null => own ?? (sameChat() ? shown : null);
   const controller = new AbortController();
-  // The composer's state can trail setText, so any text this run wrote counts as its own.
+  // Composer state can trail setText.
   const ours = new Set([before]);
-  // Set once the draft is settled elsewhere (another writer won, or the chat was left).
   let settled = false;
-  // Anything else writing the draft (dictation, a saved prompt) wins: stop and leave its text.
+  // Another writer won: stop and keep its text.
   const write = (text: string) => {
     const composer = target();
     if (!composer) return;
@@ -94,7 +93,6 @@ async function runEnhance(
       ours.add(text);
       composer.setText(text);
     } catch {
-      // A discarded chat has no composer left to write.
       settled = true;
       controller.abort();
     }
@@ -103,7 +101,7 @@ async function runEnhance(
     if (settled) return;
     write(before);
     if (settled) return;
-    // The chat's saved draft is what it shows when reopened, and it may already hold a partial rewrite.
+    // Reopening restores the saved draft, which may hold a partial rewrite.
     saveDraft?.(before);
     settled = true;
     controller.abort();
@@ -137,7 +135,6 @@ async function runEnhance(
             target()?.setText(before);
             if (!sameChat()) saveDraft?.(before);
           } catch {
-            // The chat is gone.
           }
         },
       },
@@ -227,7 +224,7 @@ export function PromptEnhanceSubmenu({
       own = null;
     }
     const item = aui.threadListItem().getState();
-    // The composer's own draft slot (see draftKey in thread.tsx): a `?q=` chat keeps its own.
+    // Same slot as thread.tsx's draftKey.
     const queryId =
       !item.remoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
     const shared =
@@ -297,7 +294,6 @@ export function PromptEnhanceSubmenu({
           }),
       },
       { label: "Delete", icon: Delete02Icon, onClick: () => deleteOption(o) },
-      // Last: Pin takes the at-rest pin's spot.
       {
         label: o.pinned ? "Unpin" : "Pin",
         icon: o.pinned ? PinOffIcon : PinIcon,
@@ -469,7 +465,6 @@ export function PromptEnhanceSubmenu({
                     value={describe}
                     onChange={(e) => setDescribe(e.target.value)}
                     onKeyDown={(e) => {
-                      // Enter adds a line; Cmd/Ctrl+Enter runs it.
                       if (
                         e.key === "Enter" &&
                         (e.metaKey || e.ctrlKey) &&
