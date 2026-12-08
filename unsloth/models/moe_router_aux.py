@@ -150,6 +150,7 @@ def _exit_packed_scope(*_args, **_kwargs):
     _PACKED_ROWS.depth = depth
     if depth == 0:
         _PACKED_ROWS.value = None
+        _PACKED_ROWS.owner = None  # a strong reference would keep a deleted model's weights alive
         _PACKED_ROWS.decided = False
 
 
@@ -157,6 +158,8 @@ _TAG = "_unsloth_packed_rows"
 
 
 def _tag_router_logits(inner, module, args, output):
+    if torch.compiler.is_compiling():
+        return None  # a Python row count read in the trace would specialize on every split
     rows = getattr(_PACKED_ROWS, "value", None)
     logits = getattr(output, "router_logits", None)
     # Only the model that recorded the row: a reference model run inside its forward keeps its own tokens.
@@ -319,19 +322,19 @@ def install_packed_router_aux_mask(model) -> bool:
         except Exception:
             pass
         for module, fn in ((model, _enter_packed_scope), (inner, _enter_packed_scope)):
-            # Own __dict__: PeftModel / torch.compile wrappers delegate getattr to the wrapped model.
+            # Own __dict__ (read and write): PeftModel / torch.compile wrappers delegate attributes to the wrapped model.
             if isinstance(module, torch.nn.Module) and not module.__dict__.get(
                 "_unsloth_packed_rows_hook", False
             ):
                 module.register_forward_pre_hook(functools.partial(fn, inner), with_kwargs = True)
                 module.register_forward_hook(_exit_packed_scope, always_call = True)
-                module._unsloth_packed_rows_hook = True
+                module.__dict__["_unsloth_packed_rows_hook"] = True
         if not decoder.__dict__.get("_unsloth_packed_rows_hook", False):
             decoder.register_forward_pre_hook(
                 functools.partial(_record_packed_rows_in_scope, inner), with_kwargs = True
             )
             decoder.register_forward_hook(functools.partial(_tag_router_logits, inner))
-            decoder._unsloth_packed_rows_hook = True
+            decoder.__dict__["_unsloth_packed_rows_hook"] = True
         return True
     except Exception:
         return False

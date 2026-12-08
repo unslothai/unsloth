@@ -690,3 +690,49 @@ def test_context_parallel_tail_mask_compiles_once_across_splits():
         if split == (5, 9, 7):
             torch._dynamo.config.error_on_recompile = True
     torch._dynamo.config.error_on_recompile = False
+
+
+def test_packed_forward_does_not_keep_the_model_alive(restore_globals):
+    import gc
+    import weakref
+
+    model = _model()
+    assert _install(model)
+    model(**_packed(_TAIL), output_router_logits = True)
+    ref = weakref.ref(model)
+    del model
+    gc.collect()
+    assert ref() is None
+
+
+def test_install_on_compiled_wrapper_then_eager_model(restore_globals):
+    model = _model()
+    compiled = torch.compile(model, backend = "eager")
+    assert _install(compiled)
+    assert _install(model)
+    out, _ = _run(model, _packed(_TAIL))
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+    torch.testing.assert_close(out.aux_loss, base(rows, _E, _K, None))
+
+
+def test_compiled_model_does_not_specialize_on_real_token_count(restore_globals):
+    model = _model()
+    compiled = torch.compile(model, backend = "eager", fullgraph = True)
+    assert _install(compiled)
+    torch._dynamo.reset()
+    total = sum(_LENS) + _TAIL
+    try:
+        for i, lens in enumerate(((5, 9, 7), (5, 9, 7), (5, 9, 8), (5, 9, 9), (3, 4, 5))):
+            ids = torch.randint(1, 97, (1, total), generator = torch.Generator().manual_seed(i))
+            pos = torch.arange(total)[None]
+            compiled(
+                input_ids = ids,
+                position_ids = pos,
+                packed_seq_lengths = torch.tensor(lens, dtype = torch.int32),
+                output_router_logits = True,
+            )
+            # The first two calls compile twice anyway (transformers' output hooks); none after that.
+            torch._dynamo.config.error_on_recompile = i >= 1
+    finally:
+        torch._dynamo.config.error_on_recompile = False
