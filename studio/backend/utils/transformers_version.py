@@ -1332,6 +1332,11 @@ def _remote_code_tier(cfg: dict | None) -> str | None:
     return min(fits)[3] if fits else None
 
 
+def remote_code_outruns_every_tier(cfg: dict | None) -> bool:
+    """Custom code saved by a transformers newer than the default and every available sidecar."""
+    return _remote_code_min_version(cfg) is not None and _remote_code_tier(cfg) is None
+
+
 def _route_remote_code(
     model_name: str,
     cfg: dict | None,
