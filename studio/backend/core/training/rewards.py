@@ -639,7 +639,7 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
 
 
 # Try it's sample when there is no dataset row yet.
-_SAMPLE_ROW = {"prompt": "", "answer": "72"}
+_SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 
 def preview_scores(
@@ -655,8 +655,8 @@ def preview_scores(
     from core.training.rl import grpo_reward_inputs, reward_keep_columns
 
     if row is None:
-        # No dataset yet: the reference stands in for every compare_to column, as a one-reward tester sends it.
-        row = {**dict.fromkeys(reward_keep_columns(specs), reference), **_SAMPLE_ROW}
+        # No dataset yet: the reference (None is a missing one) stands in for every compare_to column.
+        row = {**_SAMPLE_ROW, **dict.fromkeys(reward_keep_columns(specs), reference)}
         mapping = None
     try:
         prompts, kwargs = grpo_reward_inputs(row, specs, mapping, system_prompt, reference)

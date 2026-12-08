@@ -369,7 +369,15 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
-        if not any(m["role"] != "system" for m in out["prompt"]):
+        if not any(
+            m["role"] != "system" and (m.get("tool_calls") or str(m.get("content") or "").strip())
+            for m in out["prompt"]
+        ):
+            if "prompt" in roles:
+                raise ValueError(
+                    f"{objective.upper()} needs a prompt in every row; a row has an empty "
+                    f"'{roles['prompt']}' cell."
+                )
             raise ValueError(
                 f"{objective.upper()} needs a prompt: map a prompt column under Column roles, or use "
                 "chosen and rejected conversations that share their opening turns."
