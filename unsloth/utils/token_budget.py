@@ -408,7 +408,7 @@ def _padding_free_atoms(batch, total):
     """Packed sequences grouped so each group may end a chunk: a cut is exact only where the dropped
     next-token target is masked. None when fewer than two groups."""
     segments = _segments_of(batch, total)
-    if segments is None or len(segments) < 2:
+    if segments is None or len(segments) < 2 or min(segments) < 0:
         return None
     for key, value in batch.items():
         if key == "packed_seq_lengths" or not isinstance(value, torch.Tensor):
@@ -419,14 +419,19 @@ def _padding_free_atoms(batch, total):
         if total in value.shape[2:]:
             return None
     starts = list(itertools.accumulate(segments[:-1]))
+    # Empty sequences (packing keeps len(ids) == 0) are never cut points: no empty chunks.
+    cuttable = [length > 0 and 0 < start < total for start, length in zip(starts, segments[1:])]
     labels = batch.get("labels")
     # The last token of a chunk loses its next-token target, exact only when that target is masked.
     # Checked even with shift_labels: Unsloth's fast causal LM path builds its loss from labels.
     if isinstance(labels, torch.Tensor):
-        cuts = torch.tensor(starts, device = labels.device)
-        cuttable = (labels[0, cuts] == -100).tolist()
-    else:
-        cuttable = [True] * len(starts)
+        where = [i for i, ok in enumerate(cuttable) if ok]
+        if where:
+            cuts = torch.tensor([starts[i] for i in where], device = labels.device)
+            for i, ok in zip(
+                where, (labels[0, cuts] == -100).reshape(len(where), -1).all(1).tolist()
+            ):
+                cuttable[i] = ok
     atoms = [[segments[0]]]
     for length, ok in zip(segments[1:], cuttable):
         if ok:
@@ -496,12 +501,8 @@ def _equalize_plan(plan, count):
         if best is None:
             return None
         weight, index, start, n = best
-        left = min(
-            range(1, n),
-            key = lambda k: max(
-                sum(sizes[start : start + k]), weight - sum(sizes[start : start + k])
-            ),
-        )
+        prefix = list(itertools.accumulate(sizes[start : start + n - 1]))
+        left = 1 + min(range(n - 1), key = lambda k: max(prefix[k], weight - prefix[k]))
         groups[index : index + 1] = [left, n - left]
     return packed, atoms, sizes, groups
 
@@ -517,7 +518,7 @@ def _plan_chunks(batch, plan):
             lengths = [length for part in atoms[atom : atom + n] for length in part]
         chunk = {}
         for key, value in batch.items():
-            if packed and key == "packed_seq_lengths":
+            if packed and key == "packed_seq_lengths" and isinstance(value, torch.Tensor):
                 chunk[key] = torch.tensor(lengths, dtype = value.dtype, device = value.device)
                 # Each chunk's forward reads its lengths from this tuple instead of the device.
                 chunk[key]._unsloth_lengths_tuple = tuple(lengths)

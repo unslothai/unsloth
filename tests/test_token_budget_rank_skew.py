@@ -8,6 +8,7 @@ must equal the unsplit DDP step. Two CPU ranks over gloo with a real Distributed
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import multiprocessing
 import os
 import sys
@@ -229,3 +230,33 @@ def test_equalize_plan_bisects_the_heaviest_chunk_at_exact_boundaries():
     batch["labels"][0, 1024] = 7
     plan = tb._budget_plan(batch, _BUDGET, whole = True)
     assert len(plan[1]) == 2 and plan[1][0] == [1024, 1024]
+
+
+@pytest.mark.parametrize("segments", [[2048, 2048, 0], [0, 2048, 2048], [2048, 0, 2048]])
+def test_empty_packed_sequences_never_become_cut_points(segments):
+    batch = _packed([s for s in segments if s], seed = 0)
+    batch["packed_seq_lengths"] = torch.tensor(segments, dtype = torch.int32)
+    plan = tb._budget_plan(batch, _BUDGET, whole = True)
+    assert len(plan[1]) == 2
+    chunks = tb._plan_chunks(batch, tb._equalize_plan(plan, 2))
+    assert [c["input_ids"].shape[1] for c in chunks] == [2048, 2048]
+    assert sum(len(c["packed_seq_lengths"]) for c in chunks) == len(segments)
+
+
+def test_over_budget_packed_batch_cuts_only_at_masked_boundaries():
+    batch = _packed([1024, 1024, 1024, 1024, 1024], seed = 0)
+    batch["labels"][0, 2048] = 7
+    chunks = tb.split_batch_by_token_budget(batch, 2048)
+    sizes = [c["input_ids"].shape[1] for c in chunks]
+    assert sum(sizes) == 5120 and len(chunks) > 1
+    stops = list(itertools.accumulate(sizes))[:-1]
+    assert 2048 not in stops
+    assert all(int(batch["labels"][0, stop]) == -100 for stop in stops)
+
+
+def test_per_token_label_vectors_cut_only_where_every_entry_is_masked():
+    batch = _packed([2048, 2048, 2048], seed = 0)
+    batch["labels"] = batch["labels"].unsqueeze(-1).expand(-1, -1, 2).clone()
+    batch["labels"][0, 2048, 1] = 7
+    chunks = tb.split_batch_by_token_budget(batch, 4096)
+    assert [c["input_ids"].shape[1] for c in chunks] == [4096, 2048]
