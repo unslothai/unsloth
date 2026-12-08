@@ -4378,6 +4378,17 @@ def _check_vocab_rows(local, rows):
         )
 
 
+def _fp32_out_projection(x, W):
+    """Float32 logits of a frozen half shard without a float32 copy of it (the zoo's fp32-out GEMM), else None."""
+    try:
+        from unsloth_zoo.fused_losses.chunked_logprob import fp32_out_linear, fp32_out_linear_ok
+    except Exception:
+        return None
+    if not fp32_out_linear_ok(W):
+        return None
+    return fp32_out_linear(x.reshape(-1, x.shape[-1]), W).reshape(*x.shape[:-1], W.shape[0])
+
+
 def _vocab_head_local(
     head,
     x,
@@ -4390,9 +4401,13 @@ def _vocab_head_local(
     W = _local(weight)
     rows = head.__dict__.get("_unsloth_vocab_rows")
     _check_vocab_rows(W, rows)
-    if dtype is not None and W.dtype != dtype:
-        W = W.to(dtype)
-    y = F.linear(x.to(W.dtype), W)
+    y = None
+    if dtype == torch.float32 and W.dtype in (torch.float16, torch.bfloat16):
+        y = _fp32_out_projection(x, W)
+    if y is None:
+        if dtype is not None and W.dtype != dtype:
+            W = W.to(dtype)
+        y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
             if adapter not in head.lora_A.keys():
@@ -4828,12 +4843,15 @@ def vocab_parallel_head_for(weight):
     matches = [h for h in layout if _same_values(_weight(h)[0], weight)]
     if not matches:
         return None
-    if len(matches) > 1 and any(_head_lora_active(h) for h in matches):
-        raise RuntimeError(
-            "Unsloth: a cast lm_head weight matches several vocab-parallel heads with LoRA adapters; pass the "
-            "head's own weight to the scorer."
-        )
-    matches = matches[-1:]
+    if len(matches) > 1:
+        # Only the policy head is pre-cast by the zoo (its fp32 copy); a frozen same-checkpoint copy has no adapter.
+        adapted = [h for h in matches if _head_lora_active(h)]
+        if len(adapted) > 1:
+            raise RuntimeError(
+                "Unsloth: a cast lm_head weight matches several vocab-parallel heads with LoRA adapters; pass the "
+                "head's own weight to the scorer."
+            )
+        matches = adapted or matches[-1:]
     key = id(weight)
     _VOCAB_CASTS[key] = (
         weakref.ref(weight, lambda _, key = key: _VOCAB_CASTS.pop(key, None)),
@@ -4987,6 +5005,20 @@ _VOCAB_SCORER_POSITIONAL = (
 )
 
 
+def _vocab_row_cap(head, cap):
+    """Tile rows under the scorer's ``max_rows_per_chunk`` (kwarg, else UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK; 0 = none)."""
+    import os
+
+    if cap is None:
+        try:
+            cap = int(os.environ.get("UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK", "0").strip())
+        except ValueError:
+            cap = 0
+    width = head.__dict__["_unsloth_vocab_rows"][1]
+    rows = max(1, _VOCAB_CHUNK_BYTES // (4 * width))
+    return min(rows, int(cap)) if cap and int(cap) > 0 else rows
+
+
 def _vocab_fp32_head(head, options):
     """The scorer's fp32 lm_head flag as the zoo resolves it (an explicit kwarg, else its default for this head),
     so old- and current-policy passes project alike whether or not the caller pre-cast the weight."""
@@ -5037,6 +5069,7 @@ def _vocab_rl_scorer(original):
             return_entropy = bool(options.get("return_entropy", False)),
             entropy_requires_grad = options.get("entropy_requires_grad", True) is not False,
             dtype = _vocab_scorer_dtype(head, lm_head, _vocab_fp32_head(head, options)),
+            tile_rows = _vocab_row_cap(head, options.get("max_rows_per_chunk")),
         )
 
     scorer._unsloth_vocab_parallel = True

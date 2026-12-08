@@ -588,7 +588,7 @@ def _hidden_state_logps(route, hidden, targets, mask, temperature):
         targets.to(head.weight.device),
         bias = head.bias,
         mask = mask.to(head.weight.device),
-        temperature = float(temperature),
+        temperature = 1.0 if temperature is None else float(temperature),
         logit_scale_multiply = multiply,
         logit_scale_divide = divide,
         logit_softcapping = softcap,

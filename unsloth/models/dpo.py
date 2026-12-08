@@ -143,6 +143,9 @@ def _global_module_hooks():
 def _vocab_parallel_head(unwrapped, head):
     if head is None or not head.__dict__.get("_unsloth_vocab_parallel"):
         return None
+    tp = sys.modules.get("unsloth.models.tp_native")
+    if tp is None or not tp._vocab_logprobs_enabled():
+        return None
     weight = getattr(head, "weight", None)
     if type(weight).__name__ != "DTensor" or _global_module_hooks():
         return None

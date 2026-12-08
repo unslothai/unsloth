@@ -429,6 +429,18 @@ def _case_scorers(rank, world, tmp, head):
         for dtype in (None, torch.bfloat16)
     ]
 
+    out["row_cap"] = (tpn._vocab_row_cap(vp_head, 32), tpn._vocab_row_cap(vp_head, 0) > 32)
+    os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"] = "0"
+    try:
+        out["dpo_opt_out"] = dpo._output_head(trainer, model)[1]
+    finally:
+        del os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"]
+    with torch.no_grad():
+        out["opd_temperature_none"] = (
+            opd._hidden_state_logps(route, h, t, mask, None),
+            opd._hidden_state_logps(route, h, t, mask, 1.0),
+        )
+
     # RLOO / PPO fused_head: admitted only when asked, then scored per vocab slice.
     import unsloth.models._fused_rl_logprobs as fused_rl
 
@@ -595,6 +607,9 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
             assert res["fallback_dtype"] == torch.float32
         assert res["fp32_flags"] == (True, False)
         assert res["top1_half"] == [False, True]
+        assert res["row_cap"] == (32, True)
+        assert res["dpo_opt_out"] is None
+        assert torch.equal(*res["opd_temperature_none"])
         assert res["fused_head_default"] is False and res["fused_head_vocab"] is True
         assert res["rloo_logps"] is not None and res["rloo_gathers"] == 0
         _close(res["rloo_logps"], res["dpo_v1_ref"][0], "rloo logps", rtol = 1e-4)
