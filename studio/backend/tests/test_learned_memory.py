@@ -87,7 +87,8 @@ def test_forgetting_a_key_that_is_not_saved_is_not_reported_as_forgotten(db):
     result = _write("dietary_preference", None)
     assert result.startswith("Memory unchanged: no personal memory has the key dietary_preference")
     assert "already holds" not in result
-    assert "without repeating this call" in result
+    assert "without calling update_memory again" in result
+    assert "exact key" not in result
     assert "note_0f1e2d3c4b5a6978" in memory.read()["entries"]
 
 
