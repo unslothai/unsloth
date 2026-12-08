@@ -110,6 +110,9 @@ interface DesktopPreflightResult {
 }
 
 const MANAGED_ENVIRONMENT_POLL_MS = 5_000;
+// Low frequency on purpose: a hub that goes down mid-session only needs to surface
+// within a minute, and the tick reuses the same verification as the initial connect.
+const REMOTE_HUB_HEALTH_POLL_MS = 60_000;
 // Five minutes; bounds only a gate held outside this app, e.g. a terminal update at a prompt.
 const MANAGED_ENVIRONMENT_WAIT_POLLS = 60;
 
@@ -213,6 +216,10 @@ export function useTauriBackend() {
   const isExternalServer = externalServerPort !== null;
   const externalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const externalPollAbortedRef = useRef(false);
+  // Low-frequency health poll for the active remote hub; local mode never starts one.
+  const remoteHubHealthPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Whether the latest poll tick failed, so only a recovery tick restores running status.
+  const remoteHubHealthFailedRef = useRef(false);
   const environmentWaitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const environmentWaitPollsRef = useRef(0);
   const authFailureRef = useRef<string | null>(getTauriAuthFailure());
@@ -332,13 +339,25 @@ export function useTauriBackend() {
     // Retry and the startup effect can both request the same reconnect; the first one owns it.
     const currentTarget = getApiTarget();
     if (
-      (statusRef.current === "running" || statusRef.current === "checking") &&
+      statusRef.current === "running" &&
       currentTarget.kind === "remote" &&
       currentTarget.profileId === profile.id
     ) {
+      // Already connected (e.g. a StrictMode remount re-ran the startup effect):
+      // make sure the health poll survived the remount instead of verifying again.
+      startRemoteHubHealthPoll(profile);
+      return;
+    }
+    if (
+      statusRef.current === "checking" &&
+      currentTarget.kind === "remote" &&
+      currentTarget.profileId === profile.id
+    ) {
+      // A connect for this profile is already verifying; it starts the poll on success.
       return;
     }
     stopExternalServerPoll();
+    stopRemoteHubHealthPoll();
     stopManagedEnvironmentWait();
     setError(null);
     clearAuthFailure();
@@ -356,8 +375,11 @@ export function useTauriBackend() {
         return;
       }
       setRunningStatus();
+      startRemoteHubHealthPoll(profile);
     } catch (cause) {
       if (generation !== remoteGenerationRef.current) return;
+      // A hub that was never healthy gets no poll; the next tick would only re-report it.
+      stopRemoteHubHealthPoll();
       setBackendError(String(cause));
     }
   }
@@ -379,6 +401,7 @@ export function useTauriBackend() {
     // Persist first: the reset reloads before this function can continue.
     selectConnectionProfile(null);
     stopExternalServerPoll();
+    stopRemoteHubHealthPoll();
     stopManagedEnvironmentWait();
     try {
       if (
@@ -413,6 +436,7 @@ export function useTauriBackend() {
 
   /** Another hub needs the old account-scoped state gone before its first request. */
   async function activateRemoteProfile(profile: ConnectionProfile) {
+    stopRemoteHubHealthPoll();
     mountedRef.current = false;
     setProfileHydrationError(null);
     setError(null);
@@ -432,6 +456,53 @@ export function useTauriBackend() {
       return;
     }
     activateStartupProfile({ kind: "remote", profile });
+  }
+
+  function stopRemoteHubHealthPoll() {
+    if (remoteHubHealthPollRef.current) {
+      clearInterval(remoteHubHealthPollRef.current);
+      remoteHubHealthPollRef.current = null;
+    }
+  }
+
+  /**
+   * Low-frequency health check for the active remote hub. A tick failure surfaces
+   * through the existing error path (so the tray follows) without falling back to
+   * loopback and without clearing the profile's session tokens: a transport
+   * failure is not an auth rejection. The next tick is the retry; a tick that
+   * succeeds after a failure restores running status without a manual retry.
+   * Stale ticks for a superseded generation do nothing.
+   */
+  function startRemoteHubHealthPoll(profile: ConnectionProfile) {
+    if (!isRemoteProfileActive()) return;
+    stopRemoteHubHealthPoll();
+    const generation = remoteGenerationRef.current;
+    remoteHubHealthFailedRef.current = false;
+    const pollIsCurrent = () =>
+      generation === remoteGenerationRef.current &&
+      startupProfileRef.current?.kind === "remote" &&
+      startupProfileRef.current.profile.id === profile.id;
+    remoteHubHealthPollRef.current = setInterval(async () => {
+      if (!pollIsCurrent()) return;
+      try {
+        await verifyStudioHub(profile.hubUrl);
+      } catch (cause) {
+        if (!pollIsCurrent()) return;
+        // Keep the failed target remote: never fall back to loopback, and never
+        // clear the session tokens for a transport failure.
+        remoteHubHealthFailedRef.current = true;
+        setBackendError(
+          `The Studio hub at ${profile.hubUrl} stopped responding: ${String(cause)}`,
+        );
+        return;
+      }
+      if (!pollIsCurrent()) return;
+      if (remoteHubHealthFailedRef.current) {
+        remoteHubHealthFailedRef.current = false;
+        clearBackendError();
+        setRunningStatus();
+      }
+    }, REMOTE_HUB_HEALTH_POLL_MS);
   }
 
   function stopExternalServerPoll() {
@@ -904,6 +975,7 @@ export function useTauriBackend() {
     elevationResumeRef.current = null;
     setExternalServerPort(null);
     stopExternalServerPoll();
+    stopRemoteHubHealthPoll();
     stopManagedEnvironmentWait();
     seenStepsRef.current.clear();
     if (resumeForcedRepair) {
@@ -1098,6 +1170,7 @@ export function useTauriBackend() {
     return () => {
       disposed = true;
       remoteGenerationRef.current += 1;
+      stopRemoteHubHealthPoll();
     };
   }, []);
 
@@ -1138,6 +1211,7 @@ export function useTauriBackend() {
       // Fence any in-flight hub connection or local publication before awaiting the reset.
       ++remoteGenerationRef.current;
       stopExternalServerPoll();
+      stopRemoteHubHealthPoll();
       stopManagedEnvironmentWait();
       if (profileId === null) {
         void switchToLocal();
@@ -1336,6 +1410,7 @@ export function useTauriBackend() {
       disposed = true;
       cleanup.forEach((fn) => fn());
       stopExternalServerPoll();
+      stopRemoteHubHealthPoll();
       stopManagedEnvironmentWait();
     };
   }, []);

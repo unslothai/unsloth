@@ -143,14 +143,30 @@ after(() => {
   else Reflect.deleteProperty(globalThis, "window");
 });
 
-function installWindow(): void {
+function installWindow(): {
+  emit: (type: string, detail?: unknown) => void;
+} {
+  const listeners = new Map<string, Set<(event: Event) => void>>();
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
+      addEventListener: (type: string, listener: (event: Event) => void) => {
+        const registered = listeners.get(type) ?? new Set<(event: Event) => void>();
+        registered.add(listener);
+        listeners.set(type, registered);
+      },
+      removeEventListener: (type: string, listener: (event: Event) => void) => {
+        listeners.get(type)?.delete(listener);
+      },
     },
   });
+  return {
+    emit: (type: string, detail?: unknown) => {
+      for (const listener of listeners.get(type) ?? []) {
+        listener({ type, detail } as unknown as Event);
+      }
+    },
+  };
 }
 
 const LOCAL_LIFECYCLE_COMMANDS = [
@@ -174,7 +190,40 @@ function backendHarness(
 ) {
   const runtime = reactRuntime();
   t.after(() => runtime.unmount());
-  installWindow();
+  const { emit: emitWindowEvent } = installWindow();
+  // Capture intervals instead of letting them run on real time: the remote hub
+  // health poll is 60 s, so tests fire its callback directly.
+  type CapturedInterval = {
+    id: number;
+    callback: () => void | Promise<void>;
+    ms: number;
+  };
+  const intervals: CapturedInterval[] = [];
+  let nextIntervalId = 0;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const id = ++nextIntervalId;
+    intervals.push({
+      id,
+      callback: () => callback(...args),
+      ms: ms ?? 0,
+    });
+    return id;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id?: unknown) => {
+    const index = intervals.findIndex((interval) => interval.id === id);
+    if (index >= 0) intervals.splice(index, 1);
+  }) as typeof clearInterval;
+  t.after(() => {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  });
+  const hubVerifications: string[] = [];
+  const defaultVerify = async () => ({
+    service: "Unsloth UI Backend",
+    studioRootId: "root",
+  });
   const storedState: ProfileState = {
     profiles: options.profileState.profiles.map((profile) => ({ ...profile })),
     selectedProfileId: options.profileState.selectedProfileId,
@@ -240,9 +289,10 @@ function backendHarness(
           selected.push(profileId);
           storedState.selectedProfileId = profileId;
         },
-        verifyStudioHub:
-          options.verify ??
-          (async () => ({ service: "Unsloth UI Backend", studioRootId: "root" })),
+        verifyStudioHub: (...args: unknown[]) => {
+          hubVerifications.push(String(args[0]));
+          return (options.verify ?? defaultVerify)();
+        },
       },
       "@/lib/account-transition": {
         switchBrowserAccountProfile: async () => false,
@@ -323,6 +373,10 @@ function backendHarness(
     remoteTargets,
     localTargets,
     selected,
+    intervals,
+    hubVerifications,
+    emitWindowEvent,
+    unmount: () => runtime.unmount(),
     settle: () => runtime.settle(() => hook.useTauriBackend()),
     // React 18 StrictMode mounts, runs effect cleanups, then mounts again with state
     // and refs preserved: the hydration effect runs twice for one mount.
@@ -501,6 +555,156 @@ test("a failed hub exposes retry, remote sign-in, and explicit local recovery wi
   result = await run.settle();
   assert.equal(result.status, "running");
   assert.equal(run.commands.includes("desktop_preflight"), false);
+});
+
+test("a successful remote connect starts a 60-second hub health poll for the active hub only", async (t) => {
+  const run = backendHarness(t, { profileState: REMOTE_STATE });
+  const result = await run.settle();
+
+  assert.equal(result.status, "running");
+  assert.equal(run.intervals.length, 1, "no health poll started after connect");
+  assert.equal(run.intervals[0].ms, 60_000, "the health poll runs faster than 60 s");
+  assert.deepEqual(run.hubVerifications, ["https://studio.example.com/base"]);
+});
+
+test("local mode starts no hub health poll", async (t) => {
+  const run = backendHarness(t, {
+    profileState: { profiles: REMOTE_STATE.profiles, selectedProfileId: null },
+  });
+  const result = await run.settle();
+
+  assert.equal(result.status, "not-installed");
+  assert.deepEqual(run.intervals, []);
+  assert.deepEqual(run.hubVerifications, []);
+});
+
+test("a failed hub connect starts no health poll", async (t) => {
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    verify: async () => {
+      throw new Error("hub unavailable");
+    },
+  });
+  const result = await run.settle();
+
+  assert.equal(result.status, "error");
+  assert.deepEqual(run.intervals, [], "a never-healthy hub must not be polled");
+  assert.equal(run.hubVerifications.length, 1);
+});
+
+test("a failing health tick surfaces the error without falling back or clearing the profile", async (t) => {
+  let healthy = true;
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    verify: async () => {
+      if (!healthy) throw new Error("hub unavailable");
+      return { service: "Unsloth UI Backend", studioRootId: "root" };
+    },
+  });
+  let result = await run.settle();
+  assert.equal(result.status, "running");
+  assert.equal(run.intervals.length, 1);
+
+  healthy = false;
+  await run.intervals[0].callback();
+  result = await run.settle();
+
+  assert.equal(result.status, "error");
+  assert.match(result.error ?? "", /stopped responding/);
+  assert.match(result.error ?? "", /studio\.example\.com/);
+  assert.ok(result.remoteRecovery, "the failure must offer remote recovery");
+  assert.deepEqual(run.remoteTargets, [
+    { profileId: "office", baseUrl: "https://studio.example.com/base" },
+  ]);
+  assert.deepEqual(run.localTargets, [], "the failed tick fell back to loopback");
+  assert.deepEqual(run.selected, [], "the failed tick changed the selected profile");
+  assert.equal(run.commands.includes("desktop_preflight"), false);
+  assert.equal(run.intervals.length, 1, "the poll must keep running; the next tick is the retry");
+});
+
+test("a succeeding health tick after a failure restores running status", async (t) => {
+  let healthy = true;
+  const run = backendHarness(t, {
+    profileState: REMOTE_STATE,
+    verify: async () => {
+      if (!healthy) throw new Error("hub unavailable");
+      return { service: "Unsloth UI Backend", studioRootId: "root" };
+    },
+  });
+  let result = await run.settle();
+  assert.equal(result.status, "running");
+
+  healthy = false;
+  await run.intervals[0].callback();
+  result = await run.settle();
+  assert.equal(result.status, "error");
+  assert.ok(result.remoteRecovery);
+
+  healthy = true;
+  await run.intervals[0].callback();
+  result = await run.settle();
+
+  assert.equal(result.status, "running");
+  assert.equal(result.error, null, "the recovered tick left the old error set");
+  assert.equal(result.remoteRecovery, null);
+  assert.deepEqual(run.hubVerifications, [
+    "https://studio.example.com/base",
+    "https://studio.example.com/base",
+    "https://studio.example.com/base",
+  ]);
+});
+
+test("a profile switch stops the old hub's poll and a stale tick does nothing", async (t) => {
+  const run = backendHarness(t, { profileState: REMOTE_STATE });
+  let result = await run.settle();
+  assert.equal(result.status, "running");
+  assert.equal(run.intervals.length, 1);
+  const staleTick = run.intervals[0].callback;
+
+  run.emitWindowEvent("unsloth:connection-profile-selected", { profileId: "tailnet" });
+  result = await run.settle();
+
+  assert.equal(result.status, "running");
+  assert.deepEqual(run.hubVerifications, [
+    "https://studio.example.com/base",
+    "http://studio.tail1234.ts.net:8000",
+  ]);
+  assert.deepEqual(run.remoteTargets.at(-1), {
+    profileId: "tailnet",
+    baseUrl: "http://studio.tail1234.ts.net:8000",
+  });
+  assert.equal(run.intervals.length, 1, "the old poll was not stopped on switch");
+
+  await staleTick();
+  await run.settle();
+  assert.equal(
+    run.hubVerifications.length,
+    2,
+    "a stale tick for the old hub still verified it",
+  );
+
+  await run.intervals[0].callback();
+  result = await run.settle();
+  assert.equal(result.status, "running");
+  assert.deepEqual(run.hubVerifications.at(-1), "http://studio.tail1234.ts.net:8000");
+});
+
+test("unmount stops the health poll and a stale tick does nothing", async (t) => {
+  const run = backendHarness(t, { profileState: REMOTE_STATE });
+  const result = await run.settle();
+  assert.equal(result.status, "running");
+  assert.equal(run.intervals.length, 1);
+  const staleTick = run.intervals[0].callback;
+
+  run.unmount();
+
+  assert.deepEqual(run.intervals, [], "unmount left the health poll running");
+  await staleTick();
+  assert.equal(
+    run.hubVerifications.length,
+    1,
+    "a tick after unmount still verified the hub",
+  );
 });
 
 test("local recovery selects local and performs exactly one ordinary preflight without stopping a server", async (t) => {
