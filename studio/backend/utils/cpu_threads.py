@@ -232,18 +232,63 @@ def _cgroup_v2_cpu_quota(
         path = os.path.dirname(path)
 
 
-def _cgroup_v1_cpu_quota(dirs: tuple = ()) -> Optional[float]:
-    """cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us in CPUs (fractional); None if unlimited (-1) or absent."""
+def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: str = _PROC_CGROUP) -> Optional[float]:
+    """Tightest cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us over this cgroup's cpu path and its parents, in CPUs
+    (fractional); None if unlimited (-1) or absent. A namespaced mount has no such path and falls back to its root."""
+    rel = "/"
+    try:
+        with open(proc_cgroup, encoding = "utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":", 2)
+                if len(parts) == 3 and "cpu" in parts[1].split(","):
+                    rel = parts[2] or "/"
+                    break
+    except OSError:
+        pass
     for root in dirs or _CGROUP_V1_CPU_DIRS:
-        try:
-            with open(os.path.join(root, "cpu.cfs_quota_us"), encoding = "utf-8") as f:
-                quota = int(f.read().strip())
-            with open(os.path.join(root, "cpu.cfs_period_us"), encoding = "utf-8") as f:
-                period = int(f.read().strip())
-        except (OSError, ValueError):
+        if not os.path.isdir(root):
             continue
-        return quota / period if quota > 0 and period > 0 else None
+        limit: Optional[float] = None
+        found = False
+        path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+        while True:
+            try:
+                with open(os.path.join(path, "cpu.cfs_quota_us"), encoding = "utf-8") as f:
+                    quota = int(f.read().strip())
+                with open(os.path.join(path, "cpu.cfs_period_us"), encoding = "utf-8") as f:
+                    period = int(f.read().strip())
+                found = True
+                if quota > 0 and period > 0:
+                    limit = quota / period if limit is None else min(limit, quota / period)
+            except (OSError, ValueError):
+                pass
+            if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
+                break
+            path = os.path.dirname(path)
+        if found:
+            return limit
     return None
+
+
+def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
+    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
+    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
+    mask or the topology is unreadable."""
+    try:
+        allowed = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
+        return None
+    cores: set = set()
+    for cpu in allowed:
+        try:
+            with open(f"{sysfs}/cpu{cpu}/topology/thread_siblings_list", encoding = "utf-8") as f:
+                siblings = f.read().strip()
+        except OSError:
+            return None
+        if not siblings:
+            return None
+        cores.add(siblings)
+    return len(cores) or None
 
 
 def _cpu_quota_cpus() -> Optional[int]:
@@ -263,16 +308,17 @@ def _cpu_quota_cpus() -> Optional[int]:
 
 
 def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
-    """Default OpenMP / MKL pools to the CPU quota when it is below the CPUs this process can see; a user's own
-    value always wins. Returns that quota, else None."""
+    """Default OpenMP / MKL pools to the CPU quota when it is below the physical cores this process may use (torch's
+    own default), else the visible CPUs; a user's value for either pool keeps both untouched (torch reads MKL's
+    over OMP's). Returns the quota when it is below that count, else None."""
     try:
         quota = _cpu_quota_cpus()
-        if quota is None or quota >= _usable_cpus():
+        if quota is None or quota >= (_linux_physical_cores() or _usable_cpus()):
             return None
     except Exception:  # noqa: BLE001 -- a thread default must never break startup
         return None
-    for variable in _QUOTA_POOL_ENV_VARS:
-        if not environ.get(variable, "").strip():
+    if not any(environ.get(variable, "").strip() for variable in _QUOTA_POOL_ENV_VARS):
+        for variable in _QUOTA_POOL_ENV_VARS:
             environ[variable] = str(quota)
     return quota
 

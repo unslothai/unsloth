@@ -16,6 +16,7 @@ def host(monkeypatch):
         monkeypatch.setattr(cpu_threads, "_usable_cpus", lambda: cpus)
         monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: quota)
         monkeypatch.setattr(cpu_threads, "_openblas_memory_headroom", lambda: None)
+        monkeypatch.setattr(cpu_threads, "_linux_physical_cores", lambda *a, **k: None)
 
     return set_host
 
@@ -44,12 +45,39 @@ def test_openblas_default_never_exceeds_the_quota(host, quota, want):
     assert env["OPENBLAS_NUM_THREADS"] == want
 
 
-def test_a_users_own_pool_size_wins(host):
+@pytest.mark.parametrize("user", ["OMP_NUM_THREADS", "MKL_NUM_THREADS"])
+def test_a_users_own_pool_size_keeps_both_pools(host, user):
+    # torch reads MKL_NUM_THREADS over OMP_NUM_THREADS: seeding the other would override the user's count.
     host(255, 4)
-    env = {"OMP_NUM_THREADS": "16"}
+    env = {user: "1"}
     configure_cpu_threads(env)
-    assert env["OMP_NUM_THREADS"] == "16"
-    assert env["MKL_NUM_THREADS"] == "4"
+    assert env == {user: "1", "OPENBLAS_NUM_THREADS": "4"}
+
+
+@pytest.mark.parametrize("quota, seeded", [(48, False), (40, True)])
+def test_a_quota_above_the_physical_cores_leaves_torchs_default(host, monkeypatch, quota, seeded):
+    # 48 cores / 96 threads: torch already runs 48, so a 48-CPU quota must not raise it.
+    host(96, quota)
+    monkeypatch.setattr(cpu_threads, "_linux_physical_cores", lambda *a, **k: 48)
+    env = {}
+    configure_cpu_threads(env)
+    assert ("OMP_NUM_THREADS" in env) is seeded
+
+
+def test_cgroup_v1_walks_this_cgroups_cpu_path(tmp_path):
+    root = tmp_path / "cpu,cpuacct"
+    leaf = root / "system.slice" / "job.service"
+    leaf.mkdir(parents = True)
+    for d, q in ((root, "-1"), (root / "system.slice", "-1"), (leaf, "200000")):
+        (d / "cpu.cfs_quota_us").write_text(q + "\n")
+        (d / "cpu.cfs_period_us").write_text("100000\n")
+    proc = tmp_path / "cgroup"
+    proc.write_text("5:memory:/x\n3:cpu,cpuacct:/system.slice/job.service\n0::/\n")
+    assert cpu_threads._cgroup_v1_cpu_quota((str(root),), str(proc)) == pytest.approx(2.0)
+    # A namespaced mount shows the host path in /proc/self/cgroup but only its own cgroup at the root.
+    proc.write_text("3:cpu,cpuacct:/docker/abc\n")
+    (root / "cpu.cfs_quota_us").write_text("300000\n")
+    assert cpu_threads._cgroup_v1_cpu_quota((str(root),), str(proc)) == pytest.approx(3.0)
 
 
 def test_unsloth_cpu_threads_still_decides(host):
