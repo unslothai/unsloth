@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""LoRA on a block-fp8 or ModelOpt checkpoint keeps the weights as stored, so the training estimate sizes them
+from the safetensors bytes (minus the frozen n-gram table kept off the GPU), not as 16-bit weights."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from utils.hardware import hardware
+from utils.hardware.vram_estimation import frozen_table_params
+
+QWEN4_TEXT = dict(
+    model_type = "qwen4_moe_text",
+    hidden_size = 2048,
+    num_hidden_layers = 40,
+    num_attention_heads = 16,
+    num_key_value_heads = 2,
+    head_dim = 256,
+    vocab_size = 248320,
+    num_experts = 256,
+    num_experts_per_tok = 8,
+    moe_intermediate_size = 512,
+    shared_expert_intermediate_size = 512,
+    tie_word_embeddings = False,
+    ngram_vocab_size_base = 10000000,
+    ngram_size = 3,
+    heads_per_ngram = 8,
+    ple_embed_dim = 2048,
+    make_ngram_vocab_size_divisible_by = 512,
+    ple_layer_ids = [2],
+    hc_count = 4,
+)
+# Hub safetensors bytes of the two Qwen4-35B-A3B checkpoints and the bf16 parameter count of the repo.
+FP8_BYTES = 60_200_000_000
+NVFP4_BYTES = 46_900_000_000
+BF16_PARAMS = 56_823_261_843
+GB = 1024**3
+
+FP8_QUANT = {
+    "quant_method": "fp8",
+    "weight_block_size": [128, 128],
+    "modules_to_convert": ["ple.ple_embedding.ngram_embedding"],
+}
+MODELOPT_QUANT = {
+    "quant_method": "modelopt",
+    "quant_algo": "MIXED_PRECISION",
+    "quantized_layers": {
+        "model.language_model.layers.0.mlp.experts": {"quant_algo": "NVFP4", "group_size": 16},
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding": {"quant_algo": "FP8"},
+    },
+}
+
+
+def _ns(d):
+    if isinstance(d, dict):
+        return SimpleNamespace(**{k: _ns(v) for k, v in d.items()})
+    return d
+
+
+def _config(quant = None):
+    cfg = {"model_type": "qwen4_moe", "text_config": QWEN4_TEXT}
+    if quant is not None:
+        cfg["quantization_config"] = quant
+    return _ns(cfg)
+
+
+@pytest.fixture
+def estimate(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    monkeypatch.setattr(
+        hardware, "estimate_fp16_model_size_bytes", lambda *a, **k: (BF16_PARAMS * 2, "safetensors")
+    )
+    monkeypatch.setattr(
+        hardware, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: name
+    )
+    monkeypatch.setattr(
+        hardware, "_determine_attention_impl_for_gpu_estimate", lambda *a, **k: "sdpa"
+    )
+    monkeypatch.setattr(hardware, "_get_local_weight_size_bytes", lambda *a, **k: None)
+    state = {"fp8_cards": True, "hub_bytes": None, "hub_calls": 0}
+
+    def hub_bytes(*a, **k):
+        state["hub_calls"] += 1
+        return state["hub_bytes"]
+
+    monkeypatch.setattr(hardware, "_get_hf_safetensors_file_bytes", hub_bytes, raising = False)
+    monkeypatch.setattr(
+        hardware, "_fp8_weights_stay_fp8", lambda: state["fp8_cards"], raising = False
+    )
+
+    def run(
+        config,
+        stored,
+        load_in_4bit,
+        training_type = "LoRA/QLoRA",
+    ):
+        state["hub_bytes"] = stored
+        monkeypatch.setattr(hardware, "_load_config_for_gpu_estimate", lambda *a, **k: config)
+        required, meta = hardware.estimate_required_model_memory_gb(
+            "org/Qwen4-35B-A3B-X",
+            training_type = training_type,
+            load_in_4bit = load_in_4bit,
+            batch_size = 1,
+            max_seq_length = 2048,
+        )
+        return required, meta["vram_breakdown"]["model_weights_gb"], meta
+
+    run.state = state
+    return run
+
+
+def test_fp8_lora_sizes_the_stored_fp8_weights(estimate):
+    config = _config(FP8_QUANT)
+    _, weights_gb, meta = estimate(config, FP8_BYTES, load_in_4bit = False)
+    table = frozen_table_params(config)  # stored as fp8: one byte per element
+    assert weights_gb == pytest.approx((FP8_BYTES - table) / GB, abs = 0.01)
+    assert meta["prequantized_weight_gb"] == pytest.approx(weights_gb, abs = 0.01)
+    _, bf16_weights_gb, _ = estimate(_config(), None, load_in_4bit = False)
+    assert weights_gb < 0.6 * bf16_weights_gb
+
+
+def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
+    # Core drops load_in_4bit for a ModelOpt checkpoint: it trains LoRA on the packed NVFP4 weights either way.
+    config = _config(MODELOPT_QUANT)
+    table = frozen_table_params(config)
+    for load_in_4bit in (False, True):
+        _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
+        assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
+
+
+def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
+    # load_in_4bit on a block-fp8 checkpoint converts it to NF4 while loading: the qlora sizing applies.
+    _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = True)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = True)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
+def test_fp8_below_sm89_stays_16bit(estimate):
+    # Core dequantizes an fp8 checkpoint to 16 bit on cards without fp8 support.
+    estimate.state["fp8_cards"] = False
+    _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = False)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
+def test_full_finetuning_and_unquantized_repos_are_unchanged(estimate):
+    _, full_q, _ = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, False, "Full Finetuning")
+    _, full_plain, _ = estimate(_config(), None, False, "Full Finetuning")
+    assert full_q == full_plain
+    estimate.state["hub_calls"] = 0
+    _, _, meta = estimate(_config(), None, load_in_4bit = False)
+    assert estimate.state["hub_calls"] == 0 and "prequantized_weight_gb" not in meta
+
+
+def test_unknown_stored_size_falls_back_to_16bit(estimate):
+    _, quantized, _ = estimate(_config(MODELOPT_QUANT), None, load_in_4bit = False)
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    assert quantized == plain
+
+
+def test_table_left_on_the_gpu_is_charged(estimate, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
+    _, weights_gb, _ = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)
+    assert weights_gb == pytest.approx(NVFP4_BYTES / GB, abs = 0.01)
+
+
+def test_table_storage_width():
+    assert hardware._frozen_table_stored_bytes_per_param(_config(FP8_QUANT)) == 1
+    assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 1
+    assert hardware._frozen_table_stored_bytes_per_param(_config({"quant_method": "fp8"})) == 2
+    assert hardware._stored_weight_quant_method(_config({"quant_method": "bitsandbytes"})) is None
