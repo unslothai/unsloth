@@ -385,3 +385,18 @@ def test_datacenter_capabilities_are_measured_in_the_registry():
         gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
         assert gate.status == "explicit" and card in gate.evidence
         assert min_hidden >= MIN_HIDDEN
+
+
+def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (40 * GIB, 80 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 1 * GIB)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
+    )
+    assert f8t._cuda_free_bytes(0) == 41 * GIB
+    # A 2 GiB process cap leaves 1 GiB, though the card has 40 GiB free.
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 2 / 80, raising = False
+    )
+    assert f8t._cuda_free_bytes(0) == 1 * GIB

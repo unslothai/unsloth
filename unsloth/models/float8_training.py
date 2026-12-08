@@ -738,10 +738,10 @@ def _host_ram_available():
 
 
 def _cuda_free_bytes(index):
-    free, _ = torch.cuda.mem_get_info(index)
-    return int(free) + max(
-        0, torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
-    )
+    from ._utils import usable_cuda_bytes
+
+    # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
+    return usable_cuda_bytes(index)
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):
