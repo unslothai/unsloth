@@ -194,7 +194,7 @@ def test_inkling2_ggufs_train_in_a_sidecar_that_ships_their_model_types(
 ):
     from utils import transformers_version as tv
 
-    # Inkling 2's model types first ship in transformers 5.24; the 5.18 GGUF pin cannot build the model.
+    # 5.24 is the first transformers with every Inkling 2 model type; the 5.18 GGUF pin cannot build the model.
     assert architecture in GGUF_TRAINABLE_ARCHITECTURES
     inkling = _write_gguf(tmp_path / "Inkling-2-Mini-UD-IQ1_S.gguf", architecture)
     qwen = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
@@ -217,6 +217,13 @@ def test_inkling2_ggufs_train_in_a_sidecar_that_ships_their_model_types(
     assert checked[-1] == (tv._VENV_T5_GGUF_DIR, tv._VENV_T5_GGUF_PACKAGES)
     monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     assert tv.gguf_training_transformers_ready(inkling) == (True, "5.24.0")
+    # 5.24 requires Python 3.11; a 3.10 install is refused at start, the 5.18 sidecar still trains there.
+    real_version = tv.sys.version_info
+    monkeypatch.setattr(tv.sys, "version_info", (3, 10, 14, "final", 0))
+    ready, why = tv.gguf_training_transformers_ready(inkling)
+    assert not ready and "Python 3.11" in why and "Python 3.10" in why
+    assert tv.gguf_training_transformers_ready(qwen) == (True, "5.18.0")
+    monkeypatch.setattr(tv.sys, "version_info", real_version)
 
     built = []
     monkeypatch.setattr(tv, "_ensure_venv_dir", lambda d, p, label: built.append((d, p)) or True)

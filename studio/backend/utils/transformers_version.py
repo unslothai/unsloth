@@ -475,6 +475,12 @@ def gguf_training_transformers_ready(gguf_file = None) -> tuple[bool, str]:
     """(True, version) when training on a GGUF can run now or install its sidecar on start; else (False, why).
     The sidecar is installed on the first GGUF run, so only an offline machine without it is refused."""
     version, venv_dir, packages = _gguf_sidecar(gguf_file)
+    # transformers 5.24 requires Python >= 3.11; the installer still accepts 3.10 for the 5.18 sidecar.
+    if venv_dir == _VENV_T5_GGUF_524_DIR and sys.version_info < (3, 11):
+        return False, (
+            f"Training on this GGUF needs transformers {version}, which needs Python 3.11 or newer; this "
+            f"Unsloth runs Python {sys.version_info[0]}.{sys.version_info[1]}. Reinstall Unsloth with Python 3.11+."
+        )
     if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
         return True, version
     if hf_env_offline():
