@@ -9,32 +9,35 @@ import { readSrc } from "./helpers/kit.ts";
 const MENU = readSrc("components/assistant-ui/prompt-enhance-menu.tsx");
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
 
-test("every composer write is gated on the chat the rewrite started in", () => {
-  const run = MENU.slice(
-    MENU.indexOf("async function runEnhance"),
-    MENU.indexOf("function keepKeys"),
-  );
+const RUN = MENU.slice(
+  MENU.indexOf("async function runEnhance"),
+  MENU.indexOf("function keepKeys"),
+);
+
+test("writes go to the starting chat's own composer, whichever chat is shown", () => {
+  assert.match(MENU, /threads\.getById\(threadId\)\s*\.composer/);
   assert.match(
-    run,
-    /const sameChat = \(\) => mainThreadId\(\) === threadAtStart;/,
+    RUN,
+    /const target = \(\): Composer \| null => own \?\? \(sameChat\(\) \? shown : null\);/,
   );
-  // Both writers check the chat; the streaming one also yields to any other writer.
-  assert.equal(run.match(/composer\.setText\(/g)?.length, 2);
-  assert.equal(run.match(/sameChat\(\)/g)?.length, 2);
-  assert.match(
-    run,
-    /if \(!ours\.has\(composer\.getState\(\)\.text\)\) \{\n\s+controller\.abort\(\);/,
-  );
+  assert.equal(RUN.match(/composer\.setText\(/g)?.length, 1);
 });
 
-test("switching chats restores the draft before the runtime switches, then stops", () => {
-  const run = MENU.slice(
-    MENU.indexOf("async function runEnhance"),
-    MENU.indexOf("function keepKeys"),
+test("leaving the chat restores the draft once, then stops", () => {
+  const leave = RUN.slice(RUN.indexOf("const leaveChat"));
+  assert.ok(
+    leave.indexOf("write(before)") < leave.indexOf("controller.abort()"),
   );
-  const sub = run.slice(run.indexOf("useChatRuntimeStore.subscribe"));
-  assert.ok(sub.indexOf("write(before)") < sub.indexOf("controller.abort()"));
-  assert.match(run, /finally \{\n\s+stopOnSwitch\(\);/);
+  assert.match(RUN, /sameChat\(\) \? write\(text\) : leaveChat\(\)/);
+  assert.match(RUN, /finally \{\n\s+stopOnSwitch\(\);/);
+});
+
+test("another writer wins: the rewrite stops without touching its text", () => {
+  assert.match(
+    RUN,
+    /if \(!ours\.has\(composer\.getState\(\)\.text\)\) \{\n\s+settled = true;\n\s+controller\.abort\(\);/,
+  );
+  assert.match(RUN, /if \(!settled\) write\(before\);/);
 });
 
 test("sending waits for a running rewrite", () => {

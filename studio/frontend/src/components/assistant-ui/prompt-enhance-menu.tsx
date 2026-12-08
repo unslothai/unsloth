@@ -20,7 +20,13 @@ import {
   usePromptEnhanceOptions,
   usePromptEnhanceRun,
 } from "@/features/chat/prompt-enhance";
+import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  NEW_CHAT_DRAFT_ID,
+  composerDraftKey,
+  writeComposerDraft,
+} from "@/features/chat/utils/composer-draft";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
@@ -45,39 +51,54 @@ type Composer = {
 };
 
 async function runEnhance(
-  composer: Composer,
+  shown: Composer,
+  own: Composer | null,
+  saveDraft: ((text: string) => void) | null,
   mainThreadId: () => string | undefined,
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
 ) {
-  const before = composer.getState().text;
+  const before = shown.getState().text;
   if (!before.trim() || usePromptEnhanceRun.getState().running) return;
-  // The composer client follows whichever chat is shown, so every write checks it is still this one.
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
+  // `shown` follows whichever chat is open; `own` stays on the starting chat, so restores land there.
+  const target = (): Composer | null => own ?? (sameChat() ? shown : null);
   const controller = new AbortController();
   // The composer's state can trail setText, so any text this run wrote counts as its own.
   const ours = new Set([before]);
+  // Set once the draft is settled elsewhere (another writer won, or the chat was left).
+  let settled = false;
   // Anything else writing the draft (dictation, a saved prompt) wins: stop and leave its text.
   const write = (text: string) => {
-    if (!sameChat()) return;
-    if (!ours.has(composer.getState().text)) {
+    const composer = target();
+    if (!composer) return;
+    try {
+      if (!ours.has(composer.getState().text)) {
+        settled = true;
+        controller.abort();
+        return;
+      }
+      ours.add(text);
+      composer.setText(text);
+    } catch {
+      // A discarded chat has no composer left to write.
+      settled = true;
       controller.abort();
-      return;
     }
-    ours.add(text);
-    composer.setText(text);
   };
-  // Fires before the runtime switches chats, so the original draft is restored in its own chat.
-  const stopOnSwitch = useChatRuntimeStore.subscribe((state, prev) => {
-    if (
-      state.activeThreadId === prev.activeThreadId ||
-      controller.signal.aborted
-    )
-      return;
+  const leaveChat = () => {
+    if (settled) return;
     write(before);
+    // The chat's saved draft is what it shows when reopened, and it may already hold a partial rewrite.
+    saveDraft?.(before);
+    settled = true;
     controller.abort();
+  };
+  const stream = (text: string) => (sameChat() ? write(text) : leaveChat());
+  const stopOnSwitch = useChatRuntimeStore.subscribe((state, prev) => {
+    if (state.activeThreadId !== prev.activeThreadId) leaveChat();
   });
   usePromptEnhanceRun.setState({ running: true });
   input?.setAttribute("data-enhancing", "");
@@ -90,9 +111,9 @@ async function runEnhance(
       before,
       instruction,
       controller.signal,
-      write,
+      stream,
     );
-    write(after);
+    stream(after);
     toast.success("Prompt rewritten", {
       id,
       duration: 8000,
@@ -100,12 +121,16 @@ async function runEnhance(
       action: {
         label: "Undo",
         onClick: () => {
-          if (sameChat()) composer.setText(before);
+          try {
+            target()?.setText(before);
+          } catch {
+            // The chat is gone.
+          }
         },
       },
     });
   } catch (error) {
-    write(before);
+    if (!settled) write(before);
     if (controller.signal.aborted) {
       toast.dismiss(id);
     } else {
@@ -176,8 +201,31 @@ export function PromptEnhanceSubmenu({
 
   const run = (instruction: string, label: string) => {
     setDescribe("");
+    const threadId = aui.threads().getState().mainThreadId;
+    let own: Composer | null = null;
+    try {
+      own =
+        aui
+          .threads()
+          .__internal_getAssistantRuntime?.()
+          ?.threads.getById(threadId).composer ?? null;
+    } catch {
+      own = null;
+    }
+    const item = aui.threadListItem().getState();
+    const saveDraft =
+      useChatRuntimeStore.getState().incognito ||
+      useChatPreferencesStore.getState().shareComposerDraft
+        ? null
+        : (text: string) =>
+            writeComposerDraft(
+              composerDraftKey(item.remoteId ?? NEW_CHAT_DRAFT_ID),
+              text,
+            );
     void runEnhance(
       aui.composer(),
+      own,
+      saveDraft,
       () => aui.threads().getState().mainThreadId,
       inputRef.current,
       instruction,
