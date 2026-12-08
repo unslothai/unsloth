@@ -264,3 +264,28 @@ def test_sym_gram_second_operand_defaults_to_the_first():
     out = kernel.sym_gram(P, A.to(torch.bfloat16), alpha = 1.0, beta = 0.5, W = A.to(torch.bfloat16))
     ref = P.float() @ A + 0.5 * A
     assert (out.float() - ref).abs().max() / ref.abs().max() < 2e-2
+
+
+def test_replica_tile_agreement_ignores_float16_gram_space_entries():
+    """A rank that ran the Gram-space path on an owned stack holds float16 tuner entries under the same shape
+    prefix: the replica agreement must read and pin only the bfloat16 entries."""
+    M = _load()
+
+    class _Syrk:
+        configs = ["c0", "c1", "c2"]
+        cache = {
+            (2048, 6144, 1, False, "torch.float16", "torch.float16"): "c2",
+            (2048, 6144, 1, False, "torch.bfloat16", "torch.bfloat16"): "c1",
+        }
+
+    class _Kernel:
+        _syrk = _Syrk()
+
+    key = (2048, 6144, 1, False)
+    assert M._half_gram_config(_Kernel, key) == 1
+    assert M._pin_half_gram_config(_Kernel, key, 0)
+    assert _Syrk.cache[(2048, 6144, 1, False, "torch.bfloat16", "torch.bfloat16")] == "c0"
+    assert _Syrk.cache[(2048, 6144, 1, False, "torch.float16", "torch.float16")] == "c2"
+    # Triton builds without dtypes in the key keep matching on the prefix alone.
+    _Syrk.cache = {(2048, 6144, 1, False): "c2"}
+    assert M._half_gram_config(_Kernel, key) == 2

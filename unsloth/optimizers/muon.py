@@ -373,10 +373,16 @@ def _agreed_half_gram(Y):
     return verdict
 
 
+def _bf16_tuner_entry(k, key):
+    """Autotuner cache key k for tuner key `key` with bfloat16 operands: the Gram-space path tunes float16 entries
+    under the same (rows, columns, batch, epilogue) prefix, and replicas agree on the bfloat16 tiles only."""
+    return tuple(k[: len(key)]) == key and "torch.float16" not in k[len(key) :]
+
+
 def _half_gram_config(kernel, key):
     syrk = kernel._syrk
     for k, config in getattr(syrk, "cache", {}).items():
-        if tuple(k[: len(key)]) == key:
+        if _bf16_tuner_entry(k, key):
             for i, c in enumerate(syrk.configs):
                 # A disk-cached autotune (TRITON_CACHE_AUTOTUNING) restores an equal Config, not the same object.
                 if c is config or c == config:
@@ -389,7 +395,7 @@ def _pin_half_gram_config(kernel, key, index):
     cache = getattr(syrk, "cache", None)
     if cache is None or not 0 <= index < len(syrk.configs):
         return False
-    hits = [k for k in cache if tuple(k[: len(key)]) == key]
+    hits = [k for k in cache if _bf16_tuner_entry(k, key)]
     for k in hits:
         cache[k] = syrk.configs[index]
     return bool(hits)
