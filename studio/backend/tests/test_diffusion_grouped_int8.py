@@ -859,3 +859,69 @@ def test_contiguous_guard_never_reads_a_packed_layers_weight(monkeypatch):
     rows = _decode_spy(monkeypatch)
     assert guard_contiguous_activations(torch.nn.Sequential(layer)) == 0
     assert rows == []
+
+
+def _split_qkv_convert(
+    checkpoint = None,
+    config = None,
+    **_kwargs,
+):
+    """A family converter joining two stored halves of qkv (``qkv_a`` / ``qkv_b``) before the usual split."""
+    ckpt = dict(checkpoint)
+    for stem in {k.rsplit(".qkv_a.", 1)[0] for k in ckpt if ".qkv_a." in k}:
+        for leaf in ("weight", "bias"):
+            ckpt[f"{stem}.qkv.{leaf}"] = torch.cat(
+                [ckpt.pop(f"{stem}.qkv_a.{leaf}"), ckpt.pop(f"{stem}.qkv_b.{leaf}")]
+            )
+    return _convert(checkpoint = ckpt, config = config)
+
+
+def test_weight_mixing_packed_and_int8_rows_decodes_only_its_packed_rows(tmp_path, monkeypatch):
+    from .test_diffusion_comfy_quant import _int8
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_split_qkv_convert, _sfm()))
+    torch.manual_seed(6)
+    dense = _Tiny()
+    cut = (
+        DIM + DIM // 2
+    )  # to_k takes its first half from the packed source, its second from the int8 one
+    tensors = {}
+    for b, block in enumerate(dense.blocks):
+        qkv = torch.cat([block.to_q.weight, block.to_k.weight, block.to_v.weight]).detach()
+        bias = torch.cat([block.to_q.bias, block.to_k.bias, block.to_v.bias]).detach()
+        for name, weight in (
+            (f"blocks.{b}.qkv_a", qkv[:cut]),
+            (f"blocks.{b}.out", block.to_out.weight.detach()),
+            (f"blocks.{b}.adaLN_modulation.0", block.adaLN_modulation[0].weight.detach()),
+        ):
+            for suffix, value in gi.quantize_grouped(weight, gi.W6A8).items():
+                tensors[f"{name}{suffix or '.weight'}"] = value
+            tensors[f"{name}.comfy_quant"] = gi.declaration_tensor(gi.grouped_declaration(gi.W6A8))
+        q, s = _int8(qkv[cut:], GROUP)
+        tensors[f"blocks.{b}.qkv_b.weight"], tensors[f"blocks.{b}.qkv_b.weight_scale"] = q, s
+        tensors[f"blocks.{b}.qkv_b.comfy_quant"] = _conf(
+            format = "int8_tensorwise", convrot = True, convrot_groupsize = GROUP
+        )
+        tensors[f"blocks.{b}.qkv_a.bias"], tensors[f"blocks.{b}.qkv_b.bias"] = (
+            bias[:cut],
+            bias[cut:],
+        )
+        tensors[f"blocks.{b}.out.bias"] = block.to_out.bias.detach().clone()
+        tensors[f"blocks.{b}.adaLN_modulation.0.bias"] = (
+            block.adaLN_modulation[0].bias.detach().clone()
+        )
+    tensors["norm.weight"] = dense.norm.weight.detach().clone()
+    tensors["norm.bias"] = dense.norm.bias.detach().clone()
+    path = _save(tmp_path / "mixed.safetensors", tensors)
+
+    reference = _load(path, int8_backend = "native", grouped_packed = False)
+    rows = _decode_spy(monkeypatch)
+    model = _load(path, int8_backend = "native", grouped_packed = True)
+    # per block: to_q and out stay packed; to_k decodes only its packed half, adaLN (int8 filter skips it) whole
+    assert sum(rows) == 2 * (DIM // 2 + 2 * DIM)
+    assert model._unsloth_comfy_quant["grouped_packed"] == 4
+    for got, want in zip(model.blocks, reference.blocks):
+        assert hasattr(got.to_q, "weight_packed") and not hasattr(got.to_k, "weight_packed")
+        for leaf in ("to_q", "to_k", "to_v", "to_out"):
+            assert torch.equal(getattr(got, leaf).weight, getattr(want, leaf).weight), leaf
+        assert torch.equal(got.adaLN_modulation[0].weight, want.adaLN_modulation[0].weight)
