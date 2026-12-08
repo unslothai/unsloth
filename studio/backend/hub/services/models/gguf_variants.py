@@ -3033,10 +3033,7 @@ async def get_gguf_variants_answer(
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)
-                or (
-                    (has_update or source_update)
-                    and _has_previous_download(v.quant, requirement)
-                )
+                or ((has_update or source_update) and _has_previous_download(v.quant, requirement))
             )
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
