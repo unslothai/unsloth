@@ -186,6 +186,13 @@ def test_python_rewards_require_the_os_sandbox_unless_the_run_opts_out():
             {"objective": "dpo", "drafter": {"enabled": True}},
             "drafter training is not available with DPO",
         ),
+        (
+            {
+                "objective": "grpo",
+                "grpo_rewards": [{"name": "a", "weight": 0}, {"name": "b", "weight": 0}],
+            },
+            "weight other than 0",
+        ),
         ({"objective": "dpo", "rl_beta": 0}, "DPO needs a beta above 0"),
         ({"objective": "orpo", "rl_beta": 0}, "ORPO needs a beta above 0"),
     ],
@@ -2192,3 +2199,74 @@ def test_unsloth_optimizers_reach_an_rl_config(optim):
     with pytest.raises(ValueError):
         DPOConfig(output_dir = "o", optim = optim, report_to = "none")
     assert _build_config(DPOConfig, output_dir = "o", optim = optim, report_to = "none")
+
+
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_a_preference_reply_with_no_text_is_refused_by_name(empty):
+    good = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "4"}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(
+            Dataset.from_list([good, {**good, empty: [{"role": "assistant", "content": " "}]}]),
+            "dpo",
+        )
+
+
+def test_a_tool_call_reply_with_no_text_is_a_reply():
+    call = {"type": "function", "function": {"name": "add", "arguments": '{"a": 2}'}}
+    row = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "", "tool_calls": [call]}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    format_rl_dataset(Dataset.from_list([row]), "dpo")
+
+
+def test_nested_padding_in_tool_calls_is_rendered_away():
+    from core.training.rl import _has_null_fields
+
+    call = {"id": None, "type": "function", "function": {"name": "f", "arguments": {"x": None}}}
+    padded = Dataset.from_list(
+        [
+            {
+                "prompt": [
+                    {"role": "user", "content": "q"},
+                    {"role": "assistant", "tool_calls": [call]},
+                ]
+            }
+        ]
+    )
+    assert _has_null_fields(padded)
+    # A null tool argument can be the answer: on its own it is not padding.
+    from core.training.rl import _holds_padding
+
+    assert not _holds_padding(
+        [{"type": "function", "function": {"name": "f", "arguments": {"x": None}}}]
+    )
+
+
+def test_an_assistant_prefill_prompt_is_rendered_and_its_prefill_kept():
+    from core.training.rewards import PREFILL_COLUMN
+
+    class Tok:
+        chat_template = "{{ messages }}"
+
+        def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kwargs):
+            return "".join(f"<{m['role']}>{m['content']}" for m in messages)
+
+    ds = Dataset.from_list(
+        [
+            {
+                "prompt": [
+                    {"role": "user", "content": "2+2?"},
+                    {"role": "assistant", "content": "<answer>"},
+                ]
+            }
+        ]
+    )
+    out, rendered = render_grpo_prompts(ds, Tok(), None)
+    assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><answer>"
+    assert out[0][PREFILL_COLUMN] == "<answer>"
