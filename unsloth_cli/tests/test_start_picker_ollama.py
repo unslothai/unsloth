@@ -207,3 +207,11 @@ def test_ollama_tag_is_listed_beside_a_standalone_gguf(ollama_store):
 
 def test_quant_request_does_not_offer_an_ollama_tag(ollama_store):
     assert catalog.list_chat_models(gguf_variant = "Q4_K_M") == []
+
+
+def test_start_attaches_to_a_resident_ollama_tag_without_reloading(ollama_store, fake_studio):
+    fake_studio.state["models"] = [{"id": "ollama/smollm2:135m", "context_length": 32768}]
+
+    start._connect(None, "ollama/smollm2:135m", launch = False)
+
+    assert _loads(fake_studio) == []
