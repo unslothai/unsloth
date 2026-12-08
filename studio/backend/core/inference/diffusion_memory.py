@@ -4934,17 +4934,25 @@ def refine_plan_from_loaded_weights(
             if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
                 off_labels = {**labels, "graphs": "off"}
                 off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
-                # Where it keeps more of the denoiser resident, or where the graph-free whole-render peak needs more
-                # room than the envelope read (never reserve below it). Else (no graph peak recorded, so the envelope
-                # read is the static seed) the seed placement stands, as it did before graph-free peaks were read.
-                # An unrefined graph-free plan (no room for a resident group) reads no reserve and never wins.
-                # A graph peak split into phases can reserve less for the denoise phase than the graph-free record
-                # needs; only against a learned graph peak (a seed-only read keeps the seed placement).
-                if _denoiser_partly_streamed(off) and (
-                    _resident_dit_mib(off) > _resident_dit_mib(on)
-                    or _headroom_mib(off) > _headroom_mib(on)
-                    or (
-                        _learned_peak(on) and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
+                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
+                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
+                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
+                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
+                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                if (
+                    _headroom_mib(off) > 0
+                    and _denoiser_partly_streamed(off)
+                    and (
+                        (
+                            _resident_dit_mib(off) > _resident_dit_mib(on)
+                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
+                        )
+                        or _headroom_mib(off) > _headroom_mib(on)
+                        or (
+                            _learned_peak(on)
+                            and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                        )
                     )
                 ):
                     # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
@@ -4992,6 +5000,10 @@ def _denoise_headroom_mib(plan: Any) -> int:
 
 def _learned_peak(plan: Any) -> bool:
     return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_peak_mib"))
+
+
+def _cfg_off_only(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_cfg_off"))
 
 
 def _denoiser_partly_streamed(plan: Any) -> bool:

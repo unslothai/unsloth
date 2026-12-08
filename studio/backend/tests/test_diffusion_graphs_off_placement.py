@@ -368,3 +368,53 @@ def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, o
     # streamed, so graphs stay off: the denoise phase gets at least the graph-free room
     assert _planned(pipe)
     assert _denoise_reserve(placed) >= _denoise_reserve(off)
+
+
+def test_a_guided_graph_peak_beside_an_unguided_graph_free_record_keeps_the_envelope(pipe):
+    # an earlier guidance-free render recorded only graphs:off|cfg:off: sizing from it would make every guided render
+    # fall back to the flat estimate and onload the resident groups again before each request
+    _prime("step", 2488)
+    assert mp.record(
+        **BUCKET, quant = f"{LABEL}|graphs:off|{dm.CFG_OFF_PART}", peak_mib = 1831, phases = OFF_8G
+    )
+    placed = _place(pipe)
+    assert not _planned(pipe)
+    assert not placed.estimates.get("measured_learned_cfg_off")
+    assert placed.estimates["measured_runtime_headroom_mib"] == 3072
+
+
+def test_an_unrefined_graph_free_small_host_plan_never_wins(monkeypatch):
+    # a small-host plan already carries a flat resident figure; unrefined (no graph-free reserve read) it must not
+    # beat a refined graph envelope on residency
+    raw = types.SimpleNamespace(
+        stream_transformer = True,
+        offload_policy = dm.OFFLOAD_GROUP,
+        resident_transformer_mib = 2139,
+        estimates = {"small_host_loaded_transformer_mib": 6922},
+    )
+    on = types.SimpleNamespace(
+        stream_transformer = True,
+        offload_policy = dm.OFFLOAD_GROUP,
+        resident_transformer_mib = 1627,
+        estimates = {
+            "small_host_loaded_transformer_mib": 6922,
+            "measured_runtime_headroom_mib": 9216,
+            "measured_learned_peak_mib": 8800,
+        },
+    )
+    monkeypatch.delenv(GRAPHS_OFF_ENV, raising = False)
+    monkeypatch.setattr(dm, "graphs_off_when_streamed", lambda pipe: True, raising = False)
+    monkeypatch.setattr(dm, "_may_split_across_cards", lambda plan: False)
+    monkeypatch.setattr(
+        dm,
+        "_refine_chain",
+        lambda pipe, plan, family, speed_mode, logger, labels: raw
+        if labels.get("graphs") == "off"
+        else on,
+    )
+    target = types.SimpleNamespace()
+    chosen = dm.refine_plan_from_loaded_weights(
+        target, raw, family = FAMILY, speed_mode = "default", graphs = "on"
+    )
+    assert chosen is on
+    assert not _planned(target)
