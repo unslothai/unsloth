@@ -196,7 +196,13 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
         except Exception:  # noqa: BLE001
             continue
         if isinstance(cls, type) and "_patch_mistral_regex" in cls.__dict__:
-            monkeypatch.setattr(cls, "_patch_mistral_regex", cls.__dict__["_patch_mistral_regex"])
+            raw = cls.__dict__["_patch_mistral_regex"]
+            monkeypatch.setattr(cls, "_patch_mistral_regex", raw)
+            # An earlier test in this session may have installed the guard: run the control on the stock method.
+            if isinstance(raw, classmethod) and getattr(raw.__func__, probe._MARK, False):
+                monkeypatch.setattr(
+                    cls, "_patch_mistral_regex", classmethod(raw.__func__.__wrapped__)
+                )
 
     def _load():
         return transformers.AutoTokenizer.from_pretrained(

@@ -152,3 +152,12 @@ def test_a_wrapper_reporting_utf8_over_a_narrow_stream_still_escapes(monkeypatch
     monkeypatch.setattr(sys, "stdout", stream)
     _CurrentStdoutLogger().info(TEXT)
     assert "\\u2192" in "".join(stream.out)
+
+
+def test_a_partly_escapable_message_on_a_mislabelled_stream_still_prints(monkeypatch):
+    """cp1252 reported over a cp437 stream: "\u20ac" passes the cp1252 escape but not cp437."""
+    stream = _NoReconfigure()
+    stream.write = lambda s, _out = stream.out: (s.encode("cp437"), _out.append(s))
+    monkeypatch.setattr(sys, "stdout", stream)
+    _CurrentStdoutLogger().info("price \u20ac \u2192 0")
+    assert "".join(stream.out) == "price \\u20ac \\u2192 0\n"
