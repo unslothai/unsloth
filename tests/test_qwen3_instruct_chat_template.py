@@ -21,7 +21,9 @@ CHAT_TEMPLATES_PATH = os.path.join(
 def _extract_template(name):
     tree = ast.parse(open(CHAT_TEMPLATES_PATH, encoding = "utf-8").read())
     for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
+        if isinstance(node, ast.Assign) and any(
+            getattr(t, "id", None) == name for t in node.targets
+        ):
             return ast.literal_eval(node.value)
     raise AssertionError(f"Could not extract {name} from chat_templates.py")
 
@@ -58,6 +60,11 @@ CASES = {
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_qwen3_instruct_matches_official_render(case, env_name):
     messages, expected = CASES[case]
-    tmpl = Environment(**ENVIRONMENTS[env_name]).from_string(_extract_template("qwen3_instruct_template"))
+    tmpl = Environment(**ENVIRONMENTS[env_name]).from_string(
+        _extract_template("qwen3_instruct_template")
+    )
     assert tmpl.render(messages = messages, add_generation_prompt = False) == expected
-    assert tmpl.render(messages = messages, add_generation_prompt = True) == expected + "<|im_start|>assistant\n"
+    assert (
+        tmpl.render(messages = messages, add_generation_prompt = True)
+        == expected + "<|im_start|>assistant\n"
+    )
