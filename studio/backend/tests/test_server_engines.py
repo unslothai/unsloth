@@ -536,7 +536,10 @@ def test_strata_reads_its_own_download_figures():
     # The engine download has no figures and is not the weights loading.
     assert strata.download("    Downloading the engine… 40%") is None
     assert strata.progress("    Downloading the engine… 40%") is None
-    assert strata.progress("    The model files are already on this computer (58.5 GB); checking them") is None
+    assert (
+        strata.progress("    The model files are already on this computer (58.5 GB); checking them")
+        is None
+    )
     assert strata.progress("    Loading the model… 15 s") == "loading_weights"
     assert strata.download("model size = 20.10 GiB of 24.0 GiB") is None
 
