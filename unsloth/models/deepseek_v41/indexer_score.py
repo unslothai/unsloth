@@ -36,6 +36,7 @@ __all__ = [
     "fused_indexer_enabled",
     "indexer_row_ranges",
     "indexer_select",
+    "lowest_index_topk",
     "select_candidate_blocks",
 ]
 
@@ -312,9 +313,10 @@ def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
     scores = scores.masked_fill(
         torch.arange(num_blocks, device = logits.device) == last, float("inf")
     )
-    top = scores.topk(min(topk_blocks, num_blocks), dim = -1)
+    # Lowest block index among equal block scores: the same blocks at any padded width.
+    top = lowest_index_topk(scores, min(topk_blocks, num_blocks))
     keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
-        -1, top.indices, top.values > float("-inf")
+        -1, top, scores.gather(-1, top) > float("-inf")
     )
     return keep.repeat_interleave(block_size, dim = -1)[..., :width]
 
@@ -335,8 +337,156 @@ def indexer_row_ranges(q_len, per_row, budget):
     return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
 
 
-def _sorted_topk(score, k):
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+# Elements of one row slice of the tie fix-up in lowest_index_topk (bool + int32 rank: 80 MiB at 1 << 24).
+_TIE_SLICE = 1 << 24
+
+
+def _fix_tied_rows(score, above, thr, need, rows, out, k):
+    """Rows ``rows`` of the flattened [R, n] score: ``above`` holds the picks scoring above ``thr`` (n elsewhere);
+    add the first ``need`` positions scoring ``thr`` (lowest index) and sort. Written into ``out`` [R, k]."""
+    n = score.shape[-1]
+    want = torch.arange(1, k + 1, device = score.device, dtype = torch.int32)
+    slot = torch.arange(k, device = score.device)
+    step = max(1, _TIE_SLICE // max(1, n))
+    for start in range(0, rows.numel(), step):
+        r = rows[start : start + step]
+        # Position of the j-th (1-based) entry equal to thr, in index order; n past a row's last one.
+        rank = (score.index_select(0, r) == thr.index_select(0, r)).cumsum(
+            dim = -1, dtype = torch.int32
+        )
+        first = torch.searchsorted(rank, want.expand(r.numel(), k).contiguous())
+        del rank
+        fill = torch.where(slot < need.index_select(0, r), first, n)
+        out[r] = torch.cat([above.index_select(0, r), fill], dim = -1).sort(dim = -1).values[..., :k]
+
+
+# Score elements up to which lowest_index_topk ranks by a unique (score, index) key: no host round trip, which
+# matters in launch-bound forwards (decoding, short rows). Larger inputs take the checked path.
+_UNIQUE_KEY_MAX = 1 << 22
+
+
+def _unique_key_topk(score, k):
+    """Top-k of an int64 key that orders by score, then by lower index: no two keys are equal, so the pick is unique.
+    The fp32 bits map to an int32 in score order (negatives flip their magnitude bits; -0.0 is folded into +0.0)."""
+    n = score.shape[-1]
+    bits = (score.float() + 0.0).contiguous().view(torch.int32)
+    bits = torch.where(bits < 0, bits ^ 0x7FFFFFFF, bits)
+    order = torch.arange(n - 1, -1, -1, device = score.device, dtype = torch.int64)
+    key = (bits.to(torch.int64) << 32) | order
+    del bits
+    return key.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
+def _checked_topk(
+    score,
+    k,
+    lens = None,
+):
+    """lowest_index_topk for large inputs, cheap without ties: one top-k of k + 1. If its smallest value occurs once,
+    it is the only value below the k-th and is dropped; else a position tying the k-th value was left out and only
+    that row is redone in index order (one host check per call, no pass over the full width otherwise)."""
+    n = score.shape[-1]
+    if k >= n:
+        return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+    vals, idx = score.topk(k + 1, dim = -1, sorted = False)
+    low = vals.amin(dim = -1, keepdim = True)
+    is_low = vals == low
+    count = is_low.sum(dim = -1, keepdim = True)
+    # Resolved: the lowest value is unique (drop it), or every tie is an invisible -inf (dropped by the caller).
+    resolved = count <= 1
+    if lens is not None:
+        finite = (vals > float("-inf")).sum(dim = -1, keepdim = True)
+        resolved |= (low == float("-inf")) & (finite >= lens)
+    above = torch.where(is_low, n, idx)
+    out = above.sort(dim = -1).values[..., :k].contiguous()
+    unresolved = ~resolved.reshape(-1)
+    if not bool(unresolved.any()):
+        return out
+    _fix_tied_rows(
+        score.reshape(-1, n),
+        above.reshape(-1, k + 1),
+        low.reshape(-1, 1),
+        (count - 1).reshape(-1, 1),
+        unresolved.nonzero().squeeze(-1),
+        out.view(-1, k),
+        k,
+    )
+    return out
+
+
+def _lowest_index_topk(
+    score,
+    k,
+    lens = None,
+):
+    """Indices of the ``k`` largest entries per row of ``score`` [..., n], ascending. Among equal scores the lowest
+    index wins, so a row's selection does not depend on how wide the tensor is (padding only appends keys that are
+    never visible, hence -inf, past every visible one) nor on the top-k kernel torch picks for that width. Without
+    ties the result is the plain sorted top-k.
+
+    ``lens`` (broadcastable to ``score[..., :1]``): positions at or past it are invisible (-inf) and the caller drops
+    them; on the checked path those slots may hold any invisible index or ``n`` (the visible picks are exact)."""
+    if k >= score.shape[-1]:
+        return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+    if score.numel() <= _UNIQUE_KEY_MAX:
+        return _unique_key_topk(score, k)
+    return _checked_topk(score, k, lens)
+
+
+def _lowest_index_topk_op(
+    score: torch.Tensor,
+    k: int,
+    lens: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    return _lowest_index_topk(score, k, lens)
+
+
+def _lowest_index_topk_fake(
+    score,
+    k,
+    lens = None,
+):
+    return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
+
+
+def _register_lowest_index_topk():
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+        existing = getattr(torch.ops.unsloth, "dsv41_lowest_index_topk", None)
+    except Exception:
+        existing = None
+    if existing is not None:
+        return existing
+    try:
+        op = custom_op("unsloth::dsv41_lowest_index_topk", mutates_args = ())(_lowest_index_topk_op)
+        op.register_fake(_lowest_index_topk_fake)
+        return op
+    except Exception:
+        return None
+
+
+_LOWEST_INDEX_TOPK_OP = _register_lowest_index_topk()
+
+
+def lowest_index_topk(
+    score,
+    k,
+    lens = None,
+):
+    # Opaque under torch.compile: the tie check reads one bool on the host (a graph break if traced).
+    if _LOWEST_INDEX_TOPK_OP is not None and torch.compiler.is_compiling():
+        return _LOWEST_INDEX_TOPK_OP(score, k, lens)
+    return _lowest_index_topk(score, k, lens)
+
+
+def _sorted_topk(
+    score,
+    k,
+    lens = None,
+):
+    return lowest_index_topk(score, k, lens)
 
 
 def _select_rows(
@@ -373,7 +523,7 @@ def _select_rows(
         elif candidates is not None:
             # In place: a copy would double the chunk's peak.
             score = score.masked_fill_(~candidates[:, start:end].to(q.device), float("-inf"))
-        idxs = topk_fn(score, topk)
+        idxs = topk_fn(score, topk, lens)
         del score
         out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
     idxs = out[0] if len(out) == 1 else torch.cat(out, dim = 1)
