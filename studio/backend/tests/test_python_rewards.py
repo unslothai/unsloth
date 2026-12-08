@@ -4,7 +4,6 @@
 import gc
 import json
 import os
-import shutil
 import signal
 import sys
 import threading
@@ -1365,7 +1364,7 @@ def test_a_reward_that_fills_its_folder_stops_the_worker(worker_factory, monkeyp
         worker.score(["filler"], ["p"], ["c"], {})
 
 
-@pytest.mark.skipif(os.name == "nt" or shutil.which("lsof") is None, reason = "POSIX with lsof")
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX: Windows cannot delete a file open through open()")
 def test_a_reward_holding_deleted_files_open_stops_the_worker(worker_factory, monkeypatch):
     # Deleted but still open, the bytes take disk while no folder scan sees them.
     monkeypatch.setattr(python_rewards, "REWARD_WORKDIR_BYTES", 1024 * 1024)
@@ -1386,3 +1385,14 @@ def test_a_reward_holding_deleted_files_open_stops_the_worker(worker_factory, mo
     worker = worker_factory([_spec("hider", code)], batch_timeout = 20)
     with pytest.raises(python_rewards.PythonRewardError, match = "wrote more than 1 MB"):
         worker.score(["hider"], ["p"], ["c"], {})
+
+
+def test_the_disk_quota_counts_allocated_blocks_not_only_the_length():
+    # fallocate(KEEP_SIZE) reserves blocks while st_size stays 0.
+    class Stat:
+        st_size = 0
+        st_blocks = 8192
+
+    assert python_rewards._disk_bytes(Stat()) == 8192 * 512
+    Stat.st_size, Stat.st_blocks = 10, 0
+    assert python_rewards._disk_bytes(Stat()) == 10
