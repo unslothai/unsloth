@@ -113,6 +113,10 @@ def test_trust_lookup_failure_keeps_the_loaded_model(patched, capsys):
     assert "Load once online" not in out
 
 
+def test_explicit_none_is_the_default(patched):
+    assert patched(ValueError(_MISS)).from_pretrained("repo", use_kernels = None).resets == 1
+
+
 def test_chained_miss_is_found_and_named(patched, capsys):
     try:
         try:

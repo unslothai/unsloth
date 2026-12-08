@@ -1284,7 +1284,7 @@ _OFFLINE_KERNEL_MISS = re.compile(
 _KERNEL_TRUST_FAILURE = re.compile(
     r"Kernel repository '[^']+' could not verify publisher trust status"
 )
-# True inside a from_pretrained whose caller left use_kernels and kernel_config unset.
+# True inside a from_pretrained whose caller left use_kernels (None = default) and kernel_config unset.
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
@@ -1313,6 +1313,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
             raise
         message = str(miss).split(". ")[0]
         offline = _OFFLINE_KERNEL_MISS.search(message) is not None
+        miss = None
     # Outside the except block, so the failed kernelize's frames are released first.
     model.reset_kernels()
     print(
@@ -1338,7 +1339,7 @@ def _patch_from_pretrained_offline_kernels():
 
     @functools.wraps(original)
     def wrapped(cls, *args, **kwargs):
-        default = "use_kernels" not in kwargs and kwargs.get("kernel_config") is None
+        default = kwargs.get("use_kernels") is None and kwargs.get("kernel_config") is None
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
             return original(cls, *args, **kwargs)
