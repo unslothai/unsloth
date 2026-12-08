@@ -4,7 +4,7 @@
 """DTensor.full_tensor() for many tensors with one byte all_gather per (process group, device) bucket, bitwise
 equal to the per-tensor path. Only DTensors that are Replicate except at most one plain Shard(d) are coalesced
 (decided from metadata every rank shares, so ranks issue the same collectives); others use full_tensor().
-UNSLOTH_COALESCED_GATHER=0 disables it; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps a bucket's send + recv bytes (default 256)."""
+UNSLOTH_COALESCED_GATHER=0 disables it; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps a bucket's send + recv bytes (default 32)."""
 
 __all__ = ["coalesced_full_tensors"]
 
@@ -27,10 +27,10 @@ def _enabled():
 def _bucket_bytes():
     try:
         return max(
-            int(float(os.environ.get("UNSLOTH_COALESCED_GATHER_BUCKET_MB", "256")) * (1 << 20)), 1
+            int(float(os.environ.get("UNSLOTH_COALESCED_GATHER_BUCKET_MB", "32")) * (1 << 20)), 1
         )
     except (ValueError, OverflowError):
-        return 256 << 20
+        return 32 << 20
 
 
 def _plan(t, orders):
@@ -91,12 +91,14 @@ def coalesced_full_tensors(tensors, fallback = None):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        # Autograd through the gather needs full_tensor(); the byte packing is not differentiable.
-        plan = (
-            _plan(t, orders)
-            if enabled and not (t.requires_grad and torch.is_grad_enabled())
-            else None
-        )
+        # Autograd needs the differentiable full_tensor(); meta shards have no collective kernel.
+        plan = None
+        if (
+            enabled
+            and not (t.requires_grad and torch.is_grad_enabled())
+            and not t.to_local().is_meta
+        ):
+            plan = _plan(t, orders)
         if plan is None:
             slow.append(i)
             continue
