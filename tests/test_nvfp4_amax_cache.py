@@ -376,3 +376,41 @@ def test_not_cached_under_inference_mode():
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
     with torch.no_grad():
         assert not cache.cached_weight_amax(p, amax).is_inference()
+
+
+@torch.no_grad()
+def test_declined_modes_and_distinct_amax_fns():
+    from torch.autograd import forward_ad
+
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    per_expert = lambda x: x.abs().amax(dim = (1, 2), keepdim = True)  # noqa: E731
+    scalar = lambda x: x.abs().max()  # noqa: E731
+    assert cache.cached_weight_amax(p, per_expert).shape == (E, 1, 1)
+    assert cache.cached_weight_amax(p, scalar).shape == ()
+    cache.clear_nvfp4_amax_cache()
+    with forward_ad.dual_level():
+        d = forward_ad.make_dual(p, torch.ones_like(p))
+        cache.cached_weight_amax(d, fused.nvfp4_expert_amax)
+
+    class Passthrough(torch.overrides.TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    with Passthrough():
+        cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+
+
+@torch.no_grad()
+def test_not_cached_with_a_process_group(monkeypatch):
+    # FSDP2 regathers into the same storage under a preserved version counter: no cache with any process group.
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0

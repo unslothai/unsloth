@@ -14,8 +14,9 @@ one) that requires grad, with the same storage pointer, offset, shape, strides, 
 (any in-place write bumps it) and CUDA stream. Every optimizer step (any torch.optim.Optimizer, also ones that
 write weights through raw pointers without bumping the version) and every CUDA graph replay drop the whole
 cache. Frozen weights, plain tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference
-tensors, torch.compile traces, CUDA graph captures / cudagraph tree warmups, weights off the current device and
-fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
+tensors, torch.compile traces, CUDA graph captures / cudagraph tree warmups, weights off the current device,
+any initialized process group (FSDP2 / DeepSpeed / TP), forward-mode AD, TorchFunctionModes and fake /
+functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
 
 import collections
 import functools
@@ -34,7 +35,7 @@ __all__ = [
 
 NVFP4_AMAX_CACHE_ENV = "UNSLOTH_NVFP4_AMAX_CACHE"
 
-# (id(root parameter), amax function name, view key) -> (weakref to the root's lifetime token, version, amax)
+# (id(root parameter), amax function, view key) -> (weakref to the root's lifetime token, version, amax)
 _CACHE = {}
 _TOKEN_ATTR = "_unsloth_nvfp4_amax_token"
 _STATS = {"hits": 0, "misses": 0, "clears": 0}
@@ -163,8 +164,30 @@ def _on_graph_stream(w):
     return on_graph_tree_stream(w.device.index)
 
 
+def _function_modes_active():
+    n = (
+        torch._C._len_torch_function_stack()
+        if hasattr(torch._C, "_len_torch_function_stack")
+        else 0
+    )
+    if not n:
+        return False
+    stack_at = getattr(torch._C, "_get_function_stack_at", None)
+    if stack_at is None:
+        return True
+    from torch.utils._device import DeviceContext
+
+    return any(not isinstance(stack_at(i), DeviceContext) for i in range(n))
+
+
 def _declined(w):
     if torch.compiler.is_compiling() or torch.jit.is_tracing():
+        return True
+    # Any process group: FSDP2 / DeepSpeed / TP regather or rewrite weights outside optimizer.step().
+    dist = torch.distributed
+    if dist.is_available() and dist.is_initialized():
+        return True
+    if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0 or _function_modes_active():
         return True
     if (
         torch.is_inference_mode_enabled()
@@ -187,12 +210,16 @@ def cached_weight_amax(w, amax_fn):
     if not nvfp4_amax_cache_enabled() or _declined(w):
         return amax_fn(w)
     root = _cacheable_root(w)
+    try:
+        hash(amax_fn)
+    except TypeError:
+        root = None
     if root is None or not _install_hook() or _STEPPING[0] or (w.is_cuda and _on_graph_stream(w)):
         return amax_fn(w)
     stream = torch.cuda.current_stream(w.device).cuda_stream if w.is_cuda else 0
     key = (
         id(root),
-        getattr(amax_fn, "__qualname__", repr(amax_fn)),
+        amax_fn,
         w.data_ptr(),
         w.storage_offset(),
         tuple(w.shape),
