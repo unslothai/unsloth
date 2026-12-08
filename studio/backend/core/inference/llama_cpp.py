@@ -5131,11 +5131,8 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
-# Qwen3.8-Flash-Next (qwen4exp, not Qwen4) under this drafter-free resident expert share drops its separate MTP
-# drafter in Auto: verify batches route to more experts, so the expert cache fetches more per emitted token over
-# PCIe than the drafts save. b13069, expert cache, MTP depth 2 vs off at d0: UD-Q4_K_XL on an RTX 4090 (share 0.24)
-# 34 vs 41 tok/s, on an RTX 5090 (0.35) 38 vs 61; UD-IQ4_XS on the 5090 (0.45) 54 vs 84. Depth 1 lost too. 0.5 sits
-# above the highest losing share; shares between it and a full fit are unmeasured.
+# Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
+# above the worst loser; shares from 0.5 up to a full fit are unmeasured.
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
@@ -32416,7 +32413,6 @@ class LlamaCppBackend:
                                     int(_spill_shares[0] * 100),
                                     int(_spill_shares[1] * 100),
                                 )
-                        # Qwen3.8-Flash-Next's separate MTP drafter, Auto only (a chosen MTP is kept).
                         if (
                             not _target_fits_somewhere
                             and _mtp_effective == "auto"

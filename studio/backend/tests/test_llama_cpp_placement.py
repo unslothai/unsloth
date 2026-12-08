@@ -8305,7 +8305,6 @@ def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
     assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
 
 
-# Qwen3.8-Flash-Next with routed experts spilled: Auto drops its separate MTP drafter under the resident-share floor.
 def _flashnext_spill(tmp_path, card_mib):
     backend, gguf, drafter = _spilled_moe_backend(
         tmp_path, card_mib = card_mib, architecture = "qwen4exp", loop_count = None
@@ -8371,7 +8370,6 @@ def test_a_flash_next_that_fits_keeps_its_drafter(tmp_path):
     ],
 )
 def test_the_drop_is_limited_to_flash_next(tmp_path, architecture, model_identifier):
-    """Qwen4 shares qwen4exp and keeps its own spilled-MTP rules; other MoEs were not measured."""
     backend, gguf, drafter = _spilled_moe_backend(
         tmp_path, card_mib = 10 * 1024, architecture = architecture, loop_count = None
     )
