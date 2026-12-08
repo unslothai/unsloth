@@ -519,3 +519,39 @@ def test_whole_model_fullgraph_compile_traces(restore_globals):
     compiled = torch.compile(model, fullgraph = True, backend = "eager")
     out = compiled(**batch, output_router_logits = True)
     assert torch.isfinite(out.aux_loss)
+
+
+def test_kill_switch_reaches_installed_hooks(restore_globals, monkeypatch):
+    """UNSLOTH_MOE_AUX_PACKED_MASK=0 set after a first install (a second trainer) restores the old loss."""
+    model = _model()
+    assert _install(model)
+    monkeypatch.setenv("UNSLOTH_MOE_AUX_PACKED_MASK", "0")
+    batch = _packed(_TAIL)
+    out = model(**batch, output_router_logits = True)
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    torch.testing.assert_close(out.aux_loss, base(out.router_logits, _E, _K, None))
+
+
+def test_prepended_prompt_rows_are_not_cut(restore_globals):
+    """PEFT prompt tuning prepends virtual rows below the outer model: the outer row decides, nothing is cut."""
+    model = _model()
+    virtual = 4
+
+    class PromptWrapper(torch.nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.inner = inner
+
+        def forward(self, input_ids, **kwargs):
+            embeds = self.inner.get_input_embeddings()(input_ids)
+            prompt = torch.zeros(1, virtual, embeds.shape[-1])
+            kwargs.pop("position_ids", None)
+            return self.inner(inputs_embeds = torch.cat([prompt, embeds], 1), **kwargs)
+
+    wrapper = PromptWrapper(model)
+    assert _install(wrapper)
+    batch = _packed(0)  # no tail: the documents fill the row
+    out = wrapper(**batch, output_router_logits = True)
+    assert out.router_logits[0].shape[0] == sum(_LENS) + virtual
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    torch.testing.assert_close(out.aux_loss, base(out.router_logits, _E, _K, None))

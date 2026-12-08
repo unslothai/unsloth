@@ -140,6 +140,7 @@ def _enter_packed_scope(inner, module, args, kwargs):
     _PACKED_ROWS.depth = depth + 1
     if depth == 0:
         _PACKED_ROWS.value = None
+        _PACKED_ROWS.decided = False
     return _record_packed_rows(inner, module, args, kwargs)
 
 
@@ -149,6 +150,7 @@ def _exit_packed_scope(*_args, **_kwargs):
     _PACKED_ROWS.depth = depth
     if depth == 0:
         _PACKED_ROWS.value = None
+        _PACKED_ROWS.decided = False
 
 
 def _record_packed_rows_in_scope(inner, module, args, kwargs):
@@ -164,7 +166,13 @@ def _record_packed_rows(inner, module, args, kwargs):
     lengths = kwargs.get("packed_seq_lengths")
     if not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel():
         return None
+    # The outermost module seeing the lengths decides: inner ones may see rows PEFT prompt tuning prepended.
+    if getattr(_PACKED_ROWS, "decided", False):
+        return None
+    _PACKED_ROWS.decided = True
     _PACKED_ROWS.value = None
+    if not _packed_mask_enabled():
+        return None  # read per forward: a later trainer's UNSLOTH_MOE_AUX_PACKED_MASK=0 reaches existing hooks
     if _cp_active():
         return None  # shards hold global lengths: context parallel's own loss masks the tail
     if torch.compiler.is_compiling():
