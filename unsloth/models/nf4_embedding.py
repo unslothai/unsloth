@@ -86,6 +86,12 @@ for _name in ("size", "dim", "numel", "element_size", "data_ptr", "nelement", "g
 
 _DATA_SET = torch._C.TensorBase.data.__set__
 _NBYTES = torch._C.TensorBase.nbytes.__get__
+_REQUIRES_GRAD_SET = torch._C.TensorBase.requires_grad.__set__
+_FROZEN_MESSAGE = (
+    "Unsloth: this embedding is stored in NF4 because it was frozen. Call "
+    "`unsloth.models.nf4_embedding.dequantize_nf4_embeddings(model)` (or unset "
+    "UNSLOTH_NF4_EMBEDDING) before training it."
+)
 _INPLACE_DUNDERS = {"__setitem__", "__iadd__", "__isub__", "__imul__", "__itruediv__"}
 
 
@@ -94,7 +100,7 @@ class _NF4EmbeddingWeight(torch.Tensor):
     def __new__(cls, owner):
         packed = owner.nf4_packed
         base = owner.__dict__.get("_nf4_scalar")
-        if base is None or base.device != packed.device:
+        if base is None or base.device != packed.device or base.dtype != owner._nf4_dtype:
             base = torch.zeros((), dtype = owner._nf4_dtype, device = packed.device)
             object.__setattr__(owner, "_nf4_scalar", base)
         base = base.expand(packed.shape[0], packed.shape[1] * 2)
@@ -122,6 +128,10 @@ class _NF4EmbeddingWeight(torch.Tensor):
         if func in _METADATA:
             with torch._C.DisableTorchFunctionSubclass():
                 return func(*args, **kwargs)
+        if func == _REQUIRES_GRAD_SET:
+            if args[1]:
+                raise RuntimeError(_FROZEN_MESSAGE)
+            return None
         if func == _NBYTES:
             return args[0].numel() * args[0].element_size()
         if func is torch.Tensor.untyped_storage:
@@ -130,11 +140,7 @@ class _NF4EmbeddingWeight(torch.Tensor):
         if func is torch.Tensor.requires_grad_:
             if not (args[1] if len(args) > 1 else kwargs.get("requires_grad", True)):
                 return args[0]
-            raise RuntimeError(
-                "Unsloth: this embedding is stored in NF4 because it was frozen. Call "
-                "`unsloth.models.nf4_embedding.dequantize_nf4_embeddings(model)` (or unset "
-                "UNSLOTH_NF4_EMBEDDING) before training it."
-            )
+            raise RuntimeError(_FROZEN_MESSAGE)
         unwrap = lambda x: x._materialize() if isinstance(x, _NF4EmbeddingWeight) else x
         if func == _DATA_SET:
             # `weight.data = new` (resize_token_embeddings, merges): become a plain table, then assign.
@@ -246,9 +252,30 @@ def _load_state_dict_pre_hook(
 
 def _nf4_deepcopy(self, memo):
     # Copies are dense (PEFT modules_to_save / trainable copies need a real parameter).
-    dup = copy._reconstruct(self, memo, *self.__reduce_ex__(4))
+    dup = copy._reconstruct(self, memo, *object.__reduce_ex__(self, 4))
     _restore_plain(dup)
     return dup
+
+
+def _nf4_apply(self, fn, *args, **kwargs):
+    # Module casts move the logical dtype; the scales stay fp32 and a forced output dtype is kept.
+    new = fn(torch.empty(0, dtype = self._nf4_dtype))
+    out = type(self)._unsloth_nf4_base_class._apply(self, fn, *args, **kwargs)
+    self._buffers["nf4_absmax"] = self._buffers["nf4_absmax"].float()
+    if new.is_floating_point() and new.dtype != self._nf4_dtype:
+        if self.__dict__.get("_nf4_out_dtype") == self._nf4_dtype:
+            object.__setattr__(self, "_nf4_out_dtype", new.dtype)
+        object.__setattr__(self, "_nf4_dtype", new.dtype)
+    return out
+
+
+def _nf4_reduce_ex(self, protocol):
+    # Pickles as the dense base class (the generated class is not importable by name).
+    return (_dense_module, (copy.deepcopy(self),))
+
+
+def _dense_module(module):
+    return module
 
 
 _NF4_CLASSES = {}
@@ -267,6 +294,8 @@ def _nf4_class(base):
                 "dequantize_weight": _nf4_dequantize_weight,
                 "extra_repr": _nf4_extra_repr,
                 "__deepcopy__": _nf4_deepcopy,
+                "__reduce_ex__": _nf4_reduce_ex,
+                "_apply": _nf4_apply,
                 "_unsloth_nf4_embedding": True,
                 "_unsloth_nf4_base_class": base,
                 "__module__": base.__module__,

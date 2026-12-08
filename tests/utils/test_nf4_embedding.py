@@ -5,6 +5,7 @@ import copy
 import io
 import importlib.util
 import pathlib
+import sys
 
 import pytest
 import torch
@@ -14,6 +15,7 @@ import torch.nn.functional as F
 _PATH = pathlib.Path(__file__).resolve().parents[2] / "unsloth" / "models" / "nf4_embedding.py"
 _spec = importlib.util.spec_from_file_location("nf4_embedding", _PATH)
 nf4 = importlib.util.module_from_spec(_spec)
+sys.modules["nf4_embedding"] = nf4  # importable for pickling
 _spec.loader.exec_module(nf4)
 
 
@@ -362,3 +364,32 @@ def test_input_ids_keyword(monkeypatch):
     _convert(model, monkeypatch)
     ids = torch.tensor([[1, 2]])
     assert torch.equal(model.per_layer(input_ids = ids), model.per_layer(ids))
+
+
+def test_requires_grad_property_and_whole_model_pickle(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    model.per_layer.weight.requires_grad = False
+    with pytest.raises(RuntimeError, match = "NF4"):
+        model.per_layer.weight.requires_grad = True
+    full = model.per_layer.dequantize_weight()
+    buf = io.BytesIO()
+    torch.save(model, buf)
+    buf.seek(0)
+    loaded = torch.load(buf, weights_only = False)
+    assert type(loaded.per_layer) is ToyScaledWordEmbedding
+    assert torch.equal(loaded.per_layer.weight, full)
+    assert nf4.is_nf4_embedding(model.per_layer)
+
+
+def test_module_casts_follow_the_model(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    ids = torch.tensor([[1, 2]])
+    ref = model.per_layer(ids).half()
+    model.half()
+    assert model.per_layer.nf4_absmax.dtype == torch.float32
+    assert model.per_layer.weight.dtype == torch.float16
+    out = model.per_layer(ids)
+    assert out.dtype == torch.float16
+    assert torch.allclose(out.float(), ref.float(), rtol = 1e-2, atol = 1e-2)
