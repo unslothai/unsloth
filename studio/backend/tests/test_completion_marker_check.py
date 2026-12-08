@@ -225,9 +225,12 @@ def _inkling_gguf_tokenizer():
     return tokenizer
 
 
-def _inkling_gguf_labels(detect_fn):
+def _inkling_gguf_labels(
+    detect_fn,
+    conversation = CONVERSATION[:2],
+    eval_labels = None,
+):
     tokenizer = _inkling_gguf_tokenizer()
-    conversation = CONVERSATION[:2]
     text = tokenizer.apply_chat_template(conversation, tokenize = False)
     ids = tokenizer(text, add_special_tokens = False)["input_ids"]
     datasets = pytest.importorskip("datasets")
@@ -245,7 +248,9 @@ def _inkling_gguf_labels(detect_fn):
     trainer = types.SimpleNamespace(
         processing_class = tokenizer,
         train_dataset = datasets.Dataset.from_dict({"input_ids": [ids]}),
-        eval_dataset = None,
+        eval_dataset = None
+        if eval_labels is None
+        else datasets.Dataset.from_dict({"input_ids": [ids], "labels": [eval_labels(ids)]}),
     )
     trainer, applied = apply_completion_masking(
         trainer, INKLING, train_fn, notify = lambda *a: notes.append(a), detect_fn = detect_fn
@@ -256,6 +261,7 @@ def _inkling_gguf_labels(detect_fn):
         conversation[:1], tokenize = False, add_generation_prompt = True
     )
     prompt_len = len(tokenizer(prompt, add_special_tokens = False)["input_ids"])
+    _inkling_gguf_labels.trainer = trainer
     return tokenizer, ids, labels, prompt, prompt_len, calls, notes
 
 
@@ -287,3 +293,57 @@ def test_template_with_a_generation_prompt_keeps_the_header_masked():
     assert build_marker_probe(*[_inkling_gguf_tokenizer()] * 2)["emitted_header"] == (
         "<|message_model|><|content_text|>"
     )
+
+
+_AUTO_PAIR = ("<|message_user|><|content_text|>", "<|message_model|><|content_text|>")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"role": "assistant", "reasoning_content": "Weigh the options", "content": "Go north"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": {"city": "Paris"}},
+                }
+            ],
+        },
+    ],
+    ids = ["reasoning", "tool_call"],
+)
+def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_replies(reply):
+    """The text-reply header alone left <|message_model|> masked before reasoning or a tool call."""
+    conversation = [{"role": "user", "content": "Plan a trip"}, reply]
+    if "tool_calls" in reply:
+        conversation += [
+            {"role": "tool", "content": "Sunny skies"},
+            {"role": "assistant", "content": "It is sunny"},
+        ]
+    tokenizer, ids, labels, prompt, prompt_len, calls, _ = _inkling_gguf_labels(
+        lambda p: _AUTO_PAIR, conversation
+    )
+    assert calls[0] == ROLE_TOKENS
+    assert ids[prompt_len] == tokenizer.convert_tokens_to_ids("<|message_model|>")
+    assert labels[prompt_len] == ids[prompt_len]
+    trained = tokenizer.decode([t for t, label in zip(ids, labels) if label != -100])
+    assert "Plan a trip" not in trained and "Sunny skies" not in trained
+    assert (
+        ("Weigh the options" in trained) if "reasoning_content" in reply else ("Paris" in trained)
+    )
+
+
+def test_inkling_gguf_header_pass_keeps_labels_an_eval_split_brought():
+    """A pre-tokenized eval split that excludes the header keeps it excluded; train still learns it."""
+    header_id = _inkling_gguf_tokenizer().convert_tokens_to_ids("<|message_model|>")
+    tokenizer, ids, labels, _, prompt_len, _, _ = _inkling_gguf_labels(
+        lambda p: _AUTO_PAIR,
+        eval_labels = lambda ids: [-100 if token == header_id else token for token in ids],
+    )
+    assert ids[prompt_len] == header_id and labels[prompt_len] == header_id
+    eval_row = _inkling_gguf_labels.trainer.eval_dataset["labels"][0]
+    assert eval_row[prompt_len] == -100
+    assert eval_row[prompt_len + 1] == ids[prompt_len + 1]

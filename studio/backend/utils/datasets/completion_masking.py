@@ -81,20 +81,34 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
     return _map_labels(trainer, mask)
 
 
-def _map_labels(trainer, mask):
+def _split_columns(dataset):
+    if dataset is None:
+        return ()
+    columns = (
+        next(iter(dataset), {})
+        if is_streaming_dataset(dataset)
+        else getattr(dataset, "column_names", None)
+    )
+    return columns or ()
+
+
+def _map_labels(
+    trainer,
+    mask,
+    skip = (),
+):
     for name in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, name, None)
-        columns = (
-            next(iter(dataset), {})
-            if is_streaming_dataset(dataset)
-            else getattr(dataset, "column_names", None)
-        )
-        if "labels" in (columns or ()):
+        if name not in skip and "labels" in _split_columns(dataset):
             setattr(trainer, name, dataset.map(mask, batched = True))
     return trainer
 
 
-def _train_role_headers(trainer, header_ids):
+def _train_role_headers(
+    trainer,
+    header_ids,
+    skip = (),
+):
     """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
     width, first = len(header_ids), header_ids[0]
 
@@ -118,10 +132,29 @@ def _train_role_headers(trainer, header_ids):
             all_labels.append(labels)
         return {"labels": all_labels}
 
-    return _map_labels(trainer, mask)
+    return _map_labels(trainer, mask, skip)
 
 
-def _emitted_header_ids(probe, inner):
+def _leading_special(text, specials):
+    return next((s for s in specials if text.startswith(s)), "")
+
+
+def _emitted_header(probe, response):
+    """The part of the response marker the model writes itself, from its role token on, else ""."""
+    header = (probe or {}).get("emitted_header") or ""
+    role = _leading_special(header, probe["specials"]) if header.strip() else ""
+    if not role:
+        return ""
+    # Role-only markers stop at the role token, so thinking and tool-call replies get it too.
+    start = response.find(role) if response else -1
+    return response[start:].rstrip(" \t") if start >= 0 else header
+
+
+def _emitted_header_ids(
+    probe,
+    inner,
+    response = None,
+):
     """Token ids of the reply header the model must generate itself, else None.
 
     A template whose generation prompt renders nothing (Inkling 2's GGUF template) ends the
@@ -129,8 +162,8 @@ def _emitted_header_ids(probe, inner):
     itself; masked, a fine-tune learns only ``<|end_message|>`` -> end-of-sequence and replies
     with an empty message.
     """
-    header = (probe or {}).get("emitted_header") or ""
-    if not header.strip() or not any(header.startswith(s) for s in probe["specials"]):
+    header = _emitted_header(probe, response)
+    if not header:
         return None
     try:
         ids = list(inner(header, add_special_tokens = False)["input_ids"])
@@ -336,6 +369,9 @@ def marker_problems(processor, probe, instruction, response):
 def _role_only(instruction, response, probe):
     """Strip a content tag both markers share: the generation prompt stops at the role token."""
     header = probe["header"] if probe else ""
+    if probe and not header:
+        # No generation prompt: the role token opens the header the model writes itself.
+        header = _leading_special(probe.get("emitted_header") or "", probe["specials"])
     if not header or not response.startswith(header) or response == header:
         return None
     tag = response[len(header) :]
@@ -480,19 +516,25 @@ def apply_completion_masking(
 
     def apply(instruction, response, message):
         notify("info", message)
+        # Labels a split brought with it stay as given: only completion masking may have hidden the header.
+        labelled = {
+            name
+            for name in ("train_dataset", "eval_dataset")
+            if "labels" in _split_columns(getattr(trainer, name, None))
+        }
         masked = train_fn(
             trainer,
             instruction_part = instruction,
             response_part = response,
             **kwargs,
         )
-        header_ids = _emitted_header_ids(probe, inner)
+        header_ids = _emitted_header_ids(probe, inner, response)
         if header_ids and type(masked).__name__ != "MLXTrainer":
-            masked = _train_role_headers(masked, header_ids)
+            masked = _train_role_headers(masked, header_ids, labelled)
             notify(
                 "info",
                 f"The chat template adds no generation prompt, so the reply header "
-                f"{probe['emitted_header']!r} the model writes itself is trained too",
+                f"{_emitted_header(probe, response)!r} the model writes itself is trained too",
             )
         return masked, True
 
