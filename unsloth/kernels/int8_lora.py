@@ -83,7 +83,7 @@ ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"
 def min_hidden(device = None) -> int:
     """The narrowest hidden size that converts for a model on `device` (an AMD GPU needs ROCM_MIN_HIDDEN)."""
     on_amd = device is not None and torch.device(device).type == "cuda" and is_rocm_torch(torch)
-    return max(MIN_HIDDEN, ROCM_MIN_HIDDEN) if on_amd else MIN_HIDDEN
+    return ROCM_MIN_HIDDEN if on_amd else MIN_HIDDEN
 
 
 _SHARE_XQ = os.environ.get("UNSLOTH_INT8_LORA_SHARE_XQ", "1") != "0"
@@ -278,6 +278,9 @@ def _rocm_refusal(device) -> Optional[str]:
         return f"on AMD GPUs it needs RDNA4 (gfx12), got {arch or 'an unknown architecture'}"
     if not _ROCM_INT8:
         return "the ROCm int8 path is off (UNSLOTH_INT8_LORA_ROCM=0)"
+    # Measured on Linux only; some Windows ROCm torch builds crash inside torch._int_mm.
+    if os.name == "nt":
+        return "on AMD GPUs it is measured on Linux only, not on Windows ROCm"
     if not hasattr(torch, "_int_mm"):
         return "needs torch._int_mm (hipBLASLt int8 GEMM)"
     return None

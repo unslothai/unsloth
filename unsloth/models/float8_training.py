@@ -1862,7 +1862,7 @@ def enable_fp8_lora(
         if hidden is not None and hidden < floor:
             knob = (
                 "UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN"
-                if floor != kernels.MIN_HIDDEN
+                if device is not None and _is_rocm_torch(torch)
                 else "UNSLOTH_INT8_LORA_MIN_HIDDEN"
             )
             print(

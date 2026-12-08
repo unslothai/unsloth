@@ -77,6 +77,12 @@ def test_rocm_kill_switch(monkeypatch):
     assert "UNSLOTH_INT8_LORA_ROCM=0" in i8.int8_lora_supported(torch.device("cuda", 0))
 
 
+def test_windows_rocm_stays_refused(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(i8.os, "name", "nt")
+    assert "Windows" in i8.int8_lora_supported(torch.device("cuda", 0))
+
+
 def test_rdna4_resolves_by_explicit_request(monkeypatch):
     _amd(monkeypatch, "gfx1201", (12, 0))
     monkeypatch.setattr(P, "current_gpu_class", lambda device = None: "rocm_gfx12")
@@ -125,6 +131,9 @@ def test_rocm_min_hidden_is_measured_wider(monkeypatch):
     monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
     assert i8.min_hidden(torch.device("cuda", 0)) == 2560
     assert i8.min_hidden(torch.device("cpu")) == 2048 and i8.min_hidden(None) == 2048
+    # UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN=0 forces it on AMD, as the loader's message says.
+    monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 0)
+    assert i8.min_hidden(torch.device("cuda", 0)) == 0
     monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
     assert i8.min_hidden(torch.device("cuda", 0)) == 2048
 
