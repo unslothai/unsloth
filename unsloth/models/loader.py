@@ -545,7 +545,6 @@ def _mistral_format_error(model_name):
 _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
     (re.compile(r"\bqwen4(?:_moe)?(?:_text)?\b"), "Qwen4", "5.26.0"),
     (re.compile(r"qwen3_5"), "Qwen3.5", "5.2.0"),
-    # Inkling 2 Small (inkling2) and Mini (inkling2_loop), from safetensors or a GGUF.
     (re.compile(r"\binkling2(?:_loop)?(?:_text)?\b"), "Inkling 2", "5.24.0"),
 )
 
