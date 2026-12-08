@@ -644,6 +644,8 @@ async function tickNewlyListedModels(
 }
 
 const MODEL_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
+// Matches the backend capability-cache lifetime, so a visible wider effort stays authorized there.
+const CUSTOM_MODEL_CATALOG_TTL_MS = 60 * 60 * 1000;
 let modelsDevRefresh: Promise<ModelCatalogResponse> | null = null;
 
 export async function refreshModelsDevCatalog(isCurrent?: () => boolean): Promise<boolean> {
@@ -671,12 +673,14 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
-  for (const provider of providers) {
+  const refreshOne = async (provider: ExternalProviderConfig): Promise<void> => {
+    if (isCurrent && !isCurrent()) return;
     const providerType = provider.providerType;
-    if (providerType !== "openrouter") continue;
     const catalogKey = providerLiveCatalogKey(providerType, provider);
     const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
-    if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
+    const ttl =
+      providerType === "custom" ? CUSTOM_MODEL_CATALOG_TTL_MS : MODEL_CATALOG_TTL_MS;
+    if (fetchedAt != null && Date.now() - fetchedAt < ttl) return;
     try {
       const models = await listProviderModelCapabilities({
         providerType,
@@ -684,9 +688,43 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
+      if (providerType === "custom") {
+        setProviderModelCatalog(
+          catalogKey,
+          models.filter((model) => model.reasoning != null),
+        );
+      } else if (models.length > 0) {
+        setProviderModelCatalog(catalogKey, models);
+      }
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
+      if (providerType === "custom" && (isCurrent === undefined || isCurrent())) {
+        setProviderModelCatalog(catalogKey, []);
+      }
     }
-  }
+  };
+
+  const customRefreshes = providers
+    .filter((provider) => {
+      if (
+        provider.providerType !== "custom" ||
+        (provider.apiType ?? "chat_completions") !== "chat_completions"
+      ) {
+        return false;
+      }
+      const config = normalizeCustomReasoningConfig(provider.reasoningConfig);
+      return (
+        config?.enabled === true &&
+        (config.style === "reasoning_effort" || config.style === "reasoning")
+      );
+    })
+    .map(refreshOne);
+  const openRouterRefresh = (async () => {
+    for (const provider of providers) {
+      if (provider.providerType !== "openrouter") continue;
+      await refreshOne(provider);
+      if (isCurrent && !isCurrent()) return;
+    }
+  })();
+  await Promise.all([openRouterRefresh, Promise.allSettled(customRefreshes)]);
 }

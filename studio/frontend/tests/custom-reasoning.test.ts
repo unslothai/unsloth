@@ -67,13 +67,24 @@ for (const style of styles) {
         [...resolved.reasoningEffortLevels],
         ["none", "low", "medium", "high"],
       );
-    for (const level of ["low", "medium", "high"]) {
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
       assert.deepEqual(
         reasoning.customReasoningRequestFields(config, true, level),
         effort
-          ? { reasoning_effort: level }
+          ? {
+              reasoning_effort:
+                level === "low" || level === "medium" || level === "high"
+                  ? level
+                  : "medium",
+            }
           : { thinking: { type: "enabled" } },
       );
+      if (effort && (level === "minimal" || level === "xhigh" || level === "max")) {
+        assert.deepEqual(
+          reasoning.customReasoningRequestFields(config, true, level, [level]),
+          { reasoning_effort: level },
+        );
+      }
     }
     assert.deepEqual(
       reasoning.customReasoningRequestFields(config, false, "high"),

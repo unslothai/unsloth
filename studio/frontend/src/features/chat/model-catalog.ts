@@ -240,7 +240,12 @@ type CatalogConnection = Pick<ExternalProviderConfig, "id" | "baseUrl">;
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
   const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
-  if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
+  if (
+    (providerType !== "openrouter" && providerType !== "custom") ||
+    !connection ||
+    !baseUrl ||
+    (providerType === "openrouter" && baseUrl === "https://openrouter.ai/api/v1")
+  ) {
     return providerType;
   }
   // Two credentials on one gateway can see different models. An edited URL is a new target, too.

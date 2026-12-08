@@ -19,7 +19,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Collection, Literal, NamedTuple, Optional, Union
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -1588,7 +1588,10 @@ def _build_kimi_tool_end(
 
 
 def custom_reasoning_fields(
-    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    config: Optional[dict],
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    catalog_efforts: Optional[Collection[str]] = None,
 ) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
@@ -1598,7 +1601,13 @@ def custom_reasoning_fields(
     if (
         not off
         and reasoning_effort is not None
-        and reasoning_effort not in {"low", "medium", "high"}
+        and (
+            reasoning_effort not in _REASONING_EFFORT_LEVELS
+            or (
+                reasoning_effort not in {"low", "medium", "high"}
+                and (catalog_efforts is None or reasoning_effort not in catalog_efforts)
+            )
+        )
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
@@ -1626,6 +1635,7 @@ class ExternalProviderClient:
         *,
         api_type: str = "chat_completions",
         reasoning_config: Optional[dict] = None,
+        reasoning_effort_levels: Optional[Collection[str]] = None,
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
     ):
@@ -1636,6 +1646,11 @@ class ExternalProviderClient:
         self.reasoning_config = (
             normalize_provider_reasoning_config(reasoning_config)
             if provider_type == "custom"
+            else None
+        )
+        self.reasoning_effort_levels = (
+            frozenset(level for level in reasoning_effort_levels if level in _REASONING_EFFORT_LEVELS)
+            if provider_type == "custom" and reasoning_effort_levels is not None
             else None
         )
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
@@ -2055,7 +2070,12 @@ class ExternalProviderClient:
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
             body.update(
-                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
+                custom_reasoning_fields(
+                    self.reasoning_config,
+                    enable_thinking,
+                    reasoning_effort,
+                    self.reasoning_effort_levels,
+                )
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.

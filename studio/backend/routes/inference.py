@@ -33223,6 +33223,19 @@ async def _proxy_to_external_provider(
             detail = "external_model is required when using an external provider.",
         )
 
+    reasoning_effort_levels = None
+    if (
+        provider_type == "custom"
+        and api_type == "chat_completions"
+        and reasoning_config is not None
+        and reasoning_config["style"] in ("reasoning_effort", "reasoning")
+    ):
+        from routes.providers import cached_custom_reasoning_efforts
+
+        reasoning_effort_levels = cached_custom_reasoning_efforts(
+            base_url, api_key or "", extra_headers, model
+        )
+
     # Build messages, preserving multimodal content for vision providers
     from core.inference.providers import get_provider_info as _get_provider_info
 
@@ -33237,6 +33250,11 @@ async def _proxy_to_external_provider(
         api_key = api_key,
         api_type = api_type,
         **({"reasoning_config": reasoning_config} if reasoning_config is not None else {}),
+        **(
+            {"reasoning_effort_levels": reasoning_effort_levels}
+            if reasoning_effort_levels is not None
+            else {}
+        ),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
     )

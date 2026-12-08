@@ -1353,6 +1353,44 @@ _MODEL_CAPABILITY_CACHE_TTL_SECONDS = 3600.0
 _model_capability_cache: dict[str, tuple[float, list[dict]]] = {}
 
 
+def _model_capability_cache_key(
+    provider_type: str, base_url: str, api_key: str, extra_headers: Optional[dict]
+) -> str:
+    key_digest = hashlib.sha256(
+        json.dumps([api_key or "", extra_headers or {}], sort_keys = True).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{provider_type}\n{base_url}\n{key_digest}"
+
+
+def cached_custom_reasoning_efforts(
+    base_url: str,
+    api_key: str,
+    extra_headers: Optional[dict],
+    model: str,
+) -> Optional[frozenset[str]]:
+    """Return only a fresh, backend-fetched ladder for this exact Custom target."""
+    cache_key = _model_capability_cache_key("custom", base_url, api_key, extra_headers)
+    cached = _model_capability_cache.get(cache_key)
+    if cached is None or time.monotonic() - cached[0] >= _MODEL_CAPABILITY_CACHE_TTL_SECONDS:
+        return None
+    for candidate in catalog_lookup_ids("custom", model):
+        entry = next(
+            (
+                item
+                for item in cached[1]
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip().lower() == candidate
+            ),
+            None,
+        )
+        reasoning = entry.get("reasoning") if isinstance(entry, dict) else None
+        efforts = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
+        if isinstance(efforts, list):
+            return frozenset(level for level in efforts if isinstance(level, str))
+    return None
+
+
 _MODEL_CATALOG_TTL_SECONDS = 24 * 3600.0
 _model_catalog_cache: dict | None = None
 
@@ -1493,10 +1531,9 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
 
     # Per credential: one key's model list is not another caller's.
     extra_headers = _request_extra_headers(payload, via_api_key)
-    key_digest = hashlib.sha256(
-        json.dumps([api_key or "", extra_headers], sort_keys = True).encode("utf-8")
-    ).hexdigest()[:16]
-    cache_key = f"{payload.provider_type}\n{base_url}\n{key_digest}"
+    cache_key = _model_capability_cache_key(
+        payload.provider_type, base_url, api_key, extra_headers
+    )
     cached = _model_capability_cache.get(cache_key)
     if cached is not None and time.monotonic() - cached[0] < _MODEL_CAPABILITY_CACHE_TTL_SECONDS:
         return cached[1]

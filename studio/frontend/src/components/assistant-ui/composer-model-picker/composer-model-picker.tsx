@@ -5318,6 +5318,7 @@ export function ComposerModelPicker({
           displayName={row.label}
           providerName={row.providerName ?? provider?.name ?? ""}
           providerType={row.providerType ?? provider?.providerType ?? ""}
+          providerId={provider?.id ?? ""}
           apiType={provider?.apiType}
           baseUrl={provider?.baseUrl ?? null}
           isReasoningProvider={provider?.isReasoningModel === true}
@@ -5337,6 +5338,7 @@ export function ComposerModelPicker({
         displayName={row.label}
         modelId={parsed?.modelId ?? row.label}
         providerType={row.providerType ?? provider?.providerType ?? ""}
+        providerId={provider?.id ?? ""}
         apiType={provider?.apiType}
         baseUrl={provider?.baseUrl ?? null}
         isReasoningProvider={provider?.isReasoningModel === true}

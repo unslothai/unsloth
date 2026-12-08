@@ -51,6 +51,7 @@ export function ConnectedModelSettingsDialog({
   displayName,
   modelId,
   providerType,
+  providerId,
   apiType,
   baseUrl,
   isReasoningProvider,
@@ -64,6 +65,7 @@ export function ConnectedModelSettingsDialog({
   displayName: string;
   modelId: string;
   providerType: string;
+  providerId: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
   isReasoningProvider?: boolean;
@@ -94,6 +96,7 @@ export function ConnectedModelSettingsDialog({
 
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
     isReasoningProvider,
+    providerId,
     reasoningConfig,
     baseUrl,
     apiType,

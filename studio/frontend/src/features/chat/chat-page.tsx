@@ -3445,6 +3445,7 @@ export function ChatPage({
       selection.modelId,
       {
         isReasoningProvider: provider?.isReasoningModel === true,
+        providerId: provider?.id,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
         reasoningConfig: provider?.reasoningConfig,
@@ -3648,6 +3649,7 @@ export function ChatPage({
       selection.modelId,
       {
         isReasoningProvider: provider?.isReasoningModel === true,
+        providerId: provider?.id,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
         reasoningConfig: provider?.reasoningConfig,
@@ -3681,6 +3683,7 @@ export function ChatPage({
       selection.modelId,
       {
         isReasoningProvider: provider?.isReasoningModel === true,
+        providerId: provider?.id,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
         reasoningConfig: provider?.reasoningConfig,
@@ -4347,6 +4350,7 @@ export function ChatPage({
           selectedExternal?.modelId,
           {
             isReasoningProvider: selectedProvider?.isReasoningModel === true,
+            providerId: selectedProvider?.id,
             baseUrl: selectedProvider?.baseUrl ?? null,
             apiType: selectedProvider?.apiType,
             reasoningConfig: selectedProvider?.reasoningConfig,

@@ -1014,6 +1014,7 @@ export function SharedComposer({
           {
             isReasoningProvider:
               selectedExternalProvider?.isReasoningModel === true,
+            providerId: selectedExternalProvider?.id,
             baseUrl: selectedExternalProvider?.baseUrl ?? null,
             apiType: selectedExternalProvider?.apiType,
             reasoningConfig: selectedExternalProvider?.reasoningConfig,

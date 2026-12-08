@@ -1183,6 +1183,7 @@ function resolveMistralReasoningCapabilities(modelId: string): ExternalReasoning
 
 export interface ExternalReasoningResolveOptions {
   isReasoningProvider?: boolean;
+  providerId?: string | null;
   baseUrl?: string | null;
   apiType?: "chat_completions" | "responses";
   reasoningConfig?: unknown;
@@ -1242,6 +1243,8 @@ const LOCAL_SERVER_WIRE: ReasoningWire = {
   aliases: { minimal: "low", xhigh: "high", max: "high" },
   off: "unified",
 };
+
+const CUSTOM_REASONING_WIRE: ReasoningWire = { levels: null, off: "none-level" };
 
 /** `levels: null` forwards the whole scale; `[]` means on/off only. NVIDIA NIM is absent: its per-model
  * schemas share no reasoning field and reject unknown ones, so the backend sends none. */
@@ -1353,13 +1356,23 @@ export function getExternalReasoningCapabilities(
           })
         : withEnableThinkingStyle();
     }
-    return config.style === "reasoning_effort" || config.style === "reasoning"
-      ? withReasoningEffortStyle({
-          supportsReasoning: true,
-          supportsReasoningOff: true,
-          reasoningEffortLevels: ["none", "low", "medium", "high"],
-        })
-      : withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    if (config.style === "reasoning_effort" || config.style === "reasoning") {
+      const entry =
+        options?.providerId && options.baseUrl
+          ? resolveModelCatalogEntry("custom", modelId, {
+              id: options.providerId,
+              baseUrl: options.baseUrl,
+            })
+          : null;
+      return entry?.reasoning && entry.efforts.some((level) => level !== "none")
+        ? projectCatalogEntry(entry, CUSTOM_REASONING_WIRE)
+        : withReasoningEffortStyle({
+            supportsReasoning: true,
+            supportsReasoningOff: true,
+            reasoningEffortLevels: ["none", "low", "medium", "high"],
+          });
+    }
+    return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
   }
   // The capability map is keyed by the catalog's id, so look it up before case-folding.
   const catalogModel = modelId?.trim() ?? "";

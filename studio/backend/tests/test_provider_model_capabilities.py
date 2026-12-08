@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from core.inference import external_provider as ep_mod
-from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_provider import ExternalProviderClient, custom_reasoning_fields
 from core.inference.provider_model_capabilities import (
     MODELS_DEV_MODEL_LIST_SOURCES,
     openrouter_model_capabilities,
@@ -105,13 +105,38 @@ def test_mandatory_only_reasoning_and_missing_fields():
     assert openrouter_model_capabilities({"name": "no id"}) is None
 
 
-def test_only_openrouter_is_mapped():
+def test_custom_reasoning_only_passes_wider_catalog_validated_efforts():
+    config = {"enabled": True, "style": "reasoning_effort"}
+    for effort in ("low", "medium", "high"):
+        assert custom_reasoning_fields(config, True, effort) == {
+            "reasoning_effort": effort
+        }
+    for effort in ("minimal", "xhigh", "max"):
+        assert custom_reasoning_fields(config, True, effort) == {}
+        assert custom_reasoning_fields(config, True, effort, {effort}) == {
+            "reasoning_effort": effort
+        }
+    assert custom_reasoning_fields(config, True, "turbo", {"turbo"}) == {}
+
+
+def test_openrouter_keeps_plain_entries_but_custom_stores_only_reasoning_entries():
     assert provider_model_capabilities("openai", [_RAW_GPT]) == []
-    assert [
-        m["id"] for m in provider_model_capabilities("openrouter", [_RAW_GPT, "junk", _RAW_R1])
-    ] == [
+    raw = [_RAW_GPT, "junk", _RAW_R1, {"id": "acme/plain"}]
+    openrouter = provider_model_capabilities("openrouter", raw)
+    custom = provider_model_capabilities("custom", raw)
+    assert [m["id"] for m in openrouter] == [
         "openai/gpt-5.5",
         "deepseek/deepseek-r1",
+        "acme/plain",
+    ]
+    assert openrouter[-1]["reasoning"] is None
+    assert [m["id"] for m in custom] == ["openai/gpt-5.5", "deepseek/deepseek-r1"]
+    assert custom[0]["reasoning"]["supported_efforts"] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
     ]
 
 
@@ -140,6 +165,7 @@ def capability_route(monkeypatch):
     _FakeClient.raw = [_RAW_GPT, _RAW_R1]
     _FakeClient.fail = False
     monkeypatch.setattr(providers_route, "ExternalProviderClient", _FakeClient)
+    monkeypatch.setattr(providers_route, "validate_provider_base_url", lambda url: url)
     monkeypatch.setattr(
         providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-test"
     )
@@ -147,7 +173,12 @@ def capability_route(monkeypatch):
     def call(provider_type: str):
         return asyncio.run(
             providers_route.list_provider_model_capabilities(
-                ProviderModelsRequest(provider_type = provider_type),
+                ProviderModelsRequest(
+                    provider_type = provider_type,
+                    base_url = (
+                        "https://custom.example/v1" if provider_type == "custom" else None
+                    ),
+                ),
                 _current_subject = "tester",
                 via_api_key = False,
             )
@@ -164,6 +195,43 @@ def test_route_maps_and_caches_the_openrouter_catalog(capability_route):
     _FakeClient.fail = True
     assert capability_route("openrouter") == first
     assert _FakeClient.calls == 1
+
+
+def test_route_maps_the_custom_catalog(capability_route):
+    _FakeClient.raw = [_RAW_GPT, {"id": "acme/plain"}]
+    mapped = capability_route("custom")
+    assert [m["id"] for m in mapped] == ["openai/gpt-5.5"]
+    assert mapped[0]["reasoning"]["supported_efforts"] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    ]
+    assert _FakeClient.calls == 1
+
+
+def test_custom_cached_efforts_are_scoped_to_connection_and_model(capability_route):
+    _FakeClient.raw = [_RAW_GPT]
+    capability_route("custom")
+    assert providers_route.cached_custom_reasoning_efforts(
+        "https://custom.example/v1",
+        "sk-test",
+        {},
+        "openai/gpt-5.5",
+    ) == frozenset({"none", "low", "medium", "high", "xhigh"})
+    assert (
+        providers_route.cached_custom_reasoning_efforts(
+            "https://custom.example/v1", "different-key", {}, "openai/gpt-5.5"
+        )
+        is None
+    )
+    assert (
+        providers_route.cached_custom_reasoning_efforts(
+            "https://custom.example/v1", "sk-test", {}, "different-model"
+        )
+        is None
+    )
 
 
 def test_route_answers_empty_for_providers_without_a_capability_catalog(capability_route):
@@ -213,6 +281,52 @@ def _openrouter_body(model: str = "deepseek/deepseek-v4-pro", **kwargs) -> dict:
         ep_mod._http_client = previous
         loop.close()
     return captured["body"]
+
+
+def _custom_body(catalog_efforts = None, **kwargs) -> dict:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode())
+        sse = 'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"})
+
+    mock_client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    client = ExternalProviderClient(
+        provider_type = "custom",
+        base_url = "https://1.1.1.1/v1",
+        api_key = "sk-test",
+        reasoning_config = {"enabled": True, "style": "reasoning_effort"},
+        reasoning_effort_levels = catalog_efforts,
+    )
+
+    async def run() -> None:
+        try:
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "acme/reasoning",
+                **kwargs,
+            ):
+                pass
+        finally:
+            await mock_client.aclose()
+
+    loop = asyncio.new_event_loop()
+    previous = ep_mod._http_client
+    ep_mod._http_client = mock_client
+    try:
+        loop.run_until_complete(run())
+    finally:
+        ep_mod._http_client = previous
+        loop.close()
+    return captured["body"]
+
+
+def test_custom_client_forwards_a_wider_effort_only_when_the_backend_catalog_allows_it():
+    assert "reasoning_effort" not in _custom_body(reasoning_effort = "xhigh")
+    assert _custom_body(
+        {"low", "high", "xhigh"}, reasoning_effort = "xhigh"
+    )["reasoning_effort"] == "xhigh"
 
 
 @pytest.mark.parametrize("effort", ["minimal", "low", "medium", "high", "xhigh", "max"])
