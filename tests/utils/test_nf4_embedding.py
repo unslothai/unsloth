@@ -353,3 +353,25 @@ def test_config_tie_keeps_only_the_input_table(monkeypatch):
     _convert(model, monkeypatch)
     assert not nf4.is_nf4_embedding(model.embed_tokens)
     assert nf4.is_nf4_embedding(model.per_layer)
+
+
+def test_size_queries_do_not_decode(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    w = model.embed_tokens.weight
+    monkeypatch.setattr(type(model.embed_tokens), "dequantize_weight", lambda *a, **k: 1 / 0)
+    assert w.nbytes == 4096 * 256 * 2
+    assert w.untyped_storage().nbytes() == 4096 * 256 * 2
+
+
+def test_load_own_state_dict_round_trip(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    full = model.embed_tokens.dequantize_weight()
+    model.load_state_dict(model.state_dict())
+    assert nf4.is_nf4_embedding(model.embed_tokens)
+    assert torch.equal(model.embed_tokens.dequantize_weight(), full)
+    other = Toy()
+    _convert(other, monkeypatch)
+    other.load_state_dict(model.state_dict())
+    assert torch.equal(other.embed_tokens.weight, full)

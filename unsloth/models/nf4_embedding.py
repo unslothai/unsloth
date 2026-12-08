@@ -88,6 +88,7 @@ for _name in ("size", "dim", "numel", "element_size", "data_ptr", "nelement", "g
 
 
 _DATA_SET = torch._C.TensorBase.data.__set__
+_NBYTES = torch._C.TensorBase.nbytes.__get__
 _INPLACE_DUNDERS = {"__setitem__", "__iadd__", "__isub__", "__imul__", "__itruediv__"}
 
 
@@ -108,6 +109,8 @@ class _NF4EmbeddingWeight(torch.Tensor):
         owner = self._nf4_owner()
         if owner is None:
             raise RuntimeError("Unsloth: the NF4 embedding behind this weight no longer exists.")
+        if not is_nf4_embedding(owner) or "weight" in owner._parameters:
+            return owner.weight.detach()  # restored to a dense table since
         return owner.dequantize_weight()
 
     @classmethod
@@ -122,6 +125,11 @@ class _NF4EmbeddingWeight(torch.Tensor):
         if func in _METADATA:
             with torch._C.DisableTorchFunctionSubclass():
                 return func(*args, **kwargs)
+        if func == _NBYTES:
+            return args[0].numel() * args[0].element_size()
+        if func is torch.Tensor.untyped_storage:
+            # Size queries (export disk estimates) must not decode the whole table.
+            return torch.empty(args[0].shape, dtype = args[0].dtype, device = "meta").untyped_storage()
         if func is torch.Tensor.requires_grad_:
             if not (args[1] if len(args) > 1 else kwargs.get("requires_grad", True)):
                 return args[0]
@@ -226,6 +234,12 @@ def _load_state_dict_pre_hook(
     if is_nf4_embedding(module) and key not in state_dict and "weight" not in module._parameters:
         missing_keys.append(key)
     elif is_nf4_embedding(module) and key in state_dict:
+        value = state_dict[key]
+        if isinstance(value, _NF4EmbeddingWeight) and value._nf4_owner() is module:
+            state_dict.pop(key)  # its own table back: nothing to load
+            return
+        if isinstance(value, _NF4EmbeddingWeight):
+            state_dict[key] = value._materialize()
         # Loaded rows are not the checkpoint's: keep them exact (and shape-checked) as a dense table.
         _restore_plain(module)
 
