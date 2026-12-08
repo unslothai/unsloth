@@ -20,6 +20,7 @@ import math
 import os
 from copy import deepcopy
 from functools import lru_cache
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -580,6 +581,7 @@ except Exception:  # pragma: no cover
 # Kept in indexer_score.py: the compiler swaps this module's helpers for compiled copies, and the loop must stay eager.
 from .indexer_score import indexer_row_ranges as _indexer_row_ranges
 from .indexer_score import indexer_select as _indexer_select
+from .indexer_score import lowest_index_topk as _lowest_index_topk
 from .indexer_score import select_candidate_blocks
 
 
@@ -610,22 +612,35 @@ def _register_sorted_topk():
         return None
 
 
-# Inlined, not a helper: Unsloth's compiler swaps module helpers for compiled copies (the Triton sort returns).
-def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+# Imported from indexer_score.py, not a helper here: Unsloth's compiler swaps this module's helpers for compiled
+# copies (the Triton sort returns). Lowest index among equal scores, so the selection is width invariant.
+def _sorted_topk_op(
+    score: torch.Tensor,
+    k: int,
+    lens: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    return _lowest_index_topk(score, k, lens)
 
 
-def _sorted_topk_fake(score, k):
+def _sorted_topk_fake(
+    score,
+    k,
+    lens = None,
+):
     return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
 
 
 _SORTED_TOPK = _register_sorted_topk()
 
 
-def sorted_topk_indices(score, k):
+def sorted_topk_indices(
+    score,
+    k,
+    lens = None,
+):
     if _SORTED_TOPK is not None and torch.compiler.is_compiling():
-        return _SORTED_TOPK(score, k)
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+        return _SORTED_TOPK(score, k, lens)
+    return _lowest_index_topk(score, k, lens)
 
 
 class DeepseekV41Indexer(nn.Module):
