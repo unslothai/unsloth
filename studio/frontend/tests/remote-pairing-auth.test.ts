@@ -326,6 +326,16 @@ async function submitAuthFormPasswordChange(): Promise<{
         },
       },
       "../connection-profiles": {
+        loadConnectionProfiles: () => ({
+          profiles: [
+            {
+              id: "office",
+              name: "Office Hub",
+              hubUrl: "https://office.example.com",
+            },
+          ],
+          selectedProfileId: "office",
+        }),
         requestLocalConnection: () => undefined,
       },
       "@/lib/account-transition": {
@@ -555,6 +565,16 @@ async function submitAuthFormLogin(): Promise<{
         },
       },
       "../connection-profiles": {
+        loadConnectionProfiles: () => ({
+          profiles: [
+            {
+              id: "office",
+              name: "Office Hub",
+              hubUrl: "https://office.example.com",
+            },
+          ],
+          selectedProfileId: "office",
+        }),
         requestLocalConnection: () => {
           localRequests += 1;
         },
@@ -758,6 +778,183 @@ test("auth-form login carries the active hub profile and offers Use this compute
   assert.ok(localButton, "remote login did not offer Use this computer");
   (localButton.props.onClick as () => void)();
   assert.equal(result.getLocalRequests(), 1);
+});
+
+async function renderAuthFormLogin(
+  target: "remote" | "local",
+): Promise<StubElement | null> {
+  const hooks = hookHarness();
+  const effects: Array<() => void> = [];
+  const isRemote = target === "remote";
+  const form = loadWithStubs<{
+    AuthForm: (props: { mode: string }) => StubElement | null;
+  }>(
+    new URL("../src/features/auth/components/auth-form.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      react: {
+        useState: hooks.useState,
+        useRef: hooks.useRef,
+        useEffect: (effect: () => void) => effects.push(effect),
+      },
+      "@/components/app-readiness": {
+        useAppShellReadySignal: () => () => undefined,
+      },
+      "@/lib/api-base": {
+        apiUrl: (path: string) => `https://office.example.com${path}`,
+        isTauri: true,
+        getApiTarget: () =>
+          isRemote
+            ? {
+                kind: "remote",
+                profileId: "office",
+                baseUrl: "https://office.example.com",
+              }
+            : { kind: "local", port: 0 },
+      },
+      "@/lib/format-fastapi-error": {
+        formatApiErrorBody: () => null,
+      },
+      "../connection-profiles": {
+        loadConnectionProfiles: () => ({
+          profiles: isRemote
+            ? [
+                {
+                  id: "office",
+                  name: "Office Hub",
+                  hubUrl: "https://office.example.com",
+                },
+              ]
+            : [],
+          selectedProfileId: isRemote ? "office" : null,
+        }),
+        requestLocalConnection: () => undefined,
+      },
+      "@/lib/account-transition": {
+        normalizeAccountUsername: (value: string) => value,
+        transitionBrowserAccount: async (
+          _account: unknown,
+          _route: string,
+          commit: () => void,
+        ) => {
+          commit();
+          return false;
+        },
+      },
+      "../account-session": {
+        sessionAccount: () => ({ username: "alice", isOwner: true }),
+        useLoginMode: () => "single",
+      },
+      "../login-client": {
+        fetchAuthStatus: async () => ({
+          initialized: true,
+          requires_password_change: false,
+          login_mode: "single",
+        }),
+        loginFromForm: async () => TOKENS,
+        loginWithPassword: async () => {
+          throw new Error("unexpected loginWithPassword call");
+        },
+        setLoginMode: () => undefined,
+      },
+      "@/components/ui/button": { Button: "Button" },
+      "@/components/mascot-img": { MascotImg: "MascotImg" },
+      "@/components/ui/input": { Input: "Input" },
+      "@/i18n": {
+        useT: () => (key: string, values?: Record<string, unknown>) =>
+          values ? `${key}(${Object.values(values).join(",")})` : key,
+      },
+      "@/components/ui/label": { Label: "Label" },
+      "@tanstack/react-router": {
+        Link: "Link",
+        useNavigate: () => () => undefined,
+        useSearch: () => ({}),
+      },
+      "../api": {
+        refreshSession: async () => false,
+        refreshSessionOutcome: async () => "rejected",
+      },
+      "../tauri-auto-auth": {
+        clearDesktopSignedOut: async () => undefined,
+        continueAsDesktopOwner: async () => false,
+      },
+      "../bootstrap-deadline": {
+        deadlineFromStatus: () => null,
+        formatCountdown: () => "",
+        hasExpired: () => false,
+      },
+      "../session": {
+        clearAuthTokens: () => undefined,
+        getAuthToken: () => null,
+        getPostAuthRoute: () => "/chat",
+        hasAuthToken: () => false,
+        hasRefreshToken: () => false,
+        mustChangePassword: () => false,
+        setMustChangePassword: () => undefined,
+        storeAuthTokens: () => undefined,
+      },
+      "@hugeicons/core-free-icons": {
+        ViewIcon: "ViewIcon",
+        ViewOffSlashIcon: "ViewOffSlashIcon",
+      },
+      "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
+    },
+  );
+  const render = () => {
+    hooks.begin();
+    return form.AuthForm({ mode: "login" });
+  };
+
+  render();
+  for (const effect of effects.splice(0)) effect();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return render();
+}
+
+test("remote sign-in hides Continue as owner and names the hub", async () => {
+  const tree = await renderAuthFormLogin("remote");
+  assert.equal(
+    elements(tree).find(
+      (element) => element.props.children === "auth.continueAsOwner",
+    ),
+    undefined,
+    "Continue as owner was offered for a remote hub",
+  );
+  const hubLine = elements(tree).find(
+    (element) =>
+      Array.isArray(element.props.children) &&
+      element.props.children.some(
+        (child) => typeof child === "string" && child.includes("Office Hub"),
+      ),
+  );
+  assert.ok(hubLine, "remote sign-in did not name the hub");
+  assert.ok(
+    elements(tree).find(
+      (element) => element.props.children === "https://office.example.com",
+    ),
+    "remote sign-in did not show the hub URL",
+  );
+});
+
+test("local sign-in still offers Continue as owner and names no hub", async () => {
+  const tree = await renderAuthFormLogin("local");
+  assert.ok(
+    elements(tree).find(
+      (element) => element.props.children === "auth.continueAsOwner",
+    ),
+    "local single-mode sign-in lost Continue as owner",
+  );
+  assert.equal(
+    elements(tree).find(
+      (element) =>
+        Array.isArray(element.props.children) &&
+        element.props.children.some(
+          (child) => typeof child === "string" && child.includes("Office Hub"),
+        ),
+    ),
+    undefined,
+    "local sign-in named a hub",
+  );
 });
 
 test("authFetch refuses absolute foreign URLs instead of attaching the active token", async (t) => {

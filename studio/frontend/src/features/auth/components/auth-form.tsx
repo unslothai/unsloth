@@ -6,7 +6,7 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { apiUrl, getApiTarget, isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
-import { requestLocalConnection } from "../connection-profiles";
+import { loadConnectionProfiles, requestLocalConnection } from "../connection-profiles";
 import { sessionAccount, useLoginMode } from "../account-session";
 import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
 import { Button } from "@/components/ui/button";
@@ -205,6 +205,17 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const changingFromSetupCode =
     !isLoginMode && sessionAccount(getAuthToken())?.isOwner === false;
   const remoteSignIn = isTauri && getApiTarget().kind === "remote";
+  // The hub this page signs into; null for the local backend or an unknown profile.
+  const remoteHubProfile = (() => {
+    const profileId = activeBrowserProfileId();
+    if (profileId === null) return null;
+    const { profiles } = loadConnectionProfiles();
+    return profiles.find((profile) => profile.id === profileId) ?? null;
+  })();
+  // Single mode only, and local only: the shell secret proves the owner for the
+  // local backend, never for a remote hub.
+  const showContinueAsOwner =
+    isTauri && isLoginMode && loginMode === "single" && getApiTarget().kind === "local";
   const passwordManagerUsername =
     isLoginMode && loginMode === "multi"
       ? null
@@ -391,6 +402,14 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         />
         <h2 className="text-[calc(1.5rem*var(--ui-font-scale,1))] font-semibold text-foreground">{title}</h2>
         <p className="text-muted-foreground">{subtitle}</p>
+        {remoteHubProfile && (
+          <p className="text-sm text-muted-foreground">
+            {t("auth.signingInToHub", { name: remoteHubProfile.name })}
+            <span className="block text-xs [overflow-wrap:anywhere]">
+              {remoteHubProfile.hubUrl}
+            </span>
+          </p>
+        )}
       </div>
       {/* Not a live region: it re-renders every second, so it would be read aloud on every tick. */}
       {deadlineAt !== null && (
@@ -596,8 +615,8 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         >
           {loading ? t("auth.pleaseWait") : submitLabel}
         </Button>
-        {/* Single mode only: there the shell secret proves the owner, who may never have set a password. */}
-        {isTauri && isLoginMode && loginMode === "single" && (
+        {/* Single mode only, and local only: there the shell secret proves the owner, who may never have set a password. */}
+        {showContinueAsOwner && (
           <Button
             type="button"
             variant="ghost"
