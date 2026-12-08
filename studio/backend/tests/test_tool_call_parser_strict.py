@@ -1609,7 +1609,6 @@ class TestProseCloseTagAfterClosedFunctionCall:
 
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
         from core import tool_healing
-
         text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"
         for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
             healed = parser_fn(text, allow_incomplete = True, enabled_tool_names = {"python"})
