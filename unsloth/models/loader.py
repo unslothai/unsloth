@@ -1849,6 +1849,7 @@ class FastLanguageModel(FastLlamaModel):
                     device_map = device_map,
                     cache_dir = kwargs.get("cache_dir", None),
                     local_files_only = kwargs.get("local_files_only", False),
+                    offload_layers = kwargs.get("offload_layers") or kwargs.get("block_swap_layers"),
                 )
             ):
                 print(
@@ -2959,6 +2960,7 @@ class FastModel(FastBaseModel):
                     device_map = device_map,
                     cache_dir = kwargs.get("cache_dir", None),
                     local_files_only = kwargs.get("local_files_only", False),
+                    offload_layers = kwargs.get("offload_layers") or kwargs.get("block_swap_layers"),
                 )
             ):
                 print(

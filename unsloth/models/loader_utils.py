@@ -2673,8 +2673,12 @@ def _keep_fp8_checkpoint_for_int8(
     device_map = None,
     cache_dir = None,
     local_files_only = False,
+    offload_layers = None,
 ):
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
+        return False
+    # Layer offload refuses FP8 checkpoints.
+    if offload_layers:
         return False
     # The probe below reads the Hugging Face Hub; a ModelScope run resolves its repos elsewhere.
     if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1":
@@ -2711,8 +2715,19 @@ def _keep_fp8_checkpoint_for_int8(
             device = index,
         ):
             return False
-        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
-        if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
+        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint;
+        # its check reads the current device, which may differ from the target.
+        for device in {index, torch.cuda.current_device()}:
+            if tuple(torch.cuda.get_device_capability(device)) < (8, 9):
+                return False
+        # Offline, the 16-bit mapping stays unless the FP8 weights themselves are cached.
+        offline = local_files_only or os.environ.get("HF_HUB_OFFLINE", "0").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        if offline and (revision is not None or not _complete_in_cache(old_model_name, cache_dir)):
             return False
         from transformers import AutoConfig
 
