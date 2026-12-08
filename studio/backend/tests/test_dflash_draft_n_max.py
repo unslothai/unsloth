@@ -160,3 +160,36 @@ def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
     )
     assert "draft-dflash" in flags
     assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
+
+
+@pytest.mark.parametrize("backend_kind, expected", [("cuda", 3), ("unified", 5)])
+def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, expected):
+    """load_model reserves the drafter at the depth the child drafts, not the MTP rule's 2."""
+    import _sidecar_fit_helpers as h  # noqa: PLC0415
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    backend, gguf = h.cuda_backend(tmp_path, draft_key = "dflash")
+    backend._architecture = "qwen4exp"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
+    priced = []
+
+    def estimate(
+        n_ctx,
+        spec_draft_n_max = None,
+        **kw,
+    ):
+        priced.append(spec_draft_n_max)
+        return 1024
+
+    backend._estimate_mtp_overhead_bytes = estimate
+    cmd = h.placement._launch(
+        backend,
+        gguf,
+        speculative_type = "dflash",
+        dflash_draft_path = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf"),
+        model_identifier = "org/qwen4-test-gguf",
+    )["cmd"]
+    assert "draft-dflash" in cmd
+    assert priced and set(priced) == {expected}
+    assert _depth(cmd) == expected

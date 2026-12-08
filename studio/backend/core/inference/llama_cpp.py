@@ -31169,9 +31169,16 @@ class LlamaCppBackend:
                             extra_args = extra_args,
                         )
                         # _detected_gpus, not gpus: manual empties gpus but still uses the GPU draft depth.
+                        # DFlash prices its resident depth, the deepest it launches at (_resolved_draft_n_max).
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
                             if _mtp_effective == "dspark"
+                            else _dflash_default_draft_n_max(
+                                mtp_draft_path,
+                                backend = self._mtp_draft_gpu_backend(binary),
+                                spilled = False,
+                            )
+                            if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
