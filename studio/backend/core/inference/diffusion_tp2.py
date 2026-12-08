@@ -36,7 +36,6 @@ HOSTSWAP_SIZES = 2
 TP_ATTR = "_unsloth_tp2"
 _KREA2 = "Krea2Transformer2DModel"
 _DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
-# Auto-engaged when the load would stream the denoiser from host memory (Kaggle 2x T4 Qwen-Image-2.1 fp16 does).
 _AUTO_DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
 _COLUMN = ("attn.to_q", "attn.to_k", "attn.to_v", "img_mlp.gate_layer", "img_mlp.proj")
 _ROW = ("attn.to_out.0", "img_mlp.out")
@@ -1407,7 +1406,6 @@ def _card_free_total_mib(device: Any) -> tuple:
 
     from utils.hardware import trusted_mem_get_info
 
-    # ROCm over-reports free memory (Windows WDDM, Linux missing other users): capped like every other planner probe
     free, total = trusted_mem_get_info(device, module = torch.cuda)
     return int(free // 2**20), int(total // 2**20)
 
@@ -1466,7 +1464,6 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         stream_transformer = False,
         stream_text_encoders = bool(getattr(plan, "stream_text_encoders", False) or offloads),
         resident_transformer_mib = None,
-        # a one-card plan's encoder pin was sized beside the whole denoiser, not beside a shard
         **(
             {"resident_text_encoder_mib": None}
             if hasattr(plan, "resident_text_encoder_mib")

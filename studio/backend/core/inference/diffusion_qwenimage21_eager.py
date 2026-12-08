@@ -66,7 +66,6 @@ def _modules(transformer: Any) -> list:
             out.append(attn)
     from .diffusion_tp2 import shard_attentions
 
-    # TPStack.attn is card 0's first block only: the shards hold every card's attention
     out.extend(m for m in shard_attentions(transformer) if all(m is not o for o in out))
     return out
 
@@ -394,7 +393,6 @@ def demote(pipe: Any) -> None:
         return
     from .diffusion_tp2 import is_installed, stages_compile
 
-    # runs before the deferred compile: the UNSLOTH_DIFFUSION_TP_COMPILE opt-in decides, not stack state
     if is_installed(transformer) and not stages_compile():
         return
     set_state(transformer, BG)

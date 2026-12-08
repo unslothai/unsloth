@@ -3294,7 +3294,6 @@ def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     (``hook_resident_denoiser``), pulling every block off its card. True when dropped."""
     from .diffusion_tp2 import is_installed as _tp2_installed
 
-    # TP-2 shards are resident too: same reserve drop as a layer split
     split = getattr(plan, "layer_split", None) is not None or _tp2_installed(
         getattr(pipe, "transformer", None)
     )
@@ -14299,7 +14298,6 @@ class DiffusionBackend:
                     )
                     from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
 
-                    # the regional compile above ran on the unsplit blocks: eager TP-2 stages replaced them
                     _tp_tr = getattr(pipe, "transformer", None)
                     if speed_applied.get("compiled") and _tp2_uncompiled(_tp_tr):
                         speed_applied["compiled"] = False

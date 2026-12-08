@@ -20,7 +20,6 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_tp2 as tp2  # noqa: E402
 from core.inference.diffusion_memory import DeviceMemory, MemoryPlan  # noqa: E402
 
-# Qwen-Image-2.1 fp16 on a T4: 32 blocks of 416 MiB, about 290 MiB of prologue / epilogue
 BLOCKS_MIB, ALL_MIB = 13312, 13600
 T4 = (15022, 15360)
 
@@ -74,7 +73,6 @@ def _host(
     card = T4,
     cards = 2,
 ):
-    """``cards`` cards of ``card`` (free, total) MiB; ``fit_refusal`` and ``auto_wanted`` run, ``install`` only records."""
     seen: list = []
     secondaries = tuple(range(1, cards))
     monkeypatch.setattr(
@@ -216,7 +214,6 @@ def test_auto_with_load_time_loras(monkeypatch):
 
 
 def test_decode_lend_stays_krea2_only():
-    """Qwen-Image-2.1's decode fits beside its shard on a T4 (9.3 GiB peak at 1024 px), so it never lends."""
     m = _tiny(layers = 1)
     tp2.install(m, [torch.device("cpu"), torch.device("cpu")])
     assert tp2.is_installed(m) and tp2.lend_for_decode(SimpleNamespace(transformer = m)) is None
@@ -252,7 +249,6 @@ def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile(monke
     assert len(tp2.shard_attentions(m)) == 4
     q21e.demote(SimpleNamespace(transformer = m))
     assert set(_eager_states(m)) == {q21e.EAGER}
-    # demote runs before the deferred compile: the opt-in decides, not the stack's state yet
     monkeypatch.setenv(tp2.TP_COMPILE_ENV, "1")
     assert tp2.stages_uncompiled(m)
     q21e.demote(SimpleNamespace(transformer = m))
@@ -335,5 +331,4 @@ def test_tp_render_records_no_one_card_peak(monkeypatch):
     )
     assert D._start_peak_probe(state) is not None
     tp2.install(m, CPU2)
-    # a shard's half-width peak on card 0 would land under the one-card key
     assert D._start_peak_probe(state) is None
