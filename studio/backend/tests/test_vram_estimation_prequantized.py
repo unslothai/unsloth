@@ -228,6 +228,12 @@ def test_unknown_stored_size_falls_back_to_16bit(estimate):
     assert quantized == plain
 
 
+def test_stored_bytes_below_the_table_fall_back(estimate):
+    _, plain, _ = estimate(_config(), None, load_in_4bit = False)
+    _, quantized, meta = estimate(_config(FP8_QUANT), 1_000_000, load_in_4bit = False)
+    assert quantized == plain and "prequantized_weight_gb" not in meta
+
+
 def test_table_left_on_the_gpu_is_charged(estimate, monkeypatch):
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
     _, weights_gb, _ = estimate(_config(MODELOPT_QUANT), NVFP4_BYTES, load_in_4bit = False)

@@ -7215,7 +7215,10 @@ def estimate_required_model_memory_gb(
             stored_table = frozen_table_params(config) * _frozen_table_stored_bytes_per_param(
                 config
             )
-            vram_config.model_weights_override = max(0, int(stored_bytes) - stored_table)
+            if int(stored_bytes) > stored_table:
+                vram_config.model_weights_override = int(stored_bytes) - stored_table
+            else:  # a partial download: keep the computed size
+                stored_bytes, stored_table = None, 0
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
