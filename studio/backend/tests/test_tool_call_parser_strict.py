@@ -1607,6 +1607,25 @@ class TestProseCloseTagAfterClosedFunctionCall:
         assert [c["function"]["name"] for c in msg["tool_calls"]] == [expected_name]
         assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == expected_args
 
+    def test_dropped_parameter_close_before_line_start_opener_still_splits(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>a.py\n"
+            "<parameter=content>x = 1</parameter>\n</function>\n</tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"write_file"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {
+                "path": "a.py",
+                "content": "x = 1",
+            }
+        assert tool_healing.parse_tool_calls_from_text(text, allow_incomplete = False) == []
+        msg = {"role": "assistant", "content": text}
+        assert ph.heal_openai_message(msg, allowed_tools = {"write_file"}, allow_incomplete = False) is False
+        assert msg["content"] == text
+
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
         from core import tool_healing
         text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"

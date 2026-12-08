@@ -1183,11 +1183,22 @@ def parse_tool_calls_from_text(
             span_end = body_end
 
         arguments: dict = {}
-        # A ``<parameter=...>`` opener inside an open parameter value is literal text.
+        # An opener inside an open value is literal text, unless that value then lacks its own close and
+        # the opener starts a line: a dropped ``</parameter>`` (``a.py\n<parameter=content>x``) still splits.
+        param_starts = list(_TC_PARAM_START_RE.finditer(body))
         body_inside = _OpenParameterIndex(body).inside
-        param_starts = [
-            pm for pm in _TC_PARAM_START_RE.finditer(body) if not body_inside(pm.start())
-        ]
+        outer = [pm for pm in param_starts if not body_inside(pm.start())]
+        for pidx, pm in enumerate(outer if len(outer) < len(param_starts) else ()):
+            value = body[pm.end() : outer[pidx + 1].start() if pidx + 1 < len(outer) else len(body)]
+            inner = list(_TC_PARAM_START_RE.finditer(value))
+            if len(inner) >= value.count(_PARAM_CLOSE_TAG) and any(
+                (nl := value.rfind("\n", 0, im.start())) >= 0
+                and not value[nl + 1 : im.start()].strip(" \t")
+                for im in inner
+            ):
+                break
+        else:
+            param_starts = outer
         if len(param_starts) == 1:
             pm = param_starts[0]
             val = body[pm.end() :]
