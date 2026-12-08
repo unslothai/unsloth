@@ -951,6 +951,20 @@ def arm_graphs_after_placement(
                     "block's upload instead)"
                 )
             return applied
+        from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
+
+        if planned_graphs_off(pipe):
+            # placed from the graph-free peak: graph pools would sit above the reserve the placement kept
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "placed from the graph-free peak"
+            applied["cuda_graph"] = False
+            if logger is not None:
+                logger.info(
+                    "diffusion.cuda_graph: off for this load (placed from the graph-free peak)"
+                )
+            return applied
         handles, reason = cuda_graph.arm_after_placement(pipe, logger = logger)
         pipe._unsloth_cuda_graph_after_placement = False
         pipe._unsloth_cuda_graph_reason = reason
