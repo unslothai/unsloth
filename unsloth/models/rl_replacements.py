@@ -2431,7 +2431,13 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     """Check packed document isolation once per model, including a separate reference policy."""
     try:
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
-        if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
+        # Installed routing replay hooks stay active even if their env var is unset later: no per-document trust.
+        per_document = getattr(
+            unwrapped, "_unsloth_packed_rows_per_document", False
+        ) is True and not getattr(unwrapped, "_unsloth_routing_replay_installed", False)
+        checked = getattr(unwrapped, "_unsloth_packing_boundary_checked", False)
+        # A pass that trusted per-document rows is redone once the model stops declaring them (routing replay on).
+        if checked and not (checked == "per_document" and not per_document):
             return
         from unsloth.utils.packing import (
             _hybrid_varlen_dispatched,
@@ -2441,7 +2447,11 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         )
 
         config = getattr(unwrapped, "config", None)
-        blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
+        blocker = None
+        # A model that runs each packed document in its own row (DeepSeek-V4.1) is isolated despite row-blind
+        # modules; the leak probe below still checks it.
+        if not per_document:
+            blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
         mixers = _iter_stateful_mixers(unwrapped) if blocker is None else ()
         wrapped = getattr(unwrapped, "_unsloth_varlen_forward_wrapped", False)
         packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
@@ -2461,7 +2471,7 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
             wrapped and all(getattr(m, "_unsloth_varlen_wrapped", False) for m, _ in mixers)
         ):
             blocker = "missing_mixer_boundaries"
-        unwrapped._unsloth_packing_boundary_checked = True
+        unwrapped._unsloth_packing_boundary_checked = "per_document" if per_document else True
     except Exception:
         return
     if blocker is None:
@@ -6583,11 +6593,16 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_L = input_ids.shape[1]
                     _pk_W = logits_to_keep + max_left_pad
                     _pk_maxseg = max(_pk_nz_cpu) if _pk_nz_cpu else 0
-                    # Sliding-window models lose the per-sequence local window in a packed stream.
+                    # Sliding-window models lose the per-sequence local window in a packed stream, unless the
+                    # model runs each packed document in its own row (DeepSeek-V4.1).
                     _pk_sw = getattr(
                         getattr(unwrapped_model, "config", None), "sliding_window", None
                     )
-                    _pk_sw_ok = not (isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw)
+                    _pk_sw_ok = getattr(
+                        unwrapped_model, "_unsloth_packed_rows_per_document", False
+                    ) is True or not (
+                        isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw
+                    )
                     # Skip the packed forward entirely at known-unsafe lengths, avoiding a wasted pass or OOM.
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
@@ -6600,11 +6615,36 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         )
                     except Exception:
                         _pk_bin_plan = _pk_multirow = None
-                    if _pk_bin_plan is not None:
+                    # A per-document model re-pads each bin to (documents, longest): cap that, not the flat sum.
+                    _pk_per_doc = (
+                        getattr(unwrapped_model, "_unsloth_packed_rows_per_document", False) is True
+                    )
+                    if _pk_bin_plan is not None and _pk_per_doc:
+                        try:
+                            _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap, padded = True)
+                        except TypeError:
+                            _pk_bins = (
+                                None  # unsloth_zoo without padded bins: score on the padded loop
+                            )
+                    elif _pk_bin_plan is not None:
                         _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap)
+                    elif _pk_per_doc:
+                        _pk_bins = (
+                            [(0, total_rows)] if len(_pk_nz_cpu) * _pk_maxseg <= _pk_cap else None
+                        )
                     else:
                         _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
-                    if _pk_bins is not None and len(_pk_bins) > 1:
+                    if _pk_bins is not None and _pk_per_doc:
+                        # Re-padded size, so the unsafe / verified marks compare like with like.
+                        _pk_T = max(
+                            (
+                                sum(1 for _n in _pk_len_cpu[_pk_lo:_pk_hi] if _n > 0)
+                                * max(_pk_len_cpu[_pk_lo:_pk_hi], default = 0)
+                                for _pk_lo, _pk_hi in _pk_bins
+                            ),
+                            default = 0,
+                        )
+                    elif _pk_bins is not None and len(_pk_bins) > 1:
                         _pk_T = max(sum(_pk_len_cpu[_pk_lo:_pk_hi]) for _pk_lo, _pk_hi in _pk_bins)
                     # Decided from the host lengths alone, so a capped batch skips the flatten and the active-row sync below.
                     _pk_fits = (

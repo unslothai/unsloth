@@ -517,14 +517,17 @@ def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
     seq_lengths = [lengths[i] for i in used]
     total, longest = sum(seq_lengths), max(seq_lengths)
     window = getattr(getattr(unwrapped, "config", None), "sliding_window", None)
-    if isinstance(window, int) and window > 0 and longest > window:
+    per_document = getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is True
+    if not per_document and isinstance(window, int) and window > 0 and longest > window:
         return None
     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
-    if total < 2 or (unsafe is not None and total >= unsafe):
+    # The forward's size for the unsafe / verified marks: a per-document model re-pads to (documents, longest).
+    size = len(seq_lengths) * longest if per_document else total
+    if total < 2 or (unsafe is not None and size >= unsafe):
         return None
     if len(used) < rows:
         keep = keep & live.unsqueeze(1)
-    return keep, seq_lengths, total, longest, len(used)
+    return keep, seq_lengths, size, longest, len(used)
 
 
 def _rloo_packed_scores(
@@ -724,6 +727,7 @@ def rloo_fused_logps(
                 layout = None
         if layout is not None and (_rloo_trusted(unwrapped, layout) or not grad):
             trusted = _rloo_trusted(unwrapped, layout)
+            packed_oom = False
             try:
                 # No-grad passes run the unwrapped model (no DDP buffer sync), like GRPO's.
                 out = _rloo_packed_scores(
@@ -751,8 +755,8 @@ def rloo_fused_logps(
                     )
             except Exception as error:
                 out = None
-                if isinstance(error, torch.cuda.OutOfMemoryError):
-                    torch.cuda.empty_cache()
+                packed_oom = isinstance(error, torch.cuda.OutOfMemoryError)
+                if packed_oom:
                     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
                     total = layout[2]
                     unwrapped._unsloth_seq_packing_rloo_unsafe_T = (
@@ -761,6 +765,9 @@ def rloo_fused_logps(
                 else:
                     unwrapped._unsloth_seq_packing_rloo_ok = False
                 _note(self, "_unsloth_rloo_packing_fallbacks", f"packed forward failed: {error!r}")
+            if packed_oom:
+                # Outside the handler: its traceback no longer holds the packed forward's tensors.
+                torch.cuda.empty_cache()
         if out is None:
             out = padded(input_ids_batch, attention_mask_batch)
         if out is None:
