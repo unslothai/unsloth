@@ -618,12 +618,15 @@ def test_families_with_other_coefficient_or_decoder_names(name, restore_globals)
         scope["load_balancing_loss_func"] = saved
 
 
-def test_reference_model_in_the_same_step_keeps_its_rows(restore_globals):
-    """A second (unhooked) model run inside the packed model's forward, e.g. a reference model, keeps all
-    its rows; the packed model still drops its tail."""
+@pytest.mark.parametrize("reference_hooked", [False, True])
+def test_reference_model_in_the_same_step_keeps_its_rows(restore_globals, reference_hooked):
+    """A second model run inside the packed model's forward, e.g. a reference model, keeps all its rows,
+    hooked or not; the packed model still drops its tail."""
     student = _model()
     reference = _model(seed = 2)
     assert _install(student)
+    if reference_hooked:
+        assert _install(reference)
     batch = _packed(_TAIL)
     total = batch["input_ids"].shape[1]
     ref_ids = torch.randint(1, 97, (1, total), generator = torch.Generator().manual_seed(9))
@@ -663,3 +666,27 @@ def test_context_parallel_tail_mask_traces_fullgraph(monkeypatch):
     want = (torch.arange(16, 32) < sum(_LENS)).reshape(1, -1)
     assert torch.equal(got, want)
     assert torch.equal(mask(16), want)
+
+
+def test_context_parallel_tail_mask_compiles_once_across_splits():
+    """A host lengths copy does not specialize the compiled cp tail mask on each document split."""
+    from types import SimpleNamespace
+
+    from unsloth import context_parallel
+
+    manager = SimpleNamespace(mesh = SimpleNamespace(get_local_rank = lambda: 1))
+
+    def mask(rows):
+        return context_parallel._cp_packed_tail_mask(manager, rows, torch.device("cpu"))
+
+    torch._dynamo.reset()
+    compiled = torch.compile(mask, fullgraph = True, backend = "eager")
+    for split in ((5, 9, 7), (7, 7, 7), (1, 19, 1)):
+        lengths = torch.tensor(split, dtype = torch.int32)
+        lengths._unsloth_lengths_tuple = split
+        manager.packed_seq_lengths = lengths
+        got = compiled(16)
+        assert torch.equal(got, (torch.arange(16, 32) < 21).reshape(1, -1))
+        if split == (5, 9, 7):
+            torch._dynamo.config.error_on_recompile = True
+    torch._dynamo.config.error_on_recompile = False

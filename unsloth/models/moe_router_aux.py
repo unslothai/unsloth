@@ -156,10 +156,15 @@ def _exit_packed_scope(*_args, **_kwargs):
 _TAG = "_unsloth_packed_rows"
 
 
-def _tag_router_logits(module, args, output):
+def _tag_router_logits(inner, module, args, output):
     rows = getattr(_PACKED_ROWS, "value", None)
     logits = getattr(output, "router_logits", None)
-    if rows is None or not isinstance(logits, tuple):
+    # Only the model that recorded the row: a reference model run inside its forward keeps its own tokens.
+    if (
+        rows is None
+        or getattr(_PACKED_ROWS, "owner", None) is not inner
+        or not isinstance(logits, tuple)
+    ):
         return None
     for g in logits:
         if torch.is_tensor(g):
@@ -208,6 +213,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     real = _packed_real_tokens(lengths)
     if 0 < real < total:
         _PACKED_ROWS.value = (real, total)
+        _PACKED_ROWS.owner = inner
     return None
 
 
@@ -324,7 +330,7 @@ def install_packed_router_aux_mask(model) -> bool:
             decoder.register_forward_pre_hook(
                 functools.partial(_record_packed_rows_in_scope, inner), with_kwargs = True
             )
-            decoder.register_forward_hook(_tag_router_logits)
+            decoder.register_forward_hook(functools.partial(_tag_router_logits, inner))
             decoder._unsloth_packed_rows_hook = True
         return True
     except Exception:
