@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -540,6 +541,24 @@ class Namespace:
 
     def forget(self) -> None:
         self._tables.clear()
+
+
+# A close or broken race is used in this process only and re-measured by the next one.
+RACE_STORE_MARGIN = 0.05
+# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
+
+
+def race_clear(
+    a: Any,
+    b: Any,
+    margin: float = RACE_STORE_MARGIN,
+) -> bool:
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+        return False
+    if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0):
+        return False
+    return abs(a - b) >= margin * max(a, b)
 
 
 class CardStore:
