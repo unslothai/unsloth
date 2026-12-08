@@ -1623,7 +1623,10 @@ class TestProseCloseTagAfterClosedFunctionCall:
             }
         assert tool_healing.parse_tool_calls_from_text(text, allow_incomplete = False) == []
         msg = {"role": "assistant", "content": text}
-        assert ph.heal_openai_message(msg, allowed_tools = {"write_file"}, allow_incomplete = False) is False
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"write_file"}, allow_incomplete = False)
+            is False
+        )
         assert msg["content"] == text
 
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
