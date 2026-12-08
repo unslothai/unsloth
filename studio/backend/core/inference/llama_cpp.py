@@ -30703,7 +30703,6 @@ class LlamaCppBackend:
                         _mtp_eff_n_max = spec_draft_n_max
                     _mtp_new_head = False
                     if _mtp_eff_n_max is None:
-                        # The env the launch classifies placement with (_spec_placement_env).
                         _depth_env = dict(os.environ)
                         if gpu_memory_mode == "manual":
                             self._clear_manual_placement_env(_depth_env)
@@ -41708,7 +41707,6 @@ class LlamaCppBackend:
             names = (model_identifier, model_path)
             headers = getattr(self, "_gguf_general_names", ())
             return _note_new_head(
-                # A spill keeps main's depth: 3 lost to 2 under every spill measured.
                 _mtp_default_draft_n_max(
                     bool(gpus), names, headers, new_head = not spilled and _qwen4_new_head()
                 ),
