@@ -92,34 +92,31 @@ def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
 ) -> Optional[tuple[str, bool]]:
     """(log line, warn) from Core's counters in the already imported kernel module; never imports torch or Unsloth.
-    compiled: Core counts only eagerly run GEMMs, so compiled layers and CUDA graph replays are partly uncounted."""
+    Core counts only eagerly run GEMMs, so no share is claimed; compiled: a run where none counted still reports."""
     if stats is None:
         import sys
+
         module = sys.modules.get(_FP8_LORA_KERNELS)
+        # Older Core leaves some 16-bit fallback paths uncounted and would read as all fp8.
+        if getattr(module, "FP8_LORA_STATS_VERSION", 0) < 2:
+            return None
         stats = getattr(module, "FP8_LORA_STATS", None)
-    # Core before the 16-bit counters would read as 0% fallback.
-    if not isinstance(stats, dict) or "fwd_16bit" not in stats or "dgrad_16bit" not in stats:
+    if not isinstance(stats, dict):
         return None
     try:
         fwd, dgrad = int(stats.get("fwd", 0)), int(stats.get("dgrad", 0))
         fwd_16, dgrad_16 = int(stats["fwd_16bit"]), int(stats["dgrad_16bit"])
-    except (TypeError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return None
     fp8, fallback = fwd + dgrad, fwd_16 + dgrad_16
     if fp8 + fallback == 0 and not compiled:
         return None
-    counts = (
-        f"fp8 GEMMs forward {fwd}, backward {dgrad}; "
-        f"16-bit fallbacks forward {fwd_16}, backward {dgrad_16}"
+    line = (
+        f"FP8 LoRA base GEMMs: fp8 forward {fwd}, backward {dgrad}; "
+        f"16-bit fallbacks forward {fwd_16}, backward {dgrad_16} "
+        "(eagerly run GEMMs only: compiled code and CUDA graph replays are partly uncounted)"
     )
-    if compiled:
-        note = (
-            "observed counts only: GEMMs inside compiled layers and CUDA graph replays are partly "
-            "uncounted; UNSLOTH_BLOCK_COMPILE=0 counts them all"
-        )
-        return f"FP8 LoRA: {counts} ({note})", fallback > 0 or fp8 == 0
-    share = 100.0 * fallback / (fp8 + fallback)
-    return f"FP8 LoRA: {counts} ({share:.1f}% of base GEMMs ran in 16-bit)", fallback > 0
+    return line, fallback > 0 or fp8 == 0
 
 
 LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")

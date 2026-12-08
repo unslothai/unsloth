@@ -47,6 +47,7 @@ _ROCM = is_rocm_torch(torch)
 
 __all__ = [
     "FP8_LORA_STATS",
+    "FP8_LORA_STATS_VERSION",
     "Fp8LoRABaseState",
     "fp8_lora_fwd",
     "fp8_lora_dgrad",
@@ -64,6 +65,8 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
+# Bumped when the counters' meaning changes; 2 = every 16-bit fallback path counts both GEMMs.
+FP8_LORA_STATS_VERSION = 2
 FP8_LORA_STATS = {
     "fwd": 0,
     "dgrad": 0,
@@ -72,6 +75,10 @@ FP8_LORA_STATS = {
     "quantize": 0,
     "transpose_opaque": 0,
 }
+
+
+def _count_dgrad_16bit(grad):
+    FP8_LORA_STATS["dgrad_16bit"] += 1
 
 
 def reset_fp8_lora_stats():
@@ -994,17 +1001,18 @@ def _fp8_base_forward(self, x):
     if dtype is not None and x.dtype != dtype:
         x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
-        _count("fwd_16bit")
-        if x.requires_grad and torch.is_grad_enabled():
-            _count(
-                "dgrad_16bit"
-            )  # autograd's input gradient for F.linear runs outside these counters
         if state is not None and state.offloaded:
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
             else:
                 weight = state._dense(weight)
-        return torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
+        out = torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
+        if not _compiling():
+            FP8_LORA_STATS["fwd_16bit"] += 1
+            # autograd runs the input gradient outside these counters; a recomputed output never fires it
+            if x.requires_grad and out.requires_grad:
+                out.register_hook(_count_dgrad_16bit)
+        return out
     state.refresh(weight)
     # Tensorwise: one scale serves both GEMMs (Dynamo rejects the same tensor passed twice to apply).
     dgrad_scale = None if state.w_inv_dgrad is state.w_inv_fwd else state.w_inv_dgrad
