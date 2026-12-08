@@ -315,3 +315,37 @@ def test_gram_path_only_for_coefficients_float16_can_hold(monkeypatch, coefficie
         out = M.zeropower_via_newtonschulz(X, coefficients, 3, 1e-7)
     assert M._GRAM_GPU_CALLS["triton"] == before + int(ok)
     assert torch.isfinite(out).all()
+
+
+def test_tall_input_enters_the_gram_iteration_row_major(monkeypatch):
+    """A tall stack arrives transposed (column-major): every Gram sees one row-major layout from the first call."""
+    kernel = _kernel_module()
+    strides = []
+
+    def gram(
+        X,
+        Y = None,
+        alpha = 1.0,
+        beta = 0.0,
+        W = None,
+    ):
+        if Y is None:
+            strides.append(X.stride())
+        return _torch_sym_gram(X, Y, alpha, beta, W)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    X = torch.randn(2, 40, 16, dtype = torch.bfloat16).mT
+    X = X / torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(X.dtype)
+    kernel.gram_newton_schulz_sym([X], CO, (3, 2))
+    assert len(strides) == 2 and strides[0] == strides[1] == (16 * 40, 40, 1)
+
+
+def test_owner_round_planner_prices_the_gram_space_peak():
+    M = _load()
+    mn, ss = 2048 * 3072, 2048**2
+    peak, kept = M._ns_stack_bytes(10, 2048, 3072, 2, 2)
+    assert peak == 10 * 2 * max(2 * mn + 2 * ss, mn + 4 * ss) and kept == 10 * 2 * mn
+    # Square and float32 stacks keep the direct-iteration price.
+    mm = 2048 * 2048
+    assert M._ns_stack_bytes(3, 2048, 2048, 2, 2)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
+    assert M._ns_stack_bytes(10, 2048, 3072, 4, 4)[0] == 10 * 4 * max(mn + 2 * ss, 2 * mn + ss)

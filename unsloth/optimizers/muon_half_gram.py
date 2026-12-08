@@ -209,7 +209,9 @@ def gram_newton_schulz_sym(
     X = box.pop()
     dtype = X.dtype
     try:
-        Y = X.to(inner)
+        # Row-major like newton_schulz_sym: a tall (transposed) input would otherwise tune and compile the first
+        # Gram on a column-major layout and the later blocks on another, after the input is gone.
+        Y = X.to(inner, memory_format = torch.contiguous_format).contiguous()
     except BaseException:
         box.append(X)
         raise
