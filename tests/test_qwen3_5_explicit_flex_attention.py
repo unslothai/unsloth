@@ -103,3 +103,21 @@ def test_explicit_request_does_not_opt_in_other_architectures(_no_head_dim_prefe
         git.GitForCausalLM, GitConfig(), requested_attn_implementation = "flex_attention"
     )
     assert "_supports_flex_attn" not in vars(anchor)
+
+
+@pytest.mark.parametrize("blocker", ["dropout", "gpu"])
+def test_explicit_request_that_cannot_run_flex_leaves_the_flag_unset(
+    _no_head_dim_preference, monkeypatch, blocker
+):
+    # transformers must keep refusing at load, not fail on the first training forward.
+    config = _tiny_config()
+    if blocker == "dropout":
+        config.text_config.attention_dropout = 0.1
+    else:
+        monkeypatch.setattr(u, "_flex_attention_gpu_is_supported", lambda: False)
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration,
+        config,
+        requested_attn_implementation = "flex_attention",
+    )
+    assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)

@@ -1833,6 +1833,18 @@ def _enable_flex_attention_support(model_class, model_type = ""):
     return True
 
 
+def _undo_flex_attention_support(model_class):
+    """Reverse `_enable_flex_attention_support` when the request it was made for cannot run flex."""
+    anchor = _flex_support_anchor_class(model_class)
+    key = f"{getattr(anchor, '__module__', '')}.{getattr(anchor, '__name__', '')}"
+    if key in _FLEX_SUPPORT_FORCED and "_supports_flex_attn" in vars(anchor):
+        try:
+            delattr(anchor, "_supports_flex_attn")
+        except Exception:
+            return
+        _FLEX_SUPPORT_FORCED.discard(key)
+
+
 # Inductor's head_dim 256 flex template; with less, Gemma 3's flex backward is wrong (#14439).
 _FLEX_TEMPLATE_HEAD_DIM_256_SHARED_MEMORY = 151552
 
@@ -3393,6 +3405,9 @@ def resolve_attention_implementation(
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
             )
+            if not supports_flex_attention and not prefers_flex_for_head_dim:
+                # Dropout, a pre-Ampere card: transformers must still refuse the request at load.
+                _undo_flex_attention_support(model_class)
     # An explicit 1 forces flex over flash_attention_2 too, but only when flex can be scoped to the decoder
     flex_forced_for_head_dim = (
         _flex_large_head_dim_override() is True
