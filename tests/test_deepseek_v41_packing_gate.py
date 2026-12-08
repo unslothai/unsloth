@@ -321,6 +321,7 @@ def _string_sft(
     auto_map,
     loaded,
     resolvable = True,
+    processing_class = SimpleNamespace(pad_token_id = 0),
     **overrides,
 ):
     config = DeepseekV41Config() if resolvable else None
@@ -351,7 +352,7 @@ def _string_sft(
         setattr(args, key, value)
     module = SimpleNamespace(SFTTrainer = Loads)
     trainer_module._patch_sft_trainer_auto_packing(module)
-    module.SFTTrainer(model = "org/v41", args = args, processing_class = SimpleNamespace(pad_token_id = 0))
+    module.SFTTrainer(model = "org/v41", args = args, processing_class = processing_class)
     return args
 
 
@@ -367,6 +368,13 @@ def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
         _string_sft(monkeypatch, auto_map = False, loaded = remote)
     native = _tiny_native()
     assert _string_sft(monkeypatch, auto_map = False, loaded = native).packing is True
+    # TRL loading the tokenizer itself: the native port by name is still text only.
+    assert (
+        _string_sft(
+            monkeypatch, auto_map = False, loaded = _tiny_native(), processing_class = None
+        ).packing
+        is True
+    )
     # The loaded native port gets the dataset-packing relayout cap too.
     assert native.model._unsloth_relayout_min_rows == 1
     # Known only once loaded: a packer without document lengths, or eval packing beside unpacked training.
@@ -519,6 +527,19 @@ def test_grpo_nograd_packing_skips_the_sliding_window_cap_only_for_per_document_
     assert gate(marked, 300) is True
     unmarked = SimpleNamespace(config = windowed.config, _unsloth_packed_rows_per_document = False)
     assert gate(unmarked, 300) is False
+
+
+@needs_native
+def test_streaming_datasets_stay_padded(monkeypatch):
+    # Accelerate dispatches streaming batches by slicing packed_seq_lengths with the rows: no padding-free.
+    class Stream(torch.utils.data.IterableDataset):
+        def __iter__(self):
+            yield {"input_ids": [1, 2, 3]}
+
+    model = _tiny_native()
+    args = _sft(monkeypatch, model, train_dataset = Stream(), padding_free = True)
+    assert args.padding_free is False
+    assert args.packing is False
 
 
 @needs_native

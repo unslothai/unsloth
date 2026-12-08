@@ -1276,6 +1276,18 @@ def _string_model_trust_remote_code(config_arg):
     return getattr(config_arg, "trust_remote_code", None)
 
 
+def _is_streaming_dataset(dataset) -> bool:
+    if dataset is None:
+        return False
+    try:
+        import torch
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            return True
+    except Exception:
+        pass
+    return any(cls.__name__ == "IterableDataset" for cls in type(dataset).__mro__)
+
+
 def _is_hybrid_linear_attention_model(model) -> bool:
     """Hybrid linear-attention/state-space models with causal conv1d leak state across packed
     sequences, so they must not be packed; detected by structural evidence, not model name."""
@@ -2241,12 +2253,18 @@ def _patch_sft_trainer_auto_packing(trl_module):
         processor_text_only = is_processor and _processor_text_only(
             processing_class, data_collator, train_dataset, eval_dataset, model_config
         )
+        # Remote code (trust_remote_code + auto_map) loads its own DeepSeek-V4.1 classes, not the native port.
+        remote_code_v41 = (
+            isinstance(model, str)
+            and bool(_string_model_trust_remote_code(config_arg))
+            and bool(getattr(model_config, "auto_map", None))
+        )
         # The native DeepSeek-V4.1 port is text only although its composite config reads as a VLM.
         if (
             is_vlm
             and model is not None
-            and not isinstance(model, str)
-            and splits_rows_per_document(model)
+            and not remote_code_v41
+            and splits_rows_per_document(model, model_types)
         ):
             is_vlm = False
         is_auto_processor_vlm = is_vlm and processing_class is None
@@ -2303,13 +2321,18 @@ def _patch_sft_trainer_auto_packing(trl_module):
         boundary_blocker = packing_boundary_blocker(model, model_types)
         if (
             boundary_blocker is None
-            and isinstance(model, str)
+            and remote_code_v41
             and splits_rows_per_document(model, model_types)
-            and _string_model_trust_remote_code(config_arg)
-            and getattr(model_config, "auto_map", None)
         ):
-            # Remote code loads its own DeepSeek-V4.1 classes, not the native port that splits packed rows.
             boundary_blocker = model_types[0] if model_types else model
+        if (
+            boundary_blocker is None
+            and splits_rows_per_document(model, model_types)
+            and any(_is_streaming_dataset(dataset) for dataset in (train_dataset, eval_dataset))
+        ):
+            # Accelerate dispatches streaming batches by slicing every tensor on dim 0, packed_seq_lengths included,
+            # so the per-document split loses its documents; streaming batches stay padded.
+            boundary_blocker = "DeepSeek-V4.1 with a streaming dataset"
         # Read before __init__: the compiled trainer ends it with model.for_inference(), which sets the flag.
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
