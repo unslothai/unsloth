@@ -103,6 +103,11 @@ import { createHistoryRefreshDebounce } from "./utils/chat-history-revision";
 import { groupThreads, type SidebarItem } from "./hooks/use-chat-sidebar-items";
 import { ProjectMenuItems } from "./components/project-menu-items";
 import { SectionNameDialog } from "./components/section-name-dialog";
+import {
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
+} from "./utils/composer-preferences";
 import { useFileProjectInSection } from "./hooks/use-file-project-in-section";
 import {
   normalizeSectionName,
@@ -258,6 +263,7 @@ export function ProjectsPage({
     | null
   >(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
+  const folderImeRef = useRef(newInputImeState());
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -1391,7 +1397,9 @@ export function ProjectsPage({
           <Input
             value={folderNameDraft}
             onChange={(e) => setFolderNameDraft(e.target.value)}
+            {...inputImeHandlers(folderImeRef.current)}
             onKeyDown={(e) => {
+              if (imeOwnsInputKeydown(e, folderImeRef.current)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 commitFolderDialog();
