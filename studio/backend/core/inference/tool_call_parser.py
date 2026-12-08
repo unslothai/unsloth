@@ -326,7 +326,7 @@ _TC_FUNC_CLOSE_RE = _tool_healing._TC_FUNC_CLOSE_RE
 _TC_PARAM_START_RE = re.compile(
     r'<(?:parameter|param)(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>[^\S\n]*'
 )
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</(?:parameter|param)>\s*$")
+_TC_PARAM_CLOSE_RE = re.compile(r"[^\S\n]*</(?:parameter|param)>\s*$")
 
 # Llama-3 ``<|python_tag|>NAME.call(...)``.
 _LLAMA3_PYTHON_TAG = "<|python_tag|>"
