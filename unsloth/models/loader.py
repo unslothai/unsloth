@@ -551,7 +551,8 @@ _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
 
 def _raise_if_transformers_too_old(autoconfig_error):
     for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
-        if pattern.search(autoconfig_error):
+        # A new enough transformers can still refuse the type (e.g. its GGUF loader): not a version issue.
+        if transformers_version < Version(minimum) and pattern.search(autoconfig_error):
             raise ImportError(
                 f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
                 f"The minimum required version is {minimum}.\n"
