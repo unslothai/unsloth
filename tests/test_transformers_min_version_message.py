@@ -14,6 +14,7 @@ _NAMES = {
     "_transformers_model_types",
     "_raise_if_transformers_too_old",
     "TransformersTooOldError",
+    "_MODEL_TYPE_IN_ERROR",
 }
 
 
@@ -29,7 +30,7 @@ def _load_helper(registered = ()):
             and any(isinstance(t, ast.Name) and t.id in _NAMES for t in n.targets)
         )
     ]
-    assert len(nodes) == 4
+    assert len(nodes) == 5
     ns = {"re": re, "transformers_version": "5.18.0"}
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(MINIMUM), "exec"), ns)
     ns["_transformers_model_types"] = lambda: frozenset(registered)
@@ -80,6 +81,24 @@ def test_registered_type_falls_through(model_type):
     gguf = f"GGUF model with architecture {model_type} is not supported yet."
     _load_helper(registered = {model_type})(gguf)
     _load_helper(registered = {model_type})(_unrecognized(model_type))
+
+
+@pytest.mark.parametrize("model_type", ["inkling2", "inkling2_loop"])
+def test_gguf_refusal_names_the_minimum(model_type):
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        _load_helper()(f"GGUF model with architecture {model_type} is not supported yet.")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # A path naming the type is not transformers refusing it.
+        "Can't load the configuration of './architecture/inkling2'. config.json is not valid JSON.",
+        "Unsloth: `unsloth/qwen4-architecture-test` failed to load.",
+    ],
+)
+def test_type_outside_the_refusal_falls_through(message):
+    _load_helper()(message)
 
 
 def test_registry_probe_reads_transformers():
@@ -140,12 +159,36 @@ for registered in (False, True):
         errors[str(registered)] = None
     except Exception as e:
         errors[str(registered)] = [type(e).__name__, str(e), isinstance(e, ImportError)]
+# The named-minimum path alone; the GGUF case below goes through the CPU loader's GGUF helpers.
+gpu_stack = "unsloth.models.loader" in sys.modules
+calls = []
+
+
+class _FakeGGUFModel:
+    @staticmethod
+    def from_pretrained(model_name, **kwargs):
+        calls.append(kwargs.get("gguf_packed"))
+        raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+
+
+_cpu_init.FastCPUModel = _FakeGGUFModel
+CONFIG_MAPPING_NAMES.pop("inkling2_loop", None)
+import importlib.util
+
+try:
+    if importlib.util.find_spec("gguf") is None:
+        raise ModuleNotFoundError("gguf")
+    _cpu_init.FastLanguageModel.from_pretrained(sys.argv[1], gguf_file = "m.gguf")
+    errors["gguf"] = None
+except Exception as e:
+    errors["gguf"] = [type(e).__name__, str(e), isinstance(e, ImportError)]
+errors["gguf_calls"] = len(calls)
 print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "errors": errors,
-                             "gpu_stack": "unsloth.models.loader" in sys.modules}))
+                             "gpu_stack": gpu_stack}))
 """
 
 
-def test_cpu_loader_names_the_minimum():
+def test_cpu_loader_names_the_minimum(tmp_path):
     import json
     import os
     import subprocess
@@ -167,7 +210,7 @@ def test_cpu_loader_names_the_minimum():
     )
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
     out = subprocess.run(
-        [sys.executable, "-c", _CPU_PROBE],
+        [sys.executable, "-c", _CPU_PROBE, str(tmp_path)],
         capture_output = True,
         text = True,
         env = env,
@@ -187,4 +230,10 @@ def test_cpu_loader_names_the_minimum():
     assert "does not support Inkling 2" in unregistered[1]
     assert '"transformers>=5.24.0"' in unregistered[1]
     assert registered[0] == "ValueError"  # registered: not a version issue
+    gguf = probe["errors"]["gguf"]
+    if gguf[0] != "ModuleNotFoundError":  # needs the gguf package
+        assert gguf[2] and '"transformers>=5.24.0"' in gguf[1], gguf
+        assert (
+            probe["errors"]["gguf_calls"] == 1
+        )  # named before the packed retry, not after a second load
     assert not probe["gpu_stack"]  # the CPU backend never imports the GPU loaders

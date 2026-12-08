@@ -254,6 +254,12 @@ def _attach_cpu_lora_gguf(model):
     return model
 
 
+def _raise_if_transformers_too_old(error):
+    # As the GPU loaders: name the transformers release a model type needs.
+    minimum = _load_by_file("_cpu_transformers_minimum", "models", "_transformers_minimum.py")
+    minimum._raise_if_transformers_too_old(str(error))
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -264,12 +270,7 @@ class FastLanguageModel(FastCPUModel):
         try:
             return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
-            # As the GPU loaders: name the transformers release a model type needs.
-            if "architecture" in str(error):
-                minimum = _load_by_file(
-                    "_cpu_transformers_minimum", "models", "_transformers_minimum.py"
-                )
-                minimum._raise_if_transformers_too_old(str(error))
+            _raise_if_transformers_too_old(error)
             raise
 
     @staticmethod
@@ -306,6 +307,7 @@ def _cpu_load(
     try:
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     except Exception as error:
+        _raise_if_transformers_too_old(error)  # before the packed retry: it cannot help either
         packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
         if packed is None:
             raise
