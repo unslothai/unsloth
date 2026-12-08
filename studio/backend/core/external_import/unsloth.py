@@ -10,6 +10,8 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
+from pydantic import ValidationError
+
 from core import chat_originals
 from core.external_import import (
     Source,
@@ -112,9 +114,24 @@ def _mapped(message_id: Optional[str]) -> Optional[str]:
     return stable_id("unsloth", message_id, length = 16) if message_id else None
 
 
+def _restorable_settings(settings: object) -> Optional[dict]:
+    if not isinstance(settings, dict):
+        return None
+    from routes.chat_history import ChatThreadSettings
+
+    restored = {}
+    for key, value in settings.items():
+        if key not in _RESTORABLE_SETTING_KEYS:
+            continue
+        try:
+            validated = ChatThreadSettings.model_validate({key: value})
+        except ValidationError:
+            continue
+        restored[key] = validated.model_dump(exclude_unset = True)[key]
+    return restored or None
+
+
 def _thread_fields(thread: dict) -> dict:
-    settings = thread["settings"] if isinstance(thread["settings"], dict) else {}
-    settings = {k: v for k, v in settings.items() if k in _RESTORABLE_SETTING_KEYS}
     fork = thread["forkedFromThreadId"]
     return {
         **{k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
@@ -123,7 +140,7 @@ def _thread_fields(thread: dict) -> dict:
         "forkedFromMessageId": _mapped(thread["forkedFromMessageId"]) if fork else None,
         "forkBoundaryMessageId": _mapped(thread["forkBoundaryMessageId"]),
         "forkTitleBase": thread["forkTitleBase"],
-        "settings": settings or None,
+        "settings": _restorable_settings(thread["settings"]),
     }
 
 

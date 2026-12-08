@@ -386,6 +386,51 @@ def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
     assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
 
 
+def test_unsloth_import_keeps_only_valid_allowlisted_settings(other):
+    valid = {"temperature": 0.5, "topK": -1, "reasoningEnabled": False, "seed": None}
+    settings = {
+        **valid,
+        "temperature": "0.5",
+        "topP": float("nan"),
+        "minP": 1.5,
+        "reasoningEffort": ["low"],
+        "systemPrompt": "Source prompt",
+        "fullAccess": True,
+        "permissionMode": "off",
+        "toolsEnabled": True,
+    }
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_threads SET settings_json = ? WHERE id = 't1'", (json.dumps(settings),)
+        )
+    run_import(unsloth.SOURCE, home = other)
+    assert _thread(unsloth.SOURCE, "t1")["settings"] == valid
+
+
+def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
+    db = _sql(
+        tmp_path / "studio.db",
+        """
+        CREATE TABLE chat_projects (id TEXT PRIMARY KEY, name TEXT, instructions TEXT,
+            archived INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE chat_threads (id TEXT PRIMARY KEY, title TEXT, model_type TEXT,
+            project_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
+        CREATE TABLE chat_messages (id TEXT PRIMARY KEY, thread_id TEXT, role TEXT,
+            content_json TEXT, metadata_json TEXT, created_at INTEGER);
+        INSERT INTO chat_projects VALUES ('p1', 'Legacy project', 'Be brief', 0);
+        INSERT INTO chat_threads VALUES ('old', 'Legacy chat', 'base', 'p1', 0, 10);
+        INSERT INTO chat_messages VALUES ('msg', 'old', 'user', '[]', NULL, 10);
+        """,
+    )
+    assert run_import(unsloth.SOURCE, home = db).new_chats == 1
+    thread = _thread(unsloth.SOURCE, "old")
+    assert (thread["pairId"], thread["forkedFromThreadId"], thread["settings"]) == (
+        None,
+        None,
+        None,
+    )
+
+
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
     studio_db.list_chat_threads()  # creates this install's studio.db
     with pytest.raises(ValueError):
