@@ -30,7 +30,6 @@ class CommandRequest(BaseModel):
 
 def _status() -> CommandAllowlistStatus:
     from core.inference import command_allowlist
-
     return CommandAllowlistStatus(commands = command_allowlist.get_allowlist())
 
 
@@ -71,7 +70,5 @@ async def remove_terminal_command(
         commands = await asyncio.to_thread(command_allowlist.remove_command, command)
     except AllowlistStoreError as exc:
         raise HTTPException(status_code = 503, detail = str(exc)) from None
-    logger.info(
-        "settings.terminal_command_removed subject=%s command=%s", current_subject, command
-    )
+    logger.info("settings.terminal_command_removed subject=%s command=%s", current_subject, command)
     return CommandAllowlistStatus(commands = commands)

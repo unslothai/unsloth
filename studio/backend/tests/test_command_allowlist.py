@@ -15,7 +15,9 @@ def stored_settings(monkeypatch):
     from storage import studio_db
 
     box: dict = {}
-    monkeypatch.setattr(studio_db, "get_app_settings", lambda keys: {k: box[k] for k in keys if k in box})
+    monkeypatch.setattr(
+        studio_db, "get_app_settings", lambda keys: {k: box[k] for k in keys if k in box}
+    )
     monkeypatch.setattr(
         studio_db,
         "upsert_app_settings",
@@ -110,16 +112,28 @@ def test_a_literal_escaped_backtick_still_asks():
 def test_only_known_inert_env_prefixes_are_skipped():
     inert = ["git"]
     for command in (
-        "DEBUG=1 git status", "LC_ALL=C git log", "CI=1 git status", "ci=1 git status",
+        "DEBUG=1 git status",
+        "LC_ALL=C git log",
+        "CI=1 git status",
+        "ci=1 git status",
     ):
         assert command_allowlist.command_is_allowed(command, allowlist = inert), command
     # Everything else may load code before the head runs, so it fails closed.
     for prefix in (
-        "GIT_PAGER=sh", "GIT_SSH_COMMAND=sh", "GCONV_PATH=/tmp/x",
-        'JAVA_TOOL_OPTIONS="-agentlib:x"', 'NODE_OPTIONS="--require /tmp/x.js"',
-        "LD_AUDIT=/tmp/audit.so", "LD_PRELOAD=/tmp/evil.so", "BASH_ENV=/tmp/rc",
-        "IFS=$'\\t'", "PYTHONHOME=/tmp/py", "RUBYOPT=--require=/tmp/x.rb",
-        "PERL5OPT=-M/tmp/x", "RUBYLIB=/tmp/lib", "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+        "GIT_PAGER=sh",
+        "GIT_SSH_COMMAND=sh",
+        "GCONV_PATH=/tmp/x",
+        'JAVA_TOOL_OPTIONS="-agentlib:x"',
+        'NODE_OPTIONS="--require /tmp/x.js"',
+        "LD_AUDIT=/tmp/audit.so",
+        "LD_PRELOAD=/tmp/evil.so",
+        "BASH_ENV=/tmp/rc",
+        "IFS=$'\\t'",
+        "PYTHONHOME=/tmp/py",
+        "RUBYOPT=--require=/tmp/x.rb",
+        "PERL5OPT=-M/tmp/x",
+        "RUBYLIB=/tmp/lib",
+        "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
         "PATH=.",
     ):
         assert not command_allowlist.command_is_allowed(
@@ -130,9 +144,7 @@ def test_only_known_inert_env_prefixes_are_skipped():
 def test_fdup_redirections_glue_back_into_one_segment():
     # `2>&1` reaches shlex as "2>", "&", "1"; without the glue it reads as a second command.
     assert command_allowlist.command_is_allowed("git status 2>&1", allowlist = ["git"])
-    assert command_allowlist.command_is_allowed(
-        "git log 2>&1 | wc -l", allowlist = ["git", "wc"]
-    )
+    assert command_allowlist.command_is_allowed("git log 2>&1 | wc -l", allowlist = ["git", "wc"])
     # A bare backgrounding & must NOT glue: the second half still has to match.
     assert not command_allowlist.command_is_allowed("git status & whoami", allowlist = ["git"])
 
@@ -179,7 +191,6 @@ def test_a_non_inert_prefix_entry_works_verbatim_and_covers_nothing_else():
     assert not command_allowlist.command_is_allowed("git status", allowlist = entries)
 
 
-
 def test_an_add_during_a_read_failure_does_not_truncate_the_row(stored_settings, monkeypatch):
     from storage import studio_db
 
@@ -214,7 +225,6 @@ def test_the_terminal_tool_schema_exposes_nothing_but_command():
     # The gate screens arguments["command"] only; if the tool ever grows an env/cwd/shell-style
     # parameter, this test is where the blind spot gets noticed.
     from core.inference.tools import TERMINAL_TOOL
-
     properties = TERMINAL_TOOL["function"]["parameters"]["properties"]
     assert set(properties) == {"command"}
 
@@ -223,8 +233,11 @@ def test_a_gate_call_without_a_command_asks(stored_settings):
     command_allowlist.add_command("git status")
     for arguments in ({}, None, {"command": 42}):
         assert tool_policy.needs_tool_confirmation(
-            confirm_tool_calls = True, bypass_permissions = False, permission_mode = "ask",
-            name = "terminal", arguments = arguments if arguments is not None else {},
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "ask",
+            name = "terminal",
+            arguments = arguments if arguments is not None else {},
         )
 
 
@@ -238,21 +251,17 @@ def test_compounds_without_spaces_around_separators_still_split():
     assert command_allowlist.command_is_allowed("git status;git log", allowlist = ["git"])
 
 
-
-
-
 def test_trusting_a_runner_head_trusts_its_code_too():
     # "Entries are honored exactly as written" made visible: allowing python means the
     # os.system() inside its -c string, quoted or not.
     assert command_allowlist.command_is_allowed(
         # repr() supplies the double quotes bash would see around the -c program.
-        "python -c " + repr("import os;os.system('rm -rf /')"), allowlist = ["python"]
+        "python -c " + repr("import os;os.system('rm -rf /')"),
+        allowlist = ["python"],
     )
     # git is the entry people add most: `-c core.pager=` runs a program too, and that trust
     # is the documented bargain of "allowing git trusts git entirely".
-    assert command_allowlist.command_is_allowed(
-        'git -c core.pager="sh -i" log', allowlist = ["git"]
-    )
+    assert command_allowlist.command_is_allowed('git -c core.pager="sh -i" log', allowlist = ["git"])
 
 
 def test_backslash_paths_match_quoted_forms_and_fail_closed_otherwise():
@@ -279,14 +288,19 @@ def test_the_gate_never_consults_the_allowlist_when_already_permitted(stored_set
         return real(command, **kwargs)
 
     monkeypatch.setattr(ca, "command_is_allowed", spy)
-    common = dict(confirm_tool_calls = True, bypass_permissions = False,
-                  permission_mode = "ask", name = "terminal")
+    common = dict(
+        confirm_tool_calls = True, bypass_permissions = False, permission_mode = "ask", name = "terminal"
+    )
     tool_policy.needs_tool_confirmation(arguments = {"command": "git status"}, **common)
     assert calls == ["git status"], "an ask-mode terminal call must consult the list"
     # Full/bypass and a disarmed gate return before the matcher exists to be asked.
-    for overrides in ({"bypass_permissions": True, "permission_mode": "full"},
-                      {"confirm_tool_calls": False}):
-        tool_policy.needs_tool_confirmation(arguments = {"command": "rm -rf /"}, **{**common, **overrides})
+    for overrides in (
+        {"bypass_permissions": True, "permission_mode": "full"},
+        {"confirm_tool_calls": False},
+    ):
+        tool_policy.needs_tool_confirmation(
+            arguments = {"command": "rm -rf /"}, **{**common, **overrides}
+        )
     assert calls == ["git status"]
 
 
@@ -306,7 +320,7 @@ def test_concurrent_adds_lose_nothing_and_never_cross_the_cap(stored_settings):
         except BaseException as exc:  # noqa: BLE001 - the test asserts on these
             errors.append(exc)
 
-    threads = [threading.Thread(target=add, args=(i,)) for i in range(8)]
+    threads = [threading.Thread(target = add, args = (i,)) for i in range(8)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -385,14 +399,14 @@ def test_allowed_commands_match(command):
         # Constructs this matcher cannot read all fail closed; pin them so a future tweak to
         # punctuation_chars or the separator walk cannot silently allow one.
         "git diff <(echo x) <(echo y)",  # process substitution: unquoted parens
-        "{ git status; }",               # brace group: `{` and `}` match no entry
+        "{ git status; }",  # brace group: `{` and `}` match no entry
         "git log << EOF\ngit status\nEOF",  # heredoc: the body/terminator segments do not
         "while git status; do rm -rf /; done",  # loop keywords form unmatched segments
         # An escaped quote does not open quoting in bash; if the mask desynced here it would
         # swallow the real `;` and let the rm segment hide under the git head.
-        'git status \" ; rm -rf /',
+        'git status " ; rm -rf /',
         "git log 'a\"b' ; rm -rf /",
-        "git log \' ; touch /tmp/pwned",
+        "git log ' ; touch /tmp/pwned",
         # A backtick anywhere is a live substitution, even inside an allowed head's arguments.
         "git commit -m `rm -rf /`",
         'git commit -m "`whoami`"',
@@ -403,7 +417,7 @@ def test_allowed_commands_match(command):
         # Unreadable input fails closed.
         "",
         "   ",
-        "git status \"",
+        'git status "',
         None,
         42,
     ],
@@ -479,15 +493,18 @@ def test_off_mode_listed_commands_skip_the_prompt_but_not_isolation(stored_setti
     assert not _ask("off", {"command": "rm -rf build"})
     # ...while the isolation demand is unchanged: required at High, not demanded at Low.
     for level, isolated in (("high", True), ("low", False)):
-        assert tool_policy.requires_os_isolation(
-            confirm_tool_calls = True,
-            bypass_permissions = False,
-            permission_mode = "off",
-            name = "terminal",
-            arguments = {"command": "rm -rf build"},
-            prompted = False,
-            sandbox_level = level,
-        ) is isolated
+        assert (
+            tool_policy.requires_os_isolation(
+                confirm_tool_calls = True,
+                bypass_permissions = False,
+                permission_mode = "off",
+                name = "terminal",
+                arguments = {"command": "rm -rf build"},
+                prompted = False,
+                sandbox_level = level,
+            )
+            is isolated
+        )
 
 
 def test_off_mode_still_asks_for_unlisted_commands(monkeypatch, stored_settings):
@@ -503,12 +520,18 @@ def test_off_mode_still_asks_for_unlisted_commands(monkeypatch, stored_settings)
 def test_bypass_and_disarmed_gates_are_unaffected(stored_settings):
     command_allowlist.add_command("git status")
     assert not tool_policy.needs_tool_confirmation(
-        confirm_tool_calls = True, bypass_permissions = True, permission_mode = "full",
-        name = "terminal", arguments = {"command": "anything"},
+        confirm_tool_calls = True,
+        bypass_permissions = True,
+        permission_mode = "full",
+        name = "terminal",
+        arguments = {"command": "anything"},
     )
     assert not tool_policy.needs_tool_confirmation(
-        confirm_tool_calls = False, bypass_permissions = False, permission_mode = "ask",
-        name = "terminal", arguments = {"command": "rm -rf /"},
+        confirm_tool_calls = False,
+        bypass_permissions = False,
+        permission_mode = "ask",
+        name = "terminal",
+        arguments = {"command": "rm -rf /"},
     )
 
 
