@@ -38,8 +38,7 @@ export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
   const scope = toolArgText(args?.scope);
   const value = toolArgText(args?.value);
   const text = result == null ? "" : stringifyToolResult(result);
-  const forgetting =
-    args?.value === null || ["None", "null"].includes(value.trim());
+  const forgetting = args?.value === null;
   const isRunning = isToolCallRunning(status);
   const cancelled = isToolCallCancelled(status);
   const awaitingApproval = useToolAwaitingApproval(toolCallId);

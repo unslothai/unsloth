@@ -81,16 +81,36 @@ def test_tool_writes_follow_the_snapshot_it_was_offered(db):
     assert memory.read()["entries"] == {}
 
 
-def test_forgetting_a_key_that_is_not_saved_lists_the_saved_memories(db):
+def test_forgetting_a_key_that_is_not_saved_is_not_reported_as_forgotten(db):
     memory.update(None, "note_0f1e2d3c4b5a6978", "I am vegetarian.", 0)
     memory.offer("chat")
     result = _write("dietary_preference", None)
-    assert result.startswith("Error:")
-    assert 'note_0f1e2d3c4b5a6978: "I am vegetarian."' in result
-    assert _write("dietary_preference", "None").startswith("Error:")
-    assert _write("note_0f1e2d3c4b5a6978", "None").startswith("Memory updated")
-    assert memory.read()["entries"] == {}
-    assert _write("note_0f1e2d3c4b5a6978", None).startswith("Error:")
+    assert result.startswith("Memory unchanged: no personal memory has the key dietary_preference")
+    assert "already holds" not in result
+    assert "without repeating this call" in result
+    assert "note_0f1e2d3c4b5a6978" in memory.read()["entries"]
+
+
+def test_repeating_a_forget_keeps_the_loop_breaker(db):
+    memory.update(None, "editor", "Neovim", 0)
+    memory.offer("chat")
+    assert _write("editor", None).startswith("Memory updated")
+    assert _write("editor", None) == (
+        "Memory unchanged: personal.editor. Requested state already holds; "
+        "answer the user without repeating this call."
+    )
+
+
+def test_forget_miss_reveals_no_saved_facts(db):
+    revision = 0
+    for index in range(30):
+        value = f"secret {index:02d} " + "x" * 40
+        revision = memory.update(None, f"fact_{index:02d}", value, revision)
+    budget = memory.context("chat", 4096)
+    assert budget["omitted"]
+    result = _write("nope", None)
+    assert "secret" not in result and "fact_" not in result
+    assert len(result.encode()) < 512
 
 
 def test_opted_out_chats_get_no_memory(db):

@@ -126,7 +126,12 @@ def context(thread_id, context_length = 4096):
     if thread.get("projectId"):
         blocks.append(("project", read(thread["projectId"])))
     _snapshot.set(
-        (thread_id, thread.get("projectId"), {scope: block["revision"] for scope, block in blocks})
+        (
+            thread_id,
+            thread.get("projectId"),
+            {scope: block["revision"] for scope, block in blocks},
+            set(),
+        )
     )
     # Bytes, not tokens: a UTF-8 byte never undercounts a token.
     budget = max(0, context_length // 16)
@@ -190,6 +195,7 @@ def offer(thread_id):
                     "personal": read()["revision"],
                     "project": read(project)["revision"] if project else 0,
                 },
+                set(),
             )
         )
     tool = json.loads(json.dumps(TOOL))
@@ -226,35 +232,23 @@ def execute(arguments, thread_id):
         return "Error: Choose personal or the current project memory."
     if "value" not in arguments:
         return "Error: Supply value, or null to forget a fact."
-    project = snapshot[1] if scope == "project" else None
-    value = arguments["value"]
-    if isinstance(value, str) and value.strip() in ("None", "null"):
-        value = None
     try:
         revision = update(
-            project,
+            snapshot[1] if scope == "project" else None,
             arguments.get("key"),
-            value,
+            arguments["value"],
             snapshot[2][scope],
             thread_id,
         )
         if revision == snapshot[2][scope]:
-            if value is None:
-                saved = "".join(
-                    f"\n{key}: {json.dumps(entry['value'], ensure_ascii = False)}"
-                    for key, entry in read(project)["entries"].items()
-                )
-                missing = (
-                    f"Error: No {scope} memory has the key {arguments['key']}, "
-                    "so nothing was forgotten. "
-                )
-                if not saved:
-                    return missing + f"No {scope} memories are saved."
+            name = scope + "." + arguments["key"]
+            if arguments["value"] is None and name not in snapshot[3]:
                 return (
-                    missing
-                    + f"Saved {scope} memory keys and facts:{saved}\n"
-                    + "If one of these is the fact to forget, call update_memory again with "
-                    + "that exact key and value null; otherwise tell the user it is not saved."
+                    f"Memory unchanged: no {scope} memory has the key {arguments['key']}, "
+                    "so nothing was forgotten. If the user meant a fact listed in "
+                    "remembered_facts, forget its exact key instead. Otherwise tell the user "
+                    "no saved memory matched and that Settings > Personalization > Memory lists "
+                    "every saved memory; answer without repeating this call."
                 )
             return (
                 "Memory unchanged: "
@@ -263,7 +257,9 @@ def execute(arguments, thread_id):
                 + arguments["key"]
                 + ". Requested state already holds; answer the user without repeating this call."
             )
-        _snapshot.set((snapshot[0], snapshot[1], {**snapshot[2], scope: revision}))
+        if arguments["value"] is None:
+            snapshot[3].add(scope + "." + arguments["key"])
+        _snapshot.set((snapshot[0], snapshot[1], {**snapshot[2], scope: revision}, snapshot[3]))
         # Worker threads have copied context, so share the run's revision map as well.
         snapshot[2][scope] = revision
         return "Memory updated: " + scope + "." + arguments["key"]

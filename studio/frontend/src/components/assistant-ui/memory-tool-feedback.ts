@@ -36,19 +36,19 @@ export function memoryToolFeedback({
           : "Saved for future chats",
     };
   }
+  if (resultText.startsWith("Memory unchanged: no ")) {
+    return { detail: "", canManage: true, label: "No matching memory" };
+  }
+  if (resultText.startsWith("Memory unchanged:")) {
+    return {
+      detail: "",
+      canManage: true,
+      label: forgetting ? "Already forgotten" : "Already remembered",
+    };
+  }
   const label = forgetting
     ? "Couldn't forget this memory"
     : "Couldn't save this memory";
-  if (
-    forgetting &&
-    (resultText.startsWith("Memory unchanged:") ||
-      resultText.includes("so nothing was forgotten."))
-  ) {
-    return { label, detail: "No saved memory matched.", canManage: true };
-  }
-  if (resultText.startsWith("Memory unchanged:")) {
-    return { detail: "", canManage: true, label: "Already remembered" };
-  }
   if (resultText.startsWith("Error: Memory is full.")) {
     return {
       label,

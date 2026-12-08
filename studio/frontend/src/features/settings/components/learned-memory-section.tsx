@@ -46,12 +46,6 @@ function newMemoryDraft(): MemoryDraft {
     value: "",
   };
 }
-
-function memoryKey(taken: Record<string, unknown>) {
-  let n = 1;
-  while (`note_${n}` in taken) n++;
-  return `note_${n}`;
-}
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
@@ -197,9 +191,7 @@ function MemoryEditor({
     }
   }
   async function saveDraft() {
-    const key =
-      draft.kind === "new" && memory ? memoryKey(memory.entries) : draft.key;
-    if (await save({ key, value: draft.value })) {
+    if (await save({ key: draft.key, value: draft.value })) {
       setDraft(newMemoryDraft());
     }
   }
