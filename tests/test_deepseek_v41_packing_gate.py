@@ -46,6 +46,7 @@ def _clean_env(monkeypatch):
         "UNSLOTH_GRPO_SEQ_PACKING",
         "UNSLOTH_GRPO_ROUTING_REPLAY",
         "UNSLOTH_GRPO_ROUTING_REPLAY_R2",
+        "WORLD_SIZE",
     ):
         monkeypatch.delenv(name, raising = False)
 
@@ -320,6 +321,7 @@ def _string_sft(
     auto_map,
     loaded,
     resolvable = True,
+    **overrides,
 ):
     config = DeepseekV41Config() if resolvable else None
     if auto_map:
@@ -345,6 +347,8 @@ def _string_sft(
         eval_packing = None,
         model_init_kwargs = {"trust_remote_code": True},
     )
+    for key, value in overrides.items():
+        setattr(args, key, value)
     module = SimpleNamespace(SFTTrainer = Loads)
     trainer_module._patch_sft_trainer_auto_packing(module)
     module.SFTTrainer(model = "org/v41", args = args, processing_class = SimpleNamespace(pad_token_id = 0))
@@ -365,6 +369,22 @@ def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
     assert _string_sft(monkeypatch, auto_map = False, loaded = native).packing is True
     # The loaded native port gets the dataset-packing relayout cap too.
     assert native.model._unsloth_relayout_min_rows == 1
+    # Known only once loaded: a packer without document lengths, or eval packing beside unpacked training.
+    keeps = packing._packer_keeps_document_lengths
+    monkeypatch.setattr(packing, "_packer_keeps_document_lengths", lambda strategy: False)
+    with pytest.raises(ValueError, match = "cannot pack here"):
+        _string_sft(monkeypatch, auto_map = False, loaded = _tiny_native(), resolvable = False)
+    monkeypatch.setattr(packing, "_packer_keeps_document_lengths", keeps)
+    with pytest.raises(ValueError, match = "cannot pack here"):
+        _string_sft(
+            monkeypatch,
+            auto_map = False,
+            loaded = _tiny_native(),
+            resolvable = False,
+            packing = False,
+            padding_free = False,
+            eval_packing = True,
+        )
     # No config before loading: the loaded model's own model type still decides.
     with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
         _string_sft(monkeypatch, auto_map = False, loaded = remote, resolvable = False)

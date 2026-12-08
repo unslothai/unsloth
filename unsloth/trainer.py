@@ -2374,8 +2374,12 @@ def _patch_sft_trainer_auto_packing(trl_module):
             per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
                 if _should_pack(config_arg):
+                    padding_free_left = getattr(config_arg, "padding_free", None) is not False and (
+                        requested_padding_free or _should_auto_padding_free(config_arg)
+                    )
                     logger.warning(
-                        f"Unsloth: packing=True ignored ({per_document_blocker}); padding-free batching stays on."
+                        f"Unsloth: packing=True ignored ({per_document_blocker})"
+                        + ("; padding-free batching stays on." if padding_free_left else ".")
                     )
                     setattr(config_arg, "packing", False)
                     requested_pack = False
@@ -2624,10 +2628,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 loaded_types = get_transformers_model_type(loaded_config) if loaded_config else ()
             except Exception:
                 loaded_types = ()
+        loaded_model = getattr(self, "model", None)
         if (
             _packing_gate_deferred
-            and (packing_active or getattr(config_arg, "padding_free", False))
-            and packing_boundary_blocker(getattr(self, "model", None), loaded_types) is not None
+            and (
+                packing_active
+                or getattr(config_arg, "padding_free", False)
+                or getattr(config_arg, "eval_packing", False)
+            )
+            and packing_boundary_blocker(loaded_model, loaded_types) is not None
         ):
             raise ValueError(
                 f"Unsloth: {type(getattr(self, 'model', None)).__name__} mixes tokens across packed documents, "
@@ -2635,6 +2644,22 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 "Load it first and pass the model itself, and Unsloth will turn packing off for you, or set "
                 "`packing = False` and `padding_free = False` on the config."
             )
+        if (
+            _packing_gate_deferred
+            and not per_document_rows
+            and splits_rows_per_document(loaded_model, loaded_types)
+        ):
+            # Only known once the named model loaded; TRL already prepared its datasets, so refuse.
+            late = per_document_packing_blocker(config_arg) if packing_active else None
+            if late is None and not packing_active and getattr(config_arg, "eval_packing", False):
+                late = "unpacked training leaves the eval batches without document boundaries"
+            if late is not None:
+                raise ValueError(
+                    f"Unsloth: DeepSeek-V4.1 cannot pack here ({late}), which could not be detected before the "
+                    "trainer was built because `model` was given by name. Load it first and pass the model "
+                    "itself, and Unsloth will turn packing off for you, or set `packing = False` and "
+                    "`eval_packing = False` on the config."
+                )
 
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))
