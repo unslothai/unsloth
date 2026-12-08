@@ -360,7 +360,8 @@ def test_the_direct_install_puts_flm_where_lemond_would_and_is_reused(installer,
     assert host == installer.FLM_HOST and host.is_file()
     flm_dir = installer.flm_dir(root)
     assert (flm_dir / "llama_npu.dll").is_file() and (flm_dir / installer.FLM_MARKER_NAME).is_file()
-    assert "ROCm/FastFlowLM/releases/download/v1.0.13/" in installer.downloads[0]
+    version = installer.load_pins(installer.test_pins)["fastflowlm"]["version"]
+    assert f"ROCm/FastFlowLM/releases/download/{version}/" in installer.downloads[0]
     assert (
         installer.install(root, pins_path = installer.test_pins) == host
         and len(installer.downloads) == 1
@@ -407,6 +408,52 @@ def test_a_fastflowlm_pin_change_reads_as_not_installed(installer, tmp_path):
     pins = installer.load_pins(installer.test_pins)
     pins["fastflowlm"]["assets"][installer.host_asset_key()]["sha256"] = "0" * 64
     assert installer.installed_flm_host(root, pins) is None
+
+
+def _mark_user_managed(
+    installer,
+    root,
+    version = "v9.9.9",
+):
+    marker = installer.flm_dir(root) / installer.FLM_MARKER_NAME
+    marker.write_text(json.dumps({"version": version, "sha256": "f" * 64, "user_managed": True}))
+
+
+def test_a_hand_swapped_fastflowlm_is_replaced_by_the_pin(installer, tmp_path):
+    root = tmp_path / "lemonade"
+    installer.install(root, pins_path = installer.test_pins)
+    marker = installer.flm_dir(root) / installer.FLM_MARKER_NAME
+    marker.write_text(json.dumps({"version": "v9.9.9", "sha256": "f" * 64}))
+    assert installer.installed_flm_host(root, installer.load_pins(installer.test_pins)) is None
+    assert not installer.flm_user_managed(root)
+    installer.install(root, pins_path = installer.test_pins)
+    assert len(installer.downloads) == 2
+
+
+def test_a_user_managed_fastflowlm_survives_install_and_pin_changes(installer, tmp_path):
+    root = tmp_path / "lemonade"
+    installer.install(root, pins_path = installer.test_pins)
+    (installer.flm_dir(root) / "flm-1.0.99-marker").write_text("theirs")
+    _mark_user_managed(installer, root)
+    pins = installer.load_pins(installer.test_pins)
+    pins["fastflowlm"]["assets"][installer.host_asset_key()]["sha256"] = "0" * 64
+    assert installer.flm_user_managed(root)
+    assert installer.installed_flm_host(root, pins) == installer.FLM_HOST
+    assert installer.install(root, pins_path = installer.test_pins) == installer.FLM_HOST
+    assert len(installer.downloads) == 1
+    assert (installer.flm_dir(root) / "flm-1.0.99-marker").read_text() == "theirs"
+
+
+def test_user_managed_needs_the_flm_binary_and_the_direct_runtime(installer, tmp_path, monkeypatch):
+    root = tmp_path / "lemonade"
+    installer.install(root, pins_path = installer.test_pins)
+    _mark_user_managed(installer, root)
+    monkeypatch.setattr(installer, "direct_flm", lambda: False)
+    assert not installer.flm_user_managed(root)
+    monkeypatch.setattr(installer, "direct_flm", lambda: True)
+    for name in ("flm", "flm.exe"):
+        (installer.flm_dir(root) / name).unlink(missing_ok = True)
+    assert installer.installed_flm_host(root, installer.load_pins(installer.test_pins)) is None
 
 
 @pytest.mark.parametrize(

@@ -807,6 +807,13 @@ def test_an_update_lemond_could_not_download_is_not_recorded_as_done(
     assert nb.LemonadeNpuBackend(root = npu.root).status()["ready"] is False
 
 
+def test_a_user_managed_fastflowlm_newer_than_the_pin_is_kept(npu, monkeypatch):
+    npu.installer.load_pins = lambda: {"fastflowlm": {"version": "v1.0.7"}}
+    npu.installer.flm_user_managed = lambda root: True
+    monkeypatch.setenv("FAKE_FLM_VERSION", "1.0.9")
+    assert npu.enable()["ready"] is True
+
+
 def test_a_marker_without_an_install_path_does_not_start_an_upgrade(tmp_path, monkeypatch):
     installer = _PinsMoved(_binary(tmp_path))
     monkeypatch.setattr(nb, "_installer_module", lambda: installer)

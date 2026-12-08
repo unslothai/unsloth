@@ -121,17 +121,30 @@ def flm_dir(root: Path) -> Path:
     return Path(root) / "cache" / "bin" / "flm" / "npu"
 
 
+def _flm_marker(root: Path) -> Optional[dict]:
+    try:
+        marker = json.loads((flm_dir(root) / FLM_MARKER_NAME).read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return None
+    return marker if isinstance(marker, dict) else None
+
+
+def flm_user_managed(root: Path) -> bool:
+    """Whether the user marked the FastFlowLM under flm_dir as theirs, so no pin replaces it."""
+    marker = _flm_marker(root)
+    return direct_flm() and marker is not None and marker.get("user_managed") is True
+
+
 def installed_flm_host(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
-    """flm_host.py when the pinned FastFlowLM is installed directly, else None."""
+    """flm_host.py when the pinned (or a user-managed) FastFlowLM is installed directly, else None."""
     pins = pins or load_pins()
     key = host_asset_key()
     target = flm_dir(root)
-    try:
-        marker = json.loads((target / FLM_MARKER_NAME).read_text(encoding = "utf-8"))
-    except (OSError, ValueError):
-        marker = None
+    marker = _flm_marker(root)
     asset = pins["fastflowlm"]["assets"].get(key or "")
-    if not isinstance(marker, dict) or not asset or marker.get("sha256") != asset["sha256"]:
+    if marker is None or not asset:
+        return None
+    if marker.get("user_managed") is not True and marker.get("sha256") != asset["sha256"]:
         return None
     return (
         FLM_HOST if (target / ("flm.exe" if sys.platform == "win32" else "flm")).is_file() else None

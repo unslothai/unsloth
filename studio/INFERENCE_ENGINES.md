@@ -255,6 +255,13 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+Unsloth Studio reinstalls its pinned FastFlowLM over any other build it finds in
+`lemonade/cache/bin/flm/npu` under the Unsloth Studio home. To run another release there
+instead, extract it into that folder and add `"user_managed": true` to its
+`UNSLOTH_FLM_INFO.json`. Unsloth Studio then keeps it, including across updates that move
+the pin. Delete the key to go back to the pinned build. This applies where Unsloth Studio
+runs FastFlowLM directly, the default on supported hosts.
+
 ## AMD ONNX (OGA) models on the NPU
 
 On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
