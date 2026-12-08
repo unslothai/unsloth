@@ -2230,3 +2230,44 @@ def test_an_assistant_prefill_prompt_is_rendered_and_its_prefill_kept():
     out, rendered = render_grpo_prompts(ds, Tok(), None)
     assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><answer>"
     assert out[0][PREFILL_COLUMN] == "<answer>"
+
+
+@pytest.mark.parametrize(
+    "objective, profile, refused",
+    [
+        ("grpo", "llada", True),
+        ("dpo", "dream", True),
+        ("sft", "llada", False),
+        ("grpo", None, False),
+    ],
+)
+def test_rl_refuses_a_text_diffusion_model_before_it_loads(
+    monkeypatch, objective, profile, refused
+):
+    from fastapi import HTTPException
+
+    import routes.training as training_routes
+    import utils.models.diffusion_lm as diffusion_lm
+
+    monkeypatch.setattr(diffusion_lm, "diffusion_lm_profile_for_model", lambda *a, **k: profile)
+    preflight = training_routes._ModelPreflightResult(
+        model_name = "GSAI-ML/LLaDA-8B-Instruct", model_local_path = None, cached_model_pin = None
+    )
+    if refused:
+        with pytest.raises(HTTPException) as exc:
+            training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+        assert exc.value.status_code == 400 and "text-diffusion" in exc.value.detail
+    else:
+        training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+
+
+@pytest.mark.parametrize("objective", ["dpo", "grpo"])
+@pytest.mark.parametrize("cell", [None, "", "   "])
+def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
+    good = {"question": "2+2?", "chosen": "4", "rejected": "5", "answer": "4"}
+    with pytest.raises(ValueError, match = "empty 'question' cell"):
+        format_rl_dataset(
+            Dataset.from_list([good, {**good, "question": cell}]),
+            objective,
+            mapping = {"question": "prompt"},
+        )
