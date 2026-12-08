@@ -797,7 +797,8 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
-        if name not in {"STRATA_API_KEY", "PYTHONIOENCODING"} and not command.env[name].startswith(str(launch.workdir))
+        if name not in {"STRATA_API_KEY", "PYTHONIOENCODING"}
+        and not command.env[name].startswith(str(launch.workdir))
     )
 
 
@@ -1008,8 +1009,21 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
 @pytest.mark.parametrize("build", ["UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"])
 @pytest.mark.parametrize(
     "source",
-    ["complete", "default-cache", "truncated", "split-revisions", "wrong-hash", "root-reader", "wrong-reader",
-     "legacy", "legacy-part", "legacy-profile", "no-hardlinks", "file", "folder"],
+    [
+        "complete",
+        "default-cache",
+        "truncated",
+        "split-revisions",
+        "wrong-hash",
+        "root-reader",
+        "wrong-reader",
+        "legacy",
+        "legacy-part",
+        "legacy-profile",
+        "no-hardlinks",
+        "file",
+        "folder",
+    ],
 )
 def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, build):
     from core.inference import engine_strata
@@ -1037,8 +1051,10 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     if source in ("root-reader", "wrong-reader"):
         (first.parent.parent / reader).write_bytes(b"img" if source == "root-reader" else b"bad")
     if source == "no-hardlinks":
+
         def unsupported(*args):
             raise OSError("hard links unavailable")
+
         monkeypatch.setattr(engine_strata.os, "link", unsupported)
     monkeypatch.setattr(
         hf_cache_settings,
@@ -1064,7 +1080,11 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         if source == "legacy-profile":
             target = old / "prepared" / build / "trunk.gguf"
             target.parent.mkdir(parents = True)
-            profile = install / "strata/share/strata/install" / f"strata-qwen4-35b-a3b-{build.lower()}.json"
+            profile = (
+                install
+                / "strata/share/strata/install"
+                / f"strata-qwen4-35b-a3b-{build.lower()}.json"
+            )
             profile.parent.mkdir(parents = True)
             profile.write_text(json.dumps({"args": ["--native", str(target)]}), encoding = "utf-8")
         target.write_bytes(b"prior")

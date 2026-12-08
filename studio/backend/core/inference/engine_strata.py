@@ -42,14 +42,29 @@ def _homes(env_path: Path) -> dict:
 
 # Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
 _QWEN4_SHARDS = {
-    "UD-Q4_K_XL": (24_719_106_144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
-    "UD-IQ4_XS": (20_516_282_464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"),
-    "UD-IQ3_XXS": (17_214_963_808, "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"),
+    "UD-Q4_K_XL": (
+        24_719_106_144,
+        "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+    ),
+    "UD-IQ4_XS": (
+        20_516_282_464,
+        "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+    ),
+    "UD-IQ3_XXS": (
+        17_214_963_808,
+        "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+    ),
 }
-_TABLE = ("Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11_520_258_240,
-          "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
-_READER = ("mmproj-BF16.gguf", 902_822_144,
-           "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")
+_TABLE = (
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    11_520_258_240,
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+)
+_READER = (
+    "mmproj-BF16.gguf",
+    902_822_144,
+    "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+)
 _FAMILY = "qwen4-35b-a3b"
 
 
@@ -150,7 +165,9 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
         _link_catalog_file(first, folder / first.name, *_QWEN4_SHARDS[build], launch.cancelled)
         _link_catalog_file(second, folder / _TABLE[0], *_TABLE[1:], launch.cancelled)
         for parent in (snapshot, first.parent):
-            _link_catalog_file(parent / _READER[0], folder / _READER[0], *_READER[1:], launch.cancelled)
+            _link_catalog_file(
+                parent / _READER[0], folder / _READER[0], *_READER[1:], launch.cancelled
+            )
         have_first = (folder / first.name).is_file()
         have_table = (folder / _TABLE[0]).is_file()
         if have_first and have_table and (folder / _READER[0]).is_file():
