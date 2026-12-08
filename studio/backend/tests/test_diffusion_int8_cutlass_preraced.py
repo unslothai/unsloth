@@ -573,3 +573,20 @@ def test_the_table_file_name_is_a_plain_file_name():
     doc = {"card": {"name": "NVIDIA A100-SXM4/80GB: x", "mem_gib": 80}, "key": "k"}
     name = pre.file_name(doc)
     assert "/" not in name and ":" not in name and name.startswith("a100-sxm4_80gb_x_80g_")
+
+
+def test_export_keeps_a_shape_triton_won_at_16384_rows():
+    """A None verdict is Triton winning the point, a real verdict a fresh card reads back."""
+    hit = {"512": None, "4224": 8, "16384": None}
+    table = {CKEY: {SKEY: dict(hit)}, CKEY + "|rows": {SKEY: [4224]}}
+    (doc,) = pre.export(table, 24)
+    assert doc["race"] == {SKEY: hit} and doc["rows"] == {SKEY: [4224]}
+
+
+@pytest.mark.parametrize("mem", ["23", "0", "-2"])
+def test_the_exporter_refuses_a_memory_no_card_reads(tmp_path, mem):
+    src = tmp_path / "race.json"
+    src.write_text(json.dumps({CKEY: {SKEY: dict(SEED_HIT)}}), encoding = "utf-8")
+    with pytest.raises(SystemExit):
+        pre._main([str(src), "--mem-gib", mem, "--out", str(tmp_path / "out")])
+    assert not (tmp_path / "out").exists()

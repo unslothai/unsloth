@@ -356,12 +356,9 @@ def export(
             ]
             # every point a fresh card reads back (``_cut_misses``), else the shape would race there anyway
             need = {first, *cut.large_points(got or None)}
-            if all(hit.get(str(m), _MARKERS[0]) not in _MARKERS for m in need) and hit.get(
-                huge
-            ) not in (
-                None,
-                _MARKERS[0],
-            ):
+            # the 16384-row point: any verdict (None = Triton won) or "unseen", never missing or "skipped"
+            huge_ok = hit.get(huge, _MARKERS[0]) != _MARKERS[0]
+            if huge_ok and all(hit.get(str(m), _MARKERS[0]) not in _MARKERS for m in need):
                 race[skey] = hit
                 if got:
                     kept_rows[skey] = got
@@ -463,6 +460,9 @@ def _main(argv: Optional[list] = None) -> int:
         help = "write tables this tree calls stale (run the exporter on the build that raced instead)",
     )
     a = ap.parse_args(argv)
+    if a.mem_gib <= 0 or a.mem_gib % 2:
+        # ``mem_gib`` only ever reads a positive even label: any other value matches no card
+        ap.error("--mem-gib must be a positive even number")
     table = json.loads(Path(a.cache).read_text(encoding = "utf-8"))
     os.makedirs(a.out, exist_ok = True)
     docs = export(table, a.mem_gib, {"note": a.source} if a.source else None)
