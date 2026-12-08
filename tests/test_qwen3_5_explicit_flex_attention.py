@@ -128,7 +128,6 @@ def test_explicit_request_that_cannot_run_flex_leaves_the_flag_unset(
 
 
 def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
-    # An already loaded flex model must keep validating after a later dropout checkpoint is refused.
     cls = modeling.Qwen3_5ForConditionalGeneration
     u.resolve_attention_implementation(
         cls, _tiny_config(), requested_attn_implementation = "flex_attention"
@@ -136,7 +135,11 @@ def test_a_blocked_request_keeps_an_earlier_opt_in(_no_head_dim_preference):
     assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
     config = _tiny_config()
     config.text_config.attention_dropout = 0.1
-    u.resolve_attention_implementation(cls, config, requested_attn_implementation = "flex_attention")
+    # The flag the first load set would let transformers accept this one: refused at load instead.
+    with pytest.raises(ValueError, match = "flex_attention"):
+        u.resolve_attention_implementation(
+            cls, config, requested_attn_implementation = "flex_attention"
+        )
     assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
 
 
@@ -161,3 +164,29 @@ def test_the_shared_memory_message_needs_shared_memory_to_be_the_reason(
         requested_attn_implementation = "flex_attention",
     )
     assert "shared memory" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("blocker", ["dropout", "shared_memory"])
+def test_a_vision_only_request_ignores_decoder_blockers(
+    _no_head_dim_preference, monkeypatch, blocker
+):
+    config = _tiny_config()
+    if blocker == "dropout":
+        config.text_config.attention_dropout = 0.1
+    else:
+        monkeypatch.setattr(u, "_flex_preferred_fits", lambda config, dtype = None: False)
+    request = {"": "sdpa", "text_config": "sdpa", "vision_config": "flex_attention"}
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration, config, requested_attn_implementation = request
+    )
+    assert vars(modeling.Qwen3_5PreTrainedModel).get("_supports_flex_attn") is True
+
+
+def test_a_decoder_mapping_request_is_still_checked(_no_head_dim_preference):
+    config = _tiny_config()
+    config.text_config.attention_dropout = 0.1
+    request = {"": "sdpa", "text_config": "flex_attention"}
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration, config, requested_attn_implementation = request
+    )
+    assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)

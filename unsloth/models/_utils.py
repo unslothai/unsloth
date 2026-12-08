@@ -815,6 +815,26 @@ _PACKED_VARLEN_OVER_FLEX_ENV_VAR = "UNSLOTH_PACKED_VARLEN_OVER_FLEX"
 _EXPLICIT_FLEX_ATTR = "_unsloth_explicit_flex_attention"
 
 
+def _decoder_requests_flex(requested_attn_implementation, config):
+    """True when an explicit request puts the decoder (not only a vision tower) on flex_attention."""
+    requested = requested_attn_implementation
+    if requested == "flex_attention":
+        return True
+    if not isinstance(requested, dict):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is not None:
+        for field_name, child_config in _config_items(config):
+            if (
+                isinstance(field_name, str)
+                and field_name.endswith("_config")
+                and _is_same_config(child_config, text_config)
+                and field_name in requested
+            ):
+                return requested[field_name] == "flex_attention"
+    return requested.get("") == "flex_attention"
+
+
 def requests_flex_attention(requested_attn_implementation):
     requested = requested_attn_implementation
     return requested == "flex_attention" or (
@@ -3388,32 +3408,36 @@ def resolve_attention_implementation(
     # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
     # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
     # carry the interface markers yet only take eager).
-    # Only when this config and card can run flex (dropout, pre-Ampere, an fp32 head_dim 256 kernel
-    # past the card's shared memory): else transformers refuses at load.
-    explicit_flex_opt_in = (
-        not automatic_flex
-        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
-        and _supports_flex_attention(
-            model_class, config, model_type, dtype, automatic = False, assume_flag = True
+    explicit_flex_opt_in = False
+    if not automatic_flex and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS:
+        flex_enabled = (
+            os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+            and _flex_attention_gpu_is_supported()
         )
-        and _flex_preferred_fits(config, dtype)
-    )
-    if (
-        not automatic_flex
-        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
-        and not explicit_flex_opt_in
-        and not supports_flex_attention
-        and not prefers_flex_for_head_dim
-        and not _flex_preferred_fits(config, dtype)
-        and _supports_flex_attention(
-            model_class, config, model_type, dtype, automatic = False, assume_flag = True
-        )
-    ):
-        # Below that shared memory the head_dim 256 flex backward is wrong (#14439); say why transformers refuses.
-        print(
-            f"Unsloth: flex_attention is not enabled for {model_type_name}: this GPU lacks the "
-            'shared memory for its head_dim flex kernel in this dtype. Use attn_implementation = "sdpa".'
-        )
+        if not _decoder_requests_flex(requested_attn_implementation, config):
+            # Vision-only flex: the decoder's dropout and head_dim 256 kernel do not apply.
+            explicit_flex_opt_in = flex_enabled
+        else:
+            decoder_ok = _supports_flex_attention(
+                model_class, config, model_type, dtype, automatic = False, assume_flag = True
+            )
+            # Below that shared memory the head_dim 256 flex backward is wrong (#14439).
+            fits = _flex_preferred_fits(config, dtype)
+            explicit_flex_opt_in = decoder_ok and fits
+            if not explicit_flex_opt_in and not prefers_flex_for_head_dim:
+                reason = (
+                    "this GPU lacks the shared memory for its head_dim flex kernel in this dtype"
+                    if decoder_ok
+                    else "attention dropout, a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+                )
+                message = (
+                    f"Unsloth: {model_type_name} cannot use flex_attention here ({reason}). "
+                    'Use attn_implementation = "sdpa".'
+                )
+                # An earlier load's class flag would let transformers accept this one; refuse at load as it would.
+                if getattr(model_class, "_supports_flex_attn", False):
+                    raise ValueError(message)
+                print(message)
     if (prefers_flex_for_head_dim or explicit_flex_opt_in) and not supports_flex_attention:
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
