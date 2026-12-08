@@ -91,13 +91,12 @@ def coalesced_full_tensors(tensors, fallback = None):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        # Autograd needs the differentiable full_tensor(); meta shards have no collective kernel.
+        # Autograd needs the differentiable full_tensor(); meta shards have no collective kernel; a
+        # tensor subclass shard must keep its own gather.
         plan = None
-        if (
-            enabled
-            and not (t.requires_grad and torch.is_grad_enabled())
-            and not t.to_local().is_meta
-        ):
+        local = t.to_local()
+        plain = type(local) is torch.Tensor and not local.is_meta
+        if enabled and plain and not (t.requires_grad and torch.is_grad_enabled()):
             plan = _plan(t, orders)
         if plan is None:
             slow.append(i)
@@ -156,10 +155,11 @@ def _gather_bucket(dist, bucket, out):
         n = t.shape[dim]
         chunk = padded[dim]
         size = max(0, min(chunk, n - coord * chunk))
-        if local.shape[dim] != size or local.dtype != t.dtype:
+        expected = tuple(padded[:dim] + [size] + padded[dim + 1 :])
+        if tuple(local.shape) != expected or local.dtype != t.dtype:
             raise RuntimeError(
-                f"Unsloth: a DTensor shard has shape {tuple(local.shape)} on mesh coordinate {coord}, "
-                f"expected {size} rows of {tuple(t.shape)} along dim {dim}. Set UNSLOTH_COALESCED_GATHER=0."
+                f"Unsloth: a DTensor shard is {tuple(local.shape)} {local.dtype} on mesh coordinate {coord}, "
+                f"expected {expected} {t.dtype} of {tuple(t.shape)}. Set UNSLOTH_COALESCED_GATHER=0."
             )
         if size:
             send[offset : offset + nbytes].view(t.dtype).view(padded).narrow(dim, 0, size).copy_(
