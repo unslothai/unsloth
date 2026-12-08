@@ -3280,15 +3280,23 @@ def note_int8_placement(
     pipe: Any,
     policy: Any,
     logger: Any = None,
+    residency: Any = "",
 ) -> None:
-    """INT8 render-check vetoes are per placement (offload policy, plus the denoiser's residency under group offload):
-    this load's apply before the first image, no other's. Call once the placement is final, before publishing."""
+    """INT8 render-check vetoes are per placement (offload policy, plus the denoiser's residency under group or
+    streaming offload; ``residency`` overrides it for a loader with its own streamer): this load's apply before the
+    first image, no other's. Call once the placement is final, before publishing."""
     gemm = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
     if gemm is None:
         return
     try:
         place = None if policy is None else str(policy)
-        residency = denoiser_offload(pipe, policy) if place is not None else None
+        if residency == "":
+            # streaming pins denoiser groups resident when only an encoder streams: read it as group offload does
+            residency = (
+                denoiser_offload(pipe, OFFLOAD_GROUP)
+                if policy in (OFFLOAD_GROUP, OFFLOAD_STREAMING)
+                else None
+            )
         gemm.note_placement(f"{place}:{residency}" if residency else place, logger)
     except Exception:  # noqa: BLE001 - the race verdicts stand
         pass
@@ -7573,6 +7581,9 @@ class DiffusionBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
+        gemm = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+        if gemm is not None:
+            gemm.begin_load()
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -14929,7 +14940,10 @@ class DiffusionBackend:
             resolved = resolved,
             int8_policy = int8_policy,
         )
-        note_int8_placement(pipe, policy, logger)
+        # H3 streams with its own streamer: its plan says whether the DiT stays resident
+        note_int8_placement(
+            pipe, policy, logger, residency = plan.placement if policy == OFFLOAD_STREAMING else None
+        )
         with self._load_cancel_lock:
             self._raise_if_load_cancelled(load_token)
             self._publish_state_locked(state)
