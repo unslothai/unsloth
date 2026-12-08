@@ -3433,6 +3433,55 @@ export function useChatModelRuntime() {
           }
         };
 
+        // An engine that downloads the model itself (Strata) reports it in the load progress, not the Hub cache.
+        const engineLoad = requestedEngine !== "auto";
+        const engineDlSamples: TransferSample[] = [];
+        const showEngineDownload = (
+          prog: Awaited<ReturnType<typeof getLoadProgress>>,
+        ): boolean => {
+          if (prog.phase !== "downloading" || prog.bytes_total <= 0) return false;
+          hasShownProgress = true;
+          const pct = Math.min(99, Math.round(prog.fraction * 100));
+          const label = composeProgressLabel(
+            prog.bytes_loaded / 1e9,
+            prog.bytes_total / 1e9,
+            prog.bytes_loaded,
+            prog.bytes_total,
+            engineDlSamples,
+          );
+          if (loadToastDismissedRef.current) {
+            setLoadProgress({ percent: pct, label, phase: "downloading" });
+            return true;
+          }
+          toast(null, {
+            id: toastId,
+            ...modelLoadToastOptions(
+              renderLoadDescription(
+                "Downloading model…",
+                "The inference engine downloads its own copy of the model on the first load.",
+                pct,
+                label,
+              ),
+            ),
+          });
+          return true;
+        };
+        const pollEngineDownload = async (): Promise<boolean> => {
+          try {
+            const prog = await getLoadProgress();
+            if (abortCtrl.signal.aborted || !loadingModelRef.current) return true;
+            if (!prog) return false;
+            if (prog.phase === "loading_weights" || prog.phase === "warming_up") {
+              // Past the engine's own download: the Hub cache never fills, so follow the load instead.
+              downloadComplete = true;
+              return false;
+            }
+            return showEngineDownload(prog);
+          } catch {
+            return false;
+          }
+        };
+
         let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3452,7 +3501,8 @@ export function useChatModelRuntime() {
               if (progressInterval) clearInterval(progressInterval);
               return;
             }
-            if ((managedLoad || engineSwitched) && prog.bytes_total <= 0) {
+            if (showEngineDownload(prog)) return;
+            if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"
                 ? "Warming up inference kernels. The first load can take several minutes."
                 : prog.phase === "loading_weights"
@@ -3552,6 +3602,7 @@ export function useChatModelRuntime() {
         };
 
         const pollProgress = async () => {
+          if (!downloadComplete && engineLoad && (await pollEngineDownload())) return;
           if (!downloadComplete) {
             await pollDownload();
             return;

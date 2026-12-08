@@ -767,8 +767,9 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight. */
-  phase: ModelLoadPhase | "starting" | "loading_weights" | "warming_up";
+   *  load is in flight. A managed engine reports "downloading" with bytes while it downloads the
+   *  model itself (Strata on a first load). */
+  phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
