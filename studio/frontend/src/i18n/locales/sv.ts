@@ -5078,6 +5078,7 @@ export const sv = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "förhämtningsdjup",
       offloadPanelPinned: "låst",
+      offloadPanelSweepNote: "Det rörliga fönstret visar i vilken ordning lagren hämtas, saktat ner för att synas; siffrorna är uppmätta på det senaste steget.",
       offloadPanelRunning: "Körs",
       offloadPanelLayer: "Lager {index}",
       gradCheckpoint: "Gradientkontrollpunkt",

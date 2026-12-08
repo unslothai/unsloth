@@ -5199,6 +5199,8 @@ export const id = {
       offloadPanelPinned: "disematkan",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Kartu tidak dikenal",
+      offloadPanelSweepNote:
+        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
       offloadPanelRunning: "Berjalan",
       offloadPanelLayer: "Lapisan {index}",
       gradCheckpoint: "Gradient Checkpointing",

@@ -4906,6 +4906,7 @@ export const ru = {
       offloadPanelVram: "Видеопамять",
       offloadPanelDepth: "глубина предзагрузки",
       offloadPanelPinned: "закреплено",
+      offloadPanelSweepNote: "Движущееся окно показывает порядок загрузки слоёв, замедленно, чтобы его было видно; числа измерены на последнем шаге.",
       offloadPanelRunning: "Выполняется",
       offloadPanelLayer: "Слой {index}",
       offloadPanelCard: "GPU {index}",

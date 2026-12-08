@@ -4881,6 +4881,7 @@ export const ar = {
       offloadPanelVram: "ذاكرة الفيديو",
       offloadPanelDepth: "عمق الجلب المسبق",
       offloadPanelPinned: "مثبّتة",
+      offloadPanelSweepNote: "تُظهر النافذة المتحركة ترتيب جلب الطبقات بعد إبطائها لتكون مرئية؛ أما الأرقام فمقاسة في آخر خطوة.",
       offloadPanelRunning: "قيد التشغيل",
       offloadPanelLayer: "الطبقة {index}",
       offloadPanelCard: "GPU {index}",

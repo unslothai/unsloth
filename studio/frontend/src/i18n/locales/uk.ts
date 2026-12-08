@@ -5242,6 +5242,8 @@ export const uk = {
       offloadPanelPinned: "закріплено",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Невідома карта",
+      offloadPanelSweepNote:
+        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
       offloadPanelRunning: "Виконується",
       offloadPanelLayer: "Шар {index}",
       gradCheckpoint: "Контрольні точки градієнта",

@@ -366,6 +366,9 @@ export function OffloadPanel({
             value={`${((s.pinned_bytes ?? 0) / GIB).toFixed(1)} / ${((s.host_bytes ?? 0) / GIB).toFixed(1)} GiB`}
           />
         </div>
+        <p className="text-ui-11 text-muted-foreground">
+          {t("studio.params.offloadPanelSweepNote")}
+        </p>
       </div>
     </SectionCard>
   );

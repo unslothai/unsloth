@@ -4891,6 +4891,7 @@ export const en = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "prefetch depth",
       offloadPanelPinned: "pinned",
+      offloadPanelSweepNote: "The moving window shows the order layers are fetched in, slowed down to be visible; the numbers are measured on the last step.",
       offloadPanelRunning: "Running",
       offloadPanelLayer: "Layer {index}",
       offloadPanelCard: "GPU {index}",

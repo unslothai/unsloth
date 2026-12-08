@@ -4948,6 +4948,7 @@ export const he = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "עומק טעינה מוקדמת",
       offloadPanelPinned: "נעול בזיכרון",
+      offloadPanelSweepNote: "החלון הנע מראה את הסדר שבו השכבות נטענות, מואט כדי שיהיה אפשר לראותו; המספרים נמדדו בצעד האחרון.",
       offloadPanelRunning: "פועלת",
       offloadPanelLayer: "שכבה {index}",
       gradCheckpoint: "נקודות ביקורת לגרדיאנט",

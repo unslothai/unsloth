@@ -5178,6 +5178,8 @@ export const fa = {
       offloadPanelPinned: "سنجاق‌شده",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "کارت ناشناخته",
+      offloadPanelSweepNote:
+        "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
       offloadPanelRunning: "در حال اجرا",
       offloadPanelLayer: "لایه {index}",
       gradCheckpoint: "Gradient Checkpointing",

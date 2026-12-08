@@ -5201,6 +5201,8 @@ export const tr = {
       offloadPanelPinned: "sabitlenmiş",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Bilinmeyen kart",
+      offloadPanelSweepNote:
+        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
       offloadPanelRunning: "Çalışıyor",
       offloadPanelLayer: "Katman {index}",
       gradCheckpoint: "Gradyan Kontrol Noktası Oluşturma",

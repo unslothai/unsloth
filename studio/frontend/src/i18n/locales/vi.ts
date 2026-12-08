@@ -5196,6 +5196,8 @@ export const vi = {
       offloadPanelPinned: "đã ghim",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Card không xác định",
+      offloadPanelSweepNote:
+        "Cửa sổ chuyển động cho thấy thứ tự các lớp được tải, đã làm chậm lại để dễ quan sát; các con số được đo ở bước gần nhất.",
       offloadPanelRunning: "Đang chạy",
       offloadPanelLayer: "Lớp {index}",
       gradCheckpoint: "Gradient checkpointing",

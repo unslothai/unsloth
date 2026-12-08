@@ -5248,6 +5248,8 @@ export const nl = {
       offloadPanelPinned: "vastgezet",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Onbekende kaart",
+      offloadPanelSweepNote:
+        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
       offloadPanelRunning: "Actief",
       offloadPanelLayer: "Laag {index}",
       gradCheckpoint: "Gradient checkpointing",

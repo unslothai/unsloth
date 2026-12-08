@@ -4775,6 +4775,7 @@ export const zhCN = {
       offloadPanelVram: "显存",
       offloadPanelDepth: "预取深度",
       offloadPanelPinned: "已固定",
+      offloadPanelSweepNote: "移动窗口放慢显示各层的取入顺序；数字是上一步的实测值。",
       offloadPanelRunning: "运行中",
       offloadPanelLayer: "第 {index} 层",
       offloadPanelCard: "GPU {index}",

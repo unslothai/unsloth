@@ -4940,6 +4940,7 @@ export const es = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "profundidad de precarga",
       offloadPanelPinned: "fijada",
+      offloadPanelSweepNote: "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
       offloadPanelRunning: "En ejecución",
       offloadPanelLayer: "Capa {index}",
       offloadPanelCard: "GPU {index}",

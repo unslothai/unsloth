@@ -5250,6 +5250,8 @@ export const pl = {
       offloadPanelPinned: "przypięte",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Nieznana karta",
+      offloadPanelSweepNote:
+        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
       offloadPanelRunning: "Działa",
       offloadPanelLayer: "Warstwa {index}",
       gradCheckpoint: "Punkty kontrolne gradientu",

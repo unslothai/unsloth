@@ -5216,6 +5216,8 @@ export const cs = {
       offloadPanelPinned: "připnuto",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
+      offloadPanelSweepNote:
+        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelRunning: "Běží",
       offloadPanelLayer: "Vrstva {index}",
       gradCheckpoint: "Gradient checkpointing",

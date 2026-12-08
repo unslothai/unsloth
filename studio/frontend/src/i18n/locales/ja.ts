@@ -4819,6 +4819,7 @@ export const ja = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "プリフェッチ深度",
       offloadPanelPinned: "ピン留め",
+      offloadPanelSweepNote: "移動するウィンドウは層を取り込む順序を、見えるように遅くして示します。数値は直前のステップの実測値です。",
       offloadPanelRunning: "実行中",
       offloadPanelLayer: "レイヤー {index}",
       offloadPanelCard: "GPU {index}",

@@ -4853,6 +4853,7 @@ export const ko = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "프리페치 깊이",
       offloadPanelPinned: "고정됨",
+      offloadPanelSweepNote: "움직이는 창은 레이어를 가져오는 순서를 보이도록 느리게 보여 줍니다. 숫자는 마지막 스텝에서 측정한 값입니다.",
       offloadPanelRunning: "실행 중",
       offloadPanelLayer: "레이어 {index}",
       offloadPanelCard: "GPU {index}",
