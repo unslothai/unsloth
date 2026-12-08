@@ -52209,7 +52209,35 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _drop_empty_assistant_sentinels(merged)
+    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+
+
+# Some local templates pair tool results by position.
+def _tool_results_in_call_order(messages: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    i = 0
+    while i < len(messages):
+        message = messages[i]
+        out.append(message)
+        i += 1
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not isinstance(calls, list) or len(calls) < 2:
+            continue
+        end = i
+        while end < len(messages) and messages[end].get("role") == "tool":
+            end += 1
+        if end - i != len(calls):
+            continue
+        results = messages[i:end]
+        call_ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
+        result_ids = [result.get("tool_call_id") for result in results]
+        if not all(isinstance(call_id, str) and call_id for call_id in (*call_ids, *result_ids)):
+            continue
+        by_id = dict(zip(result_ids, results))
+        if len(by_id) == len(results) and by_id.keys() == set(call_ids):
+            out.extend(by_id[call_id] for call_id in call_ids)
+            i = end
+    return out
 
 
 def _splice_image_into_last_user(messages: list[dict], image_part: dict) -> None:
