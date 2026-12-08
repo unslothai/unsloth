@@ -350,9 +350,7 @@ def _install(
         rdna_qkv = rdna_native_qkv(transformer)
     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
-    # ROCm (UNSLOTH_H3_QK_ROPE_ROCM=0 restores the stock lines): the fused q/k norm + RoPE in the strided processor
-    # over the stock processor's own dispatch, in diffusers' (eager) rounding, so an exact kernel keeps stock's bytes
-    # and a failed device check keeps the stock math
+    # ROCm: fused q/k norm + RoPE over the stock dispatch, in eager rounding, so an exact kernel keeps stock's bytes
     rocm_qk = (
         not (fused or native_default or int8_forced)
         and not fp16_contract

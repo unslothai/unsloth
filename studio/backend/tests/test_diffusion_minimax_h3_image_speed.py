@@ -372,7 +372,6 @@ def test_forced_int8_attention_installs_over_a_default_sdpa_pick(monkeypatch, en
         monkeypatch.setenv(I.INT8_ATTENTION_ENV, env)
     monkeypatch.setenv(S.STREAMED_GEMM_ENV, "0")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    # the default-SDPA route without the ROCm fused q/k op, on any host (test_h3_qk_rope_rocm.py covers that one)
     from core.inference import video_minimax_h3_qknorm as Q
 
     monkeypatch.setattr(Q, "rocm_qk_rope_enabled", lambda: False)

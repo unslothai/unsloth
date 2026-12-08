@@ -260,7 +260,6 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
 
 @pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
 def test_a_failed_batched_launch_is_latched_off(monkeypatch, rounding):
-    """A non-OOM batched-launch failure is not retried on every later q / k call: the key is latched off."""
     monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
     launched = _record_launches(monkeypatch)
     monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused" if x.shape[0] == 1 else None)
@@ -279,7 +278,7 @@ def test_a_failed_batched_launch_is_latched_off(monkeypatch, rounding):
     want = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, rounding)
     for _ in range(3):
         assert torch.equal(Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding), want)
-    assert batched == [3]  # tried once, then the per-row launches only
+    assert batched == [3]
     assert launched == [(1, True)] * 9
     assert list(Q._BATCH_VERDICTS.values()) == [False]
 

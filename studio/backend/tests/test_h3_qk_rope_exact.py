@@ -26,7 +26,6 @@ cuda = pytest.mark.skipif(
 
 
 def _skip_rocm_fp16(dtype):
-    """ROCm admits bf16 only (``_triton_ok``): fp16 keeps the stock math there."""
     if dtype == torch.float16 and Q.is_rocm_torch(torch):
         pytest.skip("fp16 takes the stock math on ROCm")
 

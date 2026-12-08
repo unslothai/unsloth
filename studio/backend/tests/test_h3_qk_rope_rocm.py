@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MiniMax-H3 fused q/k RMSNorm + RoPE kernel on ROCm: the HIP build (cross-compiled for gfx1151, no FMA
-contraction), the ROCm gate and its kill switch, the device check's float64-oracle bound (ROCm only; NVIDIA stays
-bit-exact), and the H3-Image install route on a ROCm card. CPU only."""
+"""H3's fused q/k RMSNorm + RoPE on ROCm (CPU only): the HIP build, the gate, the oracle bound, the H3-Image route."""
 
 from __future__ import annotations
 
@@ -47,8 +45,6 @@ def _fake_x(shape = (1, 64, 8, 128)):
 
 
 def _build(monkeypatch, ptx: bool):
-    """The kernel factory's fresh build with ``exact_rounding_ptx`` forced; the module globals it publishes are
-    restored so the cached build is unaffected."""
     monkeypatch.setattr(Q, "exact_rounding_ptx", lambda: ptx)
     before = dict(vars(Q))
     try:
@@ -58,10 +54,6 @@ def _build(monkeypatch, ptx: bool):
             delattr(Q, name)
         for name, value in before.items():
             setattr(Q, name, value)
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# the HIP build
 
 
 @pytest.mark.parametrize("ptx", [True, False])
@@ -87,7 +79,7 @@ def test_div_and_eps_add_come_from_the_backend(monkeypatch, ptx):
 def test_build_args_keep_the_nvidia_launch_and_turn_off_fusion_elsewhere(monkeypatch, ptx):
     monkeypatch.setattr(Q, "exact_rounding_ptx", lambda: ptx)
     if ptx:
-        # NVIDIA: the inline PTX rounding and tl.sum, and no new compile option (the same PTX as before)
+        # NVIDIA: no new compile option, so the same PTX as before
         assert Q._build_args() == {"TREE": False, "RN": True}
     else:
         assert Q._build_args() == {"TREE": True, "RN": False, "enable_fp_fusion": False}
@@ -155,19 +147,13 @@ def test_eager_rounding_compiles_for_rdna_without_fma(monkeypatch, batched, norm
 
 @pytest.mark.parametrize("batched", [False, True])
 def test_once_rounding_keeps_only_its_own_fma_on_rdna(monkeypatch, batched):
-    """The reference rotation is one explicit fma per element; nothing else is contracted into another."""
     monkeypatch.setattr(Q, "exact_rounding_ptx", lambda: False)
     compiled = _hip_compile(monkeypatch, batched, once = True)
     llir = compiled.asm.get("llir", "")
     amdgcn = compiled.asm.get("amdgcn", "")
     calls = len(re.findall(r"call [^\n]*@llvm\.fma\.f32", llir))
     assert calls > 0 and "fmuladd" not in llir and not re.search(r"\bcontract\b", llir)
-    # gfx11 issues some of them as dual-issue v_dual_fmac_f32
     assert len(re.findall(r"\bv_(?:dual_)?(?:fma|fmac)_f32", amdgcn)) == calls
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# the gate and the kill switch
 
 
 def test_rocm_runs_the_kernel_by_default(monkeypatch):
@@ -178,7 +164,6 @@ def test_rocm_runs_the_kernel_by_default(monkeypatch):
 
 
 def test_rocm_admits_bf16_only(monkeypatch):
-    """gfx1151 fp16 misses the stock chain's double rounding: fp16 keeps the stock math on ROCm, not on NVIDIA."""
     pytest.importorskip("triton")
     fp16 = _fake_x()
     fp16.dtype = torch.float16
@@ -209,7 +194,7 @@ def test_the_rocm_kill_switch_is_rocm_only(monkeypatch):
     _rocm(monkeypatch, False)
     monkeypatch.setenv(Q.QK_ROPE_ROCM_ENV, "0")
     assert Q._triton_ok(_fake_x()) is True
-    assert Q.rocm_qk_rope_enabled() is False  # not a ROCm build
+    assert Q.rocm_qk_rope_enabled() is False
 
 
 def test_the_global_switch_also_turns_rocm_off(monkeypatch):
@@ -226,10 +211,6 @@ def test_a_triton_stub_is_no_triton(monkeypatch):
     assert Q.rocm_qk_rope_enabled() is False
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# the device check: strict on NVIDIA, float64-oracle bound on ROCm
-
-
 def _one_ulp_off(
     form,
     x,
@@ -239,7 +220,6 @@ def _one_ulp_off(
     eps,
     rounding = Q.ROUNDING_EAGER,
 ):
-    """The reference with one small element moved one bf16 step: an alternate rounding of the same math."""
     out = Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding, exact = True).clone()
     flat = out.view(-1)
     mag = flat.float().abs()
@@ -268,7 +248,6 @@ def _check(
     rocm: bool,
     rounding = Q.ROUNDING_EAGER,
 ):
-    """``_check`` with each kernel form standing in as ``run_form`` (the stock chain stays the real one)."""
     _rocm(monkeypatch, rocm)
     monkeypatch.setattr(Q, "_run_form", run_form)
     monkeypatch.setattr(Q, "torch_fused_rms_norm_on_cuda", lambda: True)
@@ -348,10 +327,6 @@ def test_the_stock_chain_is_within_a_rounding_step_of_the_oracle(rounding):
         assert (ref - oracle).abs().max() <= oracle.abs().max() * 2.0**-5
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# the H3-Image install route on a ROCm card
-
-
 def test_h3_image_rocm_route_installs_the_fused_op_over_the_stock_dispatch(monkeypatch):
     pytest.importorskip("diffusers")
     pytest.importorskip("accelerate")
@@ -368,9 +343,7 @@ def test_h3_image_rocm_route_installs_the_fused_op_over_the_stock_dispatch(monke
     stock = base._model()
     levers = rdna_tests._install(model)
     assert "h3_strided_attn" in levers and "h3_qk_rope" in levers
-    assert (
-        "h3_qk_rope_once" not in levers
-    )  # diffusers' rounding: an exact kernel keeps the stock bytes
+    assert "h3_qk_rope_once" not in levers
     procs = rdna_tests._block_procs(model)
     assert procs and all(
         p._unsloth_stock_dispatch
@@ -381,8 +354,7 @@ def test_h3_image_rocm_route_installs_the_fused_op_over_the_stock_dispatch(monke
     )
     inputs = base._inputs(model)
     out, census = base._census(monkeypatch, model, inputs)
-    # CPU: the op takes its stock math (eager rounding), the same bytes as the stock processors
-    # every q / k norm that has a rotation goes through the op (the rest keep the stock norm, as on NVIDIA)
+    # CPU: the op runs its stock math; rotated q / k norms go through it, the rest keep the stock norm
     assert census["strided_sdpa"] == 0 and census["qk_rope_op"] > 0
     assert census["qk_rope_op"] + census["stock_norm"] == 2 * len(A._h3_attention_modules(model))
     with torch.no_grad():
@@ -401,7 +373,7 @@ def test_h3_image_rocm_kill_switch_restores_the_main_route(monkeypatch, native_q
     real = Q.rocm_qk_rope_enabled
     base._fake_card(monkeypatch, rdna_tests.T4)
     rdna_tests._fake_rocm_kernels(monkeypatch)
-    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", real)  # the real gate, under the kill switch
+    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", real)
     _rocm(monkeypatch, True)
     monkeypatch.setenv(Q.QK_ROPE_ROCM_ENV, "0")
     model = rdna_tests._native_model(native = native_qkv)

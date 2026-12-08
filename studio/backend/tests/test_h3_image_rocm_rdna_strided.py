@@ -75,8 +75,6 @@ def _fake_rocm_kernels(monkeypatch, rocm = True):
 
     cls = native_linear_class()
     monkeypatch.setattr(S, "_on_rocm", lambda device: rocm)
-    # the RDNA route with the stock q/k norm + RoPE, on any host (a real ROCm build would admit the fused op;
-    # test_h3_qk_rope_rocm.py covers that route)
     from core.inference import video_minimax_h3_qknorm as Q
 
     monkeypatch.setattr(Q, "rocm_qk_rope_enabled", lambda: False)

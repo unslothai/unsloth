@@ -3,7 +3,6 @@
 
 """Fused per-head q/k RMSNorm + partial RoPE, bit-identical to the stock eager chain. Off with ``UNSLOTH_H3_QK_ROPE=0``.
 
-Forms (CUDA and ROCm, each engaged only after a per-device check that also races it vs stock; bit-exact on NVIDIA):
 ``fused`` reproduces torch's ``_fused_rms_norm`` row-kernel reduction order; ``rope`` keeps ``F.rms_norm`` and
 fuses only the rotation. ``UNSLOTH_H3_QK_ROPE_MODE=fused|rope`` forces one. Unchecked shapes / alignments and a
 first call during CUDA graph capture take the stock math.
@@ -13,9 +12,7 @@ Rotation rounding: ``eager`` is diffusers' chain (each product and the sum round
 the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
 (``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
 
-ROCm (bf16, on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): plain float32 ops with no FMA contraction stand in for the inline PTX
-and libdevice ``*_rn``, and torch's lane order is added out pair by pair. A form there passes when it is bit-exact,
-or when its error to a float64 oracle stays within 1.5x the stock chain's (+1e-3).
+ROCm (bf16, on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): not held to bit-exact, a form passes within the float64-oracle bound.
 """
 
 from __future__ import annotations
@@ -52,7 +49,6 @@ def qk_rope_enabled() -> bool:
 
 
 def rocm_refused(torch: Any) -> bool:
-    """ROCm runs the kernel by default (its plain-op build); ``UNSLOTH_H3_QK_ROPE_ROCM=0`` keeps the stock math there."""
     return is_rocm_torch(torch) and (os.environ.get(QK_ROPE_ROCM_ENV) or "1").strip().lower() in (
         "0",
         "off",
@@ -62,7 +58,6 @@ def rocm_refused(torch: Any) -> bool:
 
 
 def rocm_qk_rope_enabled() -> bool:
-    """The op may run on this ROCm build: both switches on and a real Triton (not a stub without ``jit``)."""
     try:
         import torch
         import triton
@@ -176,7 +171,6 @@ def _kernels() -> Any:
         _add = libdevice.add_rn
     else:
         # ROCm's libdevice lacks div_rn / add_rn; a plain fp32 add rounds to nearest with no product to contract into
-        # (wrapped in JIT functions, which the interpreter also resolves)
         @triton.jit
         def _div(a, b):
             return tl.math.div_rn(a, b)
@@ -218,8 +212,8 @@ def _kernels() -> Any:
         NORM: tl.constexpr,  # False: x is already normed (the stock norm ran), rotate only
         G: tl.constexpr,  # warps of torch's row kernel that hold data: max(1, D // 128)
         ONCE: tl.constexpr,  # True: the reference kernel's float32 fma rotation, one rounding
-        TREE: tl.constexpr,  # add the lane partials pair by pair (ROCm), not with tl.sum
-        RN: tl.constexpr,  # products / sums through inline mul.rn / add.rn (NVIDIA), plain ops on ROCm
+        TREE: tl.constexpr,
+        RN: tl.constexpr,
     ):
         odt = out_ptr.dtype.element_ty
         pid = tl.program_id(0).to(tl.int64)
@@ -296,7 +290,6 @@ def _kernels() -> Any:
             roped = tl.fma(tl.where(lo, pf, xf), tl.where(lo, -sn, c), first).to(odt)
         else:
             sign = tl.where(cols < HALF, -1.0, 1.0)
-            # eager: x * cos and rot * sin each rounded to the activation dtype, then their sum rounded
             if RN:
                 a = _mul_rn(xn.to(tl.float32), c).to(odt).to(tl.float32)
                 b = _mul_rn(pn.to(tl.float32) * sign[None, :], sn).to(odt).to(tl.float32)
@@ -389,8 +382,7 @@ _WARPS = 4
 
 
 def _build_args() -> dict:
-    """Constexprs + compile options per backend. NVIDIA: inline PTX rounding and tl.sum, the launch as before. ROCm
-    (and the interpreter): plain ops, never contracted into FMAs, and torch's lane order spelled out."""
+    """NVIDIA: inline PTX rounding and tl.sum. ROCm (and the interpreter): plain ops, no FMA contraction."""
     rn = exact_rounding_ptx()
     if rn:
         return {"TREE": False, "RN": True}
@@ -580,8 +572,7 @@ def _race_ms(
 
 
 def oracle_qk_norm_rope(x: Any, weight: Any, cos: Any, sin: Any, eps: float) -> Any:
-    """The float64 math both roundings approximate: RMSNorm, then the split-half rotation with the table in
-    ``x.dtype`` (as both chains read it)."""
+    """The float64 math both roundings approximate; the table is rounded to ``x.dtype`` as both chains read it."""
     import torch
 
     xd = x.double()
@@ -598,7 +589,6 @@ def oracle_qk_norm_rope(x: Any, weight: Any, cos: Any, sin: Any, eps: float) -> 
 
 
 def _oracle_errors(got: Any, ref: Any, x: Any, w: Any, cos: Any, sin: Any, eps: float) -> tuple:
-    """(max |got - oracle|, max |stock - oracle|); inf when ``got`` is not finite."""
     import torch
 
     oracle = oracle_qk_norm_rope(x, w, cos, sin, eps)
@@ -620,10 +610,6 @@ def _check(
     rot: int,
     rounding: str = ROUNDING_EAGER,
 ) -> dict:
-    """``{form: passed on every probe}`` plus ``order``: the passing forms that beat the stock chain by more than 2%
-    on a timed probe, fastest first (the stock chain is kept on a tie). Passing is bit-exact to the eager chain on
-    NVIDIA; on ROCm a form that is not bit-exact passes within the float64-oracle bound (``exact`` / ``oracle``
-    record which, with the worst (kernel, stock) oracle errors)."""
     import torch
 
     tolerant = is_rocm_torch(torch)
@@ -767,7 +753,6 @@ def _check_batch(device: Any, dtype: Any, dim: int, rot: int, form: str, roundin
 
 
 def _batch_key(x: Any, rot: int, form: str, rounding: str) -> tuple:
-    """``_BATCH_VERDICTS``' key: (device index, dtype, head dim, rotary dim, rounding, form)."""
     import torch
 
     index = x.device.index
@@ -819,7 +804,6 @@ def _batch_mode(
     mode = _mode(x[:1], weight, cos, rounding)
     if mode is None:
         return None
-    # a batched launch that failed here before (latched by qk_norm_rope_impl) keeps the per-row launches
     if _BATCH_VERDICTS.get(_batch_key(x, int(cos.shape[-1]), mode, rounding)) is False:
         return None
     try:
@@ -895,8 +879,7 @@ def qk_norm_rope_impl(
             if out is not None:
                 STATS[("once_" if rounding == ROUNDING_ONCE else "") + mode] += int(x.shape[0])
                 return out
-            # a non-OOM launch failure (OOM re-raises in _launch_form, transient): latch this key off, else every
-            # later q / k call of the batch retries the failing launch before its per-row fallback
+            # latch the key off on a non-OOM failure, else every later q / k call retries the failing launch
             with _LOCK:
                 _BATCH_VERDICTS[_batch_key(x, int(cos.shape[-1]), mode, rounding)] = False
         if _mode(x[:1], weight, cos, rounding) is not None:
