@@ -849,8 +849,10 @@ def int8_lora_auto_expected(
     qat_scheme = None,
     fast_inference = False,
     device = None,
+    explicit = False,
 ) -> bool:
-    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load."""
+    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load.
+    explicit: float8_training = 'int8_lora' was passed, read like UNSLOTH_LORA_BASE_INT8=1."""
     import os
     try:
         if int8_lora_disabled():
@@ -861,7 +863,7 @@ def int8_lora_auto_expected(
         if _parallel_layout_requested():
             return False
         index = torch.cuda.current_device() if device is None else int(device)
-        if int8_lora_requested():
+        if explicit or int8_lora_requested():
             gpu = _precision.gpu_class(
                 tuple(torch.cuda.get_device_capability(index)), hip = _is_rocm_torch(torch)
             )
@@ -891,7 +893,18 @@ def _target_cuda_index(device_map):
     try:
         if not torch.cuda.is_available():
             return None
-        from .loader_utils import _int8_target_cuda_index
+        from .loader_utils import (
+            _infer_distributed_ranks,
+            _infer_local_rank,
+            _int8_target_cuda_index,
+            is_automatic_device_map,
+        )
+
+        # Under torchrun an automatic map lands on the local rank's GPU (prepare_device_map, run later).
+        if is_automatic_device_map(device_map):
+            rank, world_size = _infer_distributed_ranks()
+            if (world_size or 1) > 1 or (rank is not None and rank > 0):
+                return int(_infer_local_rank(rank))
         return _int8_target_cuda_index(device_map)
     except Exception:
         return None

@@ -23,6 +23,7 @@ def _amd(monkeypatch, arch, capability):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(i8, "_ARCH", {})
+    monkeypatch.setattr(i8.os, "name", "posix")  # the Linux ROCm route; Windows is refused
 
 
 def test_rocm_gpu_classes():
@@ -194,3 +195,37 @@ def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
     assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 1) == "int8_lora_rotated"
     with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
         f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 0)
+
+
+def test_torchrun_automatic_map_resolves_on_the_local_rank(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    from unsloth.models import loader_utils
+
+    assert f8t._target_cuda_index(loader_utils.DEFAULT_DEVICE_MAP) == 1
+    assert f8t._target_cuda_index("auto") == 1
+    assert f8t._target_cuda_index({"": 0}) == 0
+
+
+def test_rocm_keeps_int8_dgrad_with_the_sm75_switch_off(monkeypatch):
+    # UNSLOTH_INT8_LORA_SM75_DGRAD=0 is the sm_75 knob: the ROCm route keeps torch._int_mm for the input gradient.
+    monkeypatch.setattr(i8, "_ROCM", True)
+    monkeypatch.setattr(i8, "_SM75_INT8_DGRAD", False)
+    monkeypatch.setattr(i8, "_arch", lambda device: i8._ROCM_ARCH)
+    monkeypatch.setattr(i8, "_dgrad_cublas", lambda *a: "int8")
+    dy = torch.zeros((2, 4), dtype = torch.bfloat16)
+    wq = torch.zeros((4, 4), dtype = torch.int8)
+    assert i8.int8_lora_dgrad(dy, wq, torch.ones(4), None, None) == "int8"
+
+
+def test_int8_lora_keyword_counts_as_an_explicit_request(monkeypatch):
+    # float8_training = "int8_lora" reads like UNSLOTH_LORA_BASE_INT8=1 in the pre-load estimate (on AMD the automatic
+    # pick never fires, so without this the FP8 checkpoint check would load the larger 16-bit copy).
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
+    monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert f8t.int8_lora_auto_expected(device = 0) is False
+    assert f8t.int8_lora_auto_expected(device = 0, explicit = True) is True

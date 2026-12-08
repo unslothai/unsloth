@@ -2704,6 +2704,7 @@ def _keep_fp8_checkpoint_for_int8(
             qat_scheme = qat_scheme,
             fast_inference = fast_inference,
             device = index,
+            explicit = fp8_lora == INT8_LORA_RECIPE,
         ):
             return False
         # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.

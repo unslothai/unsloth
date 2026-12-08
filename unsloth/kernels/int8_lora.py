@@ -1063,7 +1063,8 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        if _SM75_INT8_DGRAD:
+        # UNSLOTH_INT8_LORA_SM75_DGRAD applies to sm_75 only; ROCm keeps its int8 dgrad.
+        if _SM75_INT8_DGRAD or _ROCM:
             _count("dgrad_int_mm")
             return _dgrad_cublas(dy, wq, ws, wqt, delta)
         # UNSLOTH_INT8_LORA_SM75_DGRAD=0: 16-bit GEMM on the dequantized weight.
@@ -1175,6 +1176,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return (
             not _arch(dY.device).cublas
             or _SM75_INT8_DGRAD
+            or _ROCM
             or (W is None or self.offloaded or W.device != self.device)
         )
 
