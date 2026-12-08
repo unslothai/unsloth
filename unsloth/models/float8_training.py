@@ -888,6 +888,14 @@ def int8_lora_auto_expected(
         return False
 
 
+def _cuda_index(device) -> Optional[int]:
+    """An int, 'cuda:1' or torch.device -> its CUDA index (the current one when it names none)."""
+    if isinstance(device, int) and not isinstance(device, bool):
+        return device
+    device = torch.device(device)
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
 def _target_cuda_index(device_map):
     """The CUDA index a single-GPU load lands on, else None (unknown, CPU or split: the current GPU decides)."""
     try:
@@ -913,7 +921,11 @@ def _target_cuda_index(device_map):
 def int8_lora_unavailable(gpu = "current", device = None):
     """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
     if gpu == "current":
-        gpu = _precision.current_gpu_class()
+        gpu = (
+            _precision.current_gpu_class(device)
+            if device is not None
+            else _precision.current_gpu_class()
+        )
     if gpu is None:
         return "no CUDA GPU is visible"
     gate = _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu)
@@ -1215,12 +1227,15 @@ def resolve_fp8_lora(
     qat_scheme = None,
     gpu = "current",
     device = None,
+    quiet = False,
 ):
     """`float8_training` with LoRA / QLoRA -> FP8_LORA_RECIPE or None; refuses (PrecisionRefused, a ValueError)
     before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads `device` (the CUDA index
     the model loads to, see _target_cuda_index), else the current CUDA device."""
     if float8_training is None or float8_training is False:
         return None
+    if device is not None:
+        device = _cuda_index(device)
     if gpu == "current" and device is not None:
         gpu = _precision.current_gpu_class(device)
     refused = _precision.PrecisionRefused
@@ -1233,6 +1248,7 @@ def resolve_fp8_lora(
             qat_scheme = qat_scheme,
             gpu = gpu,
             device = device,
+            quiet = quiet,
         )
     if float8_training is True:
         explicit = False
@@ -1271,7 +1287,7 @@ def resolve_fp8_lora(
             f"bfloat16 LoRA on {gpu} ({gate.status}), so it is not enabled by name there. Pass "
             "float8_training = 'fp8_lora' to run the fp8 frozen base anyway."
         )
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: fp8 LoRA has not been tested on {gpu}; running it as requested.")
     return recipe
 
@@ -1285,6 +1301,7 @@ def _resolve_int8_lora(
     qat_scheme,
     gpu,
     device = None,
+    quiet = False,
 ):
     refused = _precision.PrecisionRefused
     if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
@@ -1310,7 +1327,7 @@ def _resolve_int8_lora(
     if why is not None:
         raise refused(f"Unsloth: the int8 LoRA base cannot run here: {why}.")
     gate = _check_precision_recipe(INT8_LORA_RECIPE, gpu = gpu, input_dtype = dtype, mode = "lora")
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
     return INT8_LORA_RECIPE
 

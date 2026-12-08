@@ -193,6 +193,13 @@ def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "7.13")
     assert f8t._target_cuda_index({"": 1}) == 1
     assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 1) == "int8_lora_rotated"
+    for device in ("cuda:1", torch.device("cuda", 1)):
+        assert (
+            f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = device)
+            == "int8_lora_rotated"
+        )
+    assert f8t.int8_lora_unavailable(device = torch.device("cuda", 1)) is None
+    assert f8t.int8_lora_unavailable(device = torch.device("cuda", 0)).startswith("rocm:")
     with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
         f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 0)
 
