@@ -22,6 +22,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.language.label",
     "settings.appearance.language.spellCheck",
     "settings.general.display.title",
+    "settings.general.display.time",
     "settings.general.display.timeFormat",
     "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
@@ -40,6 +41,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.mlWarmup.quantizationLabel",
     "settings.general.helperLlm.sectionTitle",
     "settings.general.helperLlm.preloadOnStartup",
+    "settings.general.transfers.sectionTitle",
     "settings.general.hub.sectionTitle",
     "settings.general.hub.source",
     "settings.general.hub.endpoint",
@@ -448,6 +450,7 @@ export function createSettingsSearchIndex({
     general: [
       ...SETTINGS_SEARCH_INDEX.general,
       "settings.about.updates",
+      "settings.general.desktopApp.sectionTitle",
       "settings.general.startup.sectionTitle",
       "settings.general.startup.launchAtLogin",
       ...(closeToTray ? (["settings.general.startup.closeToTray"] as const) : []),

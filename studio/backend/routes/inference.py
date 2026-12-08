@@ -16242,6 +16242,18 @@ def _estimate_spec_mode_terms(
     return drafter_kind == "mtp", True
 
 
+def _estimate_placement_env(gpu_memory_mode: Optional[str], device_pin_governs: bool) -> dict:
+    """os.environ as load_model hands it to placement checks: Manual and a GPU pin clear what they own."""
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    env = dict(os.environ)
+    if gpu_memory_mode == "manual":
+        LlamaCppBackend._clear_manual_placement_env(env)
+    if device_pin_governs:
+        LlamaCppBackend._clear_device_placement_env(env)
+    return env
+
+
 def _estimate_draft_n_max(
     config: ModelConfig,
     drafter_path: str,
@@ -16250,6 +16262,7 @@ def _estimate_draft_n_max(
     extras: list[str],
     model_names: tuple = (),
     header_names: tuple = (),
+    new_head: bool = False,
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
     from core.inference.llama_cpp import (
@@ -16273,7 +16286,7 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return _mtp_default_draft_n_max(gpus, model_names, header_names)
+    return _mtp_default_draft_n_max(gpus, model_names, header_names, new_head = new_head)
 
 
 def _embedded_mtp_engages(
@@ -16579,6 +16592,20 @@ def _gguf_memory_breakdown(
             extras = extras,
             model_names = (getattr(config, "identifier", None), gguf_path),
             header_names = getattr(probe, "_gguf_general_names", ()),
+            new_head = drafter_kind == "mtp"
+            and probe._qwen4_draft_placement_resident(
+                extras,
+                _estimate_placement_env(gpu_memory_mode, device_pin_governs),
+                gpu_memory_mode,
+                gpu_layers,
+                n_cpu_moe,
+            )
+            and probe._qwen4_new_mtp_head(
+                (getattr(config, "identifier", None), gguf_path),
+                gguf_path,
+                drafter_path,
+                extra_args = extras,
+            ),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(
             drafter_kind,
@@ -52182,7 +52209,35 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _drop_empty_assistant_sentinels(merged)
+    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+
+
+# Some local templates pair tool results by position.
+def _tool_results_in_call_order(messages: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    i = 0
+    while i < len(messages):
+        message = messages[i]
+        out.append(message)
+        i += 1
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not isinstance(calls, list) or len(calls) < 2:
+            continue
+        end = i
+        while end < len(messages) and messages[end].get("role") == "tool":
+            end += 1
+        if end - i != len(calls):
+            continue
+        results = messages[i:end]
+        call_ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
+        result_ids = [result.get("tool_call_id") for result in results]
+        if not all(isinstance(call_id, str) and call_id for call_id in (*call_ids, *result_ids)):
+            continue
+        by_id = dict(zip(result_ids, results))
+        if len(by_id) == len(results) and by_id.keys() == set(call_ids):
+            out.extend(by_id[call_id] for call_id in call_ids)
+            i = end
+    return out
 
 
 def _splice_image_into_last_user(messages: list[dict], image_part: dict) -> None:

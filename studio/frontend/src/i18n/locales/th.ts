@@ -2457,18 +2457,19 @@ export const th = {
         timeFormatDescription: "แสดงเวลาแบบ 12 ชั่วโมงหรือ 24 ชั่วโมง",
         timeFormatSystem: "ค่าเริ่มต้นของระบบ",
         timeFormat12: "12 ชั่วโมง",
-        timeFormat24: "24 ชั่วโมง",
+        timeFormat24: "เวลาแบบ 24 ชั่วโมง",
         timeZone: "เขตเวลา",
         timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
+        time: "เวลา",
+        timeDescription: "รูปแบบนาฬิกาและเขตเวลาสำหรับทุกเวลาที่แสดงใน Unsloth",
         timeZoneSystem: "ค่าเริ่มต้นของระบบ",
         timeZoneSearch: "ค้นหาเขตเวลา",
         timeZoneNoResults: "ไม่มีเขตเวลาที่ตรงกัน",
       },
       notifications: {
         sectionTitle: "การแจ้งเตือน",
-        showLoadedModels: "การ์ดโมเดลที่โหลดอยู่",
-        showLoadedModelsDescription:
-          "การ์ดที่มุมจอแสดงโมเดลทั้งหมดที่โหลดอยู่ เพื่อยกเลิกการโหลดได้ในคลิกเดียว",
+        showLoadedModels: "แสดงการ์ดโมเดลที่โหลดอยู่",
+        showLoadedModelsDescription: "การ์ดเล็กๆ ที่มุมจอแสดงโมเดลในหน่วยความจำ เพื่อยกเลิกการโหลดโมเดลใดก็ได้ในคลิกเดียว",
         updateReminders: "การเตือนให้อัปเดต",
         updateRemindersDescription: "ความถี่ในการเสนอเวอร์ชันใหม่เมื่อพร้อมใช้งาน",
         llamaHint: "โมเดลแชทและ GGUF",
@@ -2497,6 +2498,12 @@ export const th = {
         menuBarIconSaveError: "อัปเดตการตั้งค่าไอคอนแถบเมนูไม่สำเร็จ",
         loadError: "โหลดการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
         saveError: "อัปเดตการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
+      },
+      desktopApp: {
+        sectionTitle: "แอปเดสก์ท็อป",
+      },
+      transfers: {
+        sectionTitle: "ดาวน์โหลดและอัปโหลด",
       },
       power: {
         sectionTitle: "พลังงาน",
@@ -4987,10 +4994,12 @@ export const th = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ความลึกการดึงล่วงหน้า",
       offloadPanelPinned: "ตรึงไว้",
-      offloadPanelSweepNote:
-        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "การ์ดที่ไม่รู้จัก",
+      offloadPanelSweepNote:
+        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
+      offloadPanelRunning: "กำลังทำงาน",
+      offloadPanelLayer: "เลเยอร์ {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "แลกการประมวลผลกับหน่วยความจำด้วยการคำนวณค่า Activation ใหม่",
@@ -6383,6 +6392,7 @@ export const th = {
   },
   desktopUpdate: {
     updatingBackend: "กำลังอัปเดตแบ็กเอนด์...",
+    updatingUnslothAndBackend: "กำลังอัปเดต Unsloth และแบ็กเอนด์...",
     downloadingApp: "กำลังดาวน์โหลดการอัปเดตแอป...",
     installing: "กำลังติดตั้งการอัปเดต...",
     failed: "อัปเดตไม่สำเร็จ",
