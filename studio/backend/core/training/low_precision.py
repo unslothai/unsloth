@@ -91,9 +91,8 @@ _FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
 def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
 ) -> Optional[tuple[str, int]]:
-    """(log line, 16-bit fallback count) from Core's FP8_LORA_STATS, or None when Core has no counters or
-    no fp8_lora GEMM ran. Reads the already imported kernel module only: never loads torch or Unsloth.
-    compiled: Core counts 16-bit fallbacks only in eager code, so inside torch.compile'd layers they read 0."""
+    """Reads Core's counters from the already imported kernel module; never imports torch or Unsloth.
+    compiled: Core counts 16-bit fallbacks only in eager code, so in compiled layers they read 0."""
     if stats is None:
         import sys
         module = sys.modules.get(_FP8_LORA_KERNELS)

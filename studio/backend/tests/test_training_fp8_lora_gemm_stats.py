@@ -39,7 +39,6 @@ def test_summary_all_fp8_has_no_fallback():
 
 
 def test_summary_under_compile_does_not_claim_a_share():
-    # Measured on Qwen3-0.6B: eager counted 1176 fallbacks, block compile counted 0 for the same steps.
     line, fallback = fp8_lora_gemm_summary(_stats(fwd = 784, dgrad = 392), compiled = True)
     assert fallback == 0
     assert "%" not in line and "not counted" in line

@@ -1116,7 +1116,6 @@ class UnslothTrainer:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
     def _report_fp8_lora_gemms(self) -> None:
-        """Logs how many base GEMMs fp8_lora ran in fp8 vs fell back to 16-bit (Core's FP8_LORA_STATS)."""
         if (self.lora_base_precision or "default") != "fp8_lora":
             return
         try:
@@ -1125,7 +1124,7 @@ class UnslothTrainer:
                 m.__dict__.get("_unsloth_block_compile_installed") for m in model.modules()
             )
             summary = fp8_lora_gemm_summary(compiled = compiled)
-        except Exception as exc:  # noqa: BLE001 -- a stats line never fails the run
+        except Exception as exc:  # noqa: BLE001
             logger.debug("FP8 LoRA stats unavailable: %s", exc)
             return
         if summary is None:
