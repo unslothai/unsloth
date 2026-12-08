@@ -262,18 +262,19 @@ def _cpu_quota_cpus() -> Optional[int]:
     return None if quota is None else max(1, int(quota))
 
 
-def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> None:
+def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
     """Default OpenMP / MKL pools to the CPU quota when it is below the CPUs this process can see; a user's own
-    value always wins."""
+    value always wins. Returns that quota, else None."""
     try:
         quota = _cpu_quota_cpus()
         if quota is None or quota >= _usable_cpus():
-            return
+            return None
     except Exception:  # noqa: BLE001 -- a thread default must never break startup
-        return
+        return None
     for variable in _QUOTA_POOL_ENV_VARS:
         if not environ.get(variable, "").strip():
             environ[variable] = str(quota)
+    return quota
 
 
 def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> None:
@@ -282,10 +283,11 @@ def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> Non
     environ = os.environ if env is None else env
     configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
     if not configured:
-        _fit_pools_to_cpu_quota(environ)
+        quota = _fit_pools_to_cpu_quota(environ)
         # OpenBLAS reads a blank value as 0 (one thread per core), so blank counts as unset.
         if not environ.get("OPENBLAS_NUM_THREADS", "").strip():
-            value = str(default_openblas_threads())
+            threads = default_openblas_threads()
+            value = str(threads if quota is None else min(threads, quota))
             environ["OPENBLAS_NUM_THREADS"] = value
             if env is None:
                 # Lets spawned workers tell this default from a user's own value.

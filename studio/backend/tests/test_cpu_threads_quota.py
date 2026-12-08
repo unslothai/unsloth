@@ -36,6 +36,14 @@ def test_no_quota_or_a_quota_at_the_core_count_leaves_openmp_alone(host, quota):
     assert "OMP_NUM_THREADS" not in env and "MKL_NUM_THREADS" not in env
 
 
+@pytest.mark.parametrize("quota, want", [(3, "3"), (30, "8")])
+def test_openblas_default_never_exceeds_the_quota(host, quota, want):
+    host(255, quota)
+    env = {}
+    configure_cpu_threads(env)
+    assert env["OPENBLAS_NUM_THREADS"] == want
+
+
 def test_a_users_own_pool_size_wins(host):
     host(255, 4)
     env = {"OMP_NUM_THREADS": "16"}
