@@ -289,7 +289,7 @@ def _write(path, kv, tensors):
         elif kind == "astr":
             w.add_array(key, list(value))
         else:
-            sub = {"ai32": T.INT32, "abool": T.BOOL}[kind]
+            sub = {"ai32": T.INT32, "abool": T.BOOL, "af32": T.FLOAT32}[kind]
             w.add_key_value(key, list(value), T.ARRAY, sub)
     for name, (kind, data) in tensors.items():
         raw = data.view(torch.uint8) if kind == "BF16" else data
@@ -743,3 +743,24 @@ def test_real_file_names_all_map(name):
     assert set(unplaced) <= {"rope_freqs.weight"} | leftovers, unplaced[:5]
     assert not [n for n in params if n not in fed], [n for n in params if n not in fed][:5]
     assert all(len(v) == 1 for v in fed.values())
+
+
+def test_tokenizer_reads_without_the_packed_load(tmp_path):
+    """Studio reads the tokenizer before the model, outside the packed scope. transformers' own GGUF reader maps
+    E2B's per-layer feed forward widths to a list, which Gemma4TextConfig refuses (main: intermediate_size
+    expected int, got list)."""
+    _skip_unless_supported()
+    from transformers import AutoTokenizer
+
+    from unsloth._gguf_load import _drop_tokens_outside_the_gguf, load_gguf_tokenizer_if_missing
+
+    config, state, tensors = _build("e2b")
+    # A Gemma tokenizer reads per-token scores, as llama.cpp's Gemma 4 conversion writes them.
+    kv = _metadata(config, "e2b") | {"tokenizer.ggml.scores": ("af32", [0.0] * _VOCAB)}
+    path = _write(tmp_path / "tiny-E2B-UD-IQ2_M.gguf", kv, tensors)
+    name = os.path.basename(path)
+    tokenizer = load_gguf_tokenizer_if_missing(str(tmp_path), name, local_files_only = True)
+    with gp._extra_gguf_config_archs():
+        packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+    packed = _drop_tokens_outside_the_gguf(packed)
+    assert tokenizer.get_vocab() == packed.get_vocab()

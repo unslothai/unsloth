@@ -379,13 +379,37 @@ def load_gguf_tokenizer_if_missing(
     except Exception as error:
         # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
         scope = _packed_only_arch_scope(error)
+        if scope is not None:
+            with scope:
+                tokenizer = AutoTokenizer.from_pretrained(
+                    model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+                )
+            return _drop_tokens_outside_the_gguf(tokenizer)
+        # transformers' own GGUF reader can also build a config its model class refuses (Gemma 4 E2B: the per-layer
+        # feed forward widths become a list intermediate_size). The packed loader reads that GGUF's config with
+        # Unsloth's mapping, so the tokenizer read there works: retry once in that scope, else keep this error.
+        scope = _packed_config_scope()
         if scope is None:
             raise
-        with scope:
-            tokenizer = AutoTokenizer.from_pretrained(
-                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-            )
+        try:
+            with scope:
+                tokenizer = AutoTokenizer.from_pretrained(
+                    model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+                )
+        except Exception:
+            raise error
     return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _packed_config_scope():
+    """The packed loader's GGUF config scope (Unsloth's config mappings for the architectures transformers lacks),
+    or None when it cannot be imported (transformers < 5.18)."""
+    try:
+        from .models import gguf_packed
+        from .models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS  # noqa: F401
+    except Exception:
+        return None
+    return gguf_packed._extra_gguf_config_archs()
 
 
 def _packed_only_arch_scope(error):
