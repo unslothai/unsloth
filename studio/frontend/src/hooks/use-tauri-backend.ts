@@ -300,12 +300,18 @@ export function useTauriBackend() {
   }
 
   /** The destination hub's own signed-in name, so its keyed browser data survives the switch. */
-  function accountUsernameForProfile(profileId: string | null): string {
+  function accountUsernameForProfile(
+    profileId: string | null,
+    hubUrl?: string | null,
+  ): string {
     if (profileId === null) return OWNER_LOCAL_USERNAME;
     try {
       return (
-        sessionAccount(readProfileSession(profileId).accessToken, profileId)
-          ?.username ?? OWNER_LOCAL_USERNAME
+        sessionAccount(
+          readProfileSession(profileId, undefined, hubUrl ?? undefined)
+            .accessToken,
+          profileId,
+        )?.username ?? OWNER_LOCAL_USERNAME
       );
     } catch {
       return OWNER_LOCAL_USERNAME;
@@ -414,7 +420,7 @@ export function useTauriBackend() {
       if (
         await switchBrowserAccountProfile(
           profile.id,
-          accountUsernameForProfile(profile.id),
+          accountUsernameForProfile(profile.id, profile.hubUrl),
           "/login",
         )
       ) {

@@ -182,6 +182,8 @@ function readAuthToken(): string | null {
   const target = getApiTarget();
   return readProfileSession(
     target.kind === "remote" ? target.profileId : null,
+    undefined,
+    target.kind === "remote" ? target.baseUrl : undefined,
   ).accessToken;
 }
 
