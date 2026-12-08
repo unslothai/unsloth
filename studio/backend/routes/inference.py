@@ -52175,7 +52175,7 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
     return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
 
 
-# ID-less local templates pair tool results by position, not by tool_call_id.
+# Some local templates pair tool results by position.
 def _tool_results_in_call_order(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
     i = 0
@@ -52189,10 +52189,15 @@ def _tool_results_in_call_order(messages: list[dict]) -> list[dict]:
         end = i
         while end < len(messages) and messages[end].get("role") == "tool":
             end += 1
+        if end - i != len(calls):
+            continue
         results = messages[i:end]
-        by_id = {result.get("tool_call_id"): result for result in results}
         call_ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
-        if len(call_ids) == len(by_id) == len(results) and set(call_ids) == by_id.keys():
+        result_ids = [result.get("tool_call_id") for result in results]
+        if not all(isinstance(call_id, str) and call_id for call_id in (*call_ids, *result_ids)):
+            continue
+        by_id = dict(zip(result_ids, results))
+        if len(by_id) == len(results) and by_id.keys() == set(call_ids):
             out.extend(by_id[call_id] for call_id in call_ids)
             i = end
     return out

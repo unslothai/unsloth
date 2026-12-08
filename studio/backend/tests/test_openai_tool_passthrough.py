@@ -81,6 +81,7 @@ from routes.inference import (
     _OPENAI_COMPAT_STREAM_STALL_TIMEOUT_ENV,
     _set_or_prepend_system_message,
     _strip_provider_synthetic_tool_history,
+    _tool_results_in_call_order,
     openai_completions,
     openai_embeddings,
     openai_chat_completions,
@@ -11968,8 +11969,14 @@ def test_mlx_completion_reports_logprobs_in_llama_server_shape(monkeypatch):
         assert "n_probs" not in plain.call[1] and out["choices"][0]["logprobs"] is None
 
 
-def _weather_turn(*result_ids):
-    cities = {"call_paris": ("Paris", "12 C and rainy"), "call_london": ("London", "1 C and snowy")}
+def _weather_turn(*result_ids, call_ids = ("call_paris", "call_london")):
+    cities = {
+        "call_paris": ("Paris", "12 C and rainy"),
+        "call_london": ("London", "1 C and snowy"),
+        "call_oslo": ("Oslo", "6 C and cloudy"),
+        "call_london_update": ("London", "4 C and clear"),
+        "call_paris_update": ("Paris", "15 C and windy"),
+    }
     return ChatCompletionRequest(
         messages = [
             {"role": "user", "content": "Weather in Paris and London?"},
@@ -11985,7 +11992,7 @@ def _weather_turn(*result_ids):
                             "arguments": json.dumps({"city": cities[call_id][0]}),
                         },
                     }
-                    for call_id in ("call_paris", "call_london")
+                    for call_id in call_ids
                 ],
             },
             *[
@@ -12010,19 +12017,104 @@ def _tool_results(messages):
     ]
 
 
-def test_parallel_tool_results_reach_the_model_in_call_order():
-    in_order = [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]
-    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
-        req = _weather_turn(*arrival)
+@pytest.mark.parametrize("call_count", [2, 3])
+@pytest.mark.parametrize(
+    "follow_up_ids",
+    [
+        pytest.param(("call_london_update", "call_paris_update"), id = "distinct-ids"),
+        pytest.param(("call_london", "call_paris"), id = "reused-ids"),
+    ],
+)
+def test_parallel_tool_results_reach_the_model_in_call_order(call_count, follow_up_ids):
+    in_order = [
+        ("call_paris", "12 C and rainy"),
+        ("call_london", "1 C and snowy"),
+        ("call_oslo", "6 C and cloudy"),
+    ][:call_count]
+    call_ids = tuple(call_id for call_id, _ in in_order)
+    update_ids = ("call_london_update", "call_paris_update")
+    follow_up = _weather_turn(*reversed(update_ids), call_ids = update_ids)
+    follow_up.messages[0].content = "Can you check London and Paris again?"
+    for call, result, call_id in zip(
+        follow_up.messages[1].tool_calls, reversed(follow_up.messages[2:]), follow_up_ids
+    ):
+        call["id"] = call_id
+        result.tool_call_id = call_id
+    expected = [
+        ("user", "Weather in Paris and London?", None, ()),
+        ("assistant", "", None, call_ids),
+        *(("tool", content, call_id, ()) for call_id, content in in_order),
+        ("user", "Can you check London and Paris again?", None, ()),
+        ("assistant", "", None, follow_up_ids),
+        ("tool", "4 C and clear", follow_up_ids[0], ()),
+        ("tool", "15 C and windy", follow_up_ids[1], ()),
+    ]
+    for arrival in (call_ids, call_ids[1:] + call_ids[:1]):
+        req = _weather_turn(*arrival, call_ids = call_ids)
+        req.messages.extend(follow_up.messages)
         body = _build_openai_passthrough_body(req, backend_ctx = 4096)
         gguf, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
         _, standard_local, _ = _extract_content_parts(req.messages)
-        assert _tool_results(body["messages"]) == in_order
-        assert _tool_results(gguf) == in_order
-        assert _tool_results(standard_local) == in_order
+        for messages in (body["messages"], gguf, standard_local):
+            assert [
+                (
+                    message["role"],
+                    message.get("content") or "",
+                    message.get("tool_call_id"),
+                    tuple(call["id"] for call in message.get("tool_calls", ())),
+                )
+                for message in messages
+            ] == expected
 
 
 def test_a_partial_tool_result_batch_keeps_its_order():
-    body = _build_openai_passthrough_body(_weather_turn("call_london"), backend_ctx = 4096)
+    req = _weather_turn(
+        "call_oslo", "call_london", call_ids = ("call_paris", "call_london", "call_oslo")
+    )
+    body = _build_openai_passthrough_body(req, backend_ctx = 4096)
 
-    assert _tool_results(body["messages"]) == [("call_london", "1 C and snowy")]
+    assert _tool_results(body["messages"]) == [
+        ("call_oslo", "6 C and cloudy"),
+        ("call_london", "1 C and snowy"),
+    ]
+
+
+@pytest.mark.parametrize("bad_id", [["call_paris"], {"id": "call_paris"}])
+def test_non_string_tool_call_id_does_not_break_local_request_building(bad_id):
+    raw = _weather_turn("call_london", "call_paris").model_dump()
+    raw["messages"][1]["tool_calls"][0]["id"] = bad_id
+    req = ChatCompletionRequest.model_validate(raw)
+
+    body = _build_openai_passthrough_body(req, backend_ctx = 4096)
+
+    assert body["messages"][1]["tool_calls"][0]["id"] == bad_id
+    assert _tool_results(body["messages"]) == [
+        ("call_london", "1 C and snowy"),
+        ("call_paris", "12 C and rainy"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "calls, result_ids, interleave",
+    [
+        pytest.param([{}, {"id": "b"}], ["b", None], False, id = "missing-ids"),
+        pytest.param([None, {"id": "b"}], ["b", None], False, id = "non-dict-call"),
+        pytest.param([{"id": ""}, {"id": "b"}], ["b", ""], False, id = "empty-ids"),
+        pytest.param([{"id": "a"}, {"id": "a"}], ["b", "a"], False, id = "duplicate-calls"),
+        pytest.param([{"id": "a"}, {"id": "a"}], ["a", "a"], False, id = "duplicate-results"),
+        pytest.param([{"id": "a"}, {"id": "b"}], ["b", "c"], False, id = "unknown-result"),
+        pytest.param([{"id": "a"}], ["a"], False, id = "single-call"),
+        pytest.param([{"id": "a"}, {"id": "b"}], ["b", "a"], True, id = "interleaved-user"),
+    ],
+)
+def test_ambiguous_parallel_tool_results_stay_in_arrival_order(calls, result_ids, interleave):
+    messages = [{"role": "assistant", "tool_calls": calls}]
+    for index, call_id in enumerate(result_ids):
+        if interleave and index:
+            messages.append({"role": "user", "content": "Another question"})
+        message = {"role": "tool", "content": f"Result {index}"}
+        if call_id is not None:
+            message["tool_call_id"] = call_id
+        messages.append(message)
+
+    assert _tool_results_in_call_order(messages) == messages
