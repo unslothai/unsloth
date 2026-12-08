@@ -222,12 +222,8 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
-def _complete_in_cache(
-    repo_id,
-    cache_dir = None,
-    revision = None,
-):
-    """config.json and every safetensors shard of `repo_id` at `revision` are in the local Hub cache."""
+def _complete_in_cache(repo_id, cache_dir = None):
+    """config.json and every safetensors shard of `repo_id` (default revision) are in the local Hub cache."""
     import json
     try:
         from huggingface_hub import try_to_load_from_cache
@@ -237,7 +233,7 @@ def _complete_in_cache(
             cache_dir = getattr(_tf_hub, "TRANSFORMERS_CACHE", None)
 
         def cached(filename):
-            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir, revision = revision)
+            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir)
             return path if isinstance(path, str) else None
 
         if cached("config.json") is None:
@@ -2677,16 +2673,8 @@ def _keep_fp8_checkpoint_for_int8(
     device_map = None,
     cache_dir = None,
     local_files_only = False,
-    offload_layers = None,
 ):
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
-        return False
-    # An explicit layer count refuses FP8 checkpoints ("auto" turns offload off for them instead).
-    if (
-        isinstance(offload_layers, int)
-        and not isinstance(offload_layers, bool)
-        and offload_layers > 0
-    ):
         return False
     # The probe below reads the Hugging Face Hub; a ModelScope run resolves its repos elsewhere.
     if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1":
@@ -2727,19 +2715,8 @@ def _keep_fp8_checkpoint_for_int8(
             device = index,
         ):
             return False
-        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint;
-        # its check reads the current device, which may differ from the target.
-        for device in {index, torch.cuda.current_device()}:
-            if tuple(torch.cuda.get_device_capability(device)) < (8, 9):
-                return False
-        # Offline, the 16-bit mapping stays unless the FP8 weights themselves are cached.
-        offline = local_files_only or os.environ.get("HF_HUB_OFFLINE", "0").lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
-        if offline and not _complete_in_cache(old_model_name, cache_dir, revision = revision):
+        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
+        if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
             return False
         from transformers import AutoConfig
 

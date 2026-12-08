@@ -256,18 +256,12 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert not keep("unsloth/Qwen3-0.6B-FP8", "unsloth/Qwen3-0.6B")
     fp8_repo["hidden"] = 4096
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.bfloat16)
-    # The probe honours an offline load and its cache folder (the FP8 weights are cached).
-    seen = []
-    monkeypatch.setattr(
-        loader_utils,
-        "_complete_in_cache",
-        lambda repo, cache_dir = None, revision = None: seen.append((cache_dir, revision)) or True,
-    )
+    # The probe honours an offline load and its cache folder.
     assert keep(
         "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", cache_dir = "/models", local_files_only = True
     )
     assert fp8_repo["probes"][-1]["cache_dir"] == "/models"
-    assert fp8_repo["probes"][-1]["local_files_only"] is True and seen == [("/models", None)]
+    assert fp8_repo["probes"][-1]["local_files_only"] is True
     # The dequantized base is bf16 only.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.float16)
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = "float32")
@@ -405,36 +399,3 @@ def test_mapper_swap_follows_the_datacenter_cutoffs(fp8_repo, monkeypatch):
     # The GeForce rule is unchanged.
     state["name"] = "NVIDIA GeForce RTX 4090"
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-
-
-def test_mapper_keeps_16bit_where_the_fp8_load_would_fail(fp8_repo, monkeypatch):
-    keep = loader_utils._keep_fp8_checkpoint_for_int8
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # Layer offload refuses FP8 checkpoints.
-    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = 8)
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = "auto")
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = 0)
-    # Offline: only when the FP8 weights are cached.
-    cached = {"ok": False}
-    monkeypatch.setattr(
-        loader_utils,
-        "_complete_in_cache",
-        lambda repo, cache_dir = None, revision = None: cached.setdefault("rev", []).append(revision)
-        or cached["ok"],
-    )
-    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", local_files_only = True)
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    cached["ok"] = True
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # A pinned revision is checked at that revision.
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", revision = "main")
-    assert cached["rev"][-1] == "main"
-    monkeypatch.delenv("HF_HUB_OFFLINE")
-    # transformers validates FP8 on the current device: an sm_80 current device keeps 16 bit for an L4 target.
-    caps = {0: (8, 0), 1: (8, 9)}
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d = None, *a, **k: caps[d])
-    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
-    caps[0] = (8, 9)
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
