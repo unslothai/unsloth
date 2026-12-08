@@ -27,6 +27,7 @@ def test_execution_class_covers_every_local_code_tool():
     assert EXECUTION_CLASS_TOOL_NAMES == frozenset(_LOCAL_CODE_TOOLS) | {
         "create_skill",
         "update_memory",
+        "background_task",
     }
 
 

@@ -9,7 +9,7 @@ import re
 
 # Bare calls read as quoted prose, so these and mcp__* need a wrapper. Must cover _LOCAL_CODE_TOOLS.
 EXECUTION_CLASS_TOOL_NAMES = frozenset(
-    {"python", "terminal", "edit_file", "create_skill", "update_memory"}
+    {"python", "terminal", "edit_file", "create_skill", "update_memory", "background_task"}
 )
 _MCP_TOOL_PREFIX = "mcp__"
 

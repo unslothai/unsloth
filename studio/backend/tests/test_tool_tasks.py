@@ -3,6 +3,7 @@
 
 """A python/terminal call still running at the time limit keeps running as a background task."""
 
+import json
 import os
 import re
 import sys
@@ -350,6 +351,36 @@ def test_background_task_needs_no_approval_and_is_never_deduplicated():
     assert never_needs_approval("background_task")
     assert is_always_safe_tool("background_task")
     assert repeatable("background_task")
+
+
+def test_a_stop_quoted_in_prose_is_not_run():
+    from core.inference.tool_call_parser import parse_tool_calls_from_text
+    text = 'To stop it later: background_task[ARGS]{"action": "stop"}'
+    for enabled in (None, {"background_task", "terminal"}):
+        assert parse_tool_calls_from_text(text, enabled_tool_names = enabled) == []
+
+
+def test_a_read_after_a_background_task_check_runs_again():
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    def call(name, arguments):
+        return {
+            "id": "call_0",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }
+
+    tools = [
+        {"type": "function", "function": {"name": name}}
+        for name in ("terminal", tool_tasks.BACKGROUND_TASK_TOOL_NAME)
+    ]
+    controller = ToolLoopController(tools = tools)
+    read = call("terminal", {"command": "cat result.txt"})
+    wait = call(tool_tasks.BACKGROUND_TASK_TOOL_NAME, {"task_id": "bg-k3f9q2mx", "action": "wait"})
+    controller.record_result(controller.prepare_call(read), "partial")
+    assert controller.prepare_call(read).action == "duplicate"
+    controller.record_result(controller.prepare_call(wait), "State: finished after 2 minutes")
+    assert controller.prepare_call(read).action == "execute"
 
 
 def test_format_duration():
