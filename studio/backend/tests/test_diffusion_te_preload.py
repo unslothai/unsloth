@@ -462,3 +462,67 @@ def test_nested_scopes_pop_their_own_frame():
         preload.bind_family("x")
         assert outer["family"] == "x"
     assert preload._active() is None
+
+
+def _t8():
+    pytest.importorskip("transformers.models.qwen3_vl")
+    import importlib
+
+    package = __name__.rpartition(".")[0]
+    return importlib.import_module(
+        f"{package}.test_diffusion_te_int8_convrot" if package else "test_diffusion_te_int8_convrot"
+    )
+
+
+def test_the_reload_keeps_a_skipped_vision_tower_skipped(tmp_path, monkeypatch):
+    """FLUX.3 loads its Qwen3-VL encoder inside vision_tower_skipped and drops the stand-in afterwards: the whole
+    reload must neither read nor keep the tower."""
+    from core.inference.diffusion_te_vision import (
+        drop_vision_tower,
+        has_vision_tower,
+        vision_tower_skipped,
+    )
+
+    t8 = _t8()
+    monkeypatch.delenv(TRUNCATE_ENV, raising = False)
+    monkeypatch.delenv(preload.PRELOAD_ENV, raising = False)
+    monkeypatch.setitem(preload.FAMILY_TE_READ_DEPTH, FAMILY, {"text_encoder": (2, 1)})
+    cls = transformers.Qwen3VLForConditionalGeneration
+    cls(t8._config()).save_pretrained(tmp_path / "te", safe_serialization = True)
+    with preload.tail_skipped(FAMILY), vision_tower_skipped(True):
+        short = cls.from_pretrained(str(tmp_path / "te"), dtype = torch.float32)
+    drop_vision_tower(short)
+    assert preload.preloaded(short) is not None and not has_vision_tower(short)
+
+    class _P:
+        text_encoder = short
+
+    pipe = _P()
+    preload.restore_full(pipe, "text_encoder", reason = "test")
+    assert pipe.text_encoder is not short and preload.preloaded(pipe.text_encoder) is None
+    assert not has_vision_tower(pipe.text_encoder)
+
+
+def test_the_reload_keeps_a_manual_cast_load(family, tmp_path):
+    """A load at the stored dtype with per-op upcast (FLUX.3 fp16 / fp32) reloads with the same upcast."""
+    from core.inference.diffusion_manual_cast import apply_manual_cast_, manual_cast_info
+
+    model = _qwen3().to(torch.bfloat16)
+    model.save_pretrained(tmp_path / "te", safe_serialization = True)
+    with preload.tail_skipped(family):
+        short = transformers.Qwen3ForCausalLM.from_pretrained(
+            str(tmp_path / "te"), dtype = torch.bfloat16
+        )
+    apply_manual_cast_(short, torch.float32)
+
+    class _P:
+        text_encoder = short
+
+    pipe = _P()
+    with torch.inference_mode():
+        before = short(input_ids = _ids("x"), output_hidden_states = True).hidden_states[2]
+    preload.restore_full(pipe, "text_encoder", reason = "test")
+    assert manual_cast_info(pipe.text_encoder)["compute_dtype"] == "torch.float32"
+    with torch.inference_mode():
+        after = pipe.text_encoder(input_ids = _ids("x"), output_hidden_states = True).hidden_states[2]
+    assert after.dtype == before.dtype == torch.float32 and torch.equal(after, before)

@@ -250,9 +250,10 @@ def _on_build(model: Any) -> None:
 
 def _replay(cls: Any, raw: Any, args: tuple, kwargs: dict, model: Any) -> Any:
     """The same ``from_pretrained`` call (path, subfolder, dtype, device map, token ...) without the tail skip."""
-    from .diffusion_te_vision import drop_vision_tower, has_vision_tower, vision_tower_skipped
+    from .diffusion_te_vision import _skipping, drop_vision_tower, vision_tower_skipped
 
-    drop = not has_vision_tower(model)
+    # The caller's skip scope is still open here (its drop_vision_tower runs after this returns).
+    drop = _skipping()
     kwargs = {k: v for k, v in kwargs.items() if k != "output_loading_info"}
 
     def reload() -> Any:
@@ -366,6 +367,26 @@ def preloaded(encoder: Any) -> Optional[dict]:
     return None
 
 
+def _redo_post_load(encoder: Any, full: Any) -> None:
+    """Re-apply what the load did to ``encoder`` after ``from_pretrained`` returned: the per-op upcast of a
+    manual-cast load (FLUX.3 fp16 / fp32) and the lm_head trim, so the reload computes exactly as the original."""
+    import torch
+
+    from .diffusion_manual_cast import apply_manual_cast_, manual_cast_info
+    from .diffusion_text_encoder_trim import is_trimmed, trim_text_encoder
+
+    info = manual_cast_info(encoder) if manual_cast_info(full) is None else None
+    if info is not None:
+        compute = getattr(torch, str(info.get("compute_dtype", "")).replace("torch.", ""), None)
+        if not isinstance(compute, torch.dtype):
+            raise RuntimeError(
+                f"cannot re-apply the manual cast {info!r} to the whole reload; set {PRELOAD_ENV}=0"
+            )
+        apply_manual_cast_(full, compute)
+    if is_trimmed(encoder) and not is_trimmed(full):
+        trim_text_encoder(full)
+
+
 def restore_full(
     pipe: Any,
     attr: str,
@@ -397,6 +418,7 @@ def restore_full(
         raise RuntimeError(
             f"{attr}: the whole reload returned nothing ({reason}); set {PRELOAD_ENV}=0"
         )
+    _redo_post_load(encoder, full)
     setattr(pipe, attr, full)
     if logger is not None:
         logger.warning(
