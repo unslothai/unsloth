@@ -376,6 +376,51 @@ def _case_scorers(rank, world, tmp, head):
     finally:
         handle.remove()
     out["explicit_fp32"] = tpn._vocab_scorer_dtype(vp_head, weight, True)
+
+    # The same cast weight twice: the second lookup hits the identity cache.
+    cast = weight.detach().double()
+    out["cast_twice"] = [tpn.vocab_parallel_head_for(cast) is vp_head for _ in range(2)]
+
+    # A detached trainable copy (zoo's offloaded recompute) gets its gradient through the gathered fallback.
+    copy = weight.detach().clone().requires_grad_(True)
+    lp_copy = zoo_rl.chunked_hidden_states_selective_log_softmax(
+        h, copy, t, 4, 0.0, 0.0, 0.0, 1.0, support_top_k = 5, fused_linear = False
+    )
+    (grad_copy,) = torch.autograd.grad(lp_copy.float().sum(), copy)
+    out["copy_grad_norm"] = float(tpn._full(grad_copy, copy).norm())
+
+    # Head LoRA dropout in training keeps GRPO on the head's own forward.
+    if head == "lora":
+        saved, was_training = vp_head.lora_dropout["default"], vp_head.training
+        vp_head.lora_dropout["default"] = torch.nn.Dropout(0.1)
+        vp_head.train()
+        try:
+            out["hooked_with_dropout"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
+        finally:
+            vp_head.lora_dropout["default"] = saved
+            vp_head.train(was_training)
+
+    # RLOO / PPO fused_head: admitted only when asked, then scored per vocab slice.
+    import unsloth.models._fused_rl_logprobs as fused_rl
+
+    rl_module = sys.modules["unsloth.models.rl_replacements"]
+    for name, value in (
+        ("_unsloth_get_model_config", lambda m: getattr(m, "config", None)),
+        ("_unsloth_gkd_dense_head", lambda m: None),
+        ("_unsloth_text_configs", lambda c: [c]),
+        ("_unsloth_pref_returns_hidden_states", lambda m, x, w: x.shape[-1] == w.shape[1]),
+    ):
+        if not hasattr(rl_module, name):  # the stub above
+            setattr(rl_module, name, value)
+
+    out["fused_head_default"] = fused_rl.fused_head(model)[0] is vp_head
+    head_info = fused_rl.fused_head(model, vocab_parallel = True)
+    out["fused_head_vocab"] = head_info[0] is vp_head
+    gathers = tpn.VOCAB_PARALLEL_CALLS["gather"]
+    with torch.no_grad():
+        rloo = fused_rl.score_hidden_states(model, h, t, 1.0, mask = mask, head_info = head_info)
+    out["rloo_logps"] = None if rloo is None else rloo[0]
+    out["rloo_gathers"] = tpn.VOCAB_PARALLEL_CALLS["gather"] - gathers
     return out
 
 
@@ -512,4 +557,11 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         assert torch.equal(kw, pos) and dense_ok
         assert res["hooked_with_bwd_pre_hook"] is True and res["dpo_with_bwd_pre_hook"] is None
         assert res["explicit_fp32"] is torch.float32
+        assert res["cast_twice"] == [True, True]
+        assert res["copy_grad_norm"] > 0
+        if head == "lora":
+            assert res["hooked_with_dropout"] is True
+        assert res["fused_head_default"] is False and res["fused_head_vocab"] is True
+        assert res["rloo_logps"] is not None and res["rloo_gathers"] == 0
+        _close(res["rloo_logps"], res["dpo_v1_ref"][0], "rloo logps", rtol = 1e-4)
         _close(*res["entropy_grad"], "confident-row entropy grad", rtol = 1e-4)

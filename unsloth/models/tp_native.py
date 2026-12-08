@@ -4222,7 +4222,7 @@ VOCAB_PARALLEL_CALLS = {
 # Live vocab-parallel heads: lets an RL scorer handed only a (cast) weight find its module, and so its LoRA.
 _VOCAB_HEADS = weakref.WeakSet()
 # cast weight -> head, so a scorer's cached fp32 copy is matched once.
-_VOCAB_CASTS = weakref.WeakKeyDictionary()
+_VOCAB_CASTS = {}
 _VOCAB_ORDER = [0]
 _VOCAB_LOGPROB_ENV = "UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
@@ -4798,9 +4798,12 @@ def vocab_parallel_head_for(weight):
     for head in heads:
         if _weight(head)[0] is weight:
             return head
-    cached = _VOCAB_CASTS.get(weight)
-    if cached is not None and vocab_parallel_active(cached):
-        return cached
+    # keyed by id with an `is` check: weakref keys compare tensors by value.
+    cached = _VOCAB_CASTS.get(id(weight))
+    if cached is not None and cached[0]() is weight:
+        cached_head = cached[1]()
+        if cached_head is not None and vocab_parallel_active(cached_head):
+            return cached_head
     layout = [
         h
         for h in heads
@@ -4825,13 +4828,23 @@ def vocab_parallel_head_for(weight):
             "Unsloth: a cast lm_head weight matches several vocab-parallel heads with different LoRA "
             "adapters; pass the head's own weight to the scorer."
         )
-    _VOCAB_CASTS[weight] = matches[0]
+    key = id(weight)
+    _VOCAB_CASTS[key] = (
+        weakref.ref(weight, lambda _, key = key: _VOCAB_CASTS.pop(key, None)),
+        weakref.ref(matches[0]),
+    )
     return matches[0]
 
 
-def vocab_parallel_full_weight(head, dtype = None):
-    """Whole effective weight (LoRA merged, all-gathered): the fallback for options the vocab-parallel path lacks."""
-    weight, _ = _weight(head)
+def vocab_parallel_full_weight(
+    head,
+    dtype = None,
+    weight = None,
+):
+    """Whole effective weight (LoRA merged, all-gathered): the fallback for options the vocab-parallel path lacks.
+    ``weight``: the head's weight as the scorer got it (a cast or detached copy), so gradients reach that tensor."""
+    if weight is None:
+        weight = _weight(head)[0]
     group = head.__dict__["_unsloth_tp_group"]
     rank, tp = head.__dict__["_unsloth_tp_coord"]
     W = _local(weight)
@@ -4979,7 +4992,7 @@ def _vocab_rl_scorer(original):
             ):
                 native = False
         if not native:
-            weight = vocab_parallel_full_weight(head, lm_head.dtype)
+            weight = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
             return original(hidden_states, weight, index, *args, **kwargs)
         return vocab_parallel_log_probs_and_entropy(
             head,
@@ -5006,7 +5019,7 @@ def _vocab_rl_weight_fallback(original):
     def scorer(hidden_states, lm_head, *args, **kwargs):
         head = vocab_parallel_head_for(lm_head)
         if head is not None:
-            lm_head = vocab_parallel_full_weight(head, lm_head.dtype)
+            lm_head = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
         return original(hidden_states, lm_head, *args, **kwargs)
 
     scorer._unsloth_vocab_parallel = True
@@ -5059,7 +5072,7 @@ def _vocab_kernel_wrapper(original, native):
             return original(*args, **kwargs)
         if _vocab_logprobs_enabled():
             return native(*args, **kwargs)
-        bound.arguments[weight_name] = vocab_parallel_full_weight(head, weight.dtype)
+        bound.arguments[weight_name] = vocab_parallel_full_weight(head, weight.dtype, weight)
         return original(*bound.args, **bound.kwargs)
 
     kernel._unsloth_vocab_parallel = True
@@ -5073,7 +5086,7 @@ def _vocab_fused_linear_logprobs(hidden, weight, targets, **kwargs):
         original = getattr(
             module.fused_linear_logprobs, "__wrapped__", module.fused_linear_logprobs
         )
-        full = vocab_parallel_full_weight(vocab_parallel_head_for(weight), weight.dtype)
+        full = vocab_parallel_full_weight(vocab_parallel_head_for(weight), weight.dtype, weight)
         return original(hidden, full, targets, **kwargs)
     return vocab_parallel_masked_logprobs(hidden, weight, targets, **kwargs)
 

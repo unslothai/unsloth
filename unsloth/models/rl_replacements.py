@@ -7300,6 +7300,11 @@ def _unsloth_grpo_head_hooked(model):
             or head._backward_hooks
             or getattr(head, "_backward_pre_hooks", None)
         )
+        # Head LoRA dropout cannot be merged into the gathered weight the sampler-option scorers read.
+        and not (
+            head.training
+            and any(getattr(_d, "p", 0) > 0 for _d in getattr(head, "lora_dropout", {}).values())
+        )
     ):
         # tp_native sets head.forward, which the check below would read as a hook; this head is not hooked.
         return False
