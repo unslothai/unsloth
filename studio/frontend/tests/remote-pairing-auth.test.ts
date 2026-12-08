@@ -929,6 +929,154 @@ test("a rejected remote refresh redirects to hub sign-in and never invokes local
   assert.equal(window.location.href, "/login");
 });
 
+// A profile switch can land while a rejected refresh is processed: the clear
+// that ends the old session fires the auth-cleared listeners, and one of them
+// may synchronously select the next profile before authFetch resumes. The new
+// profile happens to hold the same refresh token value, so only the identity
+// check — not the token comparison — can tell the sessions apart.
+function rejectedRefreshSwitchFixture(
+  t: TestContext,
+  tauri: boolean,
+  switchOnClear: boolean,
+) {
+  let target: { kind: string; profileId?: string; baseUrl?: string } = {
+    kind: "remote",
+    profileId: "office",
+    baseUrl: "https://office.example.com",
+  };
+  let generation = 1;
+  const sessions = new Map<string, { access: string | null; refresh: string | null }>([
+    ["office", { access: "office-access", refresh: "shared-refresh" }],
+    ["studio", { access: "studio-access", refresh: "shared-refresh" }],
+  ]);
+  let switched = false;
+  let clears = 0;
+  let autoAuthCalls = 0;
+  const currentProfileId = () =>
+    target.kind === "remote" ? target.profileId! : null;
+  const currentSession = () => sessions.get(currentProfileId() ?? "");
+  const api = loadWithStubs<typeof auth>(
+    new URL("../src/features/auth/api.ts", import.meta.url),
+    {
+      "@/lib/api-base": {
+        apiUrl: (path: string) => `https://office.example.com${path}`,
+        getApiPort: () => null,
+        getApiTarget: () => ({ ...target }),
+        getApiTargetGeneration: () => generation,
+        isTauri: tauri,
+      },
+      "@/lib/account-transition": { accountTransitionPending: () => false },
+      "./session": {
+        clearAuthTokens: () => {
+          clears += 1;
+          const session = currentSession();
+          if (session) {
+            session.access = null;
+            session.refresh = null;
+          }
+          if (switchOnClear && !switched) {
+            switched = true;
+            target = {
+              kind: "remote",
+              profileId: "studio",
+              baseUrl: "https://studio.example.com",
+            };
+            generation += 1;
+          }
+        },
+        getAuthToken: () => currentSession()?.access ?? null,
+        getAuthSessionMark: () => null,
+        ensureAuthSessionMark: () => null,
+        getRefreshToken: () => currentSession()?.refresh ?? null,
+        mustChangePassword: () => false,
+        setMustChangePassword: () => undefined,
+        storeAuthTokens: (access: string, refresh: string) => {
+          const session = currentSession();
+          if (session) {
+            session.access = access;
+            session.refresh = refresh;
+          }
+        },
+      },
+      "./tauri-auto-auth": {
+        tauriAutoAuth: async () => {
+          autoAuthCalls += 1;
+          return true;
+        },
+      },
+    },
+  );
+  mockFetch(t, async (input) => {
+    if (String(input).endsWith("/api/auth/status")) {
+      return Response.json({
+        requires_password_change: false,
+        login_mode: "single",
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  return {
+    api,
+    sessions,
+    clears: () => clears,
+    autoAuthCalls: () => autoAuthCalls,
+  };
+}
+
+for (const tauri of [false, true]) {
+  test(`${tauri ? "desktop" : "browser"} rejected refresh after a profile switch keeps the new profile signed in`, async (t) => {
+    t.after(() => {
+      window.location.href = "http://localhost/chat";
+    });
+    const f = rejectedRefreshSwitchFixture(t, tauri, true);
+
+    const responses = await Promise.all([
+      f.api.authFetch("/api/models"),
+      f.api.authFetch("/api/models"),
+    ]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(
+      responses.map((response) => response.status),
+      [401, 401],
+    );
+    assert.equal(f.clears(), 1, "the old profile's tokens were cleared more than once");
+    assert.equal(
+      f.sessions.get("office")?.access,
+      null,
+      "the rejected profile kept its tokens",
+    );
+    assert.deepEqual(
+      f.sessions.get("studio"),
+      { access: "studio-access", refresh: "shared-refresh" },
+      "the new profile was signed out for the old profile's rejection",
+    );
+    assert.equal(f.autoAuthCalls(), 0);
+    assert.equal(window.location.href, "http://localhost/chat");
+  });
+
+  test(`${tauri ? "desktop" : "browser"} rejected refresh with unchanged identity still clears and redirects`, async (t) => {
+    t.after(() => {
+      window.location.href = "http://localhost/chat";
+    });
+    const f = rejectedRefreshSwitchFixture(t, tauri, false);
+
+    const responses = await Promise.all([
+      f.api.authFetch("/api/models"),
+      f.api.authFetch("/api/models"),
+    ]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(
+      responses.map((response) => response.status),
+      [401, 401],
+    );
+    assert.equal(f.clears(), 1);
+    assert.deepEqual(f.sessions.get("office"), { access: null, refresh: null });
+    assert.equal(window.location.href, "/login");
+  });
+}
+
 test("a remote password-change requirement redirects to the hub change-password page", async (t) => {
   t.after(() => {
     window.location.href = "http://localhost/chat";
