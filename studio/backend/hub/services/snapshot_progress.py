@@ -507,6 +507,18 @@ def compute_snapshot_progress(
         if variant is not None:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
             manifest = entry_manifest.get()
+            # Without a manifest (a new job before its worker writes one, or a cache Studio never manifested), date snapshots by the metadata's file hashes: refs/main moves only once the new revision is verified, so during an update it still names the old snapshot and its outdated files read as the whole download.
+            revision_manifest = manifest
+            if revision_manifest is None and expected_hashes:
+                files = tuple(f for f in metadata_files.get() if f.sha256)
+                if files:
+                    revision_manifest = download_manifest.Manifest(
+                        repo_type = repo_type,
+                        repo_id = repo_id,
+                        variant = variant,
+                        started_at = "",
+                        expected_files = files,
+                    )
             on_disk = max(
                 (
                     _variant_bytes_on_disk(
@@ -520,7 +532,7 @@ def compute_snapshot_progress(
                     if manifest_matches_download(raw_manifest.get(), metadata)
                     and (
                         not expected_hashes
-                        or _snapshot_resolves_to(manifest, snap, expected_hashes)
+                        or _snapshot_resolves_to(revision_manifest, snap, expected_hashes)
                     )
                 ),
                 default = 0,

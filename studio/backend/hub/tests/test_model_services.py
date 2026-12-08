@@ -7827,6 +7827,49 @@ def test_a_stale_revisions_filenames_do_not_settle_the_resolved_one(monkeypatch,
     assert result["complete_on_disk"] is False, result
 
 
+def test_update_before_its_manifest_does_not_count_the_old_revision(monkeypatch, tmp_path):
+    """refs/main names the old revision until the update is verified, so it cannot date snapshots in the window before the worker writes the manifest."""
+    entry = tmp_path / "models--Org--Model-GGUF"
+    blobs = entry / "blobs"
+    old = entry / "snapshots" / ("a" * 40)
+    (old / "Q4_K_M").mkdir(parents = True)
+    blobs.mkdir()
+    for name, size in (("oldshard1", 400), ("shard2", 500), ("mmproj", 100)):
+        (blobs / name).write_bytes(b"x" * size)
+    os.symlink("../../../blobs/oldshard1", old / "Q4_K_M" / "m-Q4_K_M-00001-of-00002.gguf")
+    os.symlink("../../../blobs/shard2", old / "Q4_K_M" / "m-Q4_K_M-00002-of-00002.gguf")
+    os.symlink("../../blobs/mmproj", old / "mmproj-F16.gguf")
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    # Shard 1 changed upstream; shard 2 and the mmproj did not.
+    files = (
+        download_manifest.ExpectedFile("Q4_K_M/m-Q4_K_M-00001-of-00002.gguf", 400, "newshard1"),
+        download_manifest.ExpectedFile("Q4_K_M/m-Q4_K_M-00002-of-00002.gguf", 500, "shard2"),
+        download_manifest.ExpectedFile("mmproj-F16.gguf", 100, "mmproj"),
+    )
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        # The unchanged shard 2 and mmproj are the baseline the POST records.
+        registry = _running_registry(600),
+        metadata_resolver = lambda *_a: (1000, frozenset(f.sha256 for f in files)),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path or path.startswith("mmproj"),
+        expected_files_resolver = lambda *_a: files,
+    )
+
+    assert result["downloaded_bytes"] == 0, result
+    assert result["expected_bytes"] == 400, result
+    assert result["progress"] == 0, result
+    assert result["target_present"] is True, result
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory
