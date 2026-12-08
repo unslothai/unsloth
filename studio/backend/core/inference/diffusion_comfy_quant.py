@@ -1442,6 +1442,8 @@ def load_comfy_prequant(
         fast_accum = fast_accum,
         min_features = min_features,
         finalize = False,
+        # a prequant runs its scheme's runtime: full-precision layers are not stored here
+        full_precision_storage = False,
         logger = logger,
     )
     kept = (getattr(model, "_unsloth_comfy_quant", None) or {}).get(scheme, 0)

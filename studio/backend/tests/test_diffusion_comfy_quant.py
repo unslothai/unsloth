@@ -2106,3 +2106,18 @@ def test_hosted_fp8_comfy_file_installs_the_fp8_route_once(tmp_path, monkeypatch
     assert model is not None, pq.last_prequant_failure()
     assert model._unsloth_runtime_quant == "fp8"
     assert calls == [True]
+
+
+def test_a_fully_marked_fp8_prequant_keeps_the_fp8_runtime(tmp_path, monkeypatch):
+    """A prequant source runs its scheme's runtime: layers declared full precision are not stored there, so a
+    fully marked file is not refused as 'no layer could be rebuilt'."""
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    model = cq.load_comfy_prequant(
+        _Tiny, path, scheme = "fp8", base = "base/repo", family = "z-image", dtype = torch.bfloat16
+    )
+    assert model._unsloth_comfy_quant["fp8"] == 10
+    assert cq.full_precision_layers(model) == 0
