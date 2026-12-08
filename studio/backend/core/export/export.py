@@ -760,6 +760,20 @@ def _open_hub_repo(hf_api, repo_id, private):
     return repo_id
 
 
+def _should_publish_model_card(hf_api, repo_id):
+    try:
+        return not hf_api.file_exists(repo_id, "README.md", repo_type = "model")
+    except Exception as exception:
+        logger.warning(f"Could not check the model card for {repo_id}: {exception}")
+        return False
+
+
+def _hub_upload_ignore_patterns(hf_api, repo_id, folder):
+    if (Path(folder) / "README.md").is_file() and not _should_publish_model_card(hf_api, repo_id):
+        return [*_HUB_UPLOAD_IGNORE, "README.md"]
+    return _HUB_UPLOAD_IGNORE
+
+
 def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     if hf_token is None:
         from huggingface_hub import get_token
@@ -858,15 +872,12 @@ def _push_mlx_merged(
             written = None
         hf_api = HfApi(token = hf_token)
         repo_id = _open_hub_repo(hf_api, repo_id, private)
-        ignore_patterns = _HUB_UPLOAD_IGNORE
-        if hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
-            ignore_patterns = [*_HUB_UPLOAD_IGNORE, "README.md"]
         hf_api.upload_folder(
             folder_path = upload_dir,
             repo_id = repo_id,
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
-            ignore_patterns = ignore_patterns,
+            ignore_patterns = _hub_upload_ignore_patterns(hf_api, repo_id, upload_dir),
             delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
@@ -2224,7 +2235,7 @@ class ExportBackend:
                             _ensure_hub_repo_private(hf_api, repo_id)
                         username = repo_id.split("/")[0]
 
-                        if not hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+                        if _should_publish_model_card(hf_api, repo_id):
                             content = MODEL_CARD.format(
                                 username = username,
                                 base_model = base_model,
@@ -2232,8 +2243,7 @@ class ExportBackend:
                                 method = "",
                                 extra = "unsloth",
                             )
-                            card = ModelCard(content)
-                            card.push_to_hub(
+                            ModelCard(content).push_to_hub(
                                 repo_id, token = hf_token, commit_message = "Unsloth Model Card"
                             )
 
@@ -3244,7 +3254,9 @@ class ExportBackend:
                             folder_path = upload_dir,
                             repo_id = repo_id,
                             repo_type = "model",
-                            ignore_patterns = _HUB_UPLOAD_IGNORE,
+                            ignore_patterns = _hub_upload_ignore_patterns(
+                                hf_api, repo_id, upload_dir
+                            ),
                         )
                 elif _IS_MLX:
                     with tempfile.TemporaryDirectory() as tmp_dir:
