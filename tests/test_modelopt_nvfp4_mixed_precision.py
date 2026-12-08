@@ -585,3 +585,23 @@ def test_ignore_entries_cover_text_only_names():
 
     pats = [e[3:] for e in entries if e.startswith("re:")]
     assert any(re.match(p, "model.layers.4.mlp.gate") for p in pats)
+
+
+def test_mixed_precision_validation_edges():
+    quant = _quant_config(["model.embed_tokens"])
+    # hf_quant_config.json style: the block may carry a null group_size; entries hold the real one.
+    quant["quantization"] = {"quant_algo": "MIXED_PRECISION", "group_size": None}
+    assert mo.modelopt_nvfp4_plan(type("C", (), {"quantization_config": quant})()) is not None
+    # FP8Embedding applies one scalar scale: block / group FP8 entries are not accepted.
+    blocked = _quant_config(["model.embed_tokens"])
+    blocked["quantized_layers"]["model.embed_tokens"] = {
+        "quant_algo": "FP8",
+        "block_size": [128, 128],
+    }
+    assert not mo.is_modelopt_nvfp4_config(blocked)
+    grouped = _quant_config(["model.embed_tokens"])
+    grouped["config_groups"]["group_1"]["weights"]["strategy"] = "channel"
+    assert mo.modelopt_nvfp4_plan(type("C", (), {"quantization_config": grouped})()) is None
+    odd = _quant_config(["model.embed_tokens"])
+    odd["quantized_layers"]["model.layers.0.mlp.experts"]["group_size"] = "sixteen"
+    assert not mo.is_modelopt_nvfp4_config(odd)

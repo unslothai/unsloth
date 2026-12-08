@@ -2660,7 +2660,11 @@ def _get_text_only_config(model_config, model_name):
         text_config.quantization_config = _remap_text_only_skip_modules(qc)
     # FP8 tables recorded by a saved ModelOpt MIXED_PRECISION load (modelopt_nvfp4); names are remapped there.
     tables = getattr(model_config, "unsloth_fp8_embedding_tables", None)
-    if tables and getattr(text_config, "unsloth_fp8_embedding_tables", None) is None:
+    if (
+        isinstance(tables, (list, tuple))
+        and tables
+        and getattr(text_config, "unsloth_fp8_embedding_tables", None) is None
+    ):
         if not copied:
             text_config = copy.copy(text_config)
         text_config.unsloth_fp8_embedding_tables = list(tables)

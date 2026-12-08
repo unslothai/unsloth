@@ -64,9 +64,14 @@ def _mixed_layers(quant) -> Optional[dict]:
         if not isinstance(spec, dict):
             return None
         algo = str(spec.get("quant_algo", "")).upper()
-        if algo == "NVFP4" and int(spec.get("group_size", 16) or 0) == 16:
+        try:
+            group = int(spec.get("group_size", 16) or 0)
+        except (TypeError, ValueError):
+            return None
+        if algo == "NVFP4" and group == 16:
             out[str(name)] = "NVFP4"
-        elif algo == "FP8":
+        elif algo == "FP8" and not spec.get("group_size") and not spec.get("block_size"):
+            # Per-tensor only: FP8Embedding applies one scalar weight_scale.
             out[str(name)] = "FP8"
         else:
             return None
@@ -95,7 +100,13 @@ def _group_ok(group, mixed: bool = False) -> bool:
     if mixed:
         # MIXED_PRECISION groups target module names; quantized_layers says which algorithm each one uses.
         bits = int(w.get("num_bits", 0) or 0)
-        return (bits == 4 and int(w.get("group_size", 16) or 0) == 16) or bits == 8
+        if bits == 8:
+            return (
+                w.get("strategy", "tensor") in (None, "tensor")
+                and not w.get("group_size")
+                and not w.get("block_structure")
+            )
+        return bits == 4 and int(w.get("group_size", 16) or 0) == 16
     return (
         int(w.get("num_bits", 4) or 0) == 4
         and int(w.get("group_size", 16) or 0) == 16
@@ -132,9 +143,8 @@ def _ct_ignore(names, config) -> list:
         for v in _variants(name, renames):
             # compressed-tensors matches exact names, or `re:` patterns with re.match.
             entry = "re:" + _glob_regex(v) if any(c in v for c in "*?[") else v
-            if entry not in out:
-                out.append(entry)
-    return out
+            out.append(entry)
+    return list(dict.fromkeys(out))
 
 
 def _variants(name, renames) -> list:
@@ -161,9 +171,8 @@ def _only_these_linears(names, config) -> str:
                 pattern = re.sub(r"^\(\?s:(.*)\)\\[Zz]$", r"\1", fnmatch.translate(v), flags = re.S)
             else:
                 pattern = re.escape(v)
-            if pattern not in keep:
-                keep.append(pattern)
-    return "re:^(?!(?:" + "|".join(keep) + r")(?:\.|$))"
+            keep.append(pattern)
+    return "re:^(?!(?:" + "|".join(dict.fromkeys(keep)) + r")(?:\.|$))"
 
 
 def modelopt_fp8_embedding_names(config) -> list:
@@ -179,9 +188,10 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
     if quant is None or not is_modelopt_nvfp4_config(quant):
         return None
     block = _quant_block(quant)
-    if int(block.get("group_size", 16) or 0) != 16:
-        return None
     mixed = _mixed_layers(quant)
+    # MIXED_PRECISION sets group sizes per entry (checked by _mixed_layers); the block may hold null.
+    if mixed is None and int(block.get("group_size", 16) or 0) != 16:
+        return None
     groups = quant.get("config_groups")
     if groups is not None:
         if (
@@ -400,11 +410,13 @@ def _refuse_nvfp4_tables(model, names) -> None:
     renames = _checkpoint_renames(model.config)
     wanted = {v: name for name in names for v in _variants(name, renames)}
     for mod_name, module in model.named_modules():
-        hit = _name_hit(mod_name, wanted)
-        if hit is not None and (
+        if not (
             isinstance(module, torch.nn.Embedding)
             or type(module).__name__ == "UnslothFrozenTableEmbedding"
         ):
+            continue
+        hit = _name_hit(mod_name, wanted)
+        if hit is not None:
             raise RuntimeError(
                 f"Unsloth: the ModelOpt checkpoint stores the embedding table `{hit}` in NVFP4, which is not "
                 "supported yet; only NVFP4 Linears / routed experts and FP8 embedding tables are."
