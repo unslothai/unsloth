@@ -25711,6 +25711,15 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         backend = loading[0].orchestrator if loading else _peek_inference_backend()
         managed = getattr(backend, "_managed_engine", None)
         if managed is not None and backend.loading_models:
+            figures = getattr(managed, "download_bytes", None)
+            if managed.phase == "downloading" and figures:
+                done, total = figures
+                return LoadProgressResponse(
+                    phase = "downloading",
+                    bytes_loaded = done,
+                    bytes_total = total,
+                    fraction = min(1.0, done / total),
+                )
             return LoadProgressResponse(phase = managed.phase)
         llama_backend = loading[0].llama if loading else get_llama_cpp_backend()
         progress = llama_backend.load_progress()

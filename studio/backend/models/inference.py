@@ -2541,7 +2541,9 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'ready' (llama-server reported healthy), or null "
+            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "downloading the model itself; bytes are its figures), 'ready' "
+            "(llama-server reported healthy), or null "
             "when no load is in flight."
         ),
     )
