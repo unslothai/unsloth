@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Block FP8 GEMMs on ROCm archs without fp8 matrix cores run as dequant + 16-bit matmul.
-
-Triton 3.5+ compiles fp8e4nv on every AMD arch by emulation, so the dequant routing that keeps pre-sm89 CUDA off the
-fp8 GEMM no longer fired on gfx11 / gfx10 / CDNA2, and torchao's autotuned block GEMM compiled candidate configs for
-every new row count: a LoRA step on an FP8 checkpoint never finished on gfx1100 / gfx1151. CDNA3 / CDNA4 / RDNA4 keep
-the fp8 GEMM; CUDA routing is unchanged."""
+"""ROCm archs without fp8 matrix cores run block FP8 GEMMs as dequant + 16-bit matmul."""
 
 import types
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 import torch
 
 from unsloth.kernels import fp8
@@ -71,7 +67,7 @@ def test_cuda_follows_the_kernel_gate(monkeypatch, capability, lacks):
     assert fp8._fp8_device_lacks_mma(torch.device("cuda", 0)) is lacks
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA or ROCm GPU")
 @pytest.mark.parametrize(
     "gcn_arch, route", [("gfx1100", "dequant"), ("gfx1151", "dequant"), ("gfx1201", "gemm")]
 )
@@ -80,7 +76,6 @@ def test_block_forward_route(monkeypatch, gcn_arch, route):
     w = (torch.randn(256, 256, device = "cuda") * 0.4).to(torch.float8_e4m3fn)
     s = torch.rand(2, 2, device = "cuda", dtype = torch.float32) + 0.5
     x = torch.randn(512, 256, device = "cuda", dtype = torch.bfloat16)
-    # Dequantized on the real device before simulating another arch, so only the routing is under test.
     w_deq = (
         (w.float().reshape(2, 128, 2, 128) * s[:, None, :, None])
         .reshape(256, 256)

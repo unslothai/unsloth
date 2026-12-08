@@ -1302,10 +1302,8 @@ def _rocm_fp8_mma_arch(device):
 
 
 def _fp8_device_lacks_mma(device):
-    """True where an fp8 GEMM has no fp8 matrix cores to run on. Triton 3.5+ compiles fp8e4nv on every ROCm arch,
-    by emulation where the cores are missing, and torchao's block GEMM autotunes every candidate config for each
-    new row count, so a training step there only compiles (gfx1100 / gfx1151: no step in 40 minutes). Such a GEMM
-    runs as dequant + 16-bit matmul instead, as below sm89."""
+    # Triton 3.5+ emulates fp8e4nv on every ROCm arch; torchao's block GEMM then autotunes per new row count and a
+    # training step never finishes (gfx1100 / gfx1151), so these dequantize as below sm89.
     if _fp8_device_lacks_kernel(device):
         return True
     return _is_rocm_torch(torch) and not _rocm_fp8_mma_arch(device)
@@ -2096,8 +2094,7 @@ class FP8BlockQuantLinear(torch.autograd.Function):
             or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
         ):
-            # Odd hidden dim, pre-sm89 fp8 or no fp8 matrix cores (ROCm gfx11, gfx10, CDNA2) skips act_quant and
-            # gemm: dequant plus matmul, keeping the un-expanded scale
+            # Odd hidden dim, pre-sm89 or no fp8 matrix cores: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )
