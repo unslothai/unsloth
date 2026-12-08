@@ -13481,17 +13481,25 @@ class LlamaCppBackend:
     ) -> bool:
         """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
         _QWEN4_NEW_HEAD_DEEPER_BACKENDS. The drafter is the launch's: an extras draft (a repo id is never
-        proven new), else Studio's sidecar unless the model embeds a head, else an env draft, else the model."""
+        proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
+        else an env draft the child keeps (_child_spec_env), else the model."""
         if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
             return False
+        sidecar = (
+            mtp_draft_path
+            if mtp_draft_path
+            and not self._nextn_predict_layers
+            and not _extra_args_set_spec_type(extra_args)
+            else None
+        )
         user_draft, user_remote = _extra_args_mtp_draft_source(extra_args, env = {})
-        if user_draft is None and not (mtp_draft_path and not self._nextn_predict_layers):
-            user_draft, user_remote = _extra_args_mtp_draft_source((), env = os.environ)
+        if user_draft is None and sidecar is None:
+            user_draft, user_remote = _extra_args_mtp_draft_source(
+                (), env = _child_spec_env(extra_args)
+            )
         if user_remote:
             return False
-        drafter = user_draft or (
-            mtp_draft_path if mtp_draft_path and not self._nextn_predict_layers else model_path
-        )
+        drafter = user_draft or sidecar or model_path
         return _qwen4_mtp_head_updated(drafter) and (
             self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
         )

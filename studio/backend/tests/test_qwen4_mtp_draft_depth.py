@@ -584,11 +584,15 @@ def test_the_extras_drafter_is_the_one_fingerprinted(tmp_path, monkeypatch):
     assert not ask((Q4,), new, extra_args = ["-md", old])
     # A repo id cannot be fingerprinted.
     assert not ask((Q4,), new, extra_args = ["--hf-repo-draft", "org/drafter"])
-    # The env draft counts when no Studio sidecar is emitted.
+    # An env draft counts only when extras own --spec-type (the launch scrubs it otherwise).
     backend._nextn_predict_layers = 0
     monkeypatch.setenv("LLAMA_ARG_MODEL_DRAFT", old)
-    assert not ask((Q4,), new)
-    assert ask((Q4,), old, new)
+    assert ask((Q4,), new)
+    assert not ask((Q4,), new, extra_args = ["--spec-type", "draft-mtp"])
+    # Extras owning --spec-type skip Studio's sidecar, so the kept env draft decides.
+    assert not ask((Q4,), new, new, extra_args = ["--spec-type", "draft-mtp"])
+    monkeypatch.setenv("LLAMA_ARG_MODEL_DRAFT", new)
+    assert ask((Q4,), old, old, extra_args = ["--spec-type", "draft-mtp"])
 
 
 def _head_digests(monkeypatch, digest):
