@@ -195,9 +195,9 @@ def test_composes_with_statistics_wrapper():
     g = torch.Generator().manual_seed(4)
     real, total = 21, 32
     logits = tuple(torch.randn(total, _E, generator = g).requires_grad_(True) for _ in range(3))
-    moe_router_aux._PACKED_ROWS.value = (real, total)
+    for t in logits:
+        setattr(t, moe_router_aux._TAG, (real, total))
     got = fn(logits, _E, _K, None)
-    assert moe_router_aux._PACKED_ROWS.value is None  # consumed once
     want = base(tuple(t[:real] for t in logits), _E, _K, None)
     assert torch.allclose(got, want, rtol = 1e-6, atol = 1e-7)
     got_grads = torch.autograd.grad(got, logits)
@@ -222,8 +222,10 @@ def test_tail_is_sliced_not_masked(restore_globals):
         return torch.zeros(())
 
     fn = moe_router_aux._packed_mask_load_balancing_loss(original)
-    moe_router_aux._PACKED_ROWS.value = (21, 32)
-    fn(tuple(torch.randn(32, _E) for _ in range(3)), _E, _K, None)
+    logits = tuple(torch.randn(32, _E) for _ in range(3))
+    for t in logits:
+        setattr(t, moe_router_aux._TAG, (21, 32))
+    fn(logits, _E, _K, None)
     assert seen == [([21, 21, 21], None)]
 
 
@@ -614,3 +616,50 @@ def test_families_with_other_coefficient_or_decoder_names(name, restore_globals)
         torch.testing.assert_close(out.aux_loss, base(rows, 4, 2, None))
     finally:
         scope["load_balancing_loss_func"] = saved
+
+
+def test_reference_model_in_the_same_step_keeps_its_rows(restore_globals):
+    """A second (unhooked) model run inside the packed model's forward, e.g. a reference model, keeps all
+    its rows; the packed model still drops its tail."""
+    student = _model()
+    reference = _model(seed = 2)
+    assert _install(student)
+    batch = _packed(_TAIL)
+    total = batch["input_ids"].shape[1]
+    ref_ids = torch.randint(1, 97, (1, total), generator = torch.Generator().manual_seed(9))
+    seen = {}
+
+    def run_reference(module, args, kwargs):
+        seen["ref"] = reference(input_ids = ref_ids, output_router_logits = True)
+
+    handle = student.model.register_forward_pre_hook(run_reference, with_kwargs = True)
+    try:
+        out = student(**batch, output_router_logits = True)
+    finally:
+        handle.remove()
+    base = _forward_globals(student)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    ref = seen["ref"]
+    torch.testing.assert_close(ref.aux_loss, base(ref.router_logits, _E, _K, None))
+    rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+    torch.testing.assert_close(out.aux_loss, base(rows, _E, _K, None))
+
+
+def test_context_parallel_tail_mask_traces_fullgraph(monkeypatch):
+    """Without a host lengths copy the cp tail mask is a tensor comparison: no data-dependent branch."""
+    from types import SimpleNamespace
+
+    from unsloth import context_parallel
+
+    manager = SimpleNamespace(
+        packed_seq_lengths = torch.tensor(_LENS, dtype = torch.int32),
+        mesh = SimpleNamespace(get_local_rank = lambda: 1),
+    )
+
+    def mask(rows):
+        return context_parallel._cp_packed_tail_mask(manager, rows, torch.device("cpu"))
+
+    torch._dynamo.reset()
+    got = torch.compile(mask, fullgraph = True, backend = "eager")(16)
+    want = (torch.arange(16, 32) < sum(_LENS)).reshape(1, -1)
+    assert torch.equal(got, want)
+    assert torch.equal(mask(16), want)

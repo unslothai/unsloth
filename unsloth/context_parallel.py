@@ -665,10 +665,16 @@ def _cp_packed_tail_mask(manager, rows: int, device) -> Optional[torch.Tensor]:
     ):
         return None
     start = manager.mesh.get_local_rank() * rows
+    positions = torch.arange(start, start + rows, device = device)
+    if torch.compiler.is_compiling() and not isinstance(
+        getattr(lengths, "_unsloth_lengths_tuple", None), tuple
+    ):
+        # No host copy: a tensor comparison, no data-dependent branch to break a fullgraph trace.
+        return (positions < lengths.sum().to(device)).reshape(1, -1)
     used = _packed_real_tokens(lengths)
     if used >= start + rows:
         return None
-    return (torch.arange(start, start + rows, device = device) < used).reshape(1, -1)
+    return (positions < used).reshape(1, -1)
 
 
 def _cp_load_balancing_loss(original):

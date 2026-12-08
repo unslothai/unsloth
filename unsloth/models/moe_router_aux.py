@@ -153,6 +153,20 @@ def _exit_packed_scope(*_args, **_kwargs):
         _PACKED_ROWS.decided = False
 
 
+_TAG = "_unsloth_packed_rows"
+
+
+def _tag_router_logits(module, args, output):
+    rows = getattr(_PACKED_ROWS, "value", None)
+    logits = getattr(output, "router_logits", None)
+    if rows is None or not isinstance(logits, tuple):
+        return None
+    for g in logits:
+        if torch.is_tensor(g):
+            setattr(g, _TAG, rows)
+    return None
+
+
 def _record_packed_rows_in_scope(inner, module, args, kwargs):
     if getattr(_PACKED_ROWS, "depth", 0) > 0:
         return _record_packed_rows(inner, module, args, kwargs)
@@ -205,8 +219,10 @@ def _packed_mask_load_balancing_loss(original):
         top_k = 2,
         attention_mask = None,
     ):
-        rows = getattr(_PACKED_ROWS, "value", None)
-        _PACKED_ROWS.value = None
+        # Bound to the router logits of the decoder that ran on the packed row: another model's logits
+        # reaching this shared function (a reference model in the same step) carry no tag.
+        first = gate_logits[0] if isinstance(gate_logits, tuple) and gate_logits else None
+        rows = getattr(first, _TAG, None)
         if (
             attention_mask is None
             and rows is not None
@@ -308,6 +324,7 @@ def install_packed_router_aux_mask(model) -> bool:
             decoder.register_forward_pre_hook(
                 functools.partial(_record_packed_rows_in_scope, inner), with_kwargs = True
             )
+            decoder.register_forward_hook(_tag_router_logits)
             decoder._unsloth_packed_rows_hook = True
         return True
     except Exception:
