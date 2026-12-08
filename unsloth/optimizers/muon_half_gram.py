@@ -49,6 +49,7 @@ def _syrk(
     alpha,
     beta,
     EPI: tl.constexpr,  # compile-time: alpha * X W^T + beta * Y when True, else alpha * X W^T
+    SYM: tl.constexpr,  # compile-time: symmetrize diagonal tiles (X W^T with W != X is symmetric only exactly)
     BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
     BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
@@ -86,6 +87,10 @@ def _syrk(
         acc = alpha * acc + beta * y.to(tl.float32)
     else:
         acc = alpha * acc
+    if SYM:
+        # Off-diagonal tiles are mirrored; a diagonal tile of a rounded B R product is not symmetric, and the
+        # Gram recurrence (P R P) amplifies that asymmetry.
+        acc = tl.where(i == j, 0.5 * (acc + tl.trans(acc)), acc)
     out = acc.to(C.dtype.element_ty)
     cb = C + b.to(tl.int64) * scb
     mask = (rm[:, None] < M) & (rn[None, :] < M)
@@ -153,6 +158,7 @@ def sym_gram(
             alpha,
             beta,
             EPI = Y is not None,
+            SYM = W is not X,
             enable_fp_fusion = True,
         )
     return C

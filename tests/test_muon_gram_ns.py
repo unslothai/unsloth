@@ -473,3 +473,32 @@ def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
     assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
     assert not M._use_gram_gpu(wide, torch.bfloat16, 6, CO)
     assert not M._use_gram_gpu(wide, torch.bfloat16, 25, CO)
+
+
+@needs_cuda_triton
+def test_two_row_gradient_keeps_the_recurrence_symmetric(monkeypatch):
+    """Rounded B R products are not symmetric inside diagonal tiles; unsymmetrized, P R P amplifies it."""
+    M = _load()
+    X = torch.zeros(2048, 6144, device = "cuda", dtype = torch.float64)
+    X[0, :8] = torch.tensor([2.0, -2, -2, -2, 2, 2, 2, 2])
+    X[1, :8] = torch.tensor([-4.0, 4, 4, 4, -4, -4, 0, 0])
+    ref = _ns64(X)
+    X = X.to(torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+    errors = {}
+    for gram in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", gram)
+        with torch.no_grad():
+            out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7).double()
+        errors[gram] = ((out - ref).norm() / ref.norm()).item()
+    assert errors["1"] <= 1.25 * errors["0"] + 2e-3, errors
+
+
+@needs_cuda_triton
+def test_second_operand_products_store_symmetric_tiles():
+    kernel = _kernel_module()
+    A = torch.randn(1, 512, 512, device = "cuda", dtype = torch.float16)
+    R = (A @ A.mT / 512).half()
+    B = (R.float() @ R.float()).half()
+    out = kernel.sym_gram(B, R, alpha = 1.0, beta = 0.5, W = R)
+    assert torch.equal(out, out.mT)
