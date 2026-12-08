@@ -312,3 +312,19 @@ def test_quant_config_variants():
     assert hardware._stored_weight_quant_method(text_only) == "nvfp4"
     packed = {**FP8_QUANT, "expert_dtype": "mxfp4"}  # Core refuses NF4 for already-packed experts
     assert hardware._stored_weight_quant_method(_config(packed)) == "fp8"
+
+
+def test_partial_local_download_is_not_the_stored_size(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(hardware, "_fp8_weights_stay_fp8", lambda: True)
+    monkeypatch.setattr(hardware, "_get_local_weight_size_bytes", lambda *a, **k: 123)
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": "m-1.safetensors", "b": "m-2.safetensors"}}),
+        encoding = "utf-8",
+    )
+    (tmp_path / "m-1.safetensors").write_bytes(b"x")
+    config = _config(FP8_QUANT)
+    assert hardware._prequantized_weight_bytes(str(tmp_path), config) is None
+    (tmp_path / "m-2.safetensors").write_bytes(b"x")
+    assert hardware._prequantized_weight_bytes(str(tmp_path), config) == 123

@@ -6909,6 +6909,17 @@ def _prequantized_weight_bytes(
     method = _stored_weight_quant_method(config)
     if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
         return None
+    if Path(model_name).is_dir():
+        # A partial download would read as a small checkpoint: every shard its index names must be on disk.
+        for index in Path(model_name).glob("*.safetensors.index.json"):
+            try:
+                shards = set(
+                    json.loads(index.read_text(encoding = "utf-8")).get("weight_map", {}).values()
+                )
+            except Exception:
+                return None
+            if any(not (index.parent / shard).is_file() for shard in shards):
+                return None
     local = _get_local_weight_size_bytes(model_name)
     if local:
         return local
