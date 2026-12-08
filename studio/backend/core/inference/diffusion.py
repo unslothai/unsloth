@@ -13828,8 +13828,12 @@ class DiffusionBackend:
                         explicit_off = speed_mode is not None
                         and normalize_speed_mode(speed_mode) == SPEED_OFF,
                     )
-                    if speed_deferred:
-                        from .diffusion_qwenimage21_eager import install_for_pipe as q21_eager
+                    from .diffusion_qwenimage21_eager import install_for_pipe as q21_eager
+                    from .diffusion_qwenimage21_eager import wanted_on_load as q21_eager_wanted
+
+                    if q21_eager_wanted(
+                        speed_mode, effective_speed, target, deferred = speed_deferred
+                    ):
                         q21_eager(pipe, logger)
                     # fp16-only cards: a guarded family stays float16; patch its overflow sites.
                     from .diffusion_fp16_guard import family_fp16_guard, install_fp16_guard
