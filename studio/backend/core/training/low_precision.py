@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections import Counter
-from typing import Any
+from typing import Any, Optional
 
 LORA_BASE_PRECISION_LOAD_KWARGS: dict[str, dict[str, Any]] = {
     "fp8": {"load_in_4bit": False, "load_in_fp8": True},
@@ -82,3 +83,129 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
         elif "float8" in dtype:
             counts[f"{name}[{dtype.replace('torch.', '')}]"] += 1
     return dict(counts)
+
+
+# LoRA precision choices whose support Core decides per GPU: Core's verdict, and its reason when it cannot run.
+LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")
+_PROBE_MARKER = "STUDIO_LORA_PRECISION "
+_PROBE_TIMEOUT_S = 300.0
+_probe_lock = threading.Lock()
+_probe_result: Optional[dict[str, dict[str, Any]]] = None
+_probe_thread: Optional[threading.Thread] = None
+
+
+def _verdict(ok: Any, reason: Any) -> dict[str, Any]:
+    if ok:
+        return {"supported": True, "reason": None}
+    return {"supported": False, "reason": (str(reason).strip() or None) if reason else None}
+
+
+def core_lora_precision_verdicts(
+    precision: Any, legacy_fp8: Any, legacy_int8: Any
+) -> dict[str, dict[str, Any]]:
+    """Core's own answer per choice. ``precision`` is unsloth.precision: its fp8_lora_available /
+    int8_lora_available (device = None) -> (ok, reason) when this Core ships them; otherwise ``legacy_fp8()``
+    (raises Core's refusal, a ValueError) and ``legacy_int8()`` (kernels.int8_lora.int8_lora_supported on the
+    current device: None or why not) answer, as Core decides at load time."""
+    out: dict[str, dict[str, Any]] = {}
+    fp8 = getattr(precision, "fp8_lora_available", None)
+    if callable(fp8):
+        out["fp8_lora"] = _verdict(*fp8())
+    else:
+        try:
+            legacy_fp8()
+            out["fp8_lora"] = _verdict(True, None)
+        except ValueError as exc:
+            out["fp8_lora"] = _verdict(False, exc)
+    int8 = getattr(precision, "int8_lora_available", None)
+    if callable(int8):
+        out["gguf_int8_base"] = _verdict(*int8())
+    else:
+        reason = legacy_int8()
+        out["gguf_int8_base"] = _verdict(reason is None, reason)
+    return out
+
+
+def _probe_main() -> None:
+    """Runs in a child process (python -c): imports Core there, never in the server, and prints its verdicts."""
+    import json
+
+    result: dict = {}
+    try:
+        import torch
+        if torch.cuda.is_available():
+            import unsloth  # noqa: F401 -- Core's import-time setup, as the training worker does
+            import unsloth.precision as precision
+
+            def legacy_fp8():
+                from unsloth.models.float8_training import resolve_fp8_lora
+                resolve_fp8_lora("fp8_lora")
+
+            def legacy_int8():
+                from unsloth.kernels.int8_lora import int8_lora_supported
+                return int8_lora_supported(torch.device("cuda", torch.cuda.current_device()))
+
+            result = core_lora_precision_verdicts(precision, legacy_fp8, legacy_int8)
+    except Exception as exc:  # noqa: BLE001 -- unknown, never a refusal
+        result = {"_error": f"{type(exc).__name__}: {exc}"[:500]}
+    print(_PROBE_MARKER + json.dumps(result), flush = True)
+
+
+def parse_probe_output(stdout: str) -> dict[str, dict[str, Any]]:
+    """The verdicts a probe printed; empty (unknown) when it printed none, failed, or answered malformed."""
+    import json
+
+    for line in reversed((stdout or "").splitlines()):
+        if line.startswith(_PROBE_MARKER):
+            try:
+                data = json.loads(line[len(_PROBE_MARKER) :])
+            except ValueError:
+                return {}
+            return {
+                k: _verdict(v.get("supported"), v.get("reason"))
+                for k, v in data.items()
+                if k in LORA_PRECISION_CHOICES and isinstance(v, dict)
+            }
+    return {}
+
+
+def _run_probe() -> dict[str, dict[str, Any]]:
+    import subprocess
+    import sys
+
+    backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    code = (
+        "import sys; sys.path.insert(0, %r); from core.training.low_precision import _probe_main; _probe_main()"
+        % backend
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = _PROBE_TIMEOUT_S,
+            env = {**os.environ, "UNSLOTH_DISABLE_STATISTICS": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return parse_probe_output(proc.stdout)
+
+
+def lora_precision_support(start: bool = True) -> Optional[dict[str, dict[str, Any]]]:
+    """{choice: {"supported", "reason"}} from Core on this machine, or None while unknown. The first call starts a
+    background probe (a child process imports Core; the server never does) when ``start``; later calls read it."""
+    global _probe_thread, _probe_result
+    if _probe_result is not None or not start:
+        return _probe_result
+    with _probe_lock:
+        if _probe_result is None and (_probe_thread is None or not _probe_thread.is_alive()):
+
+            def _work():
+                global _probe_result
+                _probe_result = _run_probe()
+
+            _probe_thread = threading.Thread(target = _work, name = "lora-precision-probe", daemon = True)
+            _probe_thread.start()
+    return _probe_result

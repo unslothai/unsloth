@@ -77,6 +77,10 @@ export interface SystemInfoResponse {
   checkpoint_quant_dequant_only?: string[];
   /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
   int8_full_finetuning?: boolean;
+  /** Core's verdict per LoRA precision choice on this GPU class; null until hardware detection settles. */
+  lora_precision_support?: Partial<
+    Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
+  > | null;
   /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */

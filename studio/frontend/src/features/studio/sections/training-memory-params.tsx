@@ -41,6 +41,7 @@ import { OffloadLayersParams } from "./training-offload-params";
 import {
   int8FullFinetuningSupported,
   lowPrecisionSupported,
+  loraPrecisionRefusal,
   offloadHardwareSupported,
   offloadSupported,
 } from "@/features/training/api/mappers";
@@ -194,11 +195,14 @@ export function TrainingMemoryParams(): ReactElement {
     store.isEmbeddingModel ||
     store.isDecision
   );
-  // Packed GGUF LoRA is NVIDIA only.
+  // Packed GGUF LoRA is NVIDIA / ROCm only.
   const showGgufInt8Base =
     !isMac &&
     store.trainingGguf != null &&
     store.trainingGguf.model === store.selectedModel;
+  // Core's reason when its int8 / fp8 frozen-base kernels cannot run on this GPU: the pick is disabled, not hidden.
+  const ggufInt8Refusal = loraPrecisionRefusal(system, "gguf_int8_base");
+  const fp8LoraRefusal = loraPrecisionRefusal(system, "fp8_lora");
   const trainsOnCpu = usePlatformStore((state) => state.isCpuTrainingHost());
   const showLowPrecision = !isMac && lowPrecisionSupported(store, system, trainsOnCpu);
   const showLoraBasePrecision = showLowPrecision && store.trainingMethod !== "full";
@@ -305,52 +309,91 @@ export function TrainingMemoryParams(): ReactElement {
         </Select>
       </ParamsRow>
       {showGgufInt8Base && (
-        <ParamsRow
-          label={t("studio.params.ggufInt8Base")}
-          tooltip={t("studio.params.ggufInt8BaseTooltip")}
-        >
-          <Select
-            value={store.ggufInt8Base}
-            onValueChange={(value) =>
-              store.setGgufInt8Base(value as GgufInt8Base)
-            }
+        <>
+          <ParamsRow
+            label={t("studio.params.ggufInt8Base")}
+            tooltip={t("studio.params.ggufInt8BaseTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="gguf-int8-base">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="auto">{t("studio.params.offloadAuto")}</SelectItem>
-              <SelectItem value="on">{t("studio.params.ggufInt8On")}</SelectItem>
-              <SelectItem value="off">{t("studio.params.offloadOff")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.ggufInt8Base}
+              onValueChange={(value) =>
+                store.setGgufInt8Base(value as GgufInt8Base)
+              }
+            >
+              <SelectTrigger className="w-32" data-testid="gguf-int8-base">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">
+                  {t("studio.params.offloadAuto")}
+                </SelectItem>
+                <SelectItem
+                  value="on"
+                  disabled={ggufInt8Refusal != null}
+                  title={ggufInt8Refusal ?? undefined}
+                >
+                  {t("studio.params.ggufInt8On")}
+                </SelectItem>
+                <SelectItem value="off">
+                  {t("studio.params.offloadOff")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          {ggufInt8Refusal != null && (
+            <p
+              className="-mt-2 text-xs text-muted-foreground"
+              data-testid="gguf-int8-base-refusal"
+            >
+              {ggufInt8Refusal}
+            </p>
+          )}
+        </>
       )}
       {showLoraBasePrecision && (
-        <ParamsRow
-          label={t("studio.params.loraBasePrecision")}
-          tooltip={t("studio.params.loraBasePrecisionTooltip")}
-        >
-          <Select
-            value={store.loraBasePrecision}
-            onValueChange={(value) =>
-              store.setLoraBasePrecision(value as LoraBasePrecision)
-            }
+        <>
+          <ParamsRow
+            label={t("studio.params.loraBasePrecision")}
+            tooltip={t("studio.params.loraBasePrecisionTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="lora-base-precision">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {LORA_BASE_PRECISIONS.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value === "default"
-                    ? t("studio.params.precisionDefault")
-                    : LOW_PRECISION_LABELS[value]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.loraBasePrecision}
+              onValueChange={(value) =>
+                store.setLoraBasePrecision(value as LoraBasePrecision)
+              }
+            >
+              <SelectTrigger className="w-32" data-testid="lora-base-precision">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {LORA_BASE_PRECISIONS.map((value) => (
+                  <SelectItem
+                    key={value}
+                    value={value}
+                    disabled={value === "fp8_lora" && fp8LoraRefusal != null}
+                    title={
+                      value === "fp8_lora"
+                        ? (fp8LoraRefusal ?? undefined)
+                        : undefined
+                    }
+                  >
+                    {value === "default"
+                      ? t("studio.params.precisionDefault")
+                      : LOW_PRECISION_LABELS[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          {fp8LoraRefusal != null && store.loraBasePrecision === "fp8_lora" && (
+            <p
+              className="-mt-2 text-xs text-muted-foreground"
+              data-testid="fp8-lora-refusal"
+            >
+              {fp8LoraRefusal}
+            </p>
+          )}
+        </>
       )}
       {showFullFinetuningPrecision && (
         <ParamsRow
@@ -405,9 +448,9 @@ export function TrainingMemoryParams(): ReactElement {
           </Select>
         </ParamsRow>
       )}
-      {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
-        <OffloadLayersParams />
-      )}
+      {!isMac &&
+        offloadHardwareSupported(system) &&
+        offloadSupported(store) && <OffloadLayersParams />}
       {showOffloadOptimizerState && (
         <ParamsRow
           label={t("studio.params.offloadOptimizerState")}
