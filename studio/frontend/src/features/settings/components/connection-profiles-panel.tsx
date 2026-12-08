@@ -19,6 +19,9 @@ import {
   verifyStudioHub,
   type ConnectionProfile,
 } from "@/features/auth";
+// eslint-disable-next-line no-restricted-imports -- Leaf storage module; the auth barrel cycles here.
+import { clearProfileSession } from "@/features/auth/profile-sessions";
+import { clearProfileAccountState } from "@/lib/account-transition";
 import { useCallback, useState } from "react";
 
 /** Settings tells the backend which stored profile should become active. */
@@ -39,6 +42,10 @@ export interface ConnectionProfilesControllerDeps {
   persistProfiles: (profiles: ConnectionProfile[]) => void;
   persistSelection: (profileId: string | null) => void;
   announceSelection: (profileId: string | null) => void;
+  /** Retire the removed profile's stored session (tokens, refresh, mark). */
+  clearProfileSession: (profileId: string) => void;
+  /** Retire the removed profile's remembered account marker and preference snapshots. */
+  clearProfileAccountState: (profileId: string) => void | Promise<void>;
   createProfileId: () => string;
   /** Explicit confirmation for a non-loopback plain-HTTP hub. */
   confirmInsecureHub: (hubUrl: string) => Promise<boolean>;
@@ -49,7 +56,7 @@ export interface ConnectionProfilesController {
   addHub: (input: { name: string; hubUrl: string }) => Promise<boolean>;
   selectHub: (profileId: string) => Promise<boolean>;
   renameHub: (profileId: string, name: string) => void;
-  removeHub: (profileId: string) => void;
+  removeHub: (profileId: string) => Promise<void>;
   useLocal: () => void;
 }
 
@@ -148,15 +155,30 @@ export function createConnectionProfilesController(
     state = { ...state, profiles };
   }
 
-  function removeHub(profileId: string): void {
+  async function removeHub(profileId: string): Promise<void> {
+    const removed = state.profiles.find((profile) => profile.id === profileId);
+    if (!removed) return;
     const profiles = state.profiles.filter((profile) => profile.id !== profileId);
-    if (profiles.length === state.profiles.length) return;
-    deps.persistProfiles(profiles);
     const wasSelected = state.selectedProfileId === profileId;
+    // Retire the session and account state first, so the removed hub's
+    // tokens cannot be used after removal even if the mirror sync fails.
+    deps.clearProfileSession(profileId);
+    await deps.clearProfileAccountState(profileId);
+    deps.persistProfiles(profiles);
     state = {
       profiles,
       selectedProfileId: wasSelected ? null : state.selectedProfileId,
     };
+    // Re-sync the native mirror with the remaining verified origins, best
+    // effort and before announcing local (which reloads the app). A removed
+    // hub must not force a relaunch: if the sync says one is required, the
+    // next launch drops the origin anyway, so reloadRequired is ignored here.
+    try {
+      const storedOrigins = await deps.verifiedStoredHubUrls(profiles);
+      await deps.syncHubOrigins(storedOrigins);
+    } catch {
+      // Best effort; the removal above already stands.
+    }
     if (wasSelected) {
       deps.persistSelection(null);
       deps.announceSelection(null);
@@ -235,6 +257,8 @@ function defaultControllerDeps(): ConnectionProfilesControllerDeps {
     persistProfiles: saveConnectionProfiles,
     persistSelection: selectConnectionProfile,
     announceSelection: announceProfileSelection,
+    clearProfileSession: (profileId) => clearProfileSession(profileId),
+    clearProfileAccountState: (profileId) => clearProfileAccountState(profileId),
     createProfileId: () => {
       const cryptoApi = globalThis.crypto;
       if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();

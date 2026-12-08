@@ -34,6 +34,8 @@ type ControllerDeps = {
   persistProfiles: (profiles: Profile[]) => void;
   persistSelection: (profileId: string | null) => void;
   announceSelection: (profileId: string | null) => void;
+  clearProfileSession: (profileId: string) => void;
+  clearProfileAccountState: (profileId: string) => void | Promise<void>;
   createProfileId: () => string;
   confirmInsecureHub: (hubUrl: string) => Promise<boolean>;
 };
@@ -43,7 +45,7 @@ type Controller = {
   addHub: (input: { name: string; hubUrl: string }) => Promise<boolean>;
   selectHub: (profileId: string) => Promise<boolean>;
   renameHub: (profileId: string, name: string) => void;
-  removeHub: (profileId: string) => void;
+  removeHub: (profileId: string) => Promise<void>;
   useLocal: () => void;
 };
 
@@ -80,6 +82,12 @@ function loadPanel(): PanelModule {
     "@/lib/api-base": {
       isTauri: false,
       getApiTarget: (): ApiTarget => ({ kind: "local", port: 8888 }),
+    },
+    "@/features/auth/profile-sessions": {
+      clearProfileSession: () => undefined,
+    },
+    "@/lib/account-transition": {
+      clearProfileAccountState: () => undefined,
     },
     "@/components/ui/button": {
       Button: (props: Record<string, unknown>) =>
@@ -137,6 +145,12 @@ function controllerHarness(initial: ProfileState) {
     },
     announceSelection: (profileId) => {
       calls.push(`announce:${profileId ?? "local"}`);
+    },
+    clearProfileSession: (profileId) => {
+      calls.push(`clear-session:${profileId}`);
+    },
+    clearProfileAccountState: (profileId) => {
+      calls.push(`clear-account:${profileId}`);
     },
     createProfileId: () => "new-hub",
     confirmInsecureHub: async () => true,
@@ -292,7 +306,7 @@ test("renaming keeps the hub URL and exposes no credential field", () => {
   ]);
 });
 
-test("removing the active hub falls back to explicit local mode; removing others does not", () => {
+test("removing the active hub falls back to explicit local mode; removing others does not", async () => {
   const panel = loadPanel();
   const world = controllerHarness({
     profiles: [
@@ -303,17 +317,109 @@ test("removing the active hub falls back to explicit local mode; removing others
   });
   const controller = panel.createConnectionProfilesController(world.state(), world.deps);
 
-  controller.removeHub("tailnet");
-  assert.deepEqual(world.calls, ["persist:office"]);
-
-  controller.removeHub("office");
+  await controller.removeHub("tailnet");
   assert.deepEqual(world.calls, [
+    "clear-session:tailnet",
+    "clear-account:tailnet",
     "persist:office",
+    "verify-stored:office",
+    "sync:https://studio.example.com",
+  ]);
+  assert.equal(world.state().selectedProfileId, "office");
+
+  await controller.removeHub("office");
+  assert.deepEqual(world.calls, [
+    "clear-session:tailnet",
+    "clear-account:tailnet",
+    "persist:office",
+    "verify-stored:office",
+    "sync:https://studio.example.com",
+    "clear-session:office",
+    "clear-account:office",
     "persist:",
+    "verify-stored:",
+    "sync:",
     "select:local",
     "announce:local",
   ]);
   assert.equal(world.state().selectedProfileId, null);
+});
+
+test("removing a hub never relaunches, even when the mirror sync wants one", async () => {
+  const panel = loadPanel();
+  const world = controllerHarness({
+    profiles: [
+      { id: "office", name: "Office", hubUrl: "https://studio.example.com" },
+      { id: "tailnet", name: "Tailnet", hubUrl: "http://studio.tail1234.ts.net:8000" },
+    ],
+    selectedProfileId: "office",
+  });
+  world.setSync(async (hubUrls) => {
+    world.calls.push(`sync:${hubUrls.join("|")}`);
+    return { reloadRequired: true };
+  });
+  const controller = panel.createConnectionProfilesController(world.state(), world.deps);
+
+  await controller.removeHub("office");
+
+  assert.deepEqual(world.calls, [
+    "clear-session:office",
+    "clear-account:office",
+    "persist:tailnet",
+    "verify-stored:tailnet",
+    "sync:http://studio.tail1234.ts.net:8000",
+    "select:local",
+    "announce:local",
+  ]);
+  assert.equal(world.calls.includes("relaunch"), false);
+  assert.equal(world.state().selectedProfileId, null);
+  assert.deepEqual(world.state().profiles, [
+    { id: "tailnet", name: "Tailnet", hubUrl: "http://studio.tail1234.ts.net:8000" },
+  ]);
+});
+
+test("a failing mirror sync still removes the hub and falls back to local", async () => {
+  const panel = loadPanel();
+  const world = controllerHarness({
+    profiles: [
+      { id: "office", name: "Office", hubUrl: "https://studio.example.com" },
+    ],
+    selectedProfileId: "office",
+  });
+  world.setSync(async () => {
+    throw new Error("origin mirror unavailable");
+  });
+  const controller = panel.createConnectionProfilesController(world.state(), world.deps);
+
+  await controller.removeHub("office");
+
+  assert.deepEqual(world.calls, [
+    "clear-session:office",
+    "clear-account:office",
+    "persist:",
+    "verify-stored:",
+    "select:local",
+    "announce:local",
+  ]);
+  assert.equal(world.state().selectedProfileId, null);
+  assert.deepEqual(world.state().profiles, []);
+});
+
+test("removing an unknown hub is a no-op", async () => {
+  const panel = loadPanel();
+  const world = controllerHarness({
+    profiles: [
+      { id: "office", name: "Office", hubUrl: "https://studio.example.com" },
+    ],
+    selectedProfileId: "office",
+  });
+  const controller = panel.createConnectionProfilesController(world.state(), world.deps);
+
+  await controller.removeHub("missing");
+
+  assert.deepEqual(world.calls, []);
+  assert.equal(world.state().selectedProfileId, "office");
+  assert.equal(world.state().profiles.length, 1);
 });
 
 test("an explicit local switch is announced without touching hub records", () => {

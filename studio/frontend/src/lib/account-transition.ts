@@ -318,6 +318,46 @@ function profileMarkerKey(profileId: string | null): string {
   return PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify(profileId ?? "local");
 }
 
+/**
+ * Retire the per-profile account bookkeeping for a removed connection
+ * profile: its remembered browser-account marker and any chat-preference
+ * snapshot keyed to it. The profile's session itself is cleared separately
+ * via clearProfileSession. The current browser-account marker is left
+ * alone: if the removed profile was selected, the local-fallback announce
+ * that follows performs the full account switch (and reload) itself.
+ * Never reloads or navigates, so removing a non-selected hub is silent.
+ * Other profiles' markers and snapshots are untouched.
+ */
+export function clearProfileAccountState(
+  profileId: string,
+  storage: Pick<Storage, "getItem" | "removeItem" | "length" | "key"> | null =
+    typeof window === "undefined" ? null : window.localStorage,
+): void {
+  if (!profileId.trim()) throw new Error("Missing connection profile ID.");
+  if (!storage) return;
+  storage.removeItem(profileMarkerKey(profileId));
+  const keys = Array.from({ length: storage.length }, (_, index) =>
+    storage.key(index),
+  );
+  for (const key of keys) {
+    if (!key || !key.startsWith(ACCOUNT_CHAT_PREFERENCES_PREFIX)) continue;
+    try {
+      const identity: unknown = JSON.parse(
+        key.slice(ACCOUNT_CHAT_PREFERENCES_PREFIX.length),
+      );
+      if (
+        Array.isArray(identity) &&
+        identity[0] === "profile" &&
+        identity[1] === profileId
+      ) {
+        storage.removeItem(key);
+      }
+    } catch {
+      // A malformed snapshot key is not this profile's; leave it alone.
+    }
+  }
+}
+
 /** Run before publishing tokens: only a failed clear fails the switch; the marker is published last. */
 export async function transitionBrowserAccount(
   account: BrowserAccount | string,

@@ -50,6 +50,7 @@ const {
   BROWSER_ACCOUNT_KEY,
   browserAccountKey,
   browserAccountMarker,
+  clearProfileAccountState,
   PROFILE_ACCOUNT_MARKER_PREFIX,
   sameBrowserAccount,
   switchBrowserAccountProfile,
@@ -541,6 +542,55 @@ test("profile cleanup retires only the target session and preserves other hubs a
     readProfileSession("hub-b", local.browser.localStorage),
     EMPTY_SESSION,
   );
+});
+
+test("removing a profile retires only its account marker and preference snapshots", () => {
+  const snapshot = (profileId: string) =>
+    `unsloth.account-chat-preferences.v1:${JSON.stringify([
+      "profile",
+      profileId,
+      "id",
+      "owner",
+    ])}`;
+  storage.setItem(BROWSER_ACCOUNT_KEY, browserAccountMarker(hubA));
+  storage.setItem(
+    PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify("hub-a"),
+    browserAccountMarker(hubA),
+  );
+  storage.setItem(
+    PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify("hub-b"),
+    browserAccountMarker(hubB),
+  );
+  storage.setItem(snapshot("hub-a"), "hub-a-preferences");
+  storage.setItem(snapshot("hub-b"), "hub-b-preferences");
+  writeProfileSession("hub-a", {
+    accessToken: "a-access",
+    refreshToken: "a-refresh",
+    sessionMark: "a-mark",
+  });
+
+  // The helper retires bookkeeping only; the controller clears the session
+  // itself via clearProfileSession before calling it.
+  clearProfileAccountState("hub-a");
+
+  assert.equal(
+    storage.getItem(PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify("hub-a")),
+    null,
+  );
+  assert.equal(storage.getItem(snapshot("hub-a")), null);
+  assert.equal(
+    storage.getItem(PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify("hub-b")),
+    browserAccountMarker(hubB),
+  );
+  assert.equal(storage.getItem(snapshot("hub-b")), "hub-b-preferences");
+  // The current browser-account marker is left for the local-fallback
+  // switch that follows a selected-profile removal.
+  assert.equal(storage.getItem(BROWSER_ACCOUNT_KEY), browserAccountMarker(hubA));
+  assert.equal(readProfileSession("hub-a").accessToken, "a-access");
+
+  clearProfileSession("hub-a");
+  assert.deepEqual(readProfileSession("hub-a"), EMPTY_SESSION);
+  assert.equal(readProfileSession("hub-b").accessToken, null);
 });
 
 test("account-keyed browser stores include the profile but keep local owner names", () => {
