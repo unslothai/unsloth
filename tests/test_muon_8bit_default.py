@@ -50,7 +50,20 @@ def test_cpu_weights_keep_float32_momentum(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "case",
-    ["optim_args_false", "env_off", "peft", "world_2", "below_floor", "fsdp", "split_devices"],
+    [
+        "optim_args_false",
+        "env_off",
+        "env_off_word",
+        "peft",
+        "world_2",
+        "below_floor",
+        "fsdp",
+        "split_devices",
+        "accelerate_fsdp",
+        "accelerate_deepspeed",
+        "deepspeed",
+        "embeddings_only_large",
+    ],
 )
 def test_default_stays_off(tmp_path, gpu, monkeypatch, case):
     model = _big_model()
@@ -59,6 +72,12 @@ def test_default_stays_off(tmp_path, gpu, monkeypatch, case):
         extra["optim_args"] = "momentum_8bit=false"
     elif case == "env_off":
         monkeypatch.setenv("UNSLOTH_MUON_8BIT_DEFAULT", "0")
+    elif case == "env_off_word":
+        monkeypatch.setenv("UNSLOTH_MUON_8BIT_DEFAULT", "off")
+    elif case == "embeddings_only_large":
+        # Only the embedding (AdamW) reaches the floor; no Muon weight would take 8-bit momentum.
+        model = _Tiny()
+        model.embed_tokens = torch.nn.Embedding(4096, 512)
     elif case == "peft":
         model.peft_config = {"default": object()}
     elif case == "below_floor":
@@ -68,8 +87,16 @@ def test_default_stays_off(tmp_path, gpu, monkeypatch, case):
     args = _args(tmp_path, **extra)
     if case == "fsdp":
         args.fsdp = ["full_shard"]
+    if case == "deepspeed":
+        args.deepspeed = {
+            "zero_optimization": {"stage": 2}
+        }  # set after: TrainingArguments would load it
     if case == "world_2":
         monkeypatch.setenv("WORLD_SIZE", "2")  # after the args: TrainingArguments would rendezvous
+    if case == "accelerate_fsdp":
+        monkeypatch.setenv("ACCELERATE_USE_FSDP", "true")
+    if case == "accelerate_deepspeed":
+        monkeypatch.setenv("ACCELERATE_USE_DEEPSPEED", "true")
     _, kwargs = M.get_muon_cls_and_kwargs(args, model)
     assert kwargs.get("momentum_8bit", False) is False
 
@@ -80,15 +107,15 @@ def test_explicit_true_still_wins_on_cpu(tmp_path, monkeypatch):
     assert kwargs["momentum_8bit"] is True
 
 
-def test_state_pricing_follows_the_default(tmp_path, gpu):
+def test_state_pricing_follows_the_default(tmp_path, gpu, monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "_muon8_default_state_size", os.path.join(_OPT, "state_size.py")
     )
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     muon = S._sibling("muon")
-    # by-path sibling is a separate module object: the gpu fixture doesn't patch it.
-    muon._on_gpu = lambda p: True
+    # by-path sibling is a separate module object (cached in sys.modules): the gpu fixture doesn't patch it.
+    monkeypatch.setattr(muon, "_on_gpu", lambda p: True)
     model = _big_model()
     p = model.proj.weight
     by_args = S.state_bytes_fn("muon", model, args = _args(tmp_path))
@@ -110,15 +137,70 @@ def test_fused_weights_keep_float32_momentum(tmp_path, gpu, monkeypatch):
     assert M.default_momentum_8bit(_args(tmp_path), model) is True
 
 
-def test_custom_kwargs_price_class_default(tmp_path, gpu):
+def test_custom_kwargs_price_class_default(tmp_path, gpu, monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "_muon8_default_state_size_custom", os.path.join(_OPT, "state_size.py")
     )
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
-    S._sibling("muon")._on_gpu = lambda p: True
+    monkeypatch.setattr(S._sibling("muon"), "_on_gpu", lambda p: True)
     model = _big_model()
     p = model.proj.weight
     assert S.state_bytes_fn("muon", model, options = {"lr": 1e-3})(p) == p.numel() * 4
     assert S.state_bytes_fn("muon", model, options = {})(p) == p.numel() * 4
     assert S.state_bytes_fn("muon", model)(p) == p.numel() + 4 * (p.numel() // 256)
+
+
+@pytest.fixture
+def one_rank_group(tmp_path):
+    dist = pytest.importorskip("torch.distributed")
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("gloo is not available")
+    started = not dist.is_initialized()
+    if started:
+        dist.init_process_group(
+            "gloo", init_method = f"file://{tmp_path / 'pg'}", rank = 0, world_size = 1
+        )
+    try:
+        from torch.distributed.device_mesh import init_device_mesh
+        yield init_device_mesh("cpu", (1,))
+    finally:
+        if started:
+            dist.destroy_process_group()
+
+
+def test_single_rank_dtensor_keeps_float32_momentum(tmp_path, gpu, one_rank_group):
+    from torch.distributed.tensor import Shard, distribute_tensor
+
+    model = _big_model()
+    for module in (model.embed_tokens, model.proj, model.lm_head):
+        module.weight = torch.nn.Parameter(
+            distribute_tensor(module.weight.detach(), one_rank_group, [Shard(0)])
+        )
+    args = _args(tmp_path)
+    assert M._distributed_world() == 1 and not args.fsdp
+    cls, kwargs = M.get_muon_cls_and_kwargs(args, model)
+    assert kwargs.get("momentum_8bit", False) is False
+    opt = cls(list(model.parameters()), **kwargs)
+    for p in model.parameters():
+        p.grad = torch.ones_like(p)
+    opt.step()  # 8-bit momentum would raise on DTensor weights
+
+
+@pytest.mark.parametrize("how", ["world_4", "sharded"])
+def test_sharded_state_pricing_keeps_float32_momentum(tmp_path, gpu, monkeypatch, how):
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_default_state_size_sharded", os.path.join(_OPT, "state_size.py")
+    )
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    monkeypatch.setattr(S._sibling("muon"), "_on_gpu", lambda p: True)
+    model = _big_model()
+    p = model.proj.weight
+    assert S.state_bytes_fn("muon", model)(p) == p.numel() + 4 * (p.numel() // 256)
+    kw = {"world": 4} if how == "world_4" else {"sharded": True}
+    fn = S.state_bytes_fn("muon", model, **kw)
+    # world 4: the costliest rank's 256-row shard times 4 ranks.
+    assert fn(p) == p.numel() * 4
+    explicit = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)
+    assert explicit(p) < p.numel() * 4

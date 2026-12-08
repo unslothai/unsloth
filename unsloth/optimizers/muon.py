@@ -2945,25 +2945,42 @@ def _distributed_world():
 
 def default_momentum_8bit(args, model):
     """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
-    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES:
+    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES + ("off",):
         return False
     if model is None or getattr(model, "peft_config", None):
         return False
-    if _distributed_world() > 1 or getattr(args, "fsdp", None):
+    if _distributed_world() > 1 or _sharded_launch(args):
         return False
     try:
         trainable = [p for p in model.parameters() if p.requires_grad]
     except Exception:
         return False
+    # 8-bit momentum steps whole matrices only: sharded (DTensor) weights, even on one rank, keep float32.
+    if any(_is_dtensor(p) for p in trainable):
+        return False
     if len({p.device for p in trainable}) != 1:
         return False
     floor = _muon_8bit_min_numel()
-    large = [p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor]
+    # Embeddings and lm_head step on AdamW, so they never take 8-bit momentum.
+    adamw_ids = adamw_param_ids_for(model)
+    large = [
+        p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
+    ]
     # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
     fused = fused_blocks_for(model) if _split_fused_on() else {}
     if any(id(p) in fused for p in large):
         return False
     return any(_on_gpu(p) for p in large)
+
+
+def _sharded_launch(args):
+    """FSDP / DeepSpeed requested through the trainer args or an accelerate launch (single rank included)."""
+    if getattr(args, "fsdp", None) or getattr(args, "deepspeed", None):
+        return True
+    return any(
+        os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+        for name in ("ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED")
+    )
 
 
 def _on_gpu(p):
@@ -2974,9 +2991,13 @@ def resolve_momentum_8bit(
     args,
     model,
     explicit = None,
+    sharded = False,
 ):
+    """sharded: the weights will step as FSDP2 shards (or world > 1), where the default stays float32."""
     if explicit is not None:
         return bool(explicit)
+    if sharded:
+        return False
     return default_momentum_8bit(args, model)
 
 
