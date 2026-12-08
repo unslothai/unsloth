@@ -2433,7 +2433,7 @@ export const zhTW = {
         timeFormatDescription: "以 12 小時制或 24 小時制顯示時間。",
         timeFormatSystem: "跟隨系統",
         timeFormat12: "12 小時制",
-        timeFormat24: "24 小時制",
+        timeFormat24: "24 小時制時間",
         timeZone: "時區",
         timeZoneDescription: "以所選時區顯示時間。",
         time: "時間",

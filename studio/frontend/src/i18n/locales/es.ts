@@ -2386,7 +2386,7 @@ export const es = {
         timeFormatDescription: "Muestra las horas en formato de 12 o 24 horas.",
         timeFormatSystem: "Predeterminado del sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
         timeZone: "Zona horaria",
         timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
         time: "Hora",

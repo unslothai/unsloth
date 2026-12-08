@@ -2556,7 +2556,7 @@ export const tr = {
         timeFormatDescription: "Saatleri 12 veya 24 saat biçiminde göster.",
         timeFormatSystem: "Sistem varsayılanı",
         timeFormat12: "12 saat",
-        timeFormat24: "24 saat",
+        timeFormat24: "24 saat biçimi",
         timeZone: "Saat dilimi",
         timeZoneDescription: "Saatleri seçtiğiniz saat diliminde göster.",
         time: "Saat",

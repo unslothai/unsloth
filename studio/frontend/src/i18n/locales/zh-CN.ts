@@ -2332,7 +2332,7 @@ export const zhCN = {
         timeFormatDescription: "以 12 小时制或 24 小时制显示时间。",
         timeFormatSystem: "跟随系统",
         timeFormat12: "12 小时制",
-        timeFormat24: "24 小时制",
+        timeFormat24: "24 小时制时间",
         timeZone: "时区",
         timeZoneDescription: "以所选时区显示时间。",
         time: "时间",

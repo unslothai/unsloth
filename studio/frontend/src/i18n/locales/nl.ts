@@ -2595,7 +2595,7 @@ export const nl = {
         timeFormatDescription: "Toon tijden in 12-uurs- of 24-uursnotatie.",
         timeFormatSystem: "Systeemstandaard",
         timeFormat12: "12-uurs",
-        timeFormat24: "24-uurs",
+        timeFormat24: "24-uursnotatie",
         timeZone: "Tijdzone",
         timeZoneDescription: "Toon tijden in de tijdzone die je kiest.",
         time: "Tijd",

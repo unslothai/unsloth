@@ -2581,7 +2581,7 @@ export const uk = {
         timeFormatDescription: "Показувати час у 12- або 24-годинному форматі.",
         timeFormatSystem: "Як у системі",
         timeFormat12: "12-годинний",
-        timeFormat24: "24-годинний",
+        timeFormat24: "24-годинний формат",
         timeZone: "Часовий пояс",
         timeZoneDescription: "Показувати час у вибраному часовому поясі.",
         time: "Час",

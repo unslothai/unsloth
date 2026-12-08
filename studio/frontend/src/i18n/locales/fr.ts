@@ -2391,7 +2391,7 @@ export const fr = {
         timeFormatDescription: "Afficher l'heure au format 12 heures ou 24 heures.",
         timeFormatSystem: "Valeur par défaut du système",
         timeFormat12: "12 heures",
-        timeFormat24: "24 heures",
+        timeFormat24: "Format 24 heures",
         timeZone: "Fuseau horaire",
         timeZoneDescription: "Afficher l'heure dans le fuseau horaire de votre choix.",
         time: "Heure",

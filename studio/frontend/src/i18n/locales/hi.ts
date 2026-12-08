@@ -2369,7 +2369,7 @@ export const hi = {
         timeFormatDescription: "समय को 12-घंटे या 24-घंटे के प्रारूप में दिखाएँ।",
         timeFormatSystem: "सिस्टम डिफ़ॉल्ट",
         timeFormat12: "12-घंटे",
-        timeFormat24: "24-घंटे",
+        timeFormat24: "24-घंटे का समय",
         timeZone: "समय क्षेत्र",
         timeZoneDescription: "समय को अपने चुने हुए समय क्षेत्र में दिखाएँ।",
         time: "समय",

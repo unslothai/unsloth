@@ -2560,7 +2560,7 @@ export const id = {
         timeFormatDescription: "Tampilkan waktu dalam format 12 jam atau 24 jam.",
         timeFormatSystem: "Default sistem",
         timeFormat12: "12 jam",
-        timeFormat24: "24 jam",
+        timeFormat24: "Format 24 jam",
         timeZone: "Zona waktu",
         timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
         time: "Waktu",

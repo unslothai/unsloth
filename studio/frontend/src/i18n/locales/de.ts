@@ -2392,7 +2392,7 @@ export const de = {
         timeFormatDescription: "Uhrzeiten im 12- oder 24-Stunden-Format anzeigen.",
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-Stunden",
-        timeFormat24: "24-Stunden",
+        timeFormat24: "24-Stunden-Format",
         timeZone: "Zeitzone",
         timeZoneDescription: "Uhrzeiten in der gewählten Zeitzone anzeigen.",
         time: "Uhrzeit",

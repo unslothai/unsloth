@@ -2373,7 +2373,7 @@ export const ru = {
         timeFormatDescription: "Показывать время в 12- или 24-часовом формате.",
         timeFormatSystem: "Как в системе",
         timeFormat12: "12-часовой",
-        timeFormat24: "24-часовой",
+        timeFormat24: "24-часовой формат",
         timeZone: "Часовой пояс",
         timeZoneDescription: "Показывать время в выбранном часовом поясе.",
         time: "Время",

@@ -2575,7 +2575,7 @@ export const cs = {
         timeFormatDescription: "Zobrazovat čas ve 12hodinovém nebo 24hodinovém formátu.",
         timeFormatSystem: "Podle systému",
         timeFormat12: "12hodinový",
-        timeFormat24: "24hodinový",
+        timeFormat24: "24hodinový čas",
         timeZone: "Časové pásmo",
         timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
         time: "Čas",

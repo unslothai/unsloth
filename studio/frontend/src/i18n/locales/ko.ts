@@ -2349,7 +2349,7 @@ export const ko = {
         timeFormatDescription: "시간을 12시간제 또는 24시간제로 표시합니다.",
         timeFormatSystem: "시스템 기본값",
         timeFormat12: "12시간제",
-        timeFormat24: "24시간제",
+        timeFormat24: "24시간제 시간",
         timeZone: "시간대",
         timeZoneDescription: "선택한 시간대로 시간을 표시합니다.",
         time: "시간",

@@ -2547,7 +2547,7 @@ export const fa = {
         timeFormatDescription: "نمایش زمان به صورت ۱۲ ساعته یا ۲۴ ساعته.",
         timeFormatSystem: "پیش‌فرض سیستم",
         timeFormat12: "۱۲ ساعته",
-        timeFormat24: "۲۴ ساعته",
+        timeFormat24: "ساعت ۲۴ ساعته",
         timeZone: "منطقه زمانی",
         timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
         time: "زمان",

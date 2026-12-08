@@ -2375,7 +2375,7 @@ export const ptBR = {
         timeFormatDescription: "Mostrar horários no formato de 12 ou 24 horas.",
         timeFormatSystem: "Padrão do sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
         timeZone: "Fuso horário",
         timeZoneDescription: "Mostrar horários no fuso horário que você escolher.",
         time: "Hora",

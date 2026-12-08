@@ -2429,7 +2429,7 @@ export const he = {
         timeFormatDescription: "הצגת שעות בתבנית של 12 או 24 שעות.",
         timeFormatSystem: "ברירת המחדל של המערכת",
         timeFormat12: "12 שעות",
-        timeFormat24: "24 שעות",
+        timeFormat24: "תצוגת 24 שעות",
         timeZone: "אזור זמן",
         timeZoneDescription: "הצגת שעות באזור הזמן שתבחרו.",
         time: "שעה",

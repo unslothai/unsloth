@@ -2498,7 +2498,7 @@ export const sv = {
         timeFormatDescription: "Visa tider i 12- eller 24-timmarsformat.",
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-timmars",
-        timeFormat24: "24-timmars",
+        timeFormat24: "24-timmarsformat",
         timeZone: "Tidszon",
         timeZoneDescription: "Visa tider i den tidszon du väljer.",
         time: "Tid",

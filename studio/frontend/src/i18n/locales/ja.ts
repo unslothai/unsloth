@@ -2342,7 +2342,7 @@ export const ja = {
         timeFormatDescription: "時刻を12時間制または24時間制で表示します。",
         timeFormatSystem: "システムのデフォルト",
         timeFormat12: "12時間制",
-        timeFormat24: "24時間制",
+        timeFormat24: "24時間表示",
         timeZone: "タイムゾーン",
         timeZoneDescription: "選択したタイムゾーンで時刻を表示します。",
         time: "時刻",

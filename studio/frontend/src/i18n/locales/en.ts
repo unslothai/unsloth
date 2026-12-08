@@ -2399,7 +2399,7 @@ export const en = {
         timeFormatDescription: "Show times on a 12-hour or 24-hour clock.",
         timeFormatSystem: "System default",
         timeFormat12: "12-hour",
-        timeFormat24: "24-hour",
+        timeFormat24: "24-hour time",
         timeZone: "Time zone",
         timeZoneDescription: "Show times in the time zone you choose.",
         time: "Time",

@@ -2257,7 +2257,7 @@ export const it = {
         timeFormatDescription: "Mostra gli orari nel formato a 12 o 24 ore.",
         timeFormatSystem: "Predefinito di sistema",
         timeFormat12: "12 ore",
-        timeFormat24: "24 ore",
+        timeFormat24: "Formato 24 ore",
         timeZone: "Fuso orario",
         timeZoneDescription: "Mostra gli orari nel fuso orario che scegli.",
         time: "Ora",

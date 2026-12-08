@@ -175,7 +175,7 @@ export function TimeZoneSelect() {
             </div>
           </CommandList>
         </Command>
-        <label className="mt-1 flex cursor-pointer items-center justify-between gap-3 border-t border-border/60 px-2 pt-2 pb-1 text-sm">
+        <label className="mt-1 flex cursor-pointer items-center justify-between gap-3 border-t border-border/60 px-3 pt-3 pb-2 text-sm">
           {t("settings.general.display.timeFormat24")}
           <Switch
             checked={is24Hour}

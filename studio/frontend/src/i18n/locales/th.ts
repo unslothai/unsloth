@@ -2457,7 +2457,7 @@ export const th = {
         timeFormatDescription: "แสดงเวลาแบบ 12 ชั่วโมงหรือ 24 ชั่วโมง",
         timeFormatSystem: "ค่าเริ่มต้นของระบบ",
         timeFormat12: "12 ชั่วโมง",
-        timeFormat24: "24 ชั่วโมง",
+        timeFormat24: "เวลาแบบ 24 ชั่วโมง",
         timeZone: "เขตเวลา",
         timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
         time: "เวลา",

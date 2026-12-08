@@ -2366,7 +2366,7 @@ export const ar = {
         timeFormatDescription: "اعرض الأوقات بنظام 12 ساعة أو 24 ساعة.",
         timeFormatSystem: "افتراضي النظام",
         timeFormat12: "12 ساعة",
-        timeFormat24: "24 ساعة",
+        timeFormat24: "تنسيق 24 ساعة",
         timeZone: "المنطقة الزمنية",
         timeZoneDescription: "اعرض الأوقات بالمنطقة الزمنية التي تختارها.",
         time: "الوقت",

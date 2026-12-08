@@ -2565,7 +2565,7 @@ export const vi = {
         timeFormatDescription: "Hiển thị giờ theo định dạng 12 giờ hoặc 24 giờ.",
         timeFormatSystem: "Mặc định hệ thống",
         timeFormat12: "12 giờ",
-        timeFormat24: "24 giờ",
+        timeFormat24: "Định dạng 24 giờ",
         timeZone: "Múi giờ",
         timeZoneDescription: "Hiển thị giờ theo múi giờ bạn chọn.",
         time: "Thời gian",
