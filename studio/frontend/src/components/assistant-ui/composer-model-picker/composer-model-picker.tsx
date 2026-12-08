@@ -207,6 +207,8 @@ import {
   type CSSProperties,
   Fragment,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
   memo,
@@ -1153,11 +1155,11 @@ function tagPress(onPress: () => void) {
   return {
     role: "button" as const,
     tabIndex: 0,
-    onClick: (event: MouseEvent) => {
+    onClick: (event: ReactMouseEvent) => {
       event.stopPropagation();
       onPress();
     },
-    onKeyDown: (event: KeyboardEvent) => {
+    onKeyDown: (event: ReactKeyboardEvent) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         event.stopPropagation();
