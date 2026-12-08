@@ -35,7 +35,7 @@ def _nograd_gate():
 
     def run(model, maxseg):
         scope = {"unwrapped_model": model, "_pk_maxseg": maxseg}
-        exec(code, {}, scope)
+        exec(code, scope)
         return scope["_pk_sw_ok"]
 
     return run
@@ -90,8 +90,14 @@ def _nograd_bin_plan():
             and "_pk_bin_plan" in ast.unparse(node.test)
         ):
             nodes.setdefault("plan", node)
-    assert set(nodes) == {"flag", "plan"}
-    code = compile(ast.Module(body = [nodes["flag"], nodes["plan"]], type_ignores = []), "plan", "exec")
+        if (
+            isinstance(node, ast.If)
+            and ast.unparse(node.test) == "_pk_bins is not None and _pk_per_doc"
+        ):
+            nodes.setdefault("size", node)
+    assert set(nodes) == {"flag", "plan", "size"}
+    body = [nodes["flag"], nodes["plan"], nodes["size"]]
+    code = compile(ast.Module(body = body, type_ignores = []), "plan", "exec")
 
     def run(model, lengths, cap, planner):
         nz = [n for n in lengths if n > 0]
@@ -105,10 +111,27 @@ def _nograd_bin_plan():
             "_pk_T": sum(lengths),
             "total_rows": len(lengths),
         }
-        exec(code, {}, scope)
+        exec(code, scope)
         return scope["_pk_bins"]
 
+    run.sizes = lambda model, lengths, cap, planner: _sized(code, model, lengths, cap, planner)
     return run
+
+
+def _sized(code, model, lengths, cap, planner):
+    nz = [n for n in lengths if n > 0]
+    scope = {
+        "unwrapped_model": model,
+        "_pk_bin_plan": planner,
+        "_pk_len_cpu": lengths,
+        "_pk_cap": cap,
+        "_pk_nz_cpu": nz,
+        "_pk_maxseg": max(nz),
+        "_pk_T": sum(lengths),
+        "total_rows": len(lengths),
+    }
+    exec(code, scope)
+    return scope["_pk_T"]
 
 
 def test_nograd_bins_cap_repadded_tokens_for_per_document_models():
@@ -133,3 +156,13 @@ def test_nograd_bins_cap_repadded_tokens_for_per_document_models():
     assert plan(_model(128, True), lengths, 4096, None) is None
     assert plan(_model(128, True), lengths, 8000, None) == [(0, 4)]
     assert plan(_model(128), lengths, 4096, None) == [(0, 4)]
+
+
+def test_nograd_forward_size_is_the_repadded_size_for_per_document_models():
+    plan = _nograd_bin_plan()
+
+    def planner(lengths, cap, **kw):
+        return [(0, len(lengths))]
+
+    assert plan.sizes(_model(128), [8, 3, 3, 3], 64, planner) == 17
+    assert plan.sizes(_model(128, True), [8, 3, 0, 3], 64, planner) == 24

@@ -1826,9 +1826,15 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     _can_compile_fullgraph = False
     _supports_cache_class = False
     _supports_static_cache = False
-    # The text model runs each packed document in its own row (sequence_segments), so the sliding window
-    # applies per document: GRPO's packed logp path may skip its sliding-window length cap.
-    _unsloth_packed_rows_per_document = True
+
+    @property
+    def _unsloth_packed_rows_per_document(self):
+        """The text model runs each packed document in its own row (sequence_segments), so the sliding window
+        applies per document and GRPO may pack it. Not under MoE routing replay: its decoder hook records routes
+        for the flat packed stream, which the re-padded forward no longer matches (routers fall back silently)."""
+        replay = ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+        return not any(os.environ.get(name, "0") == "1" for name in replay)
+
     # Kept fp32 like the reference.
     _keep_in_fp32_modules = ["attn_hc", "ffn_hc", "sinks", "e_score_correction_bias", "compressor"]
     _keep_in_fp32_modules_strict = [

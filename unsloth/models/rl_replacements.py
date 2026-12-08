@@ -6628,7 +6628,17 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         )
                     else:
                         _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
-                    if _pk_bins is not None and len(_pk_bins) > 1:
+                    if _pk_bins is not None and _pk_per_doc:
+                        # Re-padded size, so the unsafe / verified marks compare like with like.
+                        _pk_T = max(
+                            (
+                                sum(1 for _n in _pk_len_cpu[_pk_lo:_pk_hi] if _n > 0)
+                                * max(_pk_len_cpu[_pk_lo:_pk_hi], default = 0)
+                                for _pk_lo, _pk_hi in _pk_bins
+                            ),
+                            default = 0,
+                        )
+                    elif _pk_bins is not None and len(_pk_bins) > 1:
                         _pk_T = max(sum(_pk_len_cpu[_pk_lo:_pk_hi]) for _pk_lo, _pk_hi in _pk_bins)
                     # Decided from the host lengths alone, so a capped batch skips the flatten and the active-row sync below.
                     _pk_fits = (
