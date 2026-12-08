@@ -4129,3 +4129,20 @@ def test_chat_history_drops_inline_reasoning_the_server_left_in_a_thinking_turn(
 
     assert result.exit_code == 0, result.output
     assert requests[1][1] == {"role": "assistant", "content": "Answer."}
+
+
+@pytest.mark.parametrize("override", ["--no-jinja", "--chat-template-file"])
+def test_chat_history_drops_inline_reasoning_under_a_template_override(monkeypatch, override):
+    backend, requests = _llama_server_answering(monkeypatch, "", "<think>Plan.</think>Answer.")
+    backend._backend._extra_args = [override, *(["t.jinja"] if override.endswith("file") else [])]
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(
+        _chat_app(), ["fake-model", "--no-server"], input = "hi\nagain\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Plan." not in result.stdout
+    assert requests[1][1] == {"role": "assistant", "content": "Answer."}

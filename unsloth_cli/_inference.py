@@ -691,6 +691,10 @@ class ChatBackend:
             if system_prompt:
                 msgs = [{"role": "system", "content": system_prompt}, *msgs]
             provenance: dict = {}
+            # A template override hides the reasoning flags, not the model's inline <think>.
+            parse_inline = bool(thinking) or (
+                thinking is None and getattr(self._backend, "supports_reasoning", False)
+            )
             return self._watch_metadata(
                 self._backend.generate_chat_completion(
                     messages = msgs,
@@ -700,7 +704,7 @@ class ChatBackend:
                     **sampling,
                 ),
                 provenance,
-                parse_inline = bool(thinking),
+                parse_inline = parse_inline,
             )
         holder: dict = {}
         several = bool(
