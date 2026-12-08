@@ -24,7 +24,9 @@ TEXT = "diffusion.load_failed: weights \u2192 cache \u2713 \U0001f680 C:\\Users\
 
 def _cp1252():
     raw = io.BytesIO()
-    return raw, io.TextIOWrapper(raw, encoding = "cp1252", errors = "strict", write_through = True)
+    return raw, io.TextIOWrapper(
+        raw, encoding = "cp1252", errors = "strict", newline = "\n", write_through = True
+    )
 
 
 class _NoReconfigure:
@@ -77,7 +79,9 @@ def test_the_studio_logger_escapes_on_a_stream_it_cannot_reconfigure(monkeypatch
 def test_utf8_streams_are_left_alone(monkeypatch):
     """Linux / macOS (and Windows once Studio's entry points ran): nothing changes."""
     raw = io.BytesIO()
-    stream = io.TextIOWrapper(raw, encoding = "utf-8", errors = "strict", write_through = True)
+    stream = io.TextIOWrapper(
+        raw, encoding = "utf-8", errors = "strict", newline = "\n", write_through = True
+    )
     monkeypatch.setattr(sys, "stdout", stream)
     monkeypatch.setattr(sys, "stderr", stream)
     make_std_streams_encoding_safe()
