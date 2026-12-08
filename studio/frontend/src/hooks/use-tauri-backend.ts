@@ -11,6 +11,7 @@ import {
 import { isTauri, setApiBase } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
 import { invalidateHardwareInfo } from "@/hooks/use-hardware-info";
+import type { AttachedServerControl } from "@/hooks/use-tauri-update";
 import {
   MANAGED_ENVIRONMENT_BUSY,
   MANAGED_ENVIRONMENT_UPDATING,
@@ -823,17 +824,21 @@ export function useTauriBackend() {
     };
   }, []);
 
-  // The update stops the attached server itself; leave attached mode without touching status.
-  function releaseExternalServer() {
-    stopExternalServerPoll();
-    setExternalServerPort(null);
-  }
+  // The update stops the attached server itself; these change the attachment, never the status.
+  const attachedServer: AttachedServerControl = {
+    pause: stopExternalServerPoll,
+    resume: startExternalServerPoll,
+    release: () => {
+      stopExternalServerPoll();
+      setExternalServerPort(null);
+    },
+  };
 
   return {
     status, logs, error, installDiskFull, isExternalServer, closing,
-    externalServerPort,
+    externalServerPort, attachedServer,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
-    startServer, stopServer, startInstall, releaseExternalServer,
+    startServer, stopServer, startInstall,
     retry, retryInstall, approveElevation, copyDiagnostics,
     // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,

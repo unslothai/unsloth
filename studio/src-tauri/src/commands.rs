@@ -873,12 +873,18 @@ pub async fn start_backend_update(
         process::stop_backend_for_mutation(&backend_state, &shutdown, Some(diagnostics.inner()))?;
         block_external_conflict(&[]).await?;
     } else {
-        // The user chose to stop the attached server; it only accepts this install's desktop login.
         if let Some(port) = stop_attached_port {
-            info!("Stopping the attached server on port {port} before update...");
-            tauri::async_runtime::spawn_blocking(move || process::stop_attached_backend(port))
-                .await
-                .map_err(|e| format!("stop attached server task failed: {e}"))??;
+            // As for an owned backend: another server blocks before this one is interrupted.
+            block_external_conflict(&[port]).await?;
+            // The shutdown sends the desktop secret, so only to a backend of this install.
+            if crate::preflight::attachable_backend_on(port).await {
+                info!("Stopping the attached server on port {port} before update...");
+                tauri::async_runtime::spawn_blocking(move || process::stop_attached_backend(port))
+                    .await
+                    .map_err(|e| format!("stop attached server task failed: {e}"))??;
+            } else {
+                info!("Port {port} no longer serves an attachable backend; nothing to stop");
+            }
         }
         block_external_conflict(&[]).await?;
     }

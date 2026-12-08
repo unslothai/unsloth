@@ -58,7 +58,7 @@ import { SttDownloadPrompt } from "@/features/settings/components/stt-download-p
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
 import { type BackendStatus, useTauriBackend } from "@/hooks/use-tauri-backend";
-import { useTauriUpdate } from "@/hooks/use-tauri-update";
+import { type AttachedServerControl, useTauriUpdate } from "@/hooks/use-tauri-update";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import {
@@ -563,18 +563,18 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
-  onReleaseExternalServer,
+  attachedServer,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
-  onReleaseExternalServer: () => void;
+  attachedServer: AttachedServerControl;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort, onReleaseExternalServer);
+  const update = useTauriUpdate(externalServerPort, attachedServer);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -795,7 +795,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
-    releaseExternalServer,
+    attachedServer,
   } = useTauriBackend();
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
@@ -1077,7 +1077,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
-              onReleaseExternalServer={releaseExternalServer}
+              attachedServer={attachedServer}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>

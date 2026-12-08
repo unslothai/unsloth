@@ -34,13 +34,15 @@ export function DesktopUpdateControl(): ReactElement | null {
     label = t("settings.about.update.desktopAvailable", {
       version: formatDesktopVersion(update.info.version),
     });
-    description = update.isExternalServer
-      ? t("settings.about.update.desktopExternalServer", {
-          port: update.externalServerPort ?? "",
-        })
-      : update.updatePolicyMode === "manual_linux_package"
+    // Manual first, as in the banner: Open release page stops nothing.
+    description =
+      update.updatePolicyMode === "manual_linux_package"
         ? t("settings.about.update.desktopManualInstall")
-        : t("settings.about.update.desktopAvailableDescription");
+        : update.isExternalServer
+          ? t("settings.about.update.desktopExternalServer", {
+              port: update.externalServerPort ?? "",
+            })
+          : t("settings.about.update.desktopAvailableDescription");
   } else if (checkFailed) {
     label = t("settings.about.update.desktopCheckFailed");
     // Keep the raw reason: failures come from the network, HTTP, manifest or updater.
