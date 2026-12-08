@@ -99,10 +99,15 @@ def resolve_embedding_bits(embedding_32bit = False, embedding_bits = None):
 
 
 def _dequantize_8bit(codes, absmax, code):
-    """float32 values of 8-bit blockwise codes (flat)."""
-    n = codes.numel()
-    scale = absmax.float().repeat_interleave(BLOCK_8BIT)[:n]
-    return code.to(codes.device)[codes.reshape(-1).long()] * scale.to(codes.device)
+    """float32 values of 8-bit blockwise codes (flat), decoded in chunks to bound the index scratch."""
+    codes, code = codes.reshape(-1), code.to(codes.device)
+    out = torch.empty(codes.numel(), dtype = torch.float32, device = codes.device)
+    for e0, e1 in _chunks_8bit(codes.numel()):
+        scale = (
+            absmax[e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].float().repeat_interleave(BLOCK_8BIT)
+        )
+        out[e0:e1] = code[codes[e0:e1].long()] * scale[: e1 - e0].to(codes.device)
+    return out
 
 
 def _quantize_8bit(x, code):
@@ -145,7 +150,8 @@ def _step_8bit_torch(
     seed,
     base = 0,
 ):
-    """8-bit blockwise state step, as the Triton kernel: non-finite gradient elements reset their moments."""
+    """8-bit blockwise state step, as the Triton kernel: a non-finite gradient element keeps its weight and resets
+    its moments."""
     code1, code2 = st["qmap1"].float(), st["qmap2"].float()
     work = p if p.is_contiguous() else p.contiguous()
     pf, gf = work.view(-1), g.reshape(-1)
@@ -161,6 +167,7 @@ def _step_8bit_torch(
         v = torch.where(finite, v * b2 + gg * gg * (1.0 - b2), torch.zeros_like(v))
         chunk = pf[e0:e1]
         x = chunk.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
+        x = torch.where(finite, x, chunk.float())
         idx = torch.arange(base + e0, base + e1, dtype = torch.int64, device = p.device)
         _round_to(chunk, x, idx, seed)
         _store_8bit(st, "1", m, e0, e1, code1)
@@ -938,6 +945,7 @@ class AdamW4bit(torch.optim.Optimizer):
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
         id_set = set(ids)
         saved, dense = {}, {}
+        saved_eps = {i: g.get("eps", 1e-8) for g in state_dict["param_groups"] for i in g["params"]}
         to_8bit = {
             i: (p, group)
             for i, (p, group) in zip(ids, self._slots())
@@ -950,9 +958,9 @@ class AdamW4bit(torch.optim.Optimizer):
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif key in id_set and isinstance(st, dict) and "m_codes" in st and key in to_8bit:
-                # Saved before embeddings moved to 8-bit state: requantize, as from float32 moments.
-                p, group = to_8bit[key]
-                dense[key] = _dequantize_4bit(st, _local(p).numel(), self._table, group["eps"])
+                # Saved before embeddings moved to 8-bit state: requantize, as from float32 moments (decoded
+                # one weight at a time, with the eps it was encoded with).
+                dense[key] = (st, saved_eps[key])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif key in id_set and isinstance(st, dict):
                 saved[key] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
@@ -973,7 +981,13 @@ class AdamW4bit(torch.optim.Optimizer):
         count = max(len(self.__dict__.get("_param_order", {})), len(slots))
         for index, (i, (p, group)) in enumerate(zip(ids, slots)):
             if i in dense:
-                values = self._load_dense(p, group, _seed_index(index, count, p), *dense[i])
+                moments = dense.pop(i)
+                if isinstance(moments[0], dict):
+                    moments = _dequantize_4bit(
+                        moments[0], _local(p).numel(), self._table, moments[1]
+                    )
+                values = self._load_dense(p, group, _seed_index(index, count, p), *moments)
+                del moments
             else:
                 values = {k: v.clone() for k, v in saved.get(i, {}).items()}
             for k, v in values.items():

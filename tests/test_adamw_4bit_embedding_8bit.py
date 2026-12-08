@@ -130,7 +130,7 @@ def test_8bit_torch_path_tracks_fp64_adamw(dtype):
     assert _update_err(p, ref, p0) < (0.03 if dtype is torch.float32 else 0.15)
 
 
-def test_8bit_non_finite_gradients_reset_the_element_like_the_kernel():
+def test_8bit_non_finite_gradients_like_the_kernel():
     p = torch.nn.Parameter(torch.randn(64, 256))
     opt = _make(p, (p.numel(),))
     opt._use_triton = False
@@ -145,7 +145,7 @@ def test_8bit_non_finite_gradients_reset_the_element_like_the_kernel():
     m = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float()).view(p.shape)
     v = A._dequantize_8bit(st["state2"], st["absmax2"], st["qmap2"].float()).view(p.shape)
     assert torch.isfinite(p).all() and m[3, 7] == 0 and v[3, 7] == 0
-    assert p[3, 7] == before[3, 7] * (1 - 1e-3 * 0.01)  # decay only, as the kernel writes it
+    assert p[3, 7] == before[3, 7]  # the kernel keeps the weight too
 
 
 def test_8bit_torch_path_chunks_large_weights(monkeypatch):
@@ -247,7 +247,7 @@ def test_8bit_triton_resume_continues_bitwise():
 def test_resume_checkpoint_saved_with_4bit_embedding_state():
     """A checkpoint with 4-bit embedding state loads into the default; the embedding moves to 8-bit state."""
 
-    def build(bits):
+    def build(bits, eps = 1e-8):
         torch.manual_seed(0)
         emb = torch.nn.Parameter(torch.randn(64, 128))
         w = torch.nn.Parameter(torch.randn(128, 128))
@@ -257,6 +257,7 @@ def test_resume_checkpoint_saved_with_4bit_embedding_state():
             opt = A.AdamW4bitFromTrainer(
                 [{"params": [emb, w], "weight_decay": 0.01}, {"params": [b], "weight_decay": 0.0}],
                 lr = 1e-3,
+                eps = eps,
                 embedding_bits = bits,
             )
         finally:
@@ -269,7 +270,7 @@ def test_resume_checkpoint_saved_with_4bit_embedding_state():
     old.step()
     m_old, _ = A._dequantize_4bit(old.state[ps[0]], ps[0].numel(), old._table, 1e-8)
 
-    new, qs = build(8)
+    new, qs = build(8, eps = 1e-3)  # moments decode with the checkpoint's eps
     new.load_state_dict(copy.deepcopy(old.state_dict()))
     assert [len(g["params"]) for g in new.param_groups] == [2, 1]
     st = new.state[qs[0]]
