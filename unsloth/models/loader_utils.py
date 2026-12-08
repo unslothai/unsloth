@@ -2681,8 +2681,12 @@ def _keep_fp8_checkpoint_for_int8(
 ):
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
         return False
-    # Layer offload refuses FP8 checkpoints.
-    if offload_layers:
+    # An explicit layer count refuses FP8 checkpoints ("auto" turns offload off for them instead).
+    if (
+        isinstance(offload_layers, int)
+        and not isinstance(offload_layers, bool)
+        and offload_layers > 0
+    ):
         return False
     # The probe below reads the Hugging Face Hub; a ModelScope run resolves its repos elsewhere.
     if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1":

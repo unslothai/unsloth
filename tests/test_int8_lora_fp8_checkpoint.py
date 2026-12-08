@@ -413,7 +413,8 @@ def test_mapper_keeps_16bit_where_the_fp8_load_would_fail(fp8_repo, monkeypatch)
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     # Layer offload refuses FP8 checkpoints.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = 8)
-    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = "auto")
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = "auto")
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", offload_layers = 0)
     # Offline: only when the FP8 weights are cached.
     cached = {"ok": False}
     monkeypatch.setattr(
