@@ -283,7 +283,7 @@ class _Run:
         return frame
 
     def _under(self, x: float, y: float, front: FrontWindow) -> FrontWindow:
-        return self.backend.window_at(x, y) or front
+        return policy.window_or_front(self.backend.window_at(x, y), front, x, y)
 
     def _on_own_window(self, x: float, y: float, front: FrontWindow) -> bool:
         """A click on a waiting Allow button there would be the model approving itself."""
