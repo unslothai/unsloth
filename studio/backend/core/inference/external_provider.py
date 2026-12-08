@@ -52,7 +52,7 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
-# custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
+# Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
     {
         "vllm",
@@ -110,6 +110,8 @@ _GEMINI_NO_PRESENCE_PENALTY = re.compile(
 _gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
+# Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
+_listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -128,6 +130,21 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     meta = entry.get("meta")
     return _positive_int(meta.get("n_ctx") if isinstance(meta, dict) else None) or _positive_int(
         entry.get("max_model_len")
+    )
+
+
+def _listed_window(entry: dict[str, Any]) -> Optional[int]:
+    top = entry.get("top_provider")
+    widest = _positive_int(entry.get("context_length"))
+    routed = _positive_int(top.get("context_length") if isinstance(top, dict) else None)
+    if widest and routed:
+        # OpenRouter's context_length is the widest route; the default route may be narrower.
+        return min(widest, routed)
+    return (
+        widest
+        or _positive_int(entry.get("context_window"))
+        or _positive_int(entry.get("max_context_length"))
+        or routed
     )
 
 
@@ -1626,12 +1643,14 @@ class ExternalProviderClient:
         *,
         api_type: str = "chat_completions",
         reasoning_config: Optional[dict] = None,
+        request_usage: bool = False,
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
     ):
         if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
             raise ValueError("GitHub Copilot subscription routing is fixed.")
         self.provider_type = provider_type
+        self.request_usage = request_usage and provider_type == "custom"
         self.api_type = api_type if provider_type == "custom" else "chat_completions"
         self.reasoning_config = (
             normalize_provider_reasoning_config(reasoning_config)
@@ -1981,6 +2000,7 @@ class ExternalProviderClient:
         if stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
+            or self.request_usage
             or (
                 self.provider_type == "custom"
                 and (self._engine is not None or self._known_served_window(model))
@@ -7795,11 +7815,12 @@ class ExternalProviderClient:
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
-        entry = by_id.get(model) or next(
+        matched = by_id.get(model) or next(
             (e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]),
-            # a single-model llama-server serves its only model for any requested id.
-            entries[0] if len(entries) == 1 else None,
+            None,
         )
+        # a single-model llama-server serves its only model for any requested id.
+        entry = matched or (entries[0] if len(entries) == 1 else None)
         if entry is None:
             return None
         window = _reported_window(entry)
@@ -7809,8 +7830,14 @@ class ExternalProviderClient:
             window = _reported_window(by_id[parent])
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
-        if window is not None or entry.get("owned_by") != "llamacpp":
+        if window is not None:
             return window
+        if entry.get("owned_by") != "llamacpp":
+            # A gateway listing one other model may still accept this id: its window is not ours.
+            listed = _listed_window(entry) if matched is not None else None
+            key = (self.provider_type, self.base_url, self._credential_digest(), model)
+            _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, listed)
+            return None
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
         entry_id = entry.get("id")
         props = await _client().get(
@@ -7886,10 +7913,20 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for stale in [k for k, (expiry, _) in _served_windows.items() if expiry <= now]:
-            del _served_windows[stale]
+        for cache in (_served_windows, _listed_windows):
+            for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
+                del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
         return window
+
+    async def listed_context_window(self, model: str) -> Optional[int]:
+        """A custom gateway's /v1/models window (context_length and kin), read with the served one."""
+        if self.provider_type != "custom":
+            return None
+        await self.served_context_window(model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _listed_windows.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def catalog_context_window(self, model: str) -> Optional[int]:
         """A hosted provider's listed window: Anthropic and Gemini input limits, OpenRouter context_length."""
