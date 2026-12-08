@@ -6609,8 +6609,23 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         )
                     except Exception:
                         _pk_bin_plan = _pk_multirow = None
-                    if _pk_bin_plan is not None:
+                    # A per-document model re-pads each bin to (documents, longest): cap that, not the flat sum.
+                    _pk_per_doc = (
+                        getattr(unwrapped_model, "_unsloth_packed_rows_per_document", False) is True
+                    )
+                    if _pk_bin_plan is not None and _pk_per_doc:
+                        try:
+                            _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap, padded = True)
+                        except TypeError:
+                            _pk_bins = (
+                                None  # unsloth_zoo without padded bins: score on the padded loop
+                            )
+                    elif _pk_bin_plan is not None:
                         _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap)
+                    elif _pk_per_doc:
+                        _pk_bins = (
+                            [(0, total_rows)] if len(_pk_nz_cpu) * _pk_maxseg <= _pk_cap else None
+                        )
                     else:
                         _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
                     if _pk_bins is not None and len(_pk_bins) > 1:

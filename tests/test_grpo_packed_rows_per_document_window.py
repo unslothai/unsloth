@@ -74,3 +74,62 @@ def test_rloo_packed_layout_window_cap(per_document, packs):
     assert (layout is not None) is packs
     if packs:
         assert layout[1] == [12, 12]
+
+
+def _nograd_bin_plan():
+    tree = ast.parse((MODELS / "rl_replacements.py").read_text(encoding = "utf-8"))
+    nodes = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and target.id == "_pk_per_doc":
+                nodes["flag"] = node
+        if (
+            isinstance(node, ast.If)
+            and "_pk_per_doc" in ast.unparse(node.test)
+            and "_pk_bin_plan" in ast.unparse(node.test)
+        ):
+            nodes.setdefault("plan", node)
+    assert set(nodes) == {"flag", "plan"}
+    code = compile(ast.Module(body = [nodes["flag"], nodes["plan"]], type_ignores = []), "plan", "exec")
+
+    def run(model, lengths, cap, planner):
+        nz = [n for n in lengths if n > 0]
+        scope = {
+            "unwrapped_model": model,
+            "_pk_bin_plan": planner,
+            "_pk_len_cpu": lengths,
+            "_pk_cap": cap,
+            "_pk_nz_cpu": nz,
+            "_pk_maxseg": max(nz),
+            "_pk_T": sum(lengths),
+            "total_rows": len(lengths),
+        }
+        exec(code, {}, scope)
+        return scope["_pk_bins"]
+
+    return run
+
+
+def test_nograd_bins_cap_repadded_tokens_for_per_document_models():
+    calls = []
+
+    def planner(lengths, cap, **kw):
+        calls.append(kw)
+        return [(0, len(lengths))]
+
+    def old_planner(lengths, cap):
+        return [(0, len(lengths))]
+
+    plan = _nograd_bin_plan()
+    lengths = [2000, 250, 250, 250]
+    assert plan(_model(128), lengths, 4096, planner) == [(0, 4)] and calls.pop() == {}
+    assert plan(_model(128, True), lengths, 4096, planner) == [(0, 4)] and calls.pop() == {
+        "padded": True
+    }
+    # an unsloth_zoo planner without padded bins: the padded loop runs
+    assert plan(_model(128, True), lengths, 4096, old_planner) is None
+    # no planner at all: one bin only when the re-padded batch fits
+    assert plan(_model(128, True), lengths, 4096, None) is None
+    assert plan(_model(128, True), lengths, 8000, None) == [(0, 4)]
+    assert plan(_model(128), lengths, 4096, None) == [(0, 4)]
