@@ -1404,7 +1404,11 @@ def status(transformer: Any) -> Optional[dict]:
 
 def _card_free_total_mib(device: Any) -> tuple:
     import torch
-    free, total = torch.cuda.mem_get_info(device)
+
+    from utils.hardware import trusted_mem_get_info
+
+    # ROCm over-reports free memory (Windows WDDM, Linux missing other users): capped like every other planner probe
+    free, total = trusted_mem_get_info(device, module = torch.cuda)
     return int(free // 2**20), int(total // 2**20)
 
 

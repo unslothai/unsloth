@@ -311,3 +311,29 @@ def test_tp_drops_the_one_card_measured_reserve_and_decode_lend():
     one_card = SimpleNamespace(transformer = _tiny(), _unsloth_measured_reserve = 512)
     assert D._drop_measured_reserve_for_layer_split(one_card, _plan()) is False
     assert one_card._unsloth_measured_reserve == 512
+
+
+def test_tp_render_records_no_one_card_peak(monkeypatch):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_measured_peaks as mp
+
+    class _Probe:
+        def __init__(self, device):
+            self.device = device
+
+    monkeypatch.setattr(mp, "PeakProbe", _Probe)
+    monkeypatch.setattr(mp, "enabled", lambda: True)
+    monkeypatch.setattr(D, "stream_window_pad_mib", lambda pipe: 0)
+    m = _tiny()
+    pipe = SimpleNamespace(
+        transformer = m,
+        _unsloth_peak_identity = ("x", "q|vae:full|attn:native", "off"),
+        vae = SimpleNamespace(use_tiling = False, use_slicing = False),
+    )
+    state = SimpleNamespace(
+        pipe = pipe, device = "cuda:0", attention_backend = None, speed_mode = "off", transformer_cache = None
+    )
+    assert D._start_peak_probe(state) is not None
+    tp2.install(m, CPU2)
+    # a shard's half-width peak on card 0 would land under the one-card key
+    assert D._start_peak_probe(state) is None
