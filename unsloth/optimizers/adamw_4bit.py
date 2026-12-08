@@ -1046,18 +1046,58 @@ class AdamW4bitFromTrainer(AdamW4bit):
         params = list(params)
         bits = resolve_embedding_bits(embedding_32bit, embedding_bits)
         self.embedding_bits = bits
-        if bits != 4 and self._embedding_numels:
-            moved = []
+        # Per input group: [(output group, position)] of each weight, to load checkpoints saved before the split.
+        self._unsplit = None
+        if bits != 4 and self._embedding_numels and all(isinstance(g, dict) for g in params):
+            kept, moved, places = [], [], []
             for group in params:
-                if not isinstance(group, dict):
-                    continue
-                keep = [p for p in group["params"] if p.numel() not in self._embedding_numels]
-                emb = [p for p in group["params"] if p.numel() in self._embedding_numels]
+                keep, emb, slots = [], [], []
+                for p in group["params"]:
+                    side = emb if p.numel() in self._embedding_numels else keep
+                    slots.append((side is emb, len(side)))
+                    side.append(p)
+                if keep:
+                    kept.append({**group, "params": keep})
                 if emb:
-                    group["params"] = keep
                     moved.append({**group, "params": emb, "optim_bits": bits})
-            params = [g for g in params if not isinstance(g, dict) or g["params"]] + moved
+                places.append(
+                    [(len(moved) - 1 if e else len(kept) - 1, e, pos) for e, pos in slots]
+                )
+            if moved:
+                self._unsplit = [
+                    [(len(kept) + j if e else j, pos) for j, e, pos in group] for group in places
+                ]
+                params = kept + moved
         super().__init__(params, **kwargs)
+
+    def load_state_dict(self, state_dict):
+        saved = state_dict.get("param_groups", [])
+        unsplit = self.__dict__.get("_unsplit")
+        if (
+            unsplit
+            and not any("optim_bits" in g for g in saved)
+            and [len(g["params"]) for g in saved] == [len(u) for u in unsplit]
+        ):
+            state_dict = self._split_saved(state_dict, unsplit)
+        return super().load_state_dict(state_dict)
+
+    def _split_saved(self, state_dict, unsplit):
+        """A checkpoint saved with 4-bit embedding state (one group per Trainer group): split it like __init__."""
+        groups = [None] * len(self.param_groups)
+        state = dict(state_dict["state"])
+        for saved, places in zip(state_dict["param_groups"], unsplit):
+            for i, (j, pos) in zip(saved["params"], places):
+                if groups[j] is None:
+                    groups[j] = {**saved, "params": [None] * len(self.param_groups[j]["params"])}
+                    if "optim_bits" in self.param_groups[j]:
+                        groups[j]["optim_bits"] = self.param_groups[j]["optim_bits"]
+                groups[j]["params"][pos] = i
+                st = state.get(i)
+                if "optim_bits" in groups[j] and isinstance(st, dict) and "m_codes" in st:
+                    p = self.param_groups[j]["params"][pos]
+                    m, v = _dequantize_4bit(st, _local(p).numel(), self._table, saved["eps"])
+                    state[i] = {"step": st["step"], "exp_avg": m, "exp_avg_sq": v}
+        return {**state_dict, "state": state, "param_groups": groups}
 
 
 def _patch_trainer_get_optimizer_cls_and_kwargs():

@@ -214,3 +214,48 @@ def test_8bit_triton_resume_continues_bitwise():
     opt.step()
     opt2.step()
     assert opt2.kernel_8bit_calls == 1 and torch.equal(p, q)
+
+
+def test_resume_checkpoint_saved_with_4bit_embedding_state():
+    """A checkpoint from before the split (embedding_bits=4, Trainer groups) loads into the default layout."""
+
+    def build(bits):
+        torch.manual_seed(0)
+        emb = torch.nn.Parameter(torch.randn(64, 128))
+        w = torch.nn.Parameter(torch.randn(128, 128))
+        b = torch.nn.Parameter(torch.randn(128))
+        A.AdamW4bitFromTrainer._embedding_numels = (emb.numel(),)
+        try:
+            opt = A.AdamW4bitFromTrainer(
+                [{"params": [emb, w], "weight_decay": 0.01}, {"params": [b], "weight_decay": 0.0}],
+                lr = 1e-3,
+                embedding_bits = bits,
+            )
+        finally:
+            A.AdamW4bitFromTrainer._embedding_numels = ()
+        return opt, (emb, w, b)
+
+    old, ps = build(4)
+    for p in ps:
+        p.grad = torch.randn_like(p)
+    old.step()
+    m_old, _ = A._dequantize_4bit(old.state[ps[0]], ps[0].numel(), old._table, 1e-8)
+
+    new, qs = build(8)
+    new.load_state_dict(copy.deepcopy(old.state_dict()))
+    assert [
+        (len(g["params"]), g.get("optim_bits"), g["weight_decay"]) for g in new.param_groups
+    ] == [
+        (1, None, 0.01),
+        (1, None, 0.0),
+        (1, 8, 0.01),
+    ]
+    st = new.state[qs[0]]
+    assert "state1" in st and float(st["step"]) == 1
+    m_new = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float())
+    assert ((m_new - m_old).norm() / m_old.norm()).item() < 0.02
+    assert torch.equal(new.state[qs[1]]["m_codes"], old.state[ps[1]]["m_codes"])
+    for p in qs:
+        p.grad = torch.randn_like(p)
+    new.step()
+    assert all(float(new.state[p]["step"]) == 2 for p in qs)
