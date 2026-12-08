@@ -956,6 +956,9 @@ class TrainingStartRequest(BaseModel):
             )
         if objective == "grpo" and not self.grpo_rewards:
             raise ValueError("GRPO needs at least one reward.")
+        if objective == "grpo" and not any(r.weight for r in self.grpo_rewards):
+            # Zero weights leave every group advantage at 0: no learning signal.
+            raise ValueError("GRPO needs at least one reward with a weight other than 0.")
         if objective == "grpo" and len(
             {_normalized_reward_name(r.name) for r in self.grpo_rewards}
         ) != len(self.grpo_rewards):

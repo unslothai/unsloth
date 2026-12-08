@@ -207,6 +207,15 @@ def _as_messages(value: Any, role: str) -> list[dict]:
     return [{"role": role, "content": "" if value is None else str(value)}]
 
 
+def _has_reply(messages: list[dict]) -> bool:
+    """Some assistant turn says something: text, or a tool call."""
+    return any(
+        m.get("role") == "assistant"
+        and (m.get("tool_calls") or str(m.get("content") or "").strip())
+        for m in messages
+    )
+
+
 def _split_conversation(value: Any) -> tuple[list[dict], list[dict]]:
     """(context, reply): preference datasets often store chosen/rejected as the whole conversation."""
     messages = _as_messages(value, "assistant")
@@ -319,8 +328,8 @@ def format_rl_dataset(
                 ("chosen", chosen, chosen_cell),
                 ("rejected", rejected, rejected_cell),
             ):
-                if not branch or cell is None or (isinstance(cell, str) and not cell.strip()):
-                    # An empty cell (null, blank, []) has no reply to prefer or to reject.
+                if not _has_reply(branch) or cell is None:
+                    # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
                     raise ValueError(
                         f"{objective.upper()} needs a chosen and a rejected reply in every row; "
                         f"a row has an empty {name} cell."
@@ -389,12 +398,23 @@ def _has_tool_ended_prompts(dataset) -> bool:
     )
 
 
+def _holds_padding(value: Any) -> bool:
+    # What _without_nulls drops: a None at any depth, except inside tool-call arguments.
+    if value is None:
+        return True
+    if isinstance(value, dict):
+        return any(v is None or (k != "arguments" and _holds_padding(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_holds_padding(v) for v in value)
+    return False
+
+
 def _has_null_fields(dataset) -> bool:
     prompts = (
         dataset["prompt"] if "prompt" in (getattr(dataset, "column_names", None) or []) else []
     )
     return any(
-        isinstance(m, dict) and any(v is None for k, v in m.items() if k != "content")
+        isinstance(m, dict) and any(_holds_padding(v) for k, v in m.items() if k != "content")
         for p in prompts
         if isinstance(p, list)
         for m in p
@@ -422,14 +442,17 @@ def render_grpo_prompts(
         _row_template_kwargs({"chat_template_kwargs": k}) for k in dataset["chat_template_kwargs"]
     )
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
-    if not (thinking or nulls or tools or row_kwargs or _has_tool_ended_prompts(dataset)):
-        return (dataset.remove_columns(drop) if drop else dataset), False
-    kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
-    # A text prompt loses TRL's assistant prefill, so keep it for the rewards (make_reward_func).
+    # TRL drops an assistant prefill's continuation, and the rewards need the prefill
+    # (make_reward_func): such prompts are rendered here, and the prefill kept beside them.
     prefills = any(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]
     )
+    if not (
+        thinking or nulls or tools or row_kwargs or prefills or _has_tool_ended_prompts(dataset)
+    ):
+        return (dataset.remove_columns(drop) if drop else dataset), False
+    kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
 
     def render(row: dict) -> dict:
         row_tools = _row_tools(row)
