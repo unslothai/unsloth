@@ -18,14 +18,21 @@ def model_training_recommendations(
 
 
 # default.yaml carries the adapter rate measured on text models (5x the old 2e-4). That rate was not measured on
-# vision, audio or embedding models, so those keep 2e-4 when they have no recipe of their own.
+# vision, audio or embedding models, so those keep 2e-4 when they have no recipe of their own. So does a model
+# whose config.json could not be read (a local folder or GGUF without one, offline, gated): its vision / audio
+# checks have nothing to go on and report False.
 NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
 
 
 def non_text_fallback_defaults(
-    config: dict, *, is_vision: bool, is_audio: bool, is_embedding: bool
+    config: dict,
+    *,
+    is_vision: bool,
+    is_audio: bool,
+    is_embedding: bool,
+    modality_known: bool = True,
 ) -> dict:
-    if not (is_vision or is_audio or is_embedding):
+    if modality_known and not (is_vision or is_audio or is_embedding):
         return config
     return {
         **config,

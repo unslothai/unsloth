@@ -1826,6 +1826,7 @@ async def get_model_config(
 
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
+            config_read = False
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
                 from utils.transformers_version import _load_config_json
@@ -1833,6 +1834,7 @@ async def get_model_config(
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
+                    config_read = True
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1870,6 +1872,7 @@ async def get_model_config(
                     is_vision = is_vision,
                     is_audio = audio_type is not None,
                     is_embedding = is_embedding,
+                    modality_known = config_read,
                 )
             config_dict = model_training_recommendations(
                 config_dict,

@@ -56,3 +56,12 @@ def test_a_non_text_model_without_a_recipe_keeps_the_old_rate(flags):
     assert training["optim"] == "adamw_8bit"
     assert float(training["learning_rate"]) == pytest.approx(2e-4)
     assert training["max_steps"] == config["training"]["max_steps"]
+
+
+def test_a_model_whose_config_could_not_be_read_keeps_the_old_rate():
+    # A local folder or GGUF without config.json, or an offline / gated repo: the vision check says False.
+    config = load_model_defaults("default")
+    flags = {"is_vision": False, "is_audio": False, "is_embedding": False}
+    training = non_text_fallback_defaults(config, **flags, modality_known = False)["training"]
+    assert float(training["learning_rate"]) == pytest.approx(2e-4)
+    assert non_text_fallback_defaults(config, **flags, modality_known = True) is config
