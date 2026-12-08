@@ -1770,6 +1770,72 @@ def test_mlx_worker_helpers_cover_cli_paths(tmp_path, monkeypatch):
     ) == str((tmp_path / "cli-out").resolve())
 
 
+def test_mlx_default_output_dir_keeps_the_project_name_like_cuda(monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+    from utils.training_runs import build_default_output_dir_name
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+    model = "unsloth/Qwen3-0.6B"
+
+    resolved = _resolve_mlx_output_dir({"project_name": "Sales Assistant"}, model)
+
+    # The torch path names this run with the same builder; the two must not drift apart again.
+    assert resolved == str(
+        resolve_output_dir(build_default_output_dir_name(model, "Sales Assistant"))
+    )
+    assert Path(resolved).name == "unsloth_Qwen3-0.6B__project-sales-assistant_1771227800"
+
+
+@pytest.mark.parametrize("config", [{}, {"project_name": None}, {"project_name": "  "}])
+def test_mlx_default_output_dir_without_a_project_is_unchanged(monkeypatch, config):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+
+    assert _resolve_mlx_output_dir(config, "unsloth/Qwen3-0.6B") == str(
+        resolve_output_dir("unsloth_Qwen3-0.6B_1771227800")
+    )
+
+
+def test_mlx_default_output_dir_escapes_a_project_marker_in_the_model_like_cuda(monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.training_runs import build_default_output_dir_name
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+    model = "org/foo__project-bar"
+
+    # Without a project name the torch builder still escapes the marker, so the model reads back.
+    name = Path(_resolve_mlx_output_dir({}, model)).name
+    assert name == build_default_output_dir_name(model, None)
+    assert name == "org_foo__project--bar_1771227800"
+
+
+def test_mlx_explicit_output_dir_ignores_the_project_name(tmp_path, monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+
+    monkeypatch.chdir(tmp_path)
+    model = "unsloth/Qwen3-0.6B"
+
+    assert _resolve_mlx_output_dir(
+        {"output_dir": "my-run", "project_name": "Sales Assistant"}, model
+    ) == str(resolve_output_dir("my-run"))
+    assert _resolve_mlx_output_dir(
+        {
+            "output_dir": "cli-out",
+            "allow_external_output_dir": True,
+            "project_name": "Sales Assistant",
+        },
+        model,
+    ) == str((tmp_path / "cli-out").resolve())
+
+
 def test_run_mlx_training_process_applies_side_effects_before_hardware_detection(monkeypatch):
     _load_trainer_module(monkeypatch, "mlx")
     from core.training import worker
