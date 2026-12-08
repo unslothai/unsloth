@@ -4880,7 +4880,7 @@ def _gemm_probe_jobs(index: int) -> list:
     if (
         tma is not None
         and _tensor_descriptor() is not None
-        and _stored_verdict(index, f"tma|{_cfg_key(tma)}") is None
+        and not isinstance(_stored_verdict(index, f"tma|{_cfg_key(tma)}"), bool)
     ):
         jobs.append(partial(_probe, index, tma, tma = True))
     return jobs
