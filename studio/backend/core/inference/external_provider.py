@@ -1788,6 +1788,13 @@ class ExternalProviderClient:
                 return True
         return info.get("openai_compatible", True)
 
+    @property
+    def folds_unseen_reasoning(self) -> bool:
+        """Usage counts hidden or summarized thinking with no reasoning split (Anthropic, Copilot)."""
+        if self.provider_type == "github_copilot":
+            return True
+        return not self._is_openai_compatible() and self.provider_type != "gemini"
+
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -8565,6 +8572,213 @@ def _with_fastflowlm_timings(line: str) -> str:
         return line
     chunk["timings"] = timings
     return "data: " + _json.dumps(chunk)
+
+
+def _int_field(container: Any, field: str) -> Optional[int]:
+    value = container.get(field) if isinstance(container, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+_MIN_RATE_WINDOW_S = 0.05
+_RAW_REASONING_SHARE = 0.5
+_CHARS_PER_TOKEN = 4.0
+
+
+class _Span:
+    """Clock span of one kind of streamed text, with the characters its first chunk carried."""
+
+    __slots__ = ("first", "last", "first_chars", "chars")
+
+    def __init__(self) -> None:
+        self.first: Optional[float] = None
+        self.last: Optional[float] = None
+        self.first_chars = 0
+        self.chars = 0
+
+    def add(self, now: float, chars: int) -> None:
+        if chars <= 0:
+            return
+        if self.first is None:
+            self.first = now
+            self.first_chars = chars
+        self.last = now
+        self.chars += chars
+
+    @property
+    def seconds(self) -> float:
+        return self.last - self.first if self.first is not None else 0.0
+
+
+def _studio_timings(
+    usage: dict[str, Any], start: float, streamed: _Span, answer: _Span
+) -> Optional[dict[str, Any]]:
+    """llama-server-shaped timings from provider usage and Studio's own clock."""
+    completion = _int_field(usage, "completion_tokens")
+    if completion is None:
+        return None
+    reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
+    split = reasoning is not None and 0 < reasoning <= completion
+    if split:
+        # Reasoning streamed at about its counted length is the reasoning itself: rate the
+        # whole reply. A summary or hidden reasoning is far shorter: rate the answer alone.
+        # A short answer's chars/token is noisy, so a fixed prior also counts.
+        reasoning_chars = streamed.chars - answer.chars
+        streamed_reasoning = reasoning_chars / _CHARS_PER_TOKEN
+        if answer.chars and completion > reasoning:
+            streamed_reasoning = max(
+                streamed_reasoning, reasoning_chars * (completion - reasoning) / answer.chars
+            )
+        split = streamed_reasoning < _RAW_REASONING_SHARE * reasoning
+    span = answer if split else streamed
+    tokens = completion - reasoning if split else completion
+    # "studio": prompt_ms is time to first token, network included.
+    timings: dict[str, Any] = {
+        "source": "studio",
+        "predicted_n": tokens,
+        "predicted_ms": span.seconds * 1000.0,
+    }
+    # A reply landing in one burst has no measurable decode window, and the
+    # first chunk's tokens were generated before the window opened.
+    after_first = span.chars - span.first_chars
+    if tokens >= 1 and span.seconds >= _MIN_RATE_WINDOW_S and after_first > 0:
+        timings["predicted_per_second"] = tokens * after_first / span.chars / span.seconds
+    cached = _int_field(usage.get("prompt_tokens_details"), "cached_tokens")
+    if cached is None:
+        cached = _int_field(usage, "cache_read_input_tokens")
+    if cached is not None:
+        timings["cache_n"] = cached
+    prompt = _int_field(usage, "prompt_tokens")
+    if prompt is not None:
+        prompt_n = max(prompt - (cached or 0), 0)
+        timings["prompt_n"] = prompt_n
+        # Time to first token can span reasoning that never streamed, so it is not prompt time.
+        # No prompt speed: queueing and network dominate a remote time to first token.
+        if not split:
+            timings["prompt_ms"] = (streamed.first - start) * 1000.0
+    return timings
+
+
+def _texts_len(value: Any) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list):
+        return sum(_texts_len(item) for item in value)
+    return _texts_len(value.get("text")) if isinstance(value, dict) else 0
+
+
+def _split_think(text: str, in_think: bool) -> tuple[int, int, bool]:
+    """(reasoning chars, answer chars, still inside <think>) of one content string."""
+    reasoning = answer = 0
+    while text:
+        tag = "</think>" if in_think else "<think>"
+        cut = text.find(tag)
+        piece = len(text) if cut < 0 else cut
+        if in_think:
+            reasoning += piece
+        else:
+            answer += piece
+        if cut < 0:
+            break
+        text = text[cut + len(tag) :]
+        in_think = not in_think
+    return reasoning, answer, in_think
+
+
+def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
+    """(reasoning chars, answer chars, still inside <think>) generated in one delta.
+
+    Replay metadata (signatures, encrypted reasoning, Gemini part echoes) is not generated text.
+    """
+    details = delta.get("reasoning_details")
+    detail_chars = sum(
+        _texts_len(part.get("text")) + _texts_len(part.get("summary"))
+        for part in (details if isinstance(details, list) else ())
+        if isinstance(part, dict)
+    )
+    # OpenRouter repeats one thought in `reasoning` and `reasoning_details`: count it once.
+    reasoning = max(
+        _texts_len(delta.get("reasoning_content")), _texts_len(delta.get("reasoning")), detail_chars
+    )
+    answer = _texts_len(delta.get("refusal"))
+    content = delta.get("content")
+    if isinstance(content, str):
+        # Responses and inline-think providers stream reasoning as <think> content.
+        r, a, in_think = _split_think(content, in_think)
+        reasoning += r
+        answer += a
+    elif isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            # Magistral streams thinking parts.
+            if part.get("type") in ("thinking", "reasoning"):
+                reasoning += _texts_len(part.get("thinking") or part.get("text"))
+            else:
+                answer += _texts_len(part.get("text"))
+    calls = delta.get("tool_calls")
+    for call in calls if isinstance(calls, list) else ():
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict):
+            answer += _texts_len(function.get("name")) + _texts_len(function.get("arguments"))
+    return reasoning, answer, in_think
+
+
+async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
+    """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
+    start = time.monotonic()
+    streamed = _Span()
+    answer = _Span()
+    in_think = False
+    upstream_timed = False
+    generated_image = False
+    try:
+        async for line in upstream:
+            if upstream_timed or not line.startswith("data:"):
+                yield line
+                continue
+            try:
+                chunk = _json.loads(line[len("data:") :])
+            except ValueError:
+                yield line
+                continue
+            if not isinstance(chunk, dict):
+                yield line
+                continue
+            if "timings" in chunk:
+                upstream_timed = True
+                yield line
+                continue
+            event = chunk.get("_toolEvent")
+            if isinstance(event, dict) and event.get("image_b64"):
+                generated_image = True
+            reasoning_chars = answer_chars = 0
+            choices = chunk.get("choices")
+            for choice in choices if isinstance(choices, list) else ():
+                delta = choice.get("delta") if isinstance(choice, dict) else None
+                if isinstance(delta, dict):
+                    r, a, in_think = _delta_text(delta, in_think)
+                    reasoning_chars += r
+                    answer_chars += a
+            if reasoning_chars or answer_chars:
+                now = time.monotonic()
+                streamed.add(now, reasoning_chars + answer_chars)
+                answer.add(now, answer_chars)
+            usage = chunk.get("usage")
+            if streamed.first is not None and isinstance(usage, dict):
+                # Generation ends at the last delta, not the trailing usage chunk.
+                timings = _studio_timings(usage, start, streamed, answer)
+                # Usage counts a generated image's tokens, which never enter the text spans.
+                if timings is not None and generated_image:
+                    timings.pop("predicted_per_second", None)
+                if timings is not None:
+                    chunk["timings"] = timings
+                    line = "data: " + _json.dumps(chunk)
+            yield line
+    finally:
+        aclose = getattr(upstream, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(RuntimeError, GeneratorExit, StopAsyncIteration):
+                await aclose()
 
 
 def _error_sse_line(
