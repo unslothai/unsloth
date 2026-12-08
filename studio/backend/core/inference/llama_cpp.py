@@ -29054,9 +29054,7 @@ class LlamaCppBackend:
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
                     # Not download_cancel_event: the clear below has not consumed a prior unload yet.
-                    cancel_event = _SinceEpochCancelEvent(
-                        self, _load_entry_epoch, load_cancel_event
-                    ),
+                    cancel_event = _SinceEpochCancelEvent(self, _load_entry_epoch, load_cancel_event),
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.

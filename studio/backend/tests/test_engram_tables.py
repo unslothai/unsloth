@@ -1519,7 +1519,6 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
     @staticmethod
     def _load(backend, intent, load_cancel_event):
         import inspect
-
         return inspect.unwrap(LlamaCppBackend.load_model)(
             backend, intent, load_cancel_event = load_cancel_event
         )
@@ -1538,7 +1537,6 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
     @pytest.mark.parametrize("with_request_event", [True, False])
     def test_a_finished_unload_does_not_cancel_the_next_engram_load(self, hub, with_request_event):
         import threading
-
         backend = self._backend(unloaded = True)
         with pytest.raises(_ReachedHub):
             self._load(backend, self._intent(), threading.Event() if with_request_event else None)
@@ -1559,7 +1557,11 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
         backend = self._backend(unloaded = True)
         seen = {}
 
-        def resolve(*_a, cancel_event = None, **_k):
+        def resolve(
+            *_a,
+            cancel_event = None,
+            **_k,
+        ):
             backend._cancel_event.set()
             backend._unload_epoch += 1
             seen["cancelled"] = cancel_event.is_set()
