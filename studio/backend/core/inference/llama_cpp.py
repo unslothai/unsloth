@@ -6753,9 +6753,7 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
 # RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
 # (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
-# (3090 1.16-1.22, 4090 1.13-1.14, 5060 Ti 1.10-1.13); the integrated RTX Spark ("unified") peaks at 5. Studio's MTP
-# rule gave 2. An AMD APU ("apu", Strix Halo gfx1151 on ROCm, AMD CI 12-08) peaks at 3: n2 1.04, n3 1.12, n5 1.09,
-# n7 0.97 (A/A n3 1.12); on Vulkan it is "vulkan" and also peaks at 3 (1.08 / 1.11 / 1.09 / 0.92).
+# The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
 # Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
@@ -13865,8 +13863,6 @@ class LlamaCppBackend:
         return "cuda"
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
-        """_mtp_draft_gpu_backend, with "unified" split into "apu" (an AMD APU) and "unified" (an integrated CUDA SoC):
-        DFlash2 peaks at different depths on the two. The MTP rules keep the shared "unified"."""
         kind = self._mtp_draft_gpu_backend(binary)
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 

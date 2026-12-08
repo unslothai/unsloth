@@ -2,9 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A DFlash sidecar drafts its own default depth when nothing names one: 3 on discrete CUDA (resident or with
-the routed experts spilled to host RAM), 5 on an integrated CUDA SoC ("unified", RTX Spark), 3 on an AMD APU
-("apu", Strix Halo; _mtp_draft_gpu_backend calls it "unified" too), 3 on every backend not measured yet,
-always clamped to the drafter's trained block size - 1. Before, a DFlash load fell through to the MTP depth
+the routed experts spilled to host RAM), 5 on an integrated CUDA SoC ("unified"), 3 elsewhere, not the MTP depth
 rule (2 for Qwen4). A user depth still wins, and MTP loads keep the MTP rule."""
 
 from __future__ import annotations
@@ -79,10 +77,10 @@ def test_the_measured_depths():
     [
         ("cuda", False, False, 3),
         ("cuda", False, True, 3),
-        ("unified", False, False, 5),  # RTX Spark / GB10
-        ("unified", True, False, 3),  # AMD APU on ROCm (Strix Halo)
+        ("unified", False, False, 5),
+        ("unified", True, False, 3),
         ("unified", True, True, 3),
-        ("vulkan", True, False, 3),  # AMD APU on Vulkan: _mtp_draft_gpu_backend says "vulkan"
+        ("vulkan", True, False, 3),
         ("rocm", False, False, 3),
         ("vulkan", False, False, 3),
         ("metal", False, False, 3),
@@ -145,7 +143,6 @@ def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind, amd_apu):
     ],
 )
 def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expected):
-    """Only DFlash sees "apu"; _mtp_draft_gpu_backend (and so every MTP rule) still says "unified"."""
     backend = _flags_backend(monkeypatch)
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
@@ -154,7 +151,7 @@ def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expe
 
 
 def test_an_amd_apu_keeps_the_old_qwen4_mtp_depth(monkeypatch):
-    """#22210's deeper new-head depth is for discrete CUDA / ROCm only; an APU ("unified" or "vulkan") keeps 2."""
+    """#22210's deeper new-head depth is for discrete CUDA / ROCm only; "unified" and "vulkan" keep 2."""
     assert "unified" not in lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS
     assert "vulkan" not in lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS
     backend = _flags_backend(monkeypatch)
