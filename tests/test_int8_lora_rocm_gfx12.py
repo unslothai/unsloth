@@ -111,8 +111,13 @@ def test_availability_helpers_answer_from_the_loader_checks(monkeypatch):
     assert ok is False and "no GPU 3" in why
 
 
-def test_rocm_min_hidden_is_measured_wider():
-    src = open(i8.__file__, encoding = "utf-8").read()
-    # Qwen3-1.7B (2048) measured slower than bf16 on RDNA4, Qwen3-4B (2560) faster: ROCm starts at 2560.
-    assert '"2560" if is_rocm_torch(torch) else "2048"' in src
-    assert i8.MIN_HIDDEN == (2560 if i8.is_rocm_torch(torch) else 2048)
+def test_rocm_min_hidden_is_measured_wider(monkeypatch):
+    # Qwen3-1.7B (2048) measured slower than bf16 on RDNA4, Qwen3-4B (2560) faster: a model on an AMD GPU converts
+    # from 2560; CPU and NVIDIA keep 2048.
+    monkeypatch.setattr(i8, "MIN_HIDDEN", 2048)
+    monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 2560)
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
+    assert i8.min_hidden(torch.device("cuda", 0)) == 2560
+    assert i8.min_hidden(torch.device("cpu")) == 2048 and i8.min_hidden(None) == 2048
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
+    assert i8.min_hidden(torch.device("cuda", 0)) == 2048

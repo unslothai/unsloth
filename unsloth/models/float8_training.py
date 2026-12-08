@@ -1855,14 +1855,21 @@ def enable_fp8_lora(
     converted, skipped = [], {}
     if int8:
         hidden = _model_hidden_size(model)
-        if hidden is not None and hidden < kernels.MIN_HIDDEN:
+        device = next((p.device for p in model.parameters() if p.is_cuda), None)
+        floor = kernels.min_hidden(device)
+        if hidden is not None and hidden < floor:
+            knob = (
+                "UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN"
+                if floor != kernels.MIN_HIDDEN
+                else "UNSLOTH_INT8_LORA_MIN_HIDDEN"
+            )
             print(
-                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {kernels.MIN_HIDDEN}, where it "
-                "was measured slower than bfloat16); training stays in 16 bit. UNSLOTH_INT8_LORA_MIN_HIDDEN=0 forces it."
+                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {floor}, where it "
+                f"was measured slower than bfloat16); training stays in 16 bit. {knob}=0 forces it."
             )
             _fp8_checkpoint_to_16bit(model)
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
-            _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
+            _require_engagement(recipe, 0, f"hidden size {hidden} below {floor}")
             return []
     tower_skips = _int8_tower_skips(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None
