@@ -496,7 +496,7 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
         q_len = 4,
         kv_seq_len = 4,
         n_heads = 1,
-        head_dim = 1,
+        head_dim = 8,
         requires_grad = False,
         seq_info = seq_info,
         attention_mask = None,
@@ -504,7 +504,7 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
         sliding_window = sliding_window,
     )
 
-    Q = torch.zeros(1, 1, 4, 1)
+    Q = torch.zeros(1, 1, 4, 8)
     K = torch.zeros_like(Q)
     V = torch.zeros_like(Q)
 
@@ -519,6 +519,50 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
     assert captured["window"] == sliding_window
     assert isinstance(captured["bias"], _FakeBias)
     assert captured["bias"].device == torch.device("cpu")
+
+
+def test_run_attention_xformers_unaligned_head_dim_runs_on_sdpa(monkeypatch):
+    # xformers has no fp16 / bf16 kernel for head_dim % 8 != 0, so the packed sliding-window call goes to SDPA.
+    seq_info = _make_seq_info([4])
+    sliding_window = 3
+    called = []
+
+    def _fake_builder(*args, **kwargs):
+        called.append("build_xformers_block_causal_mask")
+
+    def _fake_attention(*args, **kwargs):
+        called.append("xformers_attention")
+
+    monkeypatch.setattr(attention_dispatch, "build_xformers_block_causal_mask", _fake_builder)
+    monkeypatch.setattr(attention_dispatch, "xformers_attention", _fake_attention, raising = False)
+
+    def _run(backend):
+        config = attention_dispatch.AttentionConfig(
+            backend = backend,
+            n_kv_heads = 1,
+            n_groups = 1,
+        )
+        context = attention_dispatch.AttentionContext(
+            bsz = 1,
+            q_len = 4,
+            kv_seq_len = 4,
+            n_heads = 1,
+            head_dim = 1,
+            requires_grad = False,
+            seq_info = seq_info,
+            attention_mask = None,
+            causal_mask = None,
+            sliding_window = sliding_window,
+        )
+        return attention_dispatch.run_attention(config = config, context = context, Q = Q, K = K, V = V)
+
+    torch.manual_seed(0)
+    Q, K, V = (torch.randn(1, 1, 4, 1) for _ in range(3))
+
+    out = _run(attention_dispatch.XFORMERS)
+
+    assert called == []
+    torch.testing.assert_close(out, _run(attention_dispatch.SDPA), rtol = 0, atol = 0)
 
 
 def test_run_attention_flash_varlen_receives_window_and_softcap(monkeypatch):
