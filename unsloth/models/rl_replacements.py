@@ -6583,11 +6583,16 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_L = input_ids.shape[1]
                     _pk_W = logits_to_keep + max_left_pad
                     _pk_maxseg = max(_pk_nz_cpu) if _pk_nz_cpu else 0
-                    # Sliding-window models lose the per-sequence local window in a packed stream.
+                    # Sliding-window models lose the per-sequence local window in a packed stream, unless the model
+                    # splits packed rows into one row per document itself (DeepSeek-V4.1).
                     _pk_sw = getattr(
                         getattr(unwrapped_model, "config", None), "sliding_window", None
                     )
-                    _pk_sw_ok = not (isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw)
+                    _pk_sw_ok = getattr(
+                        unwrapped_model, "_unsloth_packed_rows_per_document", False
+                    ) is True or not (
+                        isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw
+                    )
                     # Skip the packed forward entirely at known-unsafe lengths, avoiding a wasted pass or OOM.
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None

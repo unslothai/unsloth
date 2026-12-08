@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""SFT padding-free / packing and GRPO packed forwards stay on for Unsloth's native DeepSeek-V4.1 port, which moves
+every packed document to its own row before the engram hash and the compressors run. transformers' deepseek_v4
+(row-wide compressors) and any unverified deepseek_v41 implementation stay refused."""
+
+import ast
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+transformers = pytest.importorskip("transformers")
+
+try:
+    import unsloth.trainer as trainer_module
+except ImportError:
+    import unsloth
+    if getattr(unsloth, "DEVICE_TYPE", None) != "mlx":
+        raise
+    pytest.skip("unsloth.trainer is the MLX shim here", allow_module_level = True)
+
+from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41  # noqa: E402
+from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
+from unsloth.models.deepseek_v41.configuration import DeepseekV41Config  # noqa: E402
+from unsloth.utils import packing  # noqa: E402
+
+RL_SOURCE = Path(packing.__file__).resolve().parents[1] / "models" / "rl_replacements.py"
+
+needs_native = pytest.mark.skipif(
+    transformers_has_deepseek_v41(),
+    reason = "transformers ships deepseek_v41; Unsloth's native port is not used",
+)
+
+
+@pytest.fixture(autouse = True)
+def _clean_env(monkeypatch):
+    for name in ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_PADDING_CHOICE", "UNSLOTH_GRPO_SEQ_PACKING"):
+        monkeypatch.delenv(name, raising = False)
+
+
+def _tiny_native(seed = 0):
+    text = dict(
+        vocab_size = 512,
+        hidden_size = 64,
+        moe_intermediate_size = 32,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        head_dim = 32,
+        qk_rope_head_dim = 8,
+        q_lora_rank = 32,
+        o_groups = 2,
+        o_lora_rank = 16,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        sliding_window = 8,
+        compress_ratios = [0, 0, 2, 2, 1, 1, 0],
+        kv_source_layer_ids = [2, 4],
+        index_source_layer_ids = [2, 3, 4, 5],
+        candidate_source_layer_id = 4,
+        candidate_topk_blocks = 4,
+        candidate_block_size = 2,
+        index_n_heads = 16,
+        index_head_dim = 16,
+        index_topk = 3,
+        engram_layer_ids = [1, 4],
+        engram_vocab_size = 101,
+        engram_max_ngram_size = 3,
+        engram_n_heads = 2,
+        engram_head_dim = 32,
+        engram_compressed_vocab_size = 97,
+        num_nextn_predict_layers = 1,
+        max_position_embeddings = 1024,
+    )
+    primes, offsets = dsv41.engram_layout(
+        tuple(text["engram_layer_ids"]),
+        text["engram_max_ngram_size"],
+        text["engram_n_heads"],
+        text["engram_vocab_size"],
+    )
+    text["engram_num_embeddings"] = [o[-1] + p[-1][-1] for o, p in zip(offsets, primes)]
+    torch.manual_seed(seed)
+    model = dsv41.DeepseekV41ForCausalLM(DeepseekV41Config(text_config = text)).float()
+    model.bind_token_map([i % 97 for i in range(512)])
+    for rows, layer_id in zip(text["engram_num_embeddings"], text["engram_layer_ids"]):
+        model.model.set_engram_table(layer_id, torch.randn(rows, text["engram_head_dim"]) * 0.5)
+    for layer in model.model.layers:
+        if layer.engram is not None:
+            layer.engram.clamp_value = 1e-2
+    return model.eval()
+
+
+def _blind(name):
+    return type(name, (torch.nn.Module,), {})()
+
+
+class _StubTrainer:
+    def __init__(
+        self,
+        model = None,
+        args = None,
+        **kwargs,
+    ):
+        self.model = model
+        self.args = args
+
+
+def _sft(monkeypatch, model, **overrides):
+    args = SimpleNamespace(packing = False, padding_free = None, max_length = 64, eval_packing = None)
+    for key, value in overrides.items():
+        setattr(args, key, value)
+    for name in ("enable_padding_free_metadata", "enable_sample_packing"):
+        monkeypatch.setattr(trainer_module, name, lambda model, trainer: None)
+    module = SimpleNamespace(SFTTrainer = type("SFTTrainer", (_StubTrainer,), {}))
+    trainer_module._patch_sft_trainer_auto_packing(module)
+    # The composite V4.1 config reads as a VLM; a text tokenizer keeps the processor gates out of the way.
+    module.SFTTrainer(model = model, args = args, processing_class = SimpleNamespace(pad_token_id = 0))
+    return args
+
+
+def _grpo_check():
+    tree = ast.parse(RL_SOURCE.read_text(encoding = "utf-8"))
+    names = (
+        "_unsloth_grpo_refuse_boundary_blind_packing",
+        "_unsloth_grpo_packing_leaks",
+        "_unsloth_grpo_enable_packed_varlen",
+    )
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os, "torch": torch, "UNSLOTH_ENABLE_LOGGING": False}
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(RL_SOURCE), "exec"), namespace)
+    return namespace["_unsloth_grpo_refuse_boundary_blind_packing"]
+
+
+def _grpo_trainer():
+    return SimpleNamespace(
+        accelerator = SimpleNamespace(unwrap_model = lambda m, keep_fp32_wrapper = False: m)
+    )
+
+
+@needs_native
+def test_native_port_is_not_a_packing_blocker():
+    model = _tiny_native()
+    names = {type(m).__name__ for m in model.modules()}
+    assert {"DeepseekV41NgramHashState", "DeepseekV41Compressor"} <= names
+    assert packing.packing_boundary_blocker(model, ("deepseek_v41", "deepseek_v41_text")) is None
+    # a string model id resolves to the native port when transformers has no deepseek_v41
+    assert (
+        packing.packing_boundary_blocker("org/repo", ["deepseek_v41", "deepseek_v41_text"]) is None
+    )
+
+
+def test_deepseek_v4_and_unverified_v41_implementations_stay_blocked(monkeypatch):
+    assert packing.packing_boundary_blocker("org/repo", ["deepseek_v4"]) == "deepseek_v4"
+    # A module with the V4.1 names but no per-document relayout (another implementation) mixes documents.
+    for name in ("DeepseekV41NgramHashState", "DeepseekV41Compressor"):
+        holder = torch.nn.Sequential(torch.nn.Linear(2, 2), _blind(name))
+        assert packing.packing_boundary_blocker(holder) == name
+        holder.config = SimpleNamespace(model_type = "deepseek_v41")
+        assert packing.packing_boundary_blocker(holder, ("deepseek_v41",)) == name
+    plain = torch.nn.Sequential(torch.nn.Linear(2, 2))
+    assert packing.packing_boundary_blocker(plain, ("deepseek_v41",)) == "deepseek_v41"
+    # transformers shipping its own deepseek_v41: that model is not verified, so packing stays off.
+    import importlib.util
+
+    real = importlib.util.find_spec
+
+    def fake(name, *args, **kwargs):
+        if name == "transformers.models.deepseek_v41":
+            return SimpleNamespace(name = name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake)
+    assert (
+        packing.packing_boundary_blocker("org/repo", ["deepseek_v41_text"]) == "deepseek_v41_text"
+    )
+    # A loaded native port still splits rows per document, whatever transformers ships.
+    native = _tiny_native()
+    assert packing.packing_boundary_blocker(native, ("deepseek_v41",)) is None
+
+
+def test_native_port_says_it_splits_packed_rows_per_document():
+    # GRPO's packed forwards skip their sliding-window length cap only for models that carry this marker.
+    model = _tiny_native()
+    assert model._unsloth_packed_rows_per_document is True
+    assert model.model._unsloth_packed_rows_per_document is True
+    assert packing.packs_rows_per_document(model) is True
+    assert packing.packs_rows_per_document(torch.nn.Linear(2, 2)) is False
+    assert packing.packs_rows_per_document("org/repo") is False
+
+
+@needs_native
+def test_sft_keeps_padding_free_and_packing_on_for_the_native_port(monkeypatch, capsys):
+    model = _tiny_native()
+    args = _sft(monkeypatch, model)
+    assert args.padding_free is True
+    assert "mixes tokens across packed documents" not in capsys.readouterr().out
+    args = _sft(monkeypatch, model, padding_free = True)
+    assert args.padding_free is True
+    args = _sft(monkeypatch, model, packing = True)
+    assert args.packing is True
+
+
+@needs_native
+def test_grpo_keeps_packed_forwards_on_for_the_native_port():
+    model = _tiny_native()
+    _grpo_check()(_grpo_trainer(), model)
+    assert model.__dict__["_unsloth_packing_boundary_checked"] is True
+    assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is True
+    assert getattr(model, "_unsloth_seq_packing_nograd_ok", True) is True
+
+
+@needs_native
+def test_packed_row_logps_and_grads_equal_per_document_runs():
+    """What packing changes for training: per-token log-probs and LoRA-free full grads of a packed row equal
+    the per-document runs, and editing one document moves no other."""
+    model = _tiny_native().train()
+    lengths = [1, 8, 9, 2, 17, 5]
+    gen = torch.Generator().manual_seed(5)
+    docs = [torch.randint(0, 512, (n,), generator = gen) for n in lengths]
+    starts = [sum(lengths[:k]) for k in range(len(lengths))]
+    ids = torch.cat(docs).unsqueeze(0)
+    pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0)
+
+    def logps(logits, targets):
+        return torch.log_softmax(logits.float(), -1).gather(-1, targets.unsqueeze(-1)).squeeze(-1)
+
+    model.zero_grad(set_to_none = True)
+    logits = model(input_ids = ids, position_ids = pos).logits[0]
+    packed = [
+        logps(logits[lo : lo + n - 1], ids[0, lo + 1 : lo + n]) for lo, n in zip(starts, lengths)
+    ]
+    (-sum(p.sum() for p in packed)).backward()
+    want = {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+    model.zero_grad(set_to_none = True)
+    for doc, got_packed in zip(docs, packed):
+        alone = logps(model(input_ids = doc.unsqueeze(0)).logits[0, :-1], doc[1:])
+        torch.testing.assert_close(got_packed.detach(), alone.detach(), rtol = 1e-5, atol = 1e-5)
+        (-alone.sum()).backward()
+    got = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+    assert got.keys() == want.keys()
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = name)

@@ -535,31 +535,71 @@ def _stateful_mixer_kind(module) -> Optional[str]:
 _PACKING_BOUNDARY_BLIND_MODULES = (
     "DeepseekV4CSACompressor",
     "DeepseekV4HCACompressor",
-    # DeepSeek-V4.1 port: engram n-grams hash across the whole row; the compressor pools row-wide token counts.
-    "DeepseekV41NgramHashState",
-    "DeepseekV41Compressor",
     "ZayaCCAProjection",
     "RecurrentGemmaRglru",
 )
 _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
     "deepseek_v4",
-    "deepseek_v41",
-    "deepseek_v41_text",
     "zaya",
     "recurrent_gemma",
 )
+# DeepSeek-V4.1: the engram n-gram hash and the compressors run over the whole row they get. Unsloth's native port
+# (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
+# _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
+_PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+
+
+def packs_rows_per_document(model) -> bool:
+    """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
+    n-gram hash then sees one document only)."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return False
+    try:
+        return any(
+            getattr(m, "_unsloth_packed_rows_per_document", False) is True for m in modules()
+        )
+    except Exception:
+        return False
+
+
+def _native_deepseek_v41_loads() -> bool:
+    # A model given by name loads through the native port unless transformers ships its own deepseek_v41.
+    try:
+        from ..models.deepseek_v41 import transformers_has_deepseek_v41
+    except Exception:
+        return False
+    try:
+        return not transformers_has_deepseek_v41()
+    except Exception:
+        return False
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     modules = getattr(model, "modules", None)
-    if callable(modules) and not isinstance(model, str):
+    instance = callable(modules) and not isinstance(model, str)
+    per_document = None
+    if instance:
         for module in modules():
             name = type(module).__name__
             if name in _PACKING_BOUNDARY_BLIND_MODULES:
                 return name
+            if name in _PER_DOCUMENT_ROW_MODULES:
+                if per_document is None:
+                    per_document = packs_rows_per_document(model)
+                if not per_document:
+                    return name
     for model_type in model_types or ():
         if model_type in _PACKING_BOUNDARY_BLIND_MODEL_TYPES:
             return model_type
+        if model_type in _PER_DOCUMENT_ROW_MODEL_TYPES:
+            if per_document is None:
+                per_document = (
+                    packs_rows_per_document(model) if instance else _native_deepseek_v41_loads()
+                )
+            if not per_document:
+                return model_type
     return None
 
 
@@ -2493,4 +2533,5 @@ __all__ = [
     "mask_packed_boundary_labels",
     "clear_packed_caches",
     "packing_boundary_blocker",
+    "packs_rows_per_document",
 ]

@@ -1818,6 +1818,9 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     _unsloth_checkpoint_conversion_mapping = _released_key_renames()
     # accelerate's hooks rebuild dict kwargs; `shared` must stay one object
     _skip_keys_device_placement = ["past_key_values", "shared"]
+    # DeepseekV41TextModel.forward moves every packed document (position_ids restarting at 0) to its own row before
+    # the engram hash, compressors, indexer and sliding window run, so packed rows train exactly.
+    _unsloth_packed_rows_per_document = True
     _supports_flash_attn = False
     _supports_flash_attn_2 = False
     _supports_sdpa = False
