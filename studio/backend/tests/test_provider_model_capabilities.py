@@ -108,9 +108,7 @@ def test_mandatory_only_reasoning_and_missing_fields():
 def test_custom_reasoning_only_passes_wider_catalog_validated_efforts():
     config = {"enabled": True, "style": "reasoning_effort"}
     for effort in ("low", "medium", "high"):
-        assert custom_reasoning_fields(config, True, effort) == {
-            "reasoning_effort": effort
-        }
+        assert custom_reasoning_fields(config, True, effort) == {"reasoning_effort": effort}
     for effort in ("minimal", "xhigh", "max"):
         assert custom_reasoning_fields(config, True, effort) == {}
         assert custom_reasoning_fields(config, True, effort, {effort}) == {
@@ -175,9 +173,7 @@ def capability_route(monkeypatch):
             providers_route.list_provider_model_capabilities(
                 ProviderModelsRequest(
                     provider_type = provider_type,
-                    base_url = (
-                        "https://custom.example/v1" if provider_type == "custom" else None
-                    ),
+                    base_url = ("https://custom.example/v1" if provider_type == "custom" else None),
                 ),
                 _current_subject = "tester",
                 via_api_key = False,
@@ -324,9 +320,10 @@ def _custom_body(catalog_efforts = None, **kwargs) -> dict:
 
 def test_custom_client_forwards_a_wider_effort_only_when_the_backend_catalog_allows_it():
     assert "reasoning_effort" not in _custom_body(reasoning_effort = "xhigh")
-    assert _custom_body(
-        {"low", "high", "xhigh"}, reasoning_effort = "xhigh"
-    )["reasoning_effort"] == "xhigh"
+    assert (
+        _custom_body({"low", "high", "xhigh"}, reasoning_effort = "xhigh")["reasoning_effort"]
+        == "xhigh"
+    )
 
 
 @pytest.mark.parametrize("effort", ["minimal", "low", "medium", "high", "xhigh", "max"])

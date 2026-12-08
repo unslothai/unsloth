@@ -33231,7 +33231,6 @@ async def _proxy_to_external_provider(
         and reasoning_config["style"] in ("reasoning_effort", "reasoning")
     ):
         from routes.providers import cached_custom_reasoning_efforts
-
         reasoning_effort_levels = cached_custom_reasoning_efforts(
             base_url, api_key or "", extra_headers, model
         )

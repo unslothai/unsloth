@@ -1363,10 +1363,7 @@ def _model_capability_cache_key(
 
 
 def cached_custom_reasoning_efforts(
-    base_url: str,
-    api_key: str,
-    extra_headers: Optional[dict],
-    model: str,
+    base_url: str, api_key: str, extra_headers: Optional[dict], model: str
 ) -> Optional[frozenset[str]]:
     """Return only a fresh, backend-fetched ladder for this exact Custom target."""
     cache_key = _model_capability_cache_key("custom", base_url, api_key, extra_headers)
@@ -1531,9 +1528,7 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
 
     # Per credential: one key's model list is not another caller's.
     extra_headers = _request_extra_headers(payload, via_api_key)
-    cache_key = _model_capability_cache_key(
-        payload.provider_type, base_url, api_key, extra_headers
-    )
+    cache_key = _model_capability_cache_key(payload.provider_type, base_url, api_key, extra_headers)
     cached = _model_capability_cache.get(cache_key)
     if cached is not None and time.monotonic() - cached[0] < _MODEL_CAPABILITY_CACHE_TTL_SECONDS:
         return cached[1]

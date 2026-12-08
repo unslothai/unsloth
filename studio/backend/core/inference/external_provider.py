@@ -1649,7 +1649,9 @@ class ExternalProviderClient:
             else None
         )
         self.reasoning_effort_levels = (
-            frozenset(level for level in reasoning_effort_levels if level in _REASONING_EFFORT_LEVELS)
+            frozenset(
+                level for level in reasoning_effort_levels if level in _REASONING_EFFORT_LEVELS
+            )
             if provider_type == "custom" and reasoning_effort_levels is not None
             else None
         )
