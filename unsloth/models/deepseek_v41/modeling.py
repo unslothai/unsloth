@@ -2316,7 +2316,20 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         bsz, seqlen, hidden = inputs_embeds.shape
         device = inputs_embeds.device
         flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
-        flat_ids = input_ids.reshape(-1) if input_ids is not None else None
+        # Token ids can stay on the input device while a device map runs the embeddings elsewhere.
+        flat_ids = input_ids.reshape(-1).to(device) if input_ids is not None else None
+        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents.
+        packed = kwargs.pop("packed_seq_lengths", None)
+        if packed is not None and bsz == 1:
+            total = int(
+                sum(int(n) for n in (packed.tolist() if torch.is_tensor(packed) else packed))
+            )
+            if 0 < total < seqlen:
+                segments = [
+                    (row, start, min(length, total - start))
+                    for row, start, length in segments
+                    if start < total
+                ]
         dsts, lasts, layers = [], [], None
         # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
@@ -2436,6 +2449,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             inputs_embeds = inputs_embeds,
             output_hidden_states = output_hidden_states,
             engram_left_context = kwargs.pop("engram_left_context", None),
+            packed_seq_lengths = kwargs.pop("packed_seq_lengths", None),
         )
         hidden = out.last_hidden_state
         sl = (

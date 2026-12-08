@@ -2300,6 +2300,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     model_types if _packing_gate_deferred else (),
                 )
         boundary_blocker = packing_boundary_blocker(model, model_types)
+        if (
+            boundary_blocker is None
+            and isinstance(model, str)
+            and splits_rows_per_document(model, model_types)
+            and _string_model_trust_remote_code(config_arg)
+            and getattr(model_config, "auto_map", None)
+        ):
+            # Remote code loads its own DeepSeek-V4.1 classes, not the native port that splits packed rows.
+            boundary_blocker = model_types[0] if model_types else model
         # Read before __init__: the compiled trainer ends it with model.for_inference(), which sets the flag.
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
@@ -2594,6 +2603,18 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     "the model itself, and Unsloth will turn the two off for you, or set "
                     "`packing = False` and `padding_free = False` on the config."
                 )
+
+        if (
+            _packing_gate_deferred
+            and (packing_active or getattr(config_arg, "padding_free", False))
+            and packing_boundary_blocker(getattr(self, "model", None), model_types) is not None
+        ):
+            raise ValueError(
+                f"Unsloth: {type(getattr(self, 'model', None)).__name__} mixes tokens across packed documents, "
+                "which could not be detected before the trainer was built because `model` was given by name. "
+                "Load it first and pass the model itself, and Unsloth will turn packing off for you, or set "
+                "`packing = False` and `padding_free = False` on the config."
+            )
 
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))

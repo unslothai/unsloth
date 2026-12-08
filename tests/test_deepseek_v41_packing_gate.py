@@ -312,6 +312,96 @@ def test_relayout_scatters_hidden_states_from_another_device():
         torch.testing.assert_close(a, b.cpu())
 
 
+def _string_sft(monkeypatch, auto_map, loaded):
+    config = DeepseekV41Config()
+    if auto_map:
+        config.auto_map = {"AutoModelForCausalLM": "modeling_remote.DeepseekV41ForCausalLM"}
+    monkeypatch.setattr(trainer_module, "_resolve_string_model_config", lambda model, args: config)
+    monkeypatch.setattr(trainer_module, "_resolve_string_model_class", lambda *a: None)
+    for name in ("enable_padding_free_metadata", "enable_sample_packing"):
+        monkeypatch.setattr(trainer_module, name, lambda model, trainer: None)
+
+    class Loads(_StubTrainer):
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            **kwargs,
+        ):
+            super().__init__(model = loaded, args = args)
+
+    args = SimpleNamespace(
+        packing = True,
+        padding_free = None,
+        max_length = 64,
+        eval_packing = None,
+        model_init_kwargs = {"trust_remote_code": True},
+    )
+    module = SimpleNamespace(SFTTrainer = Loads)
+    trainer_module._patch_sft_trainer_auto_packing(module)
+    module.SFTTrainer(model = "org/v41", args = args, processing_class = SimpleNamespace(pad_token_id = 0))
+    return args
+
+
+@needs_native
+def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
+    # trust_remote_code with an auto_map loads the checkpoint's own classes, not the native port.
+    remote = _tiny_native()
+    for module in remote.modules():
+        module._unsloth_packed_rows_per_document = False
+    assert _string_sft(monkeypatch, auto_map = True, loaded = remote).packing is False
+    # Without an auto_map the check runs again on the model the trainer loaded.
+    with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
+        _string_sft(monkeypatch, auto_map = False, loaded = remote)
+    assert _string_sft(monkeypatch, auto_map = False, loaded = _tiny_native()).packing is True
+
+
+@needs_native
+def test_padding_free_alignment_tail_is_not_split_into_documents():
+    # pad_to_multiple_of fills the row's tail with position 0s; packed_seq_lengths says where documents end.
+    model = _tiny_native()
+    lengths = [9, 2]
+    tail = 5
+    ids = torch.randint(
+        1, 512, (1, sum(lengths) + tail), generator = torch.Generator().manual_seed(4)
+    )
+    pos = torch.cat(
+        [torch.arange(n) for n in lengths] + [torch.zeros(tail, dtype = torch.long)]
+    ).unsqueeze(0)
+    rows = []
+    forward = type(model.model).forward
+
+    def counting(self, *args, **kwargs):
+        if kwargs.get("position_ids") is None and kwargs.get("attention_mask") is not None:
+            rows.append(kwargs["inputs_embeds"].shape[0])
+        return forward(self, *args, **kwargs)
+
+    type(model.model).forward = counting
+    try:
+        got = model(
+            input_ids = ids, position_ids = pos, packed_seq_lengths = torch.tensor(lengths)
+        ).logits
+    finally:
+        type(model.model).forward = forward
+    assert rows == [2]
+    real = sum(lengths)
+    want = model(input_ids = ids[:, :real], position_ids = pos[:, :real]).logits
+    torch.testing.assert_close(got[:, :real], want, rtol = 1e-5, atol = 1e-5)
+
+
+@needs_native
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU beside the CPU token ids")
+def test_relayout_reads_token_ids_from_another_device():
+    text = _tiny_native().model.cuda()
+    lengths = [4, 6]
+    ids = torch.randint(0, 512, (1, sum(lengths)), generator = torch.Generator().manual_seed(6))
+    pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0).cuda()
+    embeds = text.embed_tokens(ids.cuda())
+    got = text(input_ids = ids, inputs_embeds = embeds, position_ids = pos).last_hidden_state
+    want = text(input_ids = ids.cuda(), inputs_embeds = embeds, position_ids = pos).last_hidden_state
+    torch.testing.assert_close(got, want)
+
+
 @needs_native
 def test_grpo_keeps_packed_forwards_on_for_the_native_port():
     model = _tiny_native()
