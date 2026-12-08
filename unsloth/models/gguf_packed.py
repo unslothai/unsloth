@@ -4036,16 +4036,39 @@ def gguf_layer_bytes(
     return out
 
 
+def gguf_packed_head_bytes(path, config):
+    """Bytes of `output.weight` when the load keeps it packed (keep_head_packed's header-side rules), else None."""
+    if config is None or getattr(config.get_text_config(), "tie_word_embeddings", False):
+        return None
+    if not _gguf_packed_head().packed_output_head_enabled():
+        return None
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    info = next((t for t in header.tensors if t.name == "output.weight"), None)
+    if info is None or len(info.shape) != 2 or int(info.ggml_type) in _UNPACKED_TYPES:
+        return None
+    if "output.weight" in _weight_scale_tensors(header):
+        return None
+    return int(info.nbytes)
+
+
 class GgufPackedPlannerSizes:
     """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
 
-    def __init__(self, model, layer_bytes, dtype):
+    def __init__(
+        self,
+        model,
+        layer_bytes,
+        dtype,
+        head_bytes = None,
+    ):
         import re
 
         self._layer_re = re.compile(r"^(.*?\blayers\.\d+)\.")
         self._dtype_size = torch.empty((), dtype = dtype).element_size()
         self.per_element = {}
         self.sized_layers = 0
+        self.head_weight, self.head_per_element = None, None
         try:
             from unsloth_zoo.block_swap import find_decoder_layers
             from unsloth_zoo.device_map_planner import _name_of_module
@@ -4058,11 +4081,18 @@ class GgufPackedPlannerSizes:
                 continue
             self.per_element[name] = layer_bytes[index] / numel
             self.sized_layers += 1
+        head = getattr(model, "get_output_embeddings", lambda: None)() if head_bytes else None
+        weight = getattr(head, "weight", None)
+        name = _name_of_module(model, head) if weight is not None else None
+        if name is not None and weight.numel():
+            self.head_weight, self.head_per_element = f"{name}.weight", head_bytes / weight.numel()
 
     def param_element_size(self, model, param_name, param):
         match = self._layer_re.match(param_name)
         if match is not None and match.group(1) in self.per_element:
             return self.per_element[match.group(1)]
+        if param_name == self.head_weight:
+            return self.head_per_element
         return self._dtype_size if param.is_floating_point() else param.element_size()
 
 
@@ -4108,7 +4138,9 @@ def gguf_packed_planner_inputs(
     finally:
         torch.set_default_dtype(previous)
     dropped = drop_no_placement_modules(model)
-    sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
+    sizes = GgufPackedPlannerSizes(
+        model, layer_bytes, dtype or torch.bfloat16, gguf_packed_head_bytes(paths[0], config)
+    )
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
     return model, sizes, dropped

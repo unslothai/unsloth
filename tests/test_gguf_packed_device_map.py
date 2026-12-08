@@ -103,6 +103,41 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
     )
 
 
+def test_packed_output_head_sizes_at_its_gguf_bytes(tmp_path, monkeypatch):
+    """The fixture's untied Q8_0 head stays packed, so the planner charges its blocks, not the load dtype."""
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import ref
+
+    folder, config = _gguf_folder(tmp_path)
+    head_bytes = ref.row_bytes(ref.GGML_TYPE_IDS["Q8_0"], _HIDDEN) * _VOCAB
+    monkeypatch.setattr(gp._gguf_packed_head(), "packed_output_head_enabled", lambda: True)
+    _, sizes, _ = gp.gguf_packed_planner_inputs(folder, "tiny.gguf", config, torch.bfloat16)
+    assert sizes.head_weight == "lm_head.weight"
+    assert sizes.head_per_element * _VOCAB * _HIDDEN == pytest.approx(head_bytes)
+    # The load decodes the head when packed heads are off: dense again.
+    monkeypatch.setattr(gp._gguf_packed_head(), "packed_output_head_enabled", lambda: False)
+    _, sizes, _ = gp.gguf_packed_planner_inputs(folder, "tiny.gguf", config, torch.bfloat16)
+    assert sizes.head_weight is None
+
+
+def test_no_split_override_keeps_decoder_layers_whole(tmp_path, two_cards):
+    """An empty no_split override would let the planner cut a layer the sizes only know as a whole."""
+    _needs_packed_loading()
+    folder, config = _gguf_folder(tmp_path)
+    device_map = loader_utils.resolve_unsloth_device_map(
+        loader_utils.UNSLOTH_BALANCED_DEVICE_MAP,
+        folder,
+        planner_kwargs = dict(_PLANNER_KWARGS, no_split_module_classes = []),
+        planner_config = config,
+        planner_inputs = lambda: gp.gguf_packed_planner_inputs(
+            folder, "tiny.gguf", config, torch.bfloat16
+        ),
+        dtype = torch.bfloat16,
+    )
+    assert isinstance(device_map, dict)
+    assert not any(".layers." in key and key.count(".") > 2 for key in device_map), device_map
+
+
 def test_unreadable_gguf_falls_back_instead_of_planning_dense(tmp_path, two_cards):
     _needs_packed_loading()
     folder, config = _gguf_folder(tmp_path)

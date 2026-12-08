@@ -947,11 +947,19 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
 
     model, hf_quantizer, dropped = planner_inputs()
     accepted = inspect.signature(plan_device_map).parameters
+    kwargs = {k: v for k, v in planner_kwargs.items() if k in accepted and k != "hf_quantizer"}
+    if kwargs.get("no_split_module_classes") is not None:
+        # The sizes are per decoder layer, and the fast forwards need each layer on one device: never split one.
+        from unsloth_zoo.block_swap import find_decoder_layers
+        kwargs["no_split_module_classes"] = sorted(
+            set(kwargs["no_split_module_classes"])
+            | {type(layer).__name__ for layer in find_decoder_layers(model)}
+        )
     plan = plan_device_map(
         model,
         max_memory = max_memory,
         hf_quantizer = hf_quantizer,
-        **{k: v for k, v in planner_kwargs.items() if k in accepted and k != "hf_quantizer"},
+        **kwargs,
     )
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
