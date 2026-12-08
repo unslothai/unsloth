@@ -279,7 +279,7 @@ def test_the_tool_refusal_and_the_offline_skip_come_before_the_warmup():
     load = src.index("warmup_source = load_warmup_source()")
     run = src.index("run_format_warmup(\n")
     assert refuse < load < run
-    assert "if not _env_offline():\n" in src[load:run]
+    assert "if not hf_env_offline():\n" in src[load:run]
     assert "self._record_warning(warmup_offline_warning())" in src[load:run]
     assert rl_format.WARMUP_DATASET in rl_format.warmup_offline_warning()
 

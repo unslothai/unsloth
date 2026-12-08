@@ -5786,7 +5786,7 @@ class UnslothTrainer:
                         warmup_source = load_warmup_source()
                     except Exception:
                         # Not in the run's cache preflight: offline, skip it rather than fail the run.
-                        if not _env_offline():
+                        if not hf_env_offline():
                             raise
                         self._record_warning(warmup_offline_warning())
                         warmup_steps = 0
