@@ -185,11 +185,6 @@ export function PromptEnhanceSubmenu({
   const yours = (o: PromptEnhanceOption) => {
     const actions = [
       {
-        label: o.pinned ? "Unpin" : "Pin",
-        icon: o.pinned ? PinOffIcon : PinIcon,
-        onClick: () => togglePin(o.id),
-      },
-      {
         label: "Edit",
         icon: PencilEdit02Icon,
         onClick: () =>
@@ -201,6 +196,12 @@ export function PromptEnhanceSubmenu({
           }),
       },
       { label: "Delete", icon: Delete02Icon, onClick: () => deleteOption(o) },
+      // Last, so Pin/Unpin sits where the at-rest pin shows.
+      {
+        label: o.pinned ? "Unpin" : "Pin",
+        icon: o.pinned ? PinOffIcon : PinIcon,
+        onClick: () => togglePin(o.id),
+      },
     ];
     return (
       <DropdownMenuItem
@@ -247,7 +248,7 @@ export function PromptEnhanceSubmenu({
     );
   };
 
-  const canSave = Boolean(draft?.name.trim() && draft.instruction.trim());
+  const canSave = Boolean(draft?.instruction.trim());
   const saveDraft = () => {
     if (!(draft && canSave)) return;
     save(draft);
@@ -292,7 +293,7 @@ export function PromptEnhanceSubmenu({
             </DropdownMenuItem>
             <Input
               autoFocus={true}
-              placeholder="Name"
+              placeholder="Name (optional)"
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />

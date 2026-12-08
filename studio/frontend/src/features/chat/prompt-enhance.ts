@@ -61,6 +61,14 @@ export function orderEnhanceOptions(
   ];
 }
 
+/** A blank name falls back to the instruction's first few words. */
+export function defaultOptionName(instruction: string): string {
+  const words = instruction.trim().split(/\s+/).filter(Boolean);
+  const head = words.slice(0, 5).join(" ");
+  const name = head.length > 40 ? `${head.slice(0, 40).trimEnd()}...` : head;
+  return words.length > 5 && name === head ? `${name}...` : name;
+}
+
 function newId(): string {
   return typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()
@@ -79,7 +87,7 @@ export const usePromptEnhanceOptions = create<PromptEnhanceOptionsState>()(
           const option = {
             id: id ?? newId(),
             pinned: previous?.pinned ?? false,
-            name: name.trim(),
+            name: name.trim() || defaultOptionName(instruction),
             hint: instruction.trim(),
             instruction: instruction.trim(),
           };
