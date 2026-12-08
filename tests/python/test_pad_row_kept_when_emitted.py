@@ -206,6 +206,25 @@ def test_tied_embedding_is_not_zeroed():
     assert _zeroed(model) == []
 
 
+def test_computed_head_weight_is_never_read():
+    # A GGUF packed lm_head decodes its whole matrix on each `weight` read; the pad check must not trigger it.
+    torch = pytest.importorskip("torch")
+
+    class _PackedHead(torch.nn.Module):
+        reads = 0
+
+        @property
+        def weight(self):
+            type(self).reads += 1
+            return torch.zeros(8, 4)
+
+    model = _model(5)
+    model.lm_head = _PackedHead()
+    tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
+    assert _PackedHead.reads == 0
+    assert _zeroed(model) == [5]
+
+
 def test_no_tokenizer_or_pad_is_a_no_op():
     model = _model(5)
     tu.zero_pad_embedding_rows(model, None)

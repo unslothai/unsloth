@@ -170,6 +170,20 @@ def _as_id_set(ids):
     return {i for i in ids if isinstance(i, int)}
 
 
+def _stored_weight(module):
+    """The module's registered weight tensor, without computing one: a GGUF packed head's `weight` property
+    dequantizes the whole matrix on every read (2.5 GB on GPU for Qwen3.8-27B's head), and a weight decoded per
+    read never shares storage with an embedding anyway."""
+    if module is None:
+        return None
+    params = getattr(module, "_parameters", None)
+    if isinstance(params, dict) and "weight" in params:
+        return params["weight"]
+    if isinstance(getattr(type(module), "weight", None), property):
+        return None
+    return getattr(module, "weight", None)
+
+
 def zero_pad_embedding_rows(model, tokenizer):
     """Zero the tokenizer's pad row, except for an EOS id (stopping), an id the tokenizer adds to every
     input (#4984, harrier pools it) or an lm_head-tied embedding (pad logit 0 beats Gemma's negatives)."""
@@ -181,7 +195,7 @@ def zero_pad_embedding_rows(model, tokenizer):
         eos_ids |= _as_id_set(getattr(config, "eos_token_id", None))
     if pad_token_id in eos_ids or pad_token_id in _special_ids_added_on_encode(tokenizer):
         return
-    lm_head_weight = getattr(getattr(model, "lm_head", None), "weight", None)
+    lm_head_weight = _stored_weight(getattr(model, "lm_head", None))
     with torch.no_grad():
         for module in model.modules():
             if (
