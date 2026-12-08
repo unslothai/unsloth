@@ -4938,9 +4938,14 @@ def refine_plan_from_loaded_weights(
                 # room than the envelope read (never reserve below it). Else (no graph peak recorded, so the envelope
                 # read is the static seed) the seed placement stands, as it did before graph-free peaks were read.
                 # An unrefined graph-free plan (no room for a resident group) reads no reserve and never wins.
+                # A graph peak split into phases can reserve less for the denoise phase than the graph-free record
+                # needs; only against a learned graph peak (a seed-only read keeps the seed placement).
                 if _denoiser_partly_streamed(off) and (
                     _resident_dit_mib(off) > _resident_dit_mib(on)
                     or _headroom_mib(off) > _headroom_mib(on)
+                    or (
+                        _learned_peak(on) and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                    )
                 ):
                     # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
                     setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
@@ -4977,6 +4982,16 @@ def _headroom_mib(plan: Any) -> int:
     return int(
         est.get("measured_streamed_headroom_mib") or est.get("measured_runtime_headroom_mib") or 0
     )
+
+
+def _denoise_headroom_mib(plan: Any) -> int:
+    """The reserve the resident denoiser groups were sized from: the denoise phase when split, else the whole render."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(est.get("measured_denoise_phase_headroom_mib") or _headroom_mib(plan))
+
+
+def _learned_peak(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_peak_mib"))
 
 
 def _denoiser_partly_streamed(plan: Any) -> bool:

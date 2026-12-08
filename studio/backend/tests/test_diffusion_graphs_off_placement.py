@@ -333,3 +333,38 @@ def test_a_small_host_plan_counts_as_partly_streamed():
         estimates = {"small_host_loaded_transformer_mib": 6922},
     )
     assert dm._denoiser_partly_streamed(plan)
+
+
+def _denoise_reserve(plan) -> int:
+    est = plan.estimates
+    return int(
+        est.get("measured_denoise_phase_headroom_mib")
+        or est.get("measured_streamed_headroom_mib")
+        or est.get("measured_runtime_headroom_mib")
+        or 0
+    )
+
+
+@pytest.mark.parametrize(
+    "off_phases",
+    [{"pre_decode": 2100, "decode": 2200, "decode_unpadded": 2200, "unpadded": 2200}, None],
+    ids = ["higher_graph_free_denoise_phase", "phase_less_graph_free_record"],
+)
+def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, off_phases):
+    # the graph peak splits a small denoise phase from a larger decode; the graph-free record's whole-render peak is
+    # lower, but its denoise phase (or, phase-less, its whole render) needs more room than the graph split reserves
+    _prime(
+        "step",
+        2488,
+        {"pre_decode": 1200, "decode": 2488, "decode_unpadded": 2488, "unpadded": 2488},
+    )
+    _prime("off", 2200, off_phases)
+    off = _place(pipe, graphs = "off")
+    monkeypatch.setenv(GRAPHS_OFF_ENV, "0")
+    envelope = _place(pipe)
+    assert _denoise_reserve(off) > _denoise_reserve(envelope)
+    monkeypatch.delenv(GRAPHS_OFF_ENV)
+    placed = _place(pipe)
+    # streamed, so graphs stay off: the denoise phase gets at least the graph-free room
+    assert _planned(pipe)
+    assert _denoise_reserve(placed) >= _denoise_reserve(off)
