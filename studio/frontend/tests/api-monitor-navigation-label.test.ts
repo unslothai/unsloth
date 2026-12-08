@@ -20,7 +20,7 @@ test("every locale names the API page and the API Monitor button", async () => {
     // English names the page for what it does; the other locales keep the short name.
     assert.equal(
       catalog.shell?.navigation?.api,
-      file === "en.ts" ? "API & Serving" : "API",
+      file === "en.ts" ? "API & Serve" : "API",
       file,
     );
     assert.ok(catalog.shell?.navigation?.apiMonitor, `${file}: missing apiMonitor`);
