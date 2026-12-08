@@ -110,37 +110,8 @@ function manualReleasePageUrl(
   return `${policy.releasePageBaseUrl}${policy.releaseTagPrefix}${normalized}`;
 }
 
-/** How the update drives the backend hook's attachment while it stops an attached server. */
-export interface AttachedServerControl {
-  /** Stop the health poll, or the shutdown reads as a crash and unmounts the update screen. */
-  pause: () => void;
-  /** The server survived the update: keep watching it. */
-  resume: (port: number) => void;
-  /** The server is gone: leave attached mode. */
-  release: () => void;
-  /** Rerun desktop preflight: reattach to whatever serves the install now, or start our own. */
-  recover: () => void;
-}
-
-const NO_ATTACHED_SERVER: AttachedServerControl = {
-  pause: () => {},
-  resume: () => {},
-  release: () => {},
-  recover: () => {},
-};
-
-export function useTauriUpdate(
-  externalServerPort: number | null = null,
-  attachedServer: AttachedServerControl = NO_ATTACHED_SERVER,
-) {
+export function useTauriUpdate(externalServerPort: number | null = null) {
   const isExternalServer = externalServerPort !== null;
-  const attachedServerRef = useRef(attachedServer);
-  attachedServerRef.current = attachedServer;
-  // Read at click time, so a retry after the server went away does not target its old port.
-  const attachedPortRef = useRef(externalServerPort);
-  attachedPortRef.current = externalServerPort;
-  // The update in progress (or its retries) began attached, so a skip must not assume the port is free.
-  const attachedUpdateRef = useRef(false);
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const statusRef = useRef<UpdateStatus>("idle");
   const [info, setInfo] = useState<UpdateInfo | null>(null);
@@ -184,29 +155,6 @@ export function useTauriUpdate(
   function updateStatus(next: UpdateStatus) {
     statusRef.current = next;
     setStatus(next);
-  }
-
-  // Only the native command's word that the server is gone ends attached mode; anything else
-  // (a refusal, a failed stop, an IPC error) stays attached, so a skip starts no second backend.
-  function settleAttachedServer(port: number, gone: boolean) {
-    if (gone) {
-      attachedPortRef.current = null;
-      attachedServerRef.current.release();
-    } else {
-      attachedServerRef.current.resume(port);
-    }
-  }
-
-  async function restartBackend() {
-    // Still attached: the server never stopped, so there is nothing to restart.
-    if (attachedPortRef.current !== null) return;
-    if (attachedUpdateRef.current) {
-      // A supervisor may have brought the stopped server back: let preflight reattach or start one.
-      attachedServerRef.current.recover();
-      return;
-    }
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("start_server", { port: 8888 });
   }
 
   function replaceInfo(nextInfo: UpdateInfo | null) {
@@ -442,8 +390,6 @@ export function useTauriUpdate(
     updatingRef.current = true;
 
     const cleanups: (() => void)[] = [];
-    // Set while the attached server's poll is paused; settled exactly once, in finally at the latest.
-    let attached: { port: number; gone: boolean } | null = null;
     try {
       // A retry re-enters here, and start_backend_update spawns a mutating child of its own.
       if (!(await crashCleanupReady())) return;
@@ -470,9 +416,6 @@ export function useTauriUpdate(
       if (!(await invoke<boolean>("confirm_backend_update"))) return;
       // A retry keeps the first attempt's answer: its engine install died with the backend.
       if (!retry) setWithEngines(engineUpdateInFlight());
-      const stopAttachedPort = attachedPortRef.current;
-      attachedUpdateRef.current =
-        stopAttachedPort !== null || (retry && attachedUpdateRef.current);
       setUpdatePhase("backend");
       updateStatus("updating-backend");
       replaceLogs([]);
@@ -490,30 +433,19 @@ export function useTauriUpdate(
         },
       );
       cleanups.push(unlistenProgress);
-      if (stopAttachedPort !== null) {
-        const unlistenAttached = await listen<string>(
-          "update-attached-server",
-          () => {
-            if (attached) attached.gone = true;
-          },
-        );
-        cleanups.push(unlistenAttached);
-        attached = { port: stopAttachedPort, gone: false };
-        attachedServerRef.current.pause();
-      }
 
-      // The command's own result, not an event: a listener that failed to register would wait forever.
-      let backendResult: "complete" | string;
-      try {
-        await invoke("start_backend_update", { stopAttachedPort });
-        backendResult = "complete";
-      } catch (e) {
-        backendResult = String(e);
-      }
-      if (attached) {
-        settleAttachedServer(attached.port, attached.gone);
-        attached = null;
-      }
+      const backendResult = await new Promise<"complete" | string>(
+        (resolve) => {
+          listen<void>("update-complete", () => resolve("complete")).then(
+            (u) => cleanups.push(u),
+          );
+          listen<string>("update-failed", (e) =>
+            resolve(e.payload),
+          ).then((u) => cleanups.push(u));
+
+          invoke("start_backend_update").catch((e) => resolve(String(e)));
+        },
+      );
 
       if (backendResult !== "complete") {
         retainFailure(backendResult, "backend");
@@ -562,7 +494,8 @@ export function useTauriUpdate(
           return;
         }
         try {
-          await restartBackend();
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("start_server", { port: 8888 });
           retainFailure(msg, "recovered_after_shell_failure");
           toast.error("App update failed", {
             description:
@@ -583,7 +516,6 @@ export function useTauriUpdate(
         updateStatus("error");
       }
     } finally {
-      if (attached) settleAttachedServer(attached.port, attached.gone);
       updatingRef.current = false;
       cleanup(cleanups);
     }
@@ -623,7 +555,8 @@ export function useTauriUpdate(
     const skippedError = error;
     if (!(await crashCleanupReady())) return;
     try {
-      await restartBackend();
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("start_server", { port: 8888 });
       if (skippedError) {
         retainFailure(skippedError, phaseRef.current ?? "recovered_after_shell_failure");
         setDismissed(false);

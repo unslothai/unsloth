@@ -58,7 +58,7 @@ import { SttDownloadPrompt } from "@/features/settings/components/stt-download-p
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
 import { type BackendStatus, useTauriBackend } from "@/hooks/use-tauri-backend";
-import { type AttachedServerControl, useTauriUpdate } from "@/hooks/use-tauri-update";
+import { useTauriUpdate } from "@/hooks/use-tauri-update";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import {
@@ -563,18 +563,38 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
-  attachedServer,
+  stopAttachedServerAndUpdate,
+  takeUpdateIntent,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
-  attachedServer: AttachedServerControl;
+  stopAttachedServerAndUpdate: () => Promise<void>;
+  takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort, attachedServer);
+  const hookUpdate = useTauriUpdate(externalServerPort);
+  // Attached: updating means first moving to our own server; this layer remounts on it.
+  const update = {
+    ...hookUpdate,
+    installUpdate:
+      externalServerPort === null
+        ? hookUpdate.installUpdate
+        : stopAttachedServerAndUpdate,
+  };
+  // On our own server, the first settled check continues the update the user asked for, or drops it.
+  const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
+  useEffect(() => {
+    if (externalServerPort !== null || !hasChecked || updateStatus === "checking") {
+      return;
+    }
+    if (takeUpdateIntent() && updateStatus === "available") {
+      installUpdate().catch(console.error);
+    }
+  }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -795,7 +815,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
-    attachedServer,
+    stopAttachedServerAndUpdate,
+    takeUpdateIntent,
   } = useTauriBackend();
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
@@ -1077,7 +1098,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
-              attachedServer={attachedServer}
+              stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
+              takeUpdateIntent={takeUpdateIntent}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>

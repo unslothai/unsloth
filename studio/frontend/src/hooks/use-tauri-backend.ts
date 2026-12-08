@@ -11,7 +11,6 @@ import {
 import { isTauri, setApiBase } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
 import { invalidateHardwareInfo } from "@/hooks/use-hardware-info";
-import type { AttachedServerControl } from "@/hooks/use-tauri-update";
 import {
   MANAGED_ENVIRONMENT_BUSY,
   MANAGED_ENVIRONMENT_UPDATING,
@@ -134,6 +133,8 @@ export function useTauriBackend() {
   // Guard against double startServer calls
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
+  // Set by stopAttachedServerAndUpdate; the update layer, remounted on our own server, takes it once.
+  const updateAfterTakeoverRef = useRef(false);
   const mountedRef = useRef(false);
   const portRef = useRef<number | null>(null);
   const portWakeRef = useRef(createPortWakeSignal());
@@ -494,6 +495,33 @@ export function useTauriBackend() {
     await startManagedServer();
   }
 
+  // Attached to a server this app did not start, so it cannot update: stop that server, start our
+  // own, and leave a one-shot intent for the remounted update layer. Each step is the ordinary one,
+  // so a refused stop keeps the app attached and a failed start shows the usual startup error.
+  async function stopAttachedServerAndUpdate() {
+    if (stoppingRef.current || externalServerPort === null) {
+      return;
+    }
+    updateAfterTakeoverRef.current = true;
+    try {
+      await stopServer();
+    } catch (e) {
+      updateAfterTakeoverRef.current = false;
+      toast.error("Could not stop the server", { description: String(e) });
+      return;
+    }
+    await startServer();
+    if (statusRef.current !== "running") {
+      updateAfterTakeoverRef.current = false;
+    }
+  }
+
+  function takeUpdateIntent() {
+    const pending = updateAfterTakeoverRef.current;
+    updateAfterTakeoverRef.current = false;
+    return pending;
+  }
+
   // statusRef stays "running" until the invoke resolves, so a second tray Stop would double-shutdown.
   async function stopServer() {
     if (stoppingRef.current) return;
@@ -824,24 +852,11 @@ export function useTauriBackend() {
     };
   }, []);
 
-  // The update stops the attached server itself; these change the attachment, never the status.
-  const attachedServer: AttachedServerControl = {
-    pause: stopExternalServerPoll,
-    resume: startExternalServerPoll,
-    release: () => {
-      stopExternalServerPoll();
-      setExternalServerPort(null);
-    },
-    recover: () => {
-      void checkInstallAndStart();
-    },
-  };
-
   return {
     status, logs, error, installDiskFull, isExternalServer, closing,
-    externalServerPort, attachedServer,
+    externalServerPort,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
-    startServer, stopServer, startInstall,
+    startServer, stopServer, startInstall, stopAttachedServerAndUpdate, takeUpdateIntent,
     retry, retryInstall, approveElevation, copyDiagnostics,
     // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,

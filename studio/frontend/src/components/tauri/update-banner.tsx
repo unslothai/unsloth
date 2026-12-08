@@ -167,14 +167,14 @@ export function UpdateBanner({
                   </p>
                 )}
                 <p className="mt-1 text-ui-11 text-muted-foreground/70">
-                  {isExternalServer && !isManualLinuxPackage
-                    ? t("settings.about.update.desktopExternalServer", {
-                        port: externalServerPort,
-                      })
-                    : showFailure
-                      ? t("desktopUpdate.banner.backendRecovered")
-                      : isManualLinuxPackage
-                        ? t("desktopUpdate.banner.linuxManual")
+                  {showFailure
+                    ? t("desktopUpdate.banner.backendRecovered")
+                    : isManualLinuxPackage
+                      ? t("desktopUpdate.banner.linuxManual")
+                      : isExternalServer
+                        ? t("settings.about.update.desktopExternalServer", {
+                            port: externalServerPort,
+                          })
                         : t("desktopUpdate.banner.available")}
                 </p>
               </div>
@@ -245,9 +245,7 @@ export function UpdateBanner({
                   >
                     {isManualLinuxPackage
                       ? t("desktopUpdate.banner.openReleasePage")
-                      : isExternalServer
-                        ? t("settings.about.update.stopServerAndUpdate")
-                        : t("desktopUpdate.banner.retry")}
+                      : t("desktopUpdate.banner.retry")}
                   </Button>
                 </>
               ) : (

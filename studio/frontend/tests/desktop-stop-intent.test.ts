@@ -322,3 +322,80 @@ test("a stop the server refuses keeps the app attached and its health poll runni
   await assert.rejects(stop.run(), /did not stop/);
   assert.deepEqual(stop.calls, ["mark-intent", "stop_server:8890", "clear-intent"]);
 });
+
+// "Stop server and update" while attached: the ordinary stop, the ordinary start, then a one-shot
+// intent the update layer takes once it remounts on the app's own server.
+function takeoverFromSource({
+  stopError,
+  startStatus = "running",
+}: { stopError?: Error; startStatus?: string } = {}) {
+  const hook = USE_TAURI_BACKEND;
+  const start = hook.indexOf("  async function stopAttachedServerAndUpdate()");
+  const end = hook.indexOf("  // statusRef stays", start);
+  const calls: string[] = [];
+  const statusRef = { current: "running" };
+  const scope: Record<string, unknown> = {
+    stoppingRef: { current: false },
+    externalServerPort: 8890,
+    updateAfterTakeoverRef: { current: false },
+    statusRef,
+    stopServer: () => {
+      calls.push("stop_server");
+      if (stopError) {
+        return Promise.reject(stopError);
+      }
+      statusRef.current = "stopped";
+      return Promise.resolve();
+    },
+    startServer: () => {
+      calls.push("start_server");
+      statusRef.current = startStatus;
+      return Promise.resolve();
+    },
+    toast: { error: (title: string) => calls.push(`toast:${title}`) },
+  };
+  const source = `${hook.slice(start, end)}
+    return { stopAttachedServerAndUpdate, takeUpdateIntent };`;
+  const keys = Object.keys(scope);
+  const api = new Function(...keys, source)(...keys.map((key) => scope[key])) as {
+    stopAttachedServerAndUpdate: () => Promise<void>;
+    takeUpdateIntent: () => boolean;
+  };
+  return { ...api, calls };
+}
+
+test("stopping an attached server to update starts the app's own and leaves one update intent", async () => {
+  const takeover = takeoverFromSource();
+  await takeover.stopAttachedServerAndUpdate();
+  assert.deepEqual(takeover.calls, ["stop_server", "start_server"]);
+  assert.equal(takeover.takeUpdateIntent(), true);
+  assert.equal(takeover.takeUpdateIntent(), false);
+});
+
+test("a refused stop starts nothing and leaves no update intent", async () => {
+  const takeover = takeoverFromSource({ stopError: new Error("did not stop") });
+  await takeover.stopAttachedServerAndUpdate();
+  assert.deepEqual(takeover.calls, ["stop_server", "toast:Could not stop the server"]);
+  assert.equal(takeover.takeUpdateIntent(), false);
+});
+
+test("a failed start of the app's own server leaves no update intent", async () => {
+  const takeover = takeoverFromSource({ startStatus: "error" });
+  await takeover.stopAttachedServerAndUpdate();
+  assert.deepEqual(takeover.calls, ["stop_server", "start_server"]);
+  assert.equal(takeover.takeUpdateIntent(), false);
+});
+
+test("the update layer routes an attached install to the takeover and continues it once", () => {
+  const provider = readSrc("app/provider.tsx");
+  assert.match(
+    provider,
+    /installUpdate:\s*externalServerPort === null\s*\?\s*hookUpdate\.installUpdate\s*:\s*stopAttachedServerAndUpdate/,
+  );
+  // Taken only on our own server, at the first settled check: a missing offer drops it rather
+  // than installing a later one unasked, and an attached render can never re-enter the takeover.
+  assert.match(
+    provider,
+    /if \(externalServerPort !== null \|\| !hasChecked \|\| updateStatus === "checking"\) \{\s*return;\s*\}\s*if \(takeUpdateIntent\(\) && updateStatus === "available"\) \{\s*installUpdate\(\)/,
+  );
+});

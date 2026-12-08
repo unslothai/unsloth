@@ -266,15 +266,6 @@ pub async fn mutation_blocking_backend_ignoring(
         })
 }
 
-/// Whether `port` still serves a backend of this install the app would attach to. The probe sends
-/// only an invalid desktop secret, so it is safe against whatever now holds the port.
-pub async fn attachable_backend_on(port: u16) -> bool {
-    backend::probe_backend_ports(&[])
-        .await
-        .iter()
-        .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
-}
-
 pub async fn desktop_preflight_result() -> DesktopPreflightResult {
     let (managed, backend) = tokio::join!(probe_managed_install(), probe_existing_backends(&[]));
     choose_preflight(managed, backend)

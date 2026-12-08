@@ -829,9 +829,6 @@ pub async fn confirm_backend_update(app: AppHandle) -> bool {
     .unwrap_or(false)
 }
 
-/// Payload "stopped" or "gone": the attached server is no longer running.
-const ATTACHED_SERVER_UPDATE_EVENT: &str = "update-attached-server";
-
 /// Stop the server and run `unsloth studio update`. Does NOT restart; the frontend relaunches.
 #[tauri::command]
 pub async fn start_backend_update(
@@ -841,7 +838,6 @@ pub async fn start_backend_update(
     update_state: tauri::State<'_, update::UpdateState>,
     install_state: tauri::State<'_, install::InstallState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
-    stop_attached_port: Option<u16>,
 ) -> Result<(), String> {
     info!("start_backend_update command called");
 
@@ -876,30 +872,6 @@ pub async fn start_backend_update(
         process::stop_backend_for_mutation(&backend_state, &shutdown, Some(diagnostics.inner()))?;
         block_external_conflict(&[]).await?;
     } else {
-        if let Some(port) = stop_attached_port {
-            // As for an owned backend: another server blocks before this one is interrupted.
-            block_external_conflict(&[port]).await?;
-            // Tells the frontend whether to leave attached mode; without it, it stays attached.
-            let outcome = if crate::preflight::attachable_backend_on(port).await {
-                info!("Stopping the attached server on port {port} before update...");
-                tauri::async_runtime::spawn_blocking(move || process::stop_attached_backend(port))
-                    .await
-                    .map_err(|e| format!("stop attached server task failed: {e}"))??;
-                "stopped"
-            } else if matches!(
-                connect_outcome(port, crate::desktop_backend_owner::PORT_REFUSAL_BUDGET).await,
-                ConnectOutcome::Refused
-            ) {
-                info!("The attached server on port {port} is already gone");
-                "gone"
-            } else {
-                // A slow backend fails both probes, and the update must not run beneath it.
-                return Err(format!(
-                    "The server on port {port} did not answer as this install's Unsloth server, so it was not stopped. Try again in a moment."
-                ));
-            };
-            let _ = app.emit(ATTACHED_SERVER_UPDATE_EVENT, outcome);
-        }
         block_external_conflict(&[]).await?;
     }
 

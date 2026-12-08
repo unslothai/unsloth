@@ -34,11 +34,6 @@ interface HookHarnessOptions {
   updateConfirmed?: boolean | (() => boolean);
   engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
-  externalServerPort?: number | null;
-  // What start_backend_update reports about the attached server before it settles.
-  attachedOutcome?: "stopped" | "gone" | null;
-  failListen?: string;
-  shellInstallFails?: boolean;
 }
 
 function createEventTarget() {
@@ -249,10 +244,6 @@ function hookHarness(
     updateConfirmed = true,
     engineUpdateInFlight = () => false,
     bundleStates = [{ version: null, downloaded: false, downloading: false }],
-    externalServerPort = null,
-    attachedOutcome = null,
-    failListen,
-    shellInstallFails = false,
   }: HookHarnessOptions = {},
 ) {
   const browser = installBrowserClock();
@@ -265,9 +256,6 @@ function hookHarness(
   let polls = 0;
   let relaunches = 0;
   let backendUpdates = 0;
-  const backendUpdateArgs: unknown[] = [];
-  const attachment: string[] = [];
-  let serverStarts = 0;
   const events = new Map<string, Set<(event: { payload: unknown }) => void>>();
   const emit = (name: string, payload?: unknown) => {
     for (const callback of events.get(name) ?? []) callback({ payload });
@@ -286,15 +274,7 @@ function hookHarness(
     },
   };
   const hook = loadWithStubs<{
-    useTauriUpdate: (
-      externalServerPort?: number | null,
-      attachedServer?: {
-        pause: () => void;
-        resume: (port: number) => void;
-        release: () => void;
-        recover: () => void;
-      },
-    ) => UpdateController;
+    useTauriUpdate: () => UpdateController;
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
     react: host.react,
     "@/lib/api-base": { isTauri: tauri },
@@ -322,10 +302,7 @@ function hookHarness(
         download.started += 1;
         return Promise.resolve();
       },
-      installDesktopUpdate: () =>
-        shellInstallFails
-          ? Promise.reject(new Error("bundle install failed"))
-          : Promise.resolve(),
+      installDesktopUpdate: () => Promise.resolve(),
       listenDesktopUpdateDownload: (
         version: string,
         onProgress: (percent: number) => void,
@@ -341,7 +318,7 @@ function hookHarness(
     },
     "@/lib/toast": { toast: { error: () => undefined } },
     "@tauri-apps/api/core": {
-      invoke: async (command: string, args?: unknown) => {
+      invoke: async (command: string) => {
         if (command === "desktop_update_policy") {
           return {
             mode: "in_app",
@@ -352,18 +329,9 @@ function hookHarness(
         if (command === "desktop_update_cleanup_armed") return true;
         if (command === "confirm_backend_update")
           return typeof updateConfirmed === "function" ? updateConfirmed() : updateConfirmed;
-        if (command === "start_server") {
-          serverStarts += 1;
-          return undefined;
-        }
+        if (command === "start_server") return undefined;
         if (command === "start_backend_update") {
           backendUpdates += 1;
-          backendUpdateArgs.push(args);
-          const stopAttachedPort = (args as { stopAttachedPort?: number | null })
-            ?.stopAttachedPort;
-          if (stopAttachedPort != null && attachedOutcome) {
-            emit("update-attached-server", attachedOutcome);
-          }
           if (backendUpdate === "fails")
             throw new Error("backend update failed");
           queueMicrotask(() => emit("update-complete"));
@@ -371,7 +339,6 @@ function hookHarness(
         }
         if (command === "set_renderer_activity") return undefined;
         if (command === "mark_in_app_relaunch") return undefined;
-        if (command === "resume_desktop_update_cleanup") return undefined;
         throw new Error(`unexpected invoke: ${command}`);
       },
     },
@@ -380,7 +347,6 @@ function hookHarness(
         name: string,
         callback: (event: { payload: unknown }) => void,
       ) => {
-        if (name === failListen) throw new Error(`listen ${name} failed`);
         const registered =
           events.get(name) ?? new Set<(event: { payload: unknown }) => void>();
         registered.add(callback);
@@ -396,12 +362,7 @@ function hookHarness(
       },
     },
   });
-  const controller = hook.useTauriUpdate(externalServerPort, {
-    pause: () => attachment.push("pause"),
-    resume: (port) => attachment.push(`resume:${port}`),
-    release: () => attachment.push("release"),
-    recover: () => attachment.push("recover"),
-  });
+  const controller = hook.useTauriUpdate();
   host.mount();
   return {
     browser,
@@ -413,9 +374,6 @@ function hookHarness(
     progressUpdates: host.progressUpdates,
     relaunches: () => relaunches,
     backendUpdates: () => backendUpdates,
-    backendUpdateArgs,
-    attachment,
-    serverStarts: () => serverStarts,
     statusUpdates: host.statusUpdates,
   };
 }
@@ -520,122 +478,6 @@ test("keeping training at the update prompt keeps the update on offer", async (t
   await settle();
   assert.equal(hook.backendUpdates(), 0);
   assert.deepEqual(hook.statusUpdates, ["checking", "available"]);
-});
-
-test("an attached server that stopped is released and the update proceeds", async (t) => {
-  let confirmed = false;
-  const hook = hookHarness(t, {
-    externalServerPort: 8888,
-    backendUpdate: "completes",
-    attachedOutcome: "stopped",
-    updateConfirmed: () => confirmed,
-  });
-  await hook.controller.checkForUpdate();
-
-  // Declining the prompt leaves the attachment alone.
-  await hook.controller.installUpdate();
-  assert.deepEqual(hook.attachment, []);
-  assert.equal(hook.backendUpdates(), 0);
-
-  confirmed = true;
-  await hook.controller.installUpdate();
-  assert.deepEqual(hook.backendUpdateArgs, [{ stopAttachedPort: 8888 }]);
-  assert.deepEqual(hook.attachment, ["pause", "release"]);
-});
-
-test("without the native word that the server stopped, a failed update stays attached", async (t) => {
-  // The command fails over IPC (a refusal, a failed stop) and never reports the server gone.
-  const hook = hookHarness(t, { externalServerPort: 8888 });
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.equal(hook.statusUpdates.at(-1), "error");
-  assert.deepEqual(hook.attachment, ["pause", "resume:8888"]);
-
-  // Still attached: a retry names the same server, and skipping starts no second backend.
-  await hook.controller.retryUpdate();
-  assert.deepEqual(hook.backendUpdateArgs, [
-    { stopAttachedPort: 8888 },
-    { stopAttachedPort: 8888 },
-  ]);
-  await hook.controller.skipAndRestart();
-  assert.equal(hook.serverStarts(), 0);
-  assert.equal(hook.statusUpdates.at(-1), "idle");
-});
-
-test("a failed update after the attached server stopped forgets its port", async (t) => {
-  // Stopped, then the update failed (a supervisor may have restarted the server meanwhile).
-  const hook = hookHarness(t, { externalServerPort: 8888, attachedOutcome: "stopped" });
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.deepEqual(hook.attachment, ["pause", "release"]);
-
-  // Whatever holds 8888 now is not the server the user chose to stop.
-  await hook.controller.retryUpdate();
-  assert.deepEqual(hook.backendUpdateArgs, [
-    { stopAttachedPort: 8888 },
-    { stopAttachedPort: null },
-  ]);
-  // Skip reruns preflight, which reattaches to a restarted server, instead of starting a backend.
-  await hook.controller.skipAndRestart();
-  assert.equal(hook.serverStarts(), 0);
-  assert.deepEqual(hook.attachment, ["pause", "release", "recover"]);
-});
-
-test("a failed app install after an attached update lets preflight restart the backend", async (t) => {
-  const hook = hookHarness(t, {
-    externalServerPort: 8888,
-    backendUpdate: "completes",
-    attachedOutcome: "stopped",
-    shellInstallFails: true,
-  });
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.equal(hook.serverStarts(), 0);
-  assert.deepEqual(hook.attachment, ["pause", "release", "recover"]);
-  assert.equal(hook.statusUpdates.at(-1), "idle");
-});
-
-test("a failed app install after an owned update restarts the backend directly", async (t) => {
-  const hook = hookHarness(t, { backendUpdate: "completes", shellInstallFails: true });
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.equal(hook.serverStarts(), 1);
-  assert.deepEqual(hook.attachment, []);
-});
-
-test("the command's own result ends the backend phase, whatever the events do", async (t) => {
-  const hook = hookHarness(t, {
-    externalServerPort: 8888,
-    backendUpdate: "completes",
-    attachedOutcome: "stopped",
-    failListen: "update-complete",
-  });
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.deepEqual(hook.attachment, ["pause", "release"]);
-  assert.equal(hook.relaunches(), 1);
-});
-
-for (const failListen of ["update-progress", "update-attached-server"]) {
-  test(`a failed ${failListen} listener leaves no health poll paused`, async (t) => {
-    const hook = hookHarness(t, { externalServerPort: 8888, failListen });
-    await hook.controller.checkForUpdate();
-    await hook.controller.installUpdate();
-    assert.equal(hook.statusUpdates.at(-1), "error");
-    assert.equal(hook.backendUpdates(), 0);
-    // Every pause is settled, and never by leaving attached mode.
-    const paused = hook.attachment.filter((step) => step === "pause").length;
-    assert.equal(paused, hook.attachment.length - paused);
-    assert.ok(!hook.attachment.includes("release"));
-  });
-}
-
-test("updating an owned server asks to stop nothing else", async (t) => {
-  const hook = hookHarness(t);
-  await hook.controller.checkForUpdate();
-  await hook.controller.installUpdate();
-  assert.deepEqual(hook.attachment, []);
-  assert.deepEqual(hook.backendUpdateArgs, [{ stopAttachedPort: null }]);
 });
 
 test("retries keep the engine snapshot and a fresh install takes a new one", async (t) => {
