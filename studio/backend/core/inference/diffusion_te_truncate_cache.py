@@ -33,6 +33,7 @@ _SOURCES = (
     "diffusion_te_truncate.py",
     "diffusion_te_truncate_cache.py",
     "diffusion_text_encoder_trim.py",
+    "diffusion_te_preload.py",
 )
 # Env that can change the encoder forward the probe runs.
 _ENV_PREFIXES = ("UNSLOTH_DIFFUSION_TE", "UNSLOTH_FUSED_FORWARD")
@@ -283,6 +284,8 @@ def fingerprint(
                         "_load_state_dict_post_hooks",
                         "_non_persistent_buffers_set",
                         "config",
+                        # The whole-reload closure of a load-time tail skip (diffusion_te_preload).
+                        "_unsloth_te_full_reload",
                     ),
                 )
             weights_h = hashlib.sha256()

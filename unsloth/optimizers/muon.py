@@ -19,7 +19,8 @@ __all__ = [
 DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
-_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
+# match_rms_adamw_unit (RMS 1.0, 5x match_rms_adamw): short LoRA runs measured AdamW 8-bit adapter updates at RMS 0.25-0.85.
+_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "match_rms_adamw_unit", "spectral_unclamped")
 _MAX_STACK_BYTES = 128 << 20
 
 
@@ -29,6 +30,8 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
         ratio = math.sqrt(max(1, A / B))
     elif adjust_lr_fn == "match_rms_adamw":
         ratio = 0.2 * math.sqrt(max(A, B))
+    elif adjust_lr_fn == "match_rms_adamw_unit":
+        ratio = math.sqrt(max(A, B))
     elif adjust_lr_fn == "spectral_unclamped":
         ratio = math.sqrt(A / B)
     else:
@@ -2945,25 +2948,40 @@ def _distributed_world():
 
 def default_momentum_8bit(args, model):
     """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
-    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES:
+    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES + ("off",):
         return False
     if model is None or getattr(model, "peft_config", None):
         return False
-    if _distributed_world() > 1 or getattr(args, "fsdp", None):
+    if _distributed_world() > 1 or _sharded_launch(args):
         return False
     try:
         trainable = [p for p in model.parameters() if p.requires_grad]
     except Exception:
         return False
+    # 8-bit momentum needs whole matrices: DTensor weights stay float32, even on one rank.
+    if any(_is_dtensor(p) for p in trainable):
+        return False
     if len({p.device for p in trainable}) != 1:
         return False
     floor = _muon_8bit_min_numel()
-    large = [p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor]
+    adamw_ids = adamw_param_ids_for(model)
+    large = [
+        p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
+    ]
     # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
     fused = fused_blocks_for(model) if _split_fused_on() else {}
     if any(id(p) in fused for p in large):
         return False
     return any(_on_gpu(p) for p in large)
+
+
+def _sharded_launch(args):
+    if getattr(args, "fsdp", None) or getattr(args, "deepspeed", None):
+        return True
+    return any(
+        os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+        for name in ("ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED")
+    )
 
 
 def _on_gpu(p):
@@ -2974,9 +2992,12 @@ def resolve_momentum_8bit(
     args,
     model,
     explicit = None,
+    sharded = False,
 ):
     if explicit is not None:
         return bool(explicit)
+    if sharded:
+        return False
     return default_momentum_8bit(args, model)
 
 
@@ -3103,7 +3124,7 @@ def _parse_optim_args(optim_args):
             if value not in _ADJUST_LR_FNS:
                 raise ValueError(
                     f"Unsloth: optim = 'muon' optim_args adjust_lr_fn={value!r} is not one of "
-                    "original, match_rms_adamw, spectral_unclamped."
+                    "original, match_rms_adamw, match_rms_adamw_unit, spectral_unclamped."
                 )
             parsed[key] = value
         else:

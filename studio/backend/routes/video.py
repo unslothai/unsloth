@@ -3177,11 +3177,13 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         )
     fam = None
     pinned = None
+    h3_task = None
     if resident_renders and status.get("loaded"):
         if account_access.managed_account():
             account_access.require_media_generation_access(status, "video")
         snapshot, state = backend.generation_snapshot()
         fam = getattr(state, "family", None)
+        h3_task = getattr(state, "h3_task", None)
         # Judged on this resident: the start refuses another one rather than render on it.
         pinned = _resident_identity(snapshot, state) if state is not None else None
         if fam is not None:
@@ -3197,6 +3199,16 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
+    if fam is not None and request.first_frame and not (width and height):
+        # The canvas the start frame resolves to, as /v1/videos judges it (LTX-2.5 matches the source's aspect,
+        # an i2v pipeline the nearest preset), so the queue's size and batch key are the clip's own.
+        try:
+            canvas = _keyframe_canvas(
+                fam, h3_task, request.first_frame, request.last_frame, (width, height)
+            )
+            width, height = int(canvas[2]), int(canvas[3])
+        except Exception:  # noqa: BLE001 -- the start refuses an unreadable frame; here it keeps the preset
+            pass
     presets = defaults.get("resolution_presets") or []
     if not (width and height) and presets:
         width, height = int(presets[0][0]), int(presets[0][1])
@@ -3750,7 +3762,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     family = entry.clip_key[0] if entry.clip_key else None
     if family not in video_batch.BATCH_FAMILIES:
         return None
-    first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
+    first_frame_ok = video_batch.first_frame_batches(family)
     resolved = getattr(entry, "batch_guidance", None)
     resolved_fps = getattr(entry, "batch_fps", None)
     if entry.kind == "page":

@@ -4062,6 +4062,8 @@ from core.inference.external_provider import (
     llama_cpp_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
+    _SERVED_WINDOW_PROVIDERS,
+    with_studio_timings,
 )
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
@@ -7984,7 +7986,9 @@ def _monitor_usage(
         prompt_tok_per_sec = timings.get("prompt_per_second")
         prompt_ms = timings.get("prompt_ms")
         # The span the tile rates on: total tokens over total time, not a mean of per-request rates.
-        decode_ms = timings.get("predicted_ms")
+        # Studio-measured spans omit bursts and hidden reasoning that usage still counts.
+        if timings.get("source") != "studio":
+            decode_ms = timings.get("predicted_ms")
         prompt_progress = timings.get("prompt_progress")
         if isinstance(prompt_progress, dict):
             api_monitor.set_prompt_progress(
@@ -16242,6 +16246,18 @@ def _estimate_spec_mode_terms(
     return drafter_kind == "mtp", True
 
 
+def _estimate_placement_env(gpu_memory_mode: Optional[str], device_pin_governs: bool) -> dict:
+    """os.environ as load_model hands it to placement checks: Manual and a GPU pin clear what they own."""
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    env = dict(os.environ)
+    if gpu_memory_mode == "manual":
+        LlamaCppBackend._clear_manual_placement_env(env)
+    if device_pin_governs:
+        LlamaCppBackend._clear_device_placement_env(env)
+    return env
+
+
 def _estimate_draft_n_max(
     config: ModelConfig,
     drafter_path: str,
@@ -16250,6 +16266,8 @@ def _estimate_draft_n_max(
     extras: list[str],
     model_names: tuple = (),
     header_names: tuple = (),
+    new_head: bool = False,
+    planned_ctx: Optional[int] = None,
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
     from core.inference.llama_cpp import (
@@ -16273,7 +16291,9 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return _mtp_default_draft_n_max(gpus, model_names, header_names)
+    return _mtp_default_draft_n_max(
+        gpus, model_names, header_names, new_head = new_head, planned_ctx = planned_ctx
+    )
 
 
 def _embedded_mtp_engages(
@@ -16579,6 +16599,21 @@ def _gguf_memory_breakdown(
             extras = extras,
             model_names = (getattr(config, "identifier", None), gguf_path),
             header_names = getattr(probe, "_gguf_general_names", ()),
+            planned_ctx = runtime.n_ctx,
+            new_head = drafter_kind == "mtp"
+            and probe._qwen4_draft_placement_resident(
+                extras,
+                _estimate_placement_env(gpu_memory_mode, device_pin_governs),
+                gpu_memory_mode,
+                gpu_layers,
+                n_cpu_moe,
+            )
+            and probe._qwen4_new_mtp_head(
+                (getattr(config, "identifier", None), gguf_path),
+                gguf_path,
+                drafter_path,
+                extra_args = extras,
+            ),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(
             drafter_kind,
@@ -19793,6 +19828,18 @@ _scoped_load_attempts: dict[tuple[str, str], _ScopedLoadAttempt] = {}
 _scoped_load_cancel_tombstones: dict[tuple[str, str], tuple[str, float]] = {}
 _running_load_attempt: Optional[_ScopedLoadAttempt] = None
 _pending_load_attempts: dict[str, _ScopedLoadAttempt] = {}
+
+
+def model_load_in_flight() -> bool:
+    """A large GGUF load can starve /api/liveness for tens of seconds; the watchdog must see it as busy (#22198)."""
+    return bool(_pending_load_attempts)
+
+
+def _log_model_loads_in_flight(count: int) -> None:
+    """Read from stdout by the desktop watchdog (process.rs), which may see no probe answer before the stall."""
+    logger.info("model_loads_in_flight", count = count)
+
+
 # Latched by cancel_pending_loads, cleared by begin_load_lifecycle; catches admitted-but-unscheduled
 # requests during shutdown. Lifecycle-scoped so an embedded host can run_server again.
 _loads_shutting_down = False
@@ -20264,6 +20311,8 @@ async def load_model_gated(
         _pending_load_attempts[attempt.token] = attempt
         # Under the latch lock; a load registered after the shutdown sweep snapshot is never cancelled by it, so check the latch here too.
         _shutting_down_now = _loads_shutting_down
+        loads_in_flight = len(_pending_load_attempts)
+    _log_model_loads_in_flight(loads_in_flight)
     if _shutting_down_now:
         _cancel_for_shutdown(attempt)
     try:
@@ -20604,6 +20653,8 @@ async def load_model_gated(
             # A slot that would not stop stays stuck, but this attempt is over either way.
             with _scoped_load_attempts_lock:
                 _pending_load_attempts.pop(attempt.token, None)
+                loads_in_flight = len(_pending_load_attempts)
+            _log_model_loads_in_flight(loads_in_flight)
             _finish_load_attempt(attempt)
     token = _replaces_its_repo.set(True)
     # Auto placement again for the replacement: the pin only bounded the beside attempt.
@@ -32620,6 +32671,7 @@ async def _proxy_to_external_provider(
     base_url = payload.provider_base_url
     api_type = payload.provider_api_type
     reasoning_config = normalize_provider_reasoning_config(payload.provider_reasoning_config)
+    request_usage = payload.provider_request_usage
     extra_headers: Optional[dict] = None
     saved_provider_snapshot: Optional[dict] = None
 
@@ -32628,10 +32680,13 @@ async def _proxy_to_external_provider(
         base_url = managed.base_url
         api_type = "chat_completions"
         reasoning_config = None
+        request_usage = False
     elif payload.provider_id and (
-        not payload.encrypted_api_key or payload.provider_reasoning_config is not None
+        not payload.encrypted_api_key
+        or payload.provider_reasoning_config is not None
+        or payload.provider_request_usage
     ):
-        # Legacy explicit-key requests retain editable routing; reasoning opt-ins use the saved contract.
+        # Explicit-key requests keep editable routing; opt-ins use the saved contract.
         config = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
         if config is None:
             raise HTTPException(
@@ -32652,6 +32707,7 @@ async def _proxy_to_external_provider(
         base_url = config["base_url"]
         api_type = config.get("api_type", "chat_completions")
         reasoning_config = normalize_provider_reasoning_config(config.get("reasoning_config"))
+        request_usage = bool(config.get("request_usage"))
         extra_headers = config.get("extra_headers")
 
     # An explicit key keeps the edited target: headers come from the request, not the saved row.
@@ -33177,6 +33233,7 @@ async def _proxy_to_external_provider(
                 "api_type",
                 "is_enabled",
                 "reasoning_config",
+                "request_usage",
             )
             if current is None or any(
                 current.get(field) != saved_provider_snapshot.get(field) for field in routing_fields
@@ -33237,6 +33294,7 @@ async def _proxy_to_external_provider(
         api_key = api_key,
         api_type = api_type,
         **({"reasoning_config": reasoning_config} if reasoning_config is not None else {}),
+        **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
     )
@@ -33399,6 +33457,21 @@ async def _proxy_to_external_provider(
                     ),
                 }
             )
+
+    _meter_window, _meter_display_only = None, False
+    _meter_frame = (
+        managed is None
+        and _ui_events
+        and payload.stream
+        and payload.context_overflow == "truncate_oldest"
+        and provider_type in _SERVED_WINDOW_PROVIDERS
+    )
+    if _meter_frame:
+        _meter_window = payload.context_window or await client.served_context_window(model)
+        if not _meter_window:
+            # Nothing compacts against a catalogue window, so the UI marks no trigger.
+            _meter_display_only = True
+            _meter_window = await client.listed_context_window(model)
 
     async def _tool_result_window() -> Optional[int]:
         served = await client.served_context_window(model)
@@ -33906,6 +33979,13 @@ async def _proxy_to_external_provider(
                     stream = payload.stream,
                     **{**_provider_kwargs, **overrides},
                 )
+                # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
+                if (
+                    payload.stream
+                    and managed is None
+                    and not getattr(client, "folds_unseen_reasoning", False)
+                ):
+                    lines = with_studio_timings(lines)
                 if not _heal_names:
                     return lines
 
@@ -33986,6 +34066,12 @@ async def _proxy_to_external_provider(
                 yield _context_truncated_sse_chunk(
                     f"chatcmpl-{uuid.uuid4().hex}", model, _external_truncation
                 )
+            if _meter_frame:
+                # A null window clears one an earlier target of this connection reported.
+                _frame = {"type": "context_usage", "context_window": _meter_window}
+                if _meter_window and _meter_display_only:
+                    _frame["display_only"] = True
+                yield f"data: {json.dumps(_frame)}\n\n"
             async for line in gen:
                 if _is_openai_sse_done(line) and _managed_cut_short():
                     # intercept [DONE] before the monitor records a cut-short reply as complete.
@@ -52182,7 +52268,35 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _drop_empty_assistant_sentinels(merged)
+    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+
+
+# Some local templates pair tool results by position.
+def _tool_results_in_call_order(messages: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    i = 0
+    while i < len(messages):
+        message = messages[i]
+        out.append(message)
+        i += 1
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not isinstance(calls, list) or len(calls) < 2:
+            continue
+        end = i
+        while end < len(messages) and messages[end].get("role") == "tool":
+            end += 1
+        if end - i != len(calls):
+            continue
+        results = messages[i:end]
+        call_ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
+        result_ids = [result.get("tool_call_id") for result in results]
+        if not all(isinstance(call_id, str) and call_id for call_id in (*call_ids, *result_ids)):
+            continue
+        by_id = dict(zip(result_ids, results))
+        if len(by_id) == len(results) and by_id.keys() == set(call_ids):
+            out.extend(by_id[call_id] for call_id in call_ids)
+            i = end
+    return out
 
 
 def _splice_image_into_last_user(messages: list[dict], image_part: dict) -> None:
@@ -55207,8 +55321,8 @@ _diffusion_persist_active = 0
 
 
 def generation_in_flight() -> bool:
-    """Stays true past marker clearing while gallery records are written; else watchdog cuts a live job"""
-    return _diffusion_persist_active > 0
+    """Stays true past marker clearing while gallery records are written, and while a model loads; else watchdog cuts a live job"""
+    return _diffusion_persist_active > 0 or model_load_in_flight()
 
 
 _GENERATE_FAILURE_FALLBACK = "Image generation failed."

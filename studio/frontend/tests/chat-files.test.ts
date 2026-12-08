@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   collectChatFiles,
+  groupChatFiles,
   scheduleChatFiles,
   settledMessageCount,
 } from "../src/features/chat/lib/chat-files.ts";
@@ -25,6 +26,333 @@ const python = (id: string, result: unknown) => ({
   id,
   role: "assistant",
   content: [{ type: "tool-call", toolName: "python", args: {}, result }],
+});
+
+const user = (id: string, text: string) => ({
+  id,
+  role: "user",
+  content: [{ type: "text", text }],
+});
+
+const folder = (sessionId: string, ...names: string[]) => ({
+  sessionId,
+  files: names.map((name) => ({ name, size: null })),
+});
+
+test("the latest prompt referencing a sandbox file owns it; names and batch order stay stable", () => {
+  const messages = [
+    user("u1", "continue"),
+    python(
+      "a1",
+      sandboxResult("t", ["one/chart.png", "two/chart.png", "old.txt"]),
+    ),
+    user("u2", "continue"),
+    python("a2", sandboxResult("t", ["table.csv", "one/chart.png"])),
+    python("a3", sandboxResult("t", ["notes.txt", "table.csv"])),
+  ];
+  const files = collectChatFiles(messages, [
+    folder("t", "one/chart.png", "upload.png"),
+  ]);
+  const names = (newestFirst: boolean) =>
+    groupChatFiles(files, "", newestFirst).map((group) => [
+      group.promptId,
+      group.files.map((f) => f.name),
+    ]);
+  const latest = ["u2", ["table.csv", "chart.png", "notes.txt"]];
+  const previous = ["u1", ["chart-2.png", "old.txt"]];
+  const other = [null, ["upload.png"]];
+  assert.deepEqual(names(true), [latest, previous, other]);
+  assert.deepEqual(names(false), [previous, latest, other]);
+  assert.equal(
+    files.find((file) => file.name === "chart.png")?.messageId,
+    "a2",
+  );
+  assert.equal(
+    files.find((file) => file.name === "table.csv")?.messageId,
+    "a3",
+  );
+});
+
+test("the current folder sizes reach both referenced and unlinked files without changing prompt ownership", () => {
+  const messages = [
+    user("u", "plot"),
+    python("a", sandboxResult("t", ["small.png", "grew.png"])),
+  ];
+  const files = collectChatFiles(messages, [
+    {
+      sessionId: "t",
+      files: [
+        { name: "grew.png", size: 9000 },
+        { name: "upload.png", size: 0 },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    files.map((file) => [file.name, file.sizeBytes, file.messageId]),
+    [
+      ["small.png", undefined, "a"],
+      ["grew.png", 9000, "a"],
+      ["upload.png", 0, null],
+    ],
+  );
+});
+
+test("search matches full prompts, filenames or paths; a dot extension filters only files", () => {
+  const prompt = `${"Extract these files ".repeat(8)}\nfrom the .pdf appendix`;
+  const files = collectChatFiles([
+    user("u", prompt),
+    python(
+      "a",
+      sandboxResult("t", ["figures/plot.PNG", "raw.pdf.csv", "table.PDF"]),
+    ),
+  ]);
+  const names = (query: string) =>
+    groupChatFiles(files, query, true).flatMap((group) =>
+      group.files.map((file) => file.name),
+    );
+  assert.deepEqual(names(" APPENDIX "), [
+    "plot.PNG",
+    "raw.pdf.csv",
+    "table.PDF",
+  ]);
+  assert.deepEqual(names("figures/"), ["plot.PNG"]);
+  assert.deepEqual(names("raw.pdf"), ["raw.pdf.csv"]);
+  assert.deepEqual(names(".pDf"), ["table.PDF"]);
+  assert.deepEqual(names(".xls"), []);
+});
+
+test("attachment-only prompts stay distinct from unlinked files when a branch is replaced", () => {
+  const folders = [folder("t", "old.png", "new.png", "shared.png")];
+  const userOnly = {
+    id: "attachment",
+    role: "user",
+    content: [{ type: "image", image: "opaque" }],
+  };
+  const active = [userOnly, python("retry", sandboxResult("t", ["new.png"]))];
+  assert.deepEqual(
+    groupChatFiles(collectChatFiles(active, folders), "", true).map((group) => [
+      group.promptId,
+      group.promptText,
+      group.files.map((file) => file.name),
+    ]),
+    [
+      ["attachment", "", ["new.png"]],
+      [null, "", ["old.png", "shared.png"]],
+    ],
+  );
+});
+
+test("a reply's files are listed before its code snippets", () => {
+  const files = collectChatFiles([
+    user("u1", "clean the data and plot it"),
+    {
+      id: "a1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "```python\nload()\n```" },
+        {
+          type: "tool-call",
+          toolName: "python",
+          args: {},
+          result: sandboxResult("t", ["clean.csv"], ["plot.png"]),
+        },
+        { type: "text", text: "```python\nplot()\n```" },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    groupChatFiles(files, "", true)[0].files.map((file) => file.name),
+    ["clean.csv", "plot.png", "snippet.py", "snippet-2.py"],
+  );
+});
+
+test("search folds accents and case, matches every word, and drops groups without a match", () => {
+  const files = collectChatFiles([
+    user("u1", "Make a bar chart of Quarterly Sales by región"),
+    python("a1", sandboxResult("t", ["charts/sales.png", "notes.txt"])),
+    user("u2", "Write my CV"),
+    python("a2", sandboxResult("t", ["Résumé.docx"])),
+  ]);
+  const groups = (query: string) =>
+    groupChatFiles(files, query, true).map((group) => [
+      group.promptId,
+      group.files.map((file) => file.name),
+    ]);
+  const wholeFirstGroup = [["u1", ["sales.png", "notes.txt"]]];
+  assert.deepEqual(groups("resume"), [["u2", ["Résumé.docx"]]]);
+  assert.deepEqual(groups("quarterly  SALES"), wholeFirstGroup);
+  assert.deepEqual(groups("region"), wholeFirstGroup);
+  assert.deepEqual(groups("charts sales"), [["u1", ["sales.png"]]]);
+  assert.deepEqual(groups("charts notes"), []);
+});
+
+test("an extension search matches a renamed duplicate by its visible name or original path", () => {
+  const files = collectChatFiles([
+    python(
+      "a1",
+      sandboxResult("t", [
+        "run1/archive.tar.gz",
+        "run2/archive.tar.gz",
+        "backend/.env",
+        "frontend/.env",
+      ]),
+    ),
+  ]);
+  const names = (query: string) =>
+    groupChatFiles(files, query, true).flatMap((group) =>
+      group.files.map((file) => file.name),
+    );
+  assert.deepEqual(names(".tar.gz"), ["archive.tar.gz", "archive.tar-2.gz"]);
+  assert.deepEqual(names(".env"), [".env", ".env-2"]);
+  assert.deepEqual(names(".env-2"), [".env-2"]);
+});
+
+test("a file a later prompt rewrites keeps its id, so an open preview stays on it", () => {
+  const first = [
+    user("u1", "plot"),
+    python("a1", sandboxResult("t", ["chart.png"])),
+  ];
+  const before = collectChatFiles(first);
+  const after = collectChatFiles([
+    ...first,
+    user("u2", "make the title bigger"),
+    {
+      id: "a2",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Updated title" },
+        {
+          type: "tool-call",
+          toolName: "python",
+          toolCallId: "rewrite",
+          result: sandboxResult("t", ["chart.png"]),
+        },
+      ],
+    },
+  ]);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].id, before[0].id);
+  assert.equal(after[0].prompt?.id, "u2");
+  assert.deepEqual(after[0].location, { partIndex: 1, toolCallId: "rewrite" });
+});
+
+test("a file rewritten in the same reply keeps its menu entry and jumps to the last tool call", () => {
+  const firstCall = {
+    type: "tool-call",
+    toolName: "python",
+    toolCallId: "create",
+    result: sandboxResult("t", ["chart.png", "data.csv"]),
+  };
+  const reply = { id: "a1", role: "assistant", content: [firstCall] };
+  const before = collectChatFiles([reply]);
+  const rewrite = {
+    ...firstCall,
+    toolCallId: "rewrite",
+    result: sandboxResult("t", ["chart.png"], ["chart.png"]),
+  };
+  const after = collectChatFiles([{ ...reply, content: [firstCall, rewrite] }]);
+
+  assert.deepEqual(
+    after.map(({ id, name }) => ({ id, name })),
+    before.map(({ id, name }) => ({ id, name })),
+  );
+  assert.deepEqual(after[0].location, { partIndex: 1, toolCallId: "rewrite" });
+  assert.deepEqual(after[1].location, { partIndex: 0, toolCallId: "create" });
+});
+
+test("an edit_file receipt moves the existing file to its latest successful edit", () => {
+  const first = python("a1", sandboxResult("s", ["site/index.html", "other/index.html"]));
+  const edit = {
+    type: "tool-call",
+    toolName: "edit_file",
+    toolCallId: "update",
+    args: { path: "./site/index.html" },
+    result: "Edited index.html (2 replacements)\n@@ -1 +1 @@\n-old\n+new",
+  };
+  const files = collectChatFiles([
+    user("u1", "create both pages"),
+    first,
+    user("u2", "update the first"),
+    {
+      id: "a2", role: "assistant",
+      content: [edit, { ...edit, toolCallId: "failed", result: "Error: no match" }],
+    },
+  ], [folder("s", "site/index.html", "other/index.html")]);
+  assert.deepEqual(files.map((f) => [f.name, f.prompt?.id, f.location]), [
+    ["index-2.html", "u1", { partIndex: 0, toolCallId: undefined }],
+    ["index.html", "u2", { partIndex: 0, toolCallId: "update", edited: true }],
+  ]);
+  assert.equal(files[1].id, collectChatFiles([first])[0].id);
+});
+
+test("a recorded edit session distinguishes matching folder paths; an ambiguous old receipt cannot", () => {
+  const text = "Edited notes.md (1 replacement)";
+  const edit = { type: "tool-call", toolName: "edit_file", toolCallId: "change", args: { path: "notes.md" } };
+  const folders = [folder("chat", "notes.md"), folder("project", "notes.md")];
+  const filesAfter = (result: unknown, path = "notes.md") => collectChatFiles([
+    user("u", "update my notes"),
+    { id: "a", role: "assistant", content: [{ ...edit, args: { path }, result }] },
+  ], folders).map((file) => [file.sandbox?.sessionId, file.prompt?.id]);
+  const unlinked = [["chat", undefined], ["project", undefined]];
+  assert.deepEqual(filesAfter(text), unlinked);
+  const scoped = { ...sandboxResult("project", []), text };
+  assert.deepEqual(filesAfter(scoped), [["project", "u"], ["chat", undefined]]);
+  assert.deepEqual(filesAfter(scoped, "../notes.md"), unlinked);
+  assert.deepEqual(filesAfter(scoped, "/elsewhere/notes.md"), unlinked);
+  assert.deepEqual(filesAfter(scoped, "other/notes.md"), unlinked);
+  assert.deepEqual(filesAfter({ ...scoped, text: "Error: no match\n" + text }), unlinked);
+});
+
+test("a canonical edit receipt can locate its file before the folder listing and keeps the folder's names", () => {
+  const folders = [folder("s", "a/readme.md", "b/readme.md")];
+  const before = collectChatFiles([], folders);
+  const edit = {
+    type: "tool-call", toolName: "edit_file", toolCallId: "change",
+    args: { path: "/mnt/data/link.md" },
+    result: { ...sandboxResult("s", []), text: "Edited ./b/readme.md (1 replacement)" },
+  };
+  const messages = [user("u", "update the second note"), { id: "a", role: "assistant", content: [edit] }];
+  const [early] = collectChatFiles(messages);
+  assert.deepEqual(early.sandbox, { name: "b/readme.md", sessionId: "s" });
+  const files = collectChatFiles(messages, folders);
+  const identities = (items: typeof files) => items.map(({ id, name }) => [id, name]).sort();
+  assert.deepEqual(identities(files), identities(before));
+  assert.deepEqual(files.find((file) => file.name === "readme-2.md")?.location, {
+    partIndex: 0, toolCallId: "change", edited: true,
+  });
+});
+
+test("an old edit receipt uses the sandbox recorded by a sibling call in a moved chat", () => {
+  const edit = { type: "tool-call", toolName: "edit_file", toolCallId: "edit", args: { path: "index.html" }, result: "Edited index.html (1 replacement)" };
+  const files = (folders: ReturnType<typeof folder>[]) => collectChatFiles([
+    user("u1", "old chat"), python("a1", sandboxResult("chat", ["index.html"])),
+    user("u2", "edit in my project"), { id: "a2", role: "assistant", content: [
+      ...python("a2", sandboxResult("project", [])).content, edit,
+    ] },
+  ], folders).map((file) => [file.sandbox?.sessionId, file.prompt?.id]);
+  assert.deepEqual(files([]), [["chat", "u1"]]);
+  assert.deepEqual(files([folder("project", "index.html")]), [["chat", "u1"], ["project", "u2"]]);
+});
+
+test("two fences in the same language in one reply are both listed", () => {
+  const files = collectChatFiles([
+    {
+      id: "a1",
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "Thinking" },
+        { type: "text", text: "```py\na()\n```\n\n```py\na()\n```" },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    files.map((file) => file.name),
+    ["snippet.py", "snippet-2.py"],
+  );
+  assert.deepEqual(files.map((file) => file.location), [
+    { partIndex: 1, blockIndex: 0, blockCount: 2 },
+    { partIndex: 1, blockIndex: 1, blockCount: 2 },
+  ]);
 });
 
 test("lists tool files, render_html pages, generated images and fenced code", () => {
@@ -84,10 +412,7 @@ test("the same sandbox file named twice is listed once; equal names get a suffix
 test("folder files no message names are appended without a message", () => {
   const files = collectChatFiles(
     [python("a1", sandboxResult("t1", ["a.txt"]))],
-    [
-      { sessionId: "t1", names: ["a.txt", "uploaded.xlsx"] },
-      { sessionId: "project-p", names: ["shared.md"] },
-    ],
+    [folder("t1", "a.txt", "uploaded.xlsx"), folder("project-p", "shared.md")],
   );
   assert.deepEqual(
     files.map((f) => [f.name, f.messageId]),
@@ -123,7 +448,7 @@ test("a hostile image mime cannot inject path characters into the file name", ()
 test("a deleted folder file stays listed: the listing may be cut short, so absence proves nothing", () => {
   const files = collectChatFiles(
     [python("a1", sandboxResult("t1", ["kept.txt"]))],
-    [{ sessionId: "t1", names: [] }],
+    [folder("t1")],
   );
   assert.deepEqual(
     files.map((f) => f.name),
@@ -236,7 +561,7 @@ test("scheduleChatFiles yields between messages and matches collectChatFiles", (
   const messages = Array.from({ length: 5 }, (_, i) =>
     python(`a${i}`, sandboxResult("t1", [`f${i}.txt`])),
   );
-  const folders = [{ sessionId: "t1", names: ["f0.txt", "extra.txt"] }];
+  const folders = [folder("t1", "f0.txt", "extra.txt")];
   const queue: (() => void)[] = [];
   let result: unknown = null;
   scheduleChatFiles(messages, folders, (files) => (result = files), {

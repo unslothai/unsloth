@@ -930,8 +930,10 @@ export const ptBR = {
     compactUnsupported: "A compactação requer um modelo GGUF ou MLX com suporte a ferramentas",
   },
   chatFiles: {
-    title: "Arquivos nesta conversa",
-    code: "Trechos de código",
+    search: "Pesquisar arquivos ou prompts",
+    otherFiles: "Outros arquivos",
+    preview: "Pré-visualizar {name}",
+    title: "Arquivos da conversa",
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
@@ -2375,17 +2377,19 @@ export const ptBR = {
         timeFormatDescription: "Mostrar horários no formato de 12 ou 24 horas.",
         timeFormatSystem: "Padrão do sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
         timeZone: "Fuso horário",
         timeZoneDescription: "Mostrar horários no fuso horário que você escolher.",
+        time: "Hora",
+        timeDescription: "Formato do relógio e fuso horário de todos os horários exibidos no Unsloth.",
         timeZoneSystem: "Padrão do sistema",
         timeZoneSearch: "Pesquisar fusos horários",
         timeZoneNoResults: "Nenhum fuso horário correspondente",
       },
       notifications: {
         sectionTitle: "Notificações",
-        showLoadedModels: "Cartão de modelos carregados",
-        showLoadedModelsDescription: "Um cartão no canto com cada modelo carregado, para descarregá-lo com um clique.",
+        showLoadedModels: "Mostrar cartão de modelos carregados",
+        showLoadedModelsDescription: "Um pequeno cartão no canto lista os modelos na memória, para descarregar qualquer um com um clique.",
         updateReminders: "Lembretes de atualização",
         updateRemindersDescription: "Com que frequência oferecer uma versão nova quando estiver pronta.",
         llamaHint: "Modelos de chat e GGUF",
@@ -2420,6 +2424,12 @@ export const ptBR = {
           "Não foi possível carregar a configuração de inicialização no login.",
         saveError:
           "Não foi possível atualizar a configuração de inicialização no login.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplicativo para desktop",
+      },
+      transfers: {
+        sectionTitle: "Downloads e uploads",
       },
       power: {
         sectionTitle: "Energia",
@@ -3974,6 +3984,10 @@ export const ptBR = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Informar uso de tokens",
+        description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
       title: "API",
       description:
         "Acesse o Unsloth por meio da API compatível com OpenAI.",
@@ -4905,6 +4919,8 @@ export const ptBR = {
       offloadPanelDepth: "profundidade de pré-busca",
       offloadPanelPinned: "fixada",
       offloadPanelSweepNote: "A janela móvel mostra a ordem em que as camadas são buscadas, desacelerada para ficar visível; os números são medidos no último passo.",
+      offloadPanelRunning: "Em execução",
+      offloadPanelLayer: "Camada {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Placa desconhecida",
       gradCheckpoint: "Checkpoint de gradiente",
@@ -6290,6 +6306,7 @@ export const ptBR = {
   },
   desktopUpdate: {
     updatingBackend: "Atualizando o backend...",
+    updatingUnslothAndBackend: "Atualizando o Unsloth e o backend...",
     downloadingApp: "Baixando a atualização do aplicativo...",
     installing: "Instalando a atualização...",
     failed: "Falha na atualização",

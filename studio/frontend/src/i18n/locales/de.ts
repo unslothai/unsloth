@@ -931,8 +931,10 @@ export const de = {
     compactUnsupported: "Die Komprimierung erfordert ein GGUF- oder MLX-Modell mit Tool-Unterstützung",
   },
   chatFiles: {
+    search: "Dateinamen oder Prompts durchsuchen",
+    otherFiles: "Weitere Dateien",
+    preview: "Vorschau für {name} anzeigen",
     title: "Dateien in diesem Chat",
-    code: "Code-Schnipsel",
     showInChat: "Im Chat anzeigen",
     download: "{name} herunterladen",
     saveFailed: "{name} konnte nicht gespeichert werden.",
@@ -2392,17 +2394,19 @@ export const de = {
         timeFormatDescription: "Uhrzeiten im 12- oder 24-Stunden-Format anzeigen.",
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-Stunden",
-        timeFormat24: "24-Stunden",
+        timeFormat24: "24-Stunden-Format",
         timeZone: "Zeitzone",
         timeZoneDescription: "Uhrzeiten in der gewählten Zeitzone anzeigen.",
+        time: "Uhrzeit",
+        timeDescription: "Uhrformat und Zeitzone für alle Zeitangaben in Unsloth.",
         timeZoneSystem: "Systemstandard",
         timeZoneSearch: "Zeitzonen suchen",
         timeZoneNoResults: "Keine passenden Zeitzonen",
       },
       notifications: {
         sectionTitle: "Benachrichtigungen",
-        showLoadedModels: "Karte geladener Modelle",
-        showLoadedModelsDescription: "Eine Eckkarte mit allen geladenen Modellen, mit einem Klick entladbar.",
+        showLoadedModels: "Karte mit geladenen Modellen anzeigen",
+        showLoadedModelsDescription: "Eine kleine Karte in der Ecke listet die Modelle im Speicher auf, damit du jedes mit einem Klick entladen kannst.",
         updateReminders: "Update-Erinnerungen",
         updateRemindersDescription: "Wie oft eine neue Version angeboten wird, sobald sie bereit ist.",
         llamaHint: "Chat- und GGUF-Modelle",
@@ -2436,6 +2440,12 @@ export const de = {
         loadError: "Die Autostart-Einstellung konnte nicht geladen werden.",
         saveError:
           "Die Autostart-Einstellung konnte nicht aktualisiert werden.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktop-App",
+      },
+      transfers: {
+        sectionTitle: "Downloads und Uploads",
       },
       power: {
         sectionTitle: "Energie",
@@ -4011,6 +4021,10 @@ export const de = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Token-Verbrauch melden",
+        description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
+      },
       title: "API",
       description: "Zugriff auf Unsloth über die OpenAI-kompatible API.",
       readDocs: "API-Dokumentation lesen",
@@ -4948,6 +4962,8 @@ export const de = {
       offloadPanelDepth: "Prefetch-Tiefe",
       offloadPanelPinned: "gepinnt",
       offloadPanelSweepNote: "Das wandernde Fenster zeigt, in welcher Reihenfolge Schichten geholt werden, verlangsamt, damit man es sieht; die Zahlen sind am letzten Schritt gemessen.",
+      offloadPanelRunning: "Läuft",
+      offloadPanelLayer: "Schicht {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Unbekannte Karte",
       gradCheckpoint: "Grad-Checkpoint",
@@ -6339,6 +6355,7 @@ export const de = {
   },
   desktopUpdate: {
     updatingBackend: "Backend wird aktualisiert...",
+    updatingUnslothAndBackend: "Unsloth und Backend werden aktualisiert...",
     downloadingApp: "App-Update wird heruntergeladen...",
     installing: "Update wird installiert...",
     failed: "Update fehlgeschlagen",
