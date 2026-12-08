@@ -190,6 +190,9 @@ def test_linear_fallback_counts_its_input_gradient_once():
     FL.reset_fp8_lora_stats()
     checkpoint(lin, x, use_reentrant = False).float().sum().backward()
     assert FL.FP8_LORA_STATS["dgrad_16bit"] == 1, FL.FP8_LORA_STATS
+    assert (
+        FL.FP8_LORA_STATS["fwd_16bit"] == 2
+    ), FL.FP8_LORA_STATS  # the recompute runs the GEMM again
     FL.reset_fp8_lora_stats()
     with torch.no_grad():
         lin(x)

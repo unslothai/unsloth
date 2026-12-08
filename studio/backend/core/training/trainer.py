@@ -1130,6 +1130,8 @@ class UnslothTrainer:
         if summary is None:
             return
         line, warn = summary
+        if _parallel_launch.is_multi_process():
+            line = f"rank {_parallel_launch.rank()}: {line}"  # counters are per rank
         if warn:
             logger.warning(line)
         else:

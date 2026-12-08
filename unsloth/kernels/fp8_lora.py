@@ -1012,10 +1012,11 @@ def _fp8_base_forward(self, x):
             # GEMM runs (not for a bias-only grad, not on a discarded checkpoint recompute)
             x = x.view_as(x)
             x.register_hook(_count_dgrad_16bit)
-        out = torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
         if counting:
-            FP8_LORA_STATS["fwd_16bit"] += 1
-        return out
+            FP8_LORA_STATS["fwd_16bit"] += (
+                1  # before the GEMM: checkpoint recompute may stop right after it
+            )
+        return torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
     state.refresh(weight)
     # Tensorwise: one scale serves both GEMMs (Dynamo rejects the same tensor passed twice to apply).
     dgrad_scale = None if state.w_inv_dgrad is state.w_inv_fwd else state.w_inv_dgrad

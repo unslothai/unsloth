@@ -120,6 +120,11 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
     module.FP8_LORA_STATS = _stats()  # compiled, nothing counted: still reported
     _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
     assert len(records) == 1 and records[0][0] == "w"
+    records.clear()
+    monkeypatch.setattr(trainer_module._parallel_launch, "is_multi_process", lambda: True)
+    monkeypatch.setattr(trainer_module._parallel_launch, "rank", lambda: 1)
+    _trainer("fp8_lora", compiled_model)._report_fp8_lora_gemms()
+    assert len(records) == 1 and records[0][1].startswith("rank 1: FP8 LoRA")
 
 
 def test_finalize_reports_before_any_save():
