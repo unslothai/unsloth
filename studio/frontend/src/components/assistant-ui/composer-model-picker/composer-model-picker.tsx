@@ -2511,6 +2511,13 @@ export function ComposerModelPicker({
     [open, inventory.cachedGguf, loraModels],
   );
   const quantsReadAt = useRef(new Map<string, object>());
+  // Quants the Hub said have an update, by row. The disk read below redoes the list on every open and has no
+  // such flag, so without this the "Update" tag vanished once the picker closed; a changed cache clears it.
+  const knownUpdates = useRef(new Map<string, Set<string>>());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new inventory is the trigger, not an input.
+  useEffect(() => {
+    knownUpdates.current.clear();
+  }, [inventory.cachedGguf]);
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -2560,7 +2567,17 @@ export function ComposerModelPicker({
         const next = new Map(prev);
         for (const [key, list] of found) {
           if (list) {
-            next.set(key, list);
+            const known = knownUpdates.current.get(key);
+            next.set(
+              key,
+              known
+                ? list.map((v) =>
+                    known.has(v.quant.toLowerCase())
+                      ? { ...v, update_available: true }
+                      : v,
+                  )
+                : list,
+            );
           } else if (!next.has(key)) {
             next.set(key, []);
           }
@@ -3534,6 +3551,7 @@ export function ComposerModelPicker({
         if (updated.size === 0) {
           return;
         }
+        knownUpdates.current.set(key, updated);
         setDeviceQuants((prev) => {
           const onDisk = prev.get(key);
           if (!onDisk) {
