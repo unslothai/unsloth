@@ -301,6 +301,10 @@ def _hadamard_pm1(device, dtype):
     return h
 
 
+# ROCm: no fused multiply-add into _rint's offset add, so codes are rint of the rounded fp32 product, as on CUDA.
+_FP_FUSION = not _ROCM
+
+
 if triton is not None and _ROCM:
 
     @triton.jit
@@ -691,6 +695,7 @@ def quantize_rotated_rows(x: torch.Tensor):
                     "NB": nb,
                 },
                 x.device.index,
+                enable_fp_fusion = _FP_FUSION,
                 num_warps = 8,
             )
         return q, s
@@ -702,6 +707,7 @@ def quantize_rotated_rows(x: torch.Tensor):
             4,
             {"G": GROUP, "INV_SCALE": 1.0 / (127.0 * math.sqrt(GROUP)), "BLOCK_M": _ROTQ_ROWS},
             x.device.index,
+            enable_fp_fusion = _FP_FUSION,
             num_warps = 4,
         )
     return q, s
@@ -754,6 +760,7 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
                 4,
                 {"ROWS": rows, "BLOCK": block},
                 x.device.index,
+                enable_fp_fusion = _FP_FUSION,
                 num_warps = 8,
             )
         return q, s
@@ -765,6 +772,7 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
             4,
             {"BLOCK": 2048},
             x.device.index,
+            enable_fp_fusion = _FP_FUSION,
             num_warps = 8,
         )
     return q, s

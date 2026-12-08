@@ -7,6 +7,7 @@ RDNA4 (gfx12) runs it for real; on other AMD GPUs the kernels still run (only th
 so their numerics are checked on whatever ROCm GPU is present."""
 
 import math
+import os
 
 import pytest
 import torch
@@ -70,7 +71,7 @@ def test_rocm_runs_the_int_mm_route():
     assert arch.cublas and not arch.prefetch_off
     name = IL._rocm_arch_name(torch.cuda.current_device())
     why = IL.int8_lora_supported(torch.device("cuda"))
-    assert (why is None) == name.startswith("gfx12"), (name, why)
+    assert (why is None) == _int8_runs_here(), (name, why)
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -112,6 +113,18 @@ def test_rint_rounds_half_to_even():
     x[0, 6] = 127.0  # row max 127: scale 1, codes = rint(values)
     q, _ = IL.quantize_rows_scaled(x, torch.ones(128, device = "cuda"))
     assert q[0, :6].tolist() == [126, 126, 0, 2, 2, -2]
+    # The scale multiply must not fuse into the rounding add: fp32(1.51181102 * 127 / 128) is 1.5 -> 2 (the
+    # exact product is just below 1.5, which a fused multiply-add rounds to 1).
+    c = torch.zeros(128, device = "cuda")
+    c[0], c[1] = 1.5118110179901123, 128.0
+    q, _ = IL.quantize_rows_scaled(torch.ones((1, 128), device = "cuda", dtype = torch.bfloat16), c)
+    assert q[0, :2].tolist() == [2, 127]
+
+
+def _int8_runs_here():
+    # The production gate: RDNA4 (gfx1200 / gfx1201) on Linux with the ROCm path on.
+    name = IL._rocm_arch_name(torch.cuda.current_device())
+    return name.startswith("gfx120") and os.name != "nt" and IL._ROCM_INT8
 
 
 def test_epilogue_delta_and_nan_rows():
@@ -188,5 +201,4 @@ def test_lora_bases_attach_on_amd_through_the_int8_gate(monkeypatch, gate_open):
     monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda m: None)
     model = _tiny_lora_on_gpu()
     converted = f8t.enable_fp8_lora(model, "int8_lora_rotated")
-    gfx12 = IL._rocm_arch_name(torch.cuda.current_device()).startswith("gfx12")
-    assert bool(converted) is (gate_open or gfx12), converted
+    assert bool(converted) is (gate_open or _int8_runs_here()), converted
