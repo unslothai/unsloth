@@ -21,7 +21,7 @@ BACKWARD = ROOT / "unsloth" / "kernels" / "moe" / "grouped_gemm" / "kernels" / "
 
 
 def _kernel_def(name):
-    tree = ast.parse(BACKWARD.read_text())
+    tree = ast.parse(BACKWARD.read_text(encoding = "utf-8"))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return node
