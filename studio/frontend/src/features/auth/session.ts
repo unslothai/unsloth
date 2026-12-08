@@ -170,7 +170,11 @@ export function setMustChangePassword(required: boolean): void {
 }
 
 export function getPostAuthRoute(): PostAuthRoute {
-  if (isTauri && getLoginMode() === "single") return "/chat";
+  // The single-mode shortcut is local-only: the shell secret proves the owner
+  // for the local backend, but a remote hub in single mode still owes its
+  // password change, so it must fall through to the mustChangePassword check.
+  if (isTauri && getLoginMode() === "single" && activeProfileId() === null)
+    return "/chat";
   if (mustChangePassword()) return "/change-password";
   return "/chat";
 }
