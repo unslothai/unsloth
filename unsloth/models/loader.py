@@ -1276,66 +1276,33 @@ def _patch_from_pretrained_rope_fix():
 
 # transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
 # package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
-# offline (local_files_only, Studio's GGUF runs, or HF_HUB_OFFLINE) with the kernel not cached, or online when the
-# publisher trust lookup cannot complete (rate limited, unauthenticated). The model runs without the kernel.
+# offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
+# (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
     r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
-    # Offline with only an older version of the kernel cached.
+    # Offline with only other versions, or not the pinned ref, of the kernel cached.
     r"|Version \d+ not found, available versions: "
     r"|no numbered versions are available in the local cache"
     r"|Cannot find a local snapshot for \S+ \(revision: "
+    r"|the ref is not in the local cache"
 )
-_KERNEL_TRUST_FAILURE = re.compile(
-    r"Kernel repository '[^']+' could not verify publisher trust status"
-    # A stale or invalid HF_TOKEN refused by the publisher lookup.
-    r"|authentication failed while checking the publisher of kernel repository"
-)
-# Inside a from_pretrained whose caller left use_kernels (None = default), kernel_config and kernels_mode unset:
-# "local" for a local_files_only load, else "hub". False elsewhere.
+# Inside a from_pretrained whose caller left use_kernels (None = default), kernel_config and kernels_mode unset.
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
-_LOCAL_ONLY_KERNELS = contextvars.ContextVar("unsloth_local_only_kernels", default = False)
-
-
-class _CacheOnlyHubConstants:
-    """huggingface_hub.constants as the kernels package reads it: HF_HUB_OFFLINE is also on inside a
-    local_files_only load, in that load's context only. Every other read and write goes to the real module."""
-
-    def __init__(self, real):
-        object.__setattr__(self, "_real", real)
-
-    def __getattr__(self, name):
-        value = getattr(self._real, name)
-        if name == "HF_HUB_OFFLINE" and _LOCAL_ONLY_KERNELS.get():
+def _raised_in_kernels(error):
+    """True if error was raised from inside the kernels package (resolution, download, trust or Hub HTTP errors)."""
+    package = sys.modules.get("kernels")
+    root = os.path.dirname(getattr(package, "__file__", None) or "")
+    if not root:
+        return False
+    tb = error.__traceback__
+    while tb is not None:
+        where = os.path.dirname(tb.tb_frame.f_code.co_filename)
+        if where == root or where.startswith(root + os.sep):
             return True
-        return value
-
-    def __setattr__(self, name, value):
-        setattr(self._real, name, value)
-
-
-@contextlib.contextmanager
-def _kernels_cache_only():
-    """kernels picks its cache-only resolver from huggingface_hub's HF_HUB_OFFLINE alone, not a load's
-    local_files_only; a local_files_only load must not reach the Hub for its kernels either. Scoped to this
-    context: other threads and Hub requests keep the process' own setting."""
-    try:
-        import kernels  # noqa: F401
-        from huggingface_hub import constants
-    except ImportError:
-        yield
-        return
-    for name, module in list(sys.modules.items()):
-        if (name == "kernels" or name.startswith("kernels.")) and getattr(
-            module, "constants", None
-        ) is constants:
-            module.constants = _CacheOnlyHubConstants(constants)
-    token = _LOCAL_ONLY_KERNELS.set(True)
-    try:
-        yield
-    finally:
-        _LOCAL_ONLY_KERNELS.reset(token)
+        tb = tb.tb_next
+    return False
 
 
 def _offline_kernel_miss(error, stop = None):
@@ -1344,8 +1311,7 @@ def _offline_kernel_miss(error, stop = None):
     seen = set()
     while error is not None and error is not stop and id(error) not in seen:
         seen.add(id(error))
-        text = str(error)
-        if _OFFLINE_KERNEL_MISS.search(text) or _KERNEL_TRUST_FAILURE.search(text):
+        if _OFFLINE_KERNEL_MISS.search(str(error)) or _raised_in_kernels(error):
             return error
         error = error.__cause__ or error.__context__
     return None
@@ -1356,8 +1322,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
     An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
     use_kernels = args[0] if args else kwargs.get("use_kernels")
-    scope = _DEFAULT_HUB_KERNELS.get()
-    if not (use_kernels and scope):
+    if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
@@ -1371,14 +1336,13 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
-        with _kernels_cache_only() if scope == "local" else contextlib.nullcontext():
-            return original(model, *args, **kwargs)
+        return original(model, *args, **kwargs)
     except Exception as error:
         miss = _offline_kernel_miss(error, stop = handling)
         if miss is None:
             raise
-        message = str(miss).split(". ")[0]
-        offline = _KERNEL_TRUST_FAILURE.search(message) is None
+        message = (str(miss) or type(miss).__name__).strip().splitlines()[0].split(". ")[0]
+        offline = _OFFLINE_KERNEL_MISS.search(str(miss)) is not None
         miss = handling = None
     # Outside the except block, so the failed kernelize's frames are released first.
     model.reset_kernels()
@@ -1414,8 +1378,6 @@ def _patch_from_pretrained_offline_kernels():
         default = all(
             kwargs.get(k) is None for k in ("use_kernels", "kernel_config", "kernels_mode")
         )
-        if default:
-            default = "local" if kwargs.get("local_files_only") else "hub"
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
             return original(cls, *args, **kwargs)

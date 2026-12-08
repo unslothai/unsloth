@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers >= 5.24 kernelizes every load by default; offline (local_files_only) with the Hub kernel not cached,
+"""transformers >= 5.24 kernelizes every load by default; offline (HF_HUB_OFFLINE) with the Hub kernel not cached,
 the kernels package raised and the whole load failed (Inkling 2 / Qwen4 GGUF runs on transformers 5.27)."""
 
 import ast
-import contextlib
 import contextvars
 import functools
+import os
 import re
 import sys
-import threading
 import types
 from pathlib import Path
 
@@ -19,11 +18,8 @@ import pytest
 LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py"
 _NAMES = {
     "_OFFLINE_KERNEL_MISS",
-    "_KERNEL_TRUST_FAILURE",
     "_DEFAULT_HUB_KERNELS",
-    "_kernels_cache_only",
-    "_LOCAL_ONLY_KERNELS",
-    "_CacheOnlyHubConstants",
+    "_raised_in_kernels",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
     "_patch_from_pretrained_offline_kernels",
@@ -37,6 +33,24 @@ _TRUST = (
     "trust_remote_code=True or add the repository ID to the trust_remote_code allowlist to allow loading "
     "kernels from untrusted sources."
 )
+
+
+_KERNELS_DIR = os.path.join(os.sep, "site-packages", "kernels")
+
+
+def _raised_in_kernels_package(error):
+    """error raised from a frame inside the (fake) kernels package, as kernels' Hub and resolver errors are."""
+    code = compile(
+        "def resolve(error):\n    raise error\n",
+        os.path.join(_KERNELS_DIR, "_internals", "hf_hub.py"),
+        "exec",
+    )
+    ns = {}
+    exec(code, ns)
+    try:
+        ns["resolve"](error)
+    except Exception as raised:
+        return raised
 
 
 def _fake_pretrained_model(error):
@@ -67,7 +81,6 @@ def _fake_pretrained_model(error):
             mode = None,
             device_map = None,
         ):
-            self.offline_seen = sys.modules["kernels._internals.load"].constants.HF_HUB_OFFLINE
             if use_kernels:
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
@@ -92,12 +105,8 @@ def patched(monkeypatch):
     def install(error):
         cls = _fake_pretrained_model(error)
         monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = cls))
-        hub = types.SimpleNamespace(constants = types.SimpleNamespace(HF_HUB_OFFLINE = False))
-        monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
-        # kernels reads the flag through its own module global `constants`.
-        monkeypatch.setitem(sys.modules, "kernels", types.SimpleNamespace(constants = hub.constants))
-        load = types.SimpleNamespace(constants = hub.constants)
-        monkeypatch.setitem(sys.modules, "kernels._internals.load", load)
+        kernels = types.SimpleNamespace(__file__ = os.path.join(_KERNELS_DIR, "__init__.py"))
+        monkeypatch.setitem(sys.modules, "kernels", kernels)
         tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
         nodes = [
             n
@@ -111,7 +120,7 @@ def patched(monkeypatch):
         assert len(nodes) == len(_NAMES)
         ns = {
             "sys": sys,
-            "contextlib": contextlib,
+            "os": os,
             "re": re,
             "contextvars": contextvars,
             "functools": functools,
@@ -134,13 +143,28 @@ def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
     assert "Load once online" in out
 
 
-def test_trust_lookup_failure_keeps_the_loaded_model(patched, capsys):
-    # Seen online on Windows (transformers 5.27) when the Hub refused unauthenticated requests.
-    model = patched(ValueError(_TRUST)).from_pretrained("repo")
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError(_TRUST),
+        RuntimeError(
+            "401 Client Error: Unauthorized for url: https://huggingface.co/api/organizations/x"
+        ),
+        RuntimeError("429 Client Error: Too Many Requests"),
+    ],
+)
+def test_error_raised_inside_kernels_keeps_the_loaded_model(patched, capsys, error):
+    # Online lookups that cannot complete: trust unverifiable, token refused, rate limited.
+    model = patched(_raised_in_kernels_package(error)).from_pretrained("repo")
     assert model.resets == 1
     out = capsys.readouterr().out
-    assert "could not verify publisher trust status" in out
+    assert str(error).split(". ")[0] in out
     assert "Load once online" not in out
+
+
+def test_same_text_raised_outside_kernels_propagates(patched):
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        patched(ValueError(_TRUST)).from_pretrained("repo")
 
 
 def test_only_an_older_version_cached(patched, capsys):
@@ -181,43 +205,16 @@ def test_latest_version_mode_with_nothing_cached(patched):
     assert patched(error).from_pretrained("repo").resets == 1
 
 
-def test_invalid_token_on_the_publisher_lookup(patched, capsys):
-    error = ValueError(
-        "401 Client Error\nHugging Face Hub authentication failed while checking the publisher of kernel repository "
-        "'kernels-community/rotary'. Your token may be invalid or expired."
-    )
-    assert patched(error).from_pretrained("repo").resets == 1
-    assert "Load once online" not in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("local", [True, False])
-def test_local_files_only_resolves_kernels_from_the_cache_only(patched, local):
-    model = patched(None).from_pretrained("repo", local_files_only = local)
-    assert model.offline_seen is local
-    assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
-
-
-def test_cache_only_is_scoped_to_the_load_context(patched):
-    cache_only = patched(None)().set_use_kernels.__globals__["_kernels_cache_only"]
-    load = sys.modules["kernels._internals.load"]
-    seen = {}
-    with cache_only():
-        seen["inside"] = load.constants.HF_HUB_OFFLINE
-        # Another thread (a fresh context) keeps the process' setting.
-        worker = threading.Thread(target = lambda: seen.update(other = load.constants.HF_HUB_OFFLINE))
-        worker.start()
-        worker.join()
-    seen["after"] = load.constants.HF_HUB_OFFLINE
-    assert seen == {"inside": True, "other": False, "after": False}
-    assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
-
-
-def test_uncached_named_revision(patched):
-    error = ValueError(
+@pytest.mark.parametrize(
+    "text",
+    [
         "Cannot find a local snapshot for kernels-community/rotary (revision: main). When Hugging Face Hub is in "
-        "offline mode the kernel must already be present in the local cache."
-    )
-    assert patched(error).from_pretrained("repo", local_files_only = True).resets == 1
+        "offline mode the kernel must already be present in the local cache.",
+        "Cannot resolve revision 'main' of 'kernels-community/rotary' to a commit: the ref is not in the local cache",
+    ],
+)
+def test_uncached_named_revision(patched, text):
+    assert patched(ValueError(text)).from_pretrained("repo").resets == 1
 
 
 def test_explicit_none_is_the_default(patched):
