@@ -145,7 +145,7 @@ def test_training_steps_and_checkpoint_recompute_match_peft(kind):
     xs = [torch.randn(2, 16, 64, generator = torch.Generator().manual_seed(i)) for i in range(3)]
     peft_model = _model(kind)
     fast_model = copy.deepcopy(peft_model)
-    fl.install_fast_lora(fast_model)
+    assert fl.install_fast_lora(fast_model) == 3
     runs = []
     for model in (peft_model, fast_model):
         params = [p for p in model.parameters() if p.requires_grad]
