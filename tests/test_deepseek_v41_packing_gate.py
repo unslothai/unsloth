@@ -120,6 +120,8 @@ def _sft(
     monkeypatch,
     model,
     processing_class = SimpleNamespace(pad_token_id = 0),
+    trainer_class = None,
+    train_dataset = None,
     **overrides,
 ):
     args = SimpleNamespace(packing = False, padding_free = None, max_length = 64, eval_packing = None)
@@ -127,10 +129,11 @@ def _sft(
         setattr(args, key, value)
     for name in ("enable_padding_free_metadata", "enable_sample_packing"):
         monkeypatch.setattr(trainer_module, name, lambda model, trainer: None)
-    module = SimpleNamespace(SFTTrainer = type("SFTTrainer", (_StubTrainer,), {}))
+    module = SimpleNamespace(SFTTrainer = trainer_class or type("SFTTrainer", (_StubTrainer,), {}))
     trainer_module._patch_sft_trainer_auto_packing(module)
     # The composite V4.1 config reads as a VLM; a text tokenizer keeps the processor gates out of the way.
-    module.SFTTrainer(model = model, args = args, processing_class = processing_class)
+    extra = {} if train_dataset is None else {"train_dataset": train_dataset}
+    module.SFTTrainer(model = model, args = args, processing_class = processing_class, **extra)
     return args
 
 
@@ -312,8 +315,13 @@ def test_relayout_scatters_hidden_states_from_another_device():
         torch.testing.assert_close(a, b.cpu())
 
 
-def _string_sft(monkeypatch, auto_map, loaded):
-    config = DeepseekV41Config()
+def _string_sft(
+    monkeypatch,
+    auto_map,
+    loaded,
+    resolvable = True,
+):
+    config = DeepseekV41Config() if resolvable else None
     if auto_map:
         config.auto_map = {"AutoModelForCausalLM": "modeling_remote.DeepseekV41ForCausalLM"}
     monkeypatch.setattr(trainer_module, "_resolve_string_model_config", lambda model, args: config)
@@ -353,7 +361,13 @@ def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
     # Without an auto_map the check runs again on the model the trainer loaded.
     with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
         _string_sft(monkeypatch, auto_map = False, loaded = remote)
-    assert _string_sft(monkeypatch, auto_map = False, loaded = _tiny_native()).packing is True
+    native = _tiny_native()
+    assert _string_sft(monkeypatch, auto_map = False, loaded = native).packing is True
+    # The loaded native port gets the dataset-packing relayout cap too.
+    assert native.model._unsloth_relayout_min_rows == 1
+    # No config before loading: the loaded model's own model type still decides.
+    with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
+        _string_sft(monkeypatch, auto_map = False, loaded = remote, resolvable = False)
 
 
 @needs_native
@@ -400,6 +414,73 @@ def test_relayout_reads_token_ids_from_another_device():
     got = text(input_ids = ids, inputs_embeds = embeds, position_ids = pos).last_hidden_state
     want = text(input_ids = ids.cuda(), inputs_embeds = embeds, position_ids = pos).last_hidden_state
     torch.testing.assert_close(got, want)
+
+
+@needs_native
+def test_packing_fallback_also_unpacks_eval_and_drops_the_relayout_cap(monkeypatch):
+    # TRL refusing packing at __init__: the retry runs unpacked, so eval packing and the packed cap go too.
+    class RefusesPackingOnce(_StubTrainer):
+        calls = 0
+
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            **kwargs,
+        ):
+            type(self).calls += 1
+            if type(self).calls == 1:
+                raise ValueError("packing is not supported for this setup")
+            super().__init__(model = model, args = args)
+
+    model = _tiny_native()
+    args = _sft(
+        monkeypatch, model, trainer_class = RefusesPackingOnce, packing = True, eval_packing = True
+    )
+    assert RefusesPackingOnce.calls == 2
+    assert args.packing is False
+    assert args.eval_packing is False
+    assert getattr(model.model, "_unsloth_relayout_min_rows", None) is None
+
+
+@needs_native
+def test_schema_less_text_dataset_keeps_the_native_port_packable(monkeypatch):
+    # The composite config reads as a VLM; a dataset without column names must not read as images for it.
+    model = _tiny_native()
+    rows = [{"text": "a b c"}, {"text": "d e"}]
+    assert _sft(monkeypatch, model, train_dataset = rows, packing = True).packing is True
+
+
+def _grpo_sliding_window_gate():
+    import textwrap
+
+    lines = RL_SOURCE.read_text(encoding = "utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip().startswith("_pk_sw = getattr("))
+    end = next(
+        i
+        for i in range(start, len(lines))
+        if lines[i].strip().startswith("# Skip the packed forward")
+    )
+    code = compile(textwrap.dedent("\n".join(lines[start:end])), "pk_sw", "exec")
+
+    def run(model, maxseg):
+        scope = {"unwrapped_model": model, "_pk_maxseg": maxseg}
+        exec(code, {}, scope)
+        return scope["_pk_sw_ok"]
+
+    return run
+
+
+def test_grpo_nograd_packing_skips_the_sliding_window_cap_only_for_per_document_models():
+    gate = _grpo_sliding_window_gate()
+    windowed = SimpleNamespace(config = SimpleNamespace(sliding_window = 128))
+    assert gate(windowed, 100) is True
+    assert gate(windowed, 300) is False
+    assert gate(SimpleNamespace(config = SimpleNamespace(sliding_window = None)), 300) is True
+    marked = SimpleNamespace(config = windowed.config, _unsloth_packed_rows_per_document = True)
+    assert gate(marked, 300) is True
+    unmarked = SimpleNamespace(config = windowed.config, _unsloth_packed_rows_per_document = False)
+    assert gate(unmarked, 300) is False
 
 
 @needs_native

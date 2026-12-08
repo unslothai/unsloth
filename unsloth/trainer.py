@@ -2242,13 +2242,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
             processing_class, data_collator, train_dataset, eval_dataset, model_config
         )
         # The native DeepSeek-V4.1 port is text only although its composite config reads as a VLM.
-        is_auto_processor_vlm = (
+        if (
             is_vlm
-            and processing_class is None
-            and not (
-                model is not None and not isinstance(model, str) and splits_rows_per_document(model)
-            )
-        )
+            and model is not None
+            and not isinstance(model, str)
+            and splits_rows_per_document(model)
+        ):
+            is_vlm = False
+        is_auto_processor_vlm = is_vlm and processing_class is None
         is_vision_dataset = (
             data_collator is None
             and not is_processor
@@ -2380,9 +2381,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     requested_pack = False
                 default_packing_off = True
             # Without packing the eval collator emits no position resets, which the model splits documents on.
-            if (
-                blocked or per_document_blocker is not None or not _should_pack(config_arg)
-            ) and getattr(config_arg, "eval_packing", None):
+            if (blocked or per_document_blocker is not None) and getattr(
+                config_arg, "eval_packing", None
+            ):
                 setattr(config_arg, "eval_packing", False)
         if blocked:
             if hasattr(config_arg, "packing"):
@@ -2479,7 +2480,17 @@ def _patch_sft_trainer_auto_packing(trl_module):
             configure_sample_packing(config_arg)
             packing_active = True
             logger.info("Unsloth: Sample packing enabled for SFTTrainer instance.")
-        set_relayout_min_rows(model, packing_active)
+        per_document_rows = boundary_blocker is None and splits_rows_per_document(
+            model, model_types
+        )
+
+        def _per_document_eval_unpacked():
+            # Unpacked train batches leave the eval collator without position resets to split documents on.
+            if per_document_rows and getattr(config_arg, "eval_packing", None):
+                setattr(config_arg, "eval_packing", False)
+
+        if not packing_active:
+            _per_document_eval_unpacked()
 
         # Resolve padding_free: None (default) means auto-enable unless env-disabled or packing.
         auto_padding_free_active = False
@@ -2540,6 +2551,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 packing_active = False
                 auto_padding_free_active = False
                 blocked = True
+                _per_document_eval_unpacked()
                 # Release the failed attempt's frames (may hold a loaded model) before retrying.
                 exc.__traceback__ = None
                 original_init(self, *args, **kwargs)
@@ -2555,6 +2567,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 _disable_sample_packing(config_arg)
                 packing_active = False
+                _per_document_eval_unpacked()
                 original_init(self, *args, **kwargs)
             elif auto_padding_free_active and _should_skip_auto_padding_free_error(exc):
                 train, evals = _bound_splits(original_init, args, kwargs)
@@ -2604,10 +2617,17 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     "`packing = False` and `padding_free = False` on the config."
                 )
 
+        loaded_types = model_types
+        if _packing_gate_deferred and not loaded_types:
+            loaded_config = getattr(getattr(self, "model", None), "config", None)
+            try:
+                loaded_types = get_transformers_model_type(loaded_config) if loaded_config else ()
+            except Exception:
+                loaded_types = ()
         if (
             _packing_gate_deferred
             and (packing_active or getattr(config_arg, "padding_free", False))
-            and packing_boundary_blocker(getattr(self, "model", None), model_types) is not None
+            and packing_boundary_blocker(getattr(self, "model", None), loaded_types) is not None
         ):
             raise ValueError(
                 f"Unsloth: {type(getattr(self, 'model', None)).__name__} mixes tokens across packed documents, "
@@ -2667,6 +2687,13 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 message = getattr(self, "_unsloth_default_packing_note", None) or message
             print(message)
 
+        # Dataset-packed rows are full: cap each relayout forward at the input's tokens (loaded model, final flags).
+        set_relayout_min_rows(
+            getattr(self, "model", None),
+            bool(
+                not blocked and trainer_packing and (packing_active or _should_pack(trainer_args))
+            ),
+        )
         install_token_budget(self)
         # Outermost wrapper, so it sees each micro-batch before UNSLOTH_TOKEN_BUDGET splits it.
         if os.environ.get("UNSLOTH_BATCH_REPORT", "0") != "0":
