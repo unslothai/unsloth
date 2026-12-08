@@ -391,8 +391,8 @@ def test_mapper_swap_follows_the_datacenter_cutoffs(fp8_repo, monkeypatch):
     fp8_repo["cap"] = (8, 9)
     # Automatic data-center int8 converts the 16-bit copy (the FP8 checkpoint measured slower on L4).
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # An explicit int8 request keeps the FP8 checkpoint.
-    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
+    # As on main: off GeForce only UNSLOTH_LORA_BASE_INT8=1 keeps the FP8 checkpoint.
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
