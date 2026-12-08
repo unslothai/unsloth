@@ -3292,9 +3292,12 @@ def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     """A layer split replaced the one-card plan whose partial residency the measured reserve priced. Left in place, a
     conditioned request past it would give the split denoiser on-demand offload hooks onto the primary
     (``hook_resident_denoiser``), pulling every block off its card. True when dropped."""
-    if getattr(plan, "layer_split", None) is None or not getattr(
-        pipe, "_unsloth_measured_reserve", None
-    ):
+    from .diffusion_tp2 import is_installed as _tp2_installed
+
+    split = getattr(plan, "layer_split", None) is not None or _tp2_installed(
+        getattr(pipe, "transformer", None)
+    )
+    if not split or not getattr(pipe, "_unsloth_measured_reserve", None):
         return False
     try:
         pipe._unsloth_measured_reserve = None
@@ -3854,10 +3857,11 @@ def _start_peak_probe(state: Any) -> Any:
     try:
         from .diffusion_measured_peaks import PeakProbe, enabled
         from .diffusion_multigpu import is_split
+        from .diffusion_tp2 import is_installed as _tp2_installed
 
-        if is_split(pipe):
+        if is_split(pipe) or _tp2_installed(getattr(pipe, "transformer", None)):
             # Splits are priced from one-card samples: a padded split sample would raise the shared
-            # max-wins key and decline the next split (Z-Image 2x T4: 1782 vs 1151 MiB).
+            # max-wins key and decline the next split (Z-Image 2x T4: 1782 vs 1151 MiB). TP-2 shards likewise.
             return None
         index = _peak_device_index(state)
         graphs = cuda_graph.live_graph_count(index)
@@ -13824,8 +13828,12 @@ class DiffusionBackend:
                         explicit_off = speed_mode is not None
                         and normalize_speed_mode(speed_mode) == SPEED_OFF,
                     )
-                    if speed_deferred:
-                        from .diffusion_qwenimage21_eager import install_for_pipe as q21_eager
+                    from .diffusion_qwenimage21_eager import install_for_pipe as q21_eager
+                    from .diffusion_qwenimage21_eager import wanted_on_load as q21_eager_wanted
+
+                    if q21_eager_wanted(
+                        speed_mode, effective_speed, target, deferred = speed_deferred
+                    ):
                         q21_eager(pipe, logger)
                     # fp16-only cards: a guarded family stays float16; patch its overflow sites.
                     from .diffusion_fp16_guard import family_fp16_guard, install_fp16_guard
@@ -14276,7 +14284,6 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
-                    # UNSLOTH_DIFFUSION_TP=1 (or Krea 2 streaming its denoiser, env unset): sharded over two cards, resident
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
@@ -14297,6 +14304,13 @@ class DiffusionBackend:
                         ),
                         logger,
                     )
+                    from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
+
+                    _tp_tr = getattr(pipe, "transformer", None)
+                    if speed_applied.get("compiled") and _tp2_uncompiled(_tp_tr):
+                        speed_applied["compiled"] = False
+                        for _mark in ("_unsloth_regional_compile_kwargs", "_unsloth_compile_guard"):
+                            _tp_tr.__dict__.pop(_mark, None)
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
                     plan = applied_plan(pipe, plan)
@@ -17843,6 +17857,8 @@ class DiffusionBackend:
             entry["reason"] = (
                 "auto: compiled on the 3rd image this session "
                 "(repeated use amortises the one-time compile)"
+                if speed_applied.get("compiled")
+                else "auto: default speed profile engaged on the 3rd image (the denoiser stays eager)"
             )
         autoopt.record_load_steps(
             audit,

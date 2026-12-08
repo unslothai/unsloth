@@ -146,6 +146,8 @@ export function remoteAccessErrorMessage(
       return "Couldn't download cloudflared. Check your internet connection, or install cloudflared yourself (for example brew install cloudflared) and try again.";
     case "cloudflared did not produce a URL":
       return "Cloudflare didn't issue a URL. Check your connection and try again in a minute.";
+    case "Cloudflare rate limited the request":
+      return "Cloudflare has rate limited requests - please try again later.";
     case "cloudflared did not register a connection":
       return "Cloudflare couldn't connect. A firewall or VPN may be blocking it.";
     case "Cloudflare URL was not reachable":

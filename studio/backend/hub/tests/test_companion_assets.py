@@ -1491,3 +1491,44 @@ def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape
     for repo in repos:
         if repo.repo_id.lower() in hosted:
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
+
+
+RETIRED_COPY = "unsloth/flux-3-image-klein"
+RETIRED_COPY_MIRROR = "unsloth/flux-3-image-klein-FP8"
+
+
+def _retired_copy_install():
+    return [
+        _repo(
+            RETIRED_COPY,
+            [
+                ("model.safetensors", 7_000_000),
+                ("transformer/diffusion_pytorch_model.safetensors", 7_000_000),
+            ],
+        ),
+        _repo(
+            RETIRED_COPY_MIRROR,
+            [("flux-3-image-klein-FP8.safetensors", 4_000_000)],
+        ),
+    ]
+
+
+def test_a_complete_retired_full_copy_does_not_pin_its_mirror(monkeypatch):
+    """The retired copy loads from its own files, so deleting the -FP8 repo is not refused on its account."""
+    from core.inference import diffusion_families
+
+    monkeypatch.setattr(diffusion_families, "retired_copy_loads_from_disk", lambda *_a, **_k: True)
+    scans = _install(monkeypatch, *_retired_copy_install())
+    required = companion_assets.required_companion_bases(scans)
+    assert RETIRED_COPY not in required.get(RETIRED_COPY_MIRROR.lower(), set())
+    assert companion_cleanup.companion_dependents(RETIRED_COPY_MIRROR) == []
+
+
+def test_an_incomplete_retired_full_copy_still_pins_its_mirror(monkeypatch):
+    """Missing components re-fetch from the mirror, so the mirror stays protected."""
+    from core.inference import diffusion_families
+
+    monkeypatch.setattr(diffusion_families, "retired_copy_loads_from_disk", lambda *_a, **_k: False)
+    scans = _install(monkeypatch, *_retired_copy_install())
+    required = companion_assets.required_companion_bases(scans)
+    assert RETIRED_COPY in required.get(RETIRED_COPY_MIRROR.lower(), set())
