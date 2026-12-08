@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The H3 row-mod, H3 q/k norm + RoPE and FLUX.3 q/k norm + RoPE verdicts persist per card: a mismatch always, a
-timed race only when one side is at least 5% faster with finite timings; a launch failure never."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +31,6 @@ _BF = torch.bfloat16
 
 
 def _fresh() -> None:
-    """A new process: no in-RAM verdicts, every store re-reads its file."""
     for mod in (R, Q, F):
         mod._VERDICTS.clear()
         mod._STORE.forget()
@@ -62,7 +58,6 @@ def _scripted(
     results,
     error_on = (),
 ):
-    """Replace ``mod._check`` with canned results (one per call); a call in ``error_on`` counts a launch failure."""
     calls = []
 
     def check(*a, **k):
@@ -166,7 +161,7 @@ def test_a_close_race_is_used_once_and_measured_again(card, monkeypatch, mod, ta
     assert _run(mod) == _CLEAR[mod]
     _fresh()
     _run(mod)
-    assert len(calls) == 2  # the close one was not stored, the clear one was
+    assert len(calls) == 2
 
 
 @_MODS
@@ -308,9 +303,9 @@ def test_a_stored_verdict_this_rule_would_not_pick_is_ignored(card, monkeypatch,
 @pytest.mark.parametrize(
     "fused, rope, stored",
     [
-        (0.2, 0.5, True),  # fused fastest by far
-        (0.6, 0.3, True),  # rope clearly past the 1.05 slack
-        (0.52, 0.5, False),  # fused within the slack, too close to its line
+        (0.2, 0.5, True),
+        (0.6, 0.3, True),
+        (0.52, 0.5, False),
         (0.55, 0.5, False),
         (0.5, 0.5, False),
     ],
@@ -377,7 +372,7 @@ def test_flux3_a_stored_verdict_still_checks_the_first_real_call(card, monkeypat
     _fresh()
     found = _run(F)
     assert "real_checked" not in found and found["exact"] and found["faster"]
-    found["real_checked"] = True  # the per-process real-call result never leaks into the store
+    found["real_checked"] = True  # per-process: must never reach the store
     F._STORE.forget()
     assert "real_checked" not in _run(F)
 

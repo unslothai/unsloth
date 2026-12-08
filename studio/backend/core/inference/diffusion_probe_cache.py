@@ -543,8 +543,7 @@ class Namespace:
         self._tables.clear()
 
 
-# A timed race is stored only when one side is at least this much faster and both timings are finite; a close or
-# broken race is used once and re-measured by the next process.
+# A close or broken race is used in this process only and re-measured by the next one.
 RACE_STORE_MARGIN = 0.05
 
 

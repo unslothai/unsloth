@@ -6,8 +6,7 @@
 The norm mirrors torch's CUDA ``_fused_rms_norm`` reduction order (fp16 / bf16 squares are exact in float32, so order
 alone fixes the sum); Triton < 3.7's ``tl.sum`` takes another lane order, so there the lanes are paired explicitly. RoPE
 rounds each product and the sum to float32 (no FMA; inline PTX on NVIDIA). Engaged per key only after a bitwise probe match and a timed win;
-anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``. A finished probe verdict persists
-per card (diffusion_probe_cache), its race only when clear; the first real call is still checked in every process.
+anything else runs the stock lines.
 """
 
 from __future__ import annotations
@@ -44,9 +43,7 @@ PERSIST_SOURCES = (
     "rocm_bf16.py",
     "triton_closure_globals.py",
 )
-_CHECK_ERRORS = [
-    0
-]  # launch / JIT failures inside ``verdict``'s check: such a verdict is never stored
+_CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 
 
 def enabled() -> bool:
@@ -399,7 +396,7 @@ def _stored(index: int, slot: str) -> Optional[dict]:
     if exact:
         if not race_clear(ms.get("fused"), ms.get("stock")):
             return None
-        if faster != (ms["fused"] < 0.98 * ms["stock"]):  # not this module's pick rule
+        if faster != (ms["fused"] < 0.98 * ms["stock"]):
             return None
     elif faster:
         return None

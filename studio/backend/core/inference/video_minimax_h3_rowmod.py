@@ -5,7 +5,7 @@
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
 with explicit-rounding PTX (no FMA contraction). Engages per (device, dtype, hidden) only after a bit-exact check and
 a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it. A finished verdict persists per card (diffusion_probe_cache): a mismatch always, a race only when clear.
+disables it.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ STATS = {"fused": 0, "stock": 0}
 # Bump when the check changes in a way the source digest does not see.
 _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
-_CHECK_ERRORS = [0]  # launch / JIT failures inside ``_check``: such a verdict is never stored
+_CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 
 
 def row_mod_enabled() -> bool:
@@ -292,13 +292,12 @@ def _stored(index: int, slot: str) -> Optional[dict]:
         return None
     if exact and not race_clear(ms.get("fused"), ms.get("stock")):
         return None
-    if use != bool(exact and ms["fused"] < 0.98 * ms["stock"]):  # not this module's pick rule
+    if use != bool(exact and ms["fused"] < 0.98 * ms["stock"]):
         return None
     return {"exact": exact, "use": use, "ms": dict(ms)}
 
 
 def _storable(found: Any) -> bool:
-    """A mismatch, or a match whose race was clear."""
     if not isinstance(found, dict) or not isinstance(found.get("exact"), bool):
         return False
     ms = found.get("ms") or {}

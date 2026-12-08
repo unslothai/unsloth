@@ -13,8 +13,6 @@ the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and
 (``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
 
 ROCm (bf16, on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): not held to bit-exact, a form passes within the float64-oracle bound.
-
-A finished batch-1 verdict persists per card (diffusion_probe_cache): its race only when every pick in it is clear.
 """
 
 from __future__ import annotations
@@ -54,10 +52,7 @@ PERSIST_SOURCES = (
     "rocm_bf16.py",
     "triton_closure_globals.py",
 )
-_CHECK_ERRORS = [
-    0
-]  # launch / JIT / timing failures inside ``_check``: such a verdict is never stored
-# fused outranks a faster rope unless rope wins by more than this (``_check``)
+_CHECK_ERRORS = [0]  # launch / JIT / timing failure in _check: the verdict is never stored
 _FUSED_SLACK = 1.05
 
 
@@ -693,7 +688,6 @@ def _check(
 
 
 def _pick_order(passed: dict, ms: dict) -> list:
-    """The passed forms that beat stock by 2%, fastest first."""
     order = sorted(
         (m for m in MODES if passed[m] and ms.get(m, float("inf")) < 0.98 * ms["stock"]), key = ms.get
     )
@@ -719,8 +713,7 @@ _STORE = CardStore("h3_qknorm", PERSIST_SOURCES, extra = _persist_extra)
 
 
 def _race_settled(found: dict) -> bool:
-    """Every timing the pick read is finite and at least 5% from its decision line: each passed form against stock,
-    and fused against the ``_FUSED_SLACK`` line when both forms beat stock."""
+    """Each race the pick read is clear: each form against stock, fused against rope x ``_FUSED_SLACK``."""
     ms = found.get("ms")
     passed = [m for m in MODES if found.get(m)]
     if not passed:
@@ -741,7 +734,7 @@ def _stored(index: int, slot: str) -> Optional[dict]:
         return None
     ms = got.get("ms")
     want = _pick_order(got, ms) if any(got[m] for m in MODES) else []
-    if got.get("order") != want:  # not this module's pick rule
+    if got.get("order") != want:
         return None
     return copy.deepcopy(got)
 
