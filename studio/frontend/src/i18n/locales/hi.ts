@@ -4899,6 +4899,8 @@ export const hi = {
       offloadPanelDepth: "प्रीफ़ेच गहराई",
       offloadPanelPinned: "पिन की गई",
       offloadPanelSweepNote: "चलती खिड़की दिखाती है कि परतें किस क्रम में लाई जाती हैं, दिखने लायक धीमा करके; संख्याएँ पिछले स्टेप पर मापी गई हैं।",
+      offloadPanelRunning: "चल रही है",
+      offloadPanelLayer: "परत {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "अज्ञात कार्ड",
       gradCheckpoint: "ग्रेडिएंट चेकपॉइंट",

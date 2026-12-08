@@ -5221,10 +5221,12 @@ export const cs = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "hloubka předběžného načítání",
       offloadPanelPinned: "připnuto",
-      offloadPanelSweepNote:
-        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
+      offloadPanelSweepNote:
+        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
+      offloadPanelRunning: "Běží",
+      offloadPanelLayer: "Vrstva {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Šetří paměť za cenu výpočtů tím, že aktivace počítá znovu.",

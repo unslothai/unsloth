@@ -4956,6 +4956,8 @@ export const de = {
       offloadPanelDepth: "Prefetch-Tiefe",
       offloadPanelPinned: "gepinnt",
       offloadPanelSweepNote: "Das wandernde Fenster zeigt, in welcher Reihenfolge Schichten geholt werden, verlangsamt, damit man es sieht; die Zahlen sind am letzten Schritt gemessen.",
+      offloadPanelRunning: "Läuft",
+      offloadPanelLayer: "Schicht {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Unbekannte Karte",
       gradCheckpoint: "Grad-Checkpoint",

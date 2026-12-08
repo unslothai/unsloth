@@ -4913,6 +4913,8 @@ export const ptBR = {
       offloadPanelDepth: "profundidade de pré-busca",
       offloadPanelPinned: "fixada",
       offloadPanelSweepNote: "A janela móvel mostra a ordem em que as camadas são buscadas, desacelerada para ficar visível; os números são medidos no último passo.",
+      offloadPanelRunning: "Em execução",
+      offloadPanelLayer: "Camada {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Placa desconhecida",
       gradCheckpoint: "Checkpoint de gradiente",

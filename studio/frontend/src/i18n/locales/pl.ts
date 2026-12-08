@@ -5255,10 +5255,12 @@ export const pl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "głębokość pobierania z wyprzedzeniem",
       offloadPanelPinned: "przypięte",
-      offloadPanelSweepNote:
-        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Nieznana karta",
+      offloadPanelSweepNote:
+        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
+      offloadPanelRunning: "Działa",
+      offloadPanelLayer: "Warstwa {index}",
       gradCheckpoint: "Punkty kontrolne gradientu",
       gradCheckpointTooltip:
         "Wymień moc obliczeniową na pamięć przez ponowne obliczanie aktywacji.",

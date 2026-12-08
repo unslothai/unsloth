@@ -4949,6 +4949,8 @@ export const it = {
       offloadPanelDepth: "profondità di prefetch",
       offloadPanelPinned: "bloccata",
       offloadPanelSweepNote: "La finestra mobile mostra l'ordine in cui i livelli vengono caricati, rallentato per essere visibile; i numeri sono misurati sull'ultimo passo.",
+      offloadPanelRunning: "In esecuzione",
+      offloadPanelLayer: "Livello {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Scheda sconosciuta",
       gradCheckpoint: "Checkpoint del gradiente",

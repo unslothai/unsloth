@@ -4994,10 +4994,12 @@ export const th = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ความลึกการดึงล่วงหน้า",
       offloadPanelPinned: "ตรึงไว้",
-      offloadPanelSweepNote:
-        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "การ์ดที่ไม่รู้จัก",
+      offloadPanelSweepNote:
+        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
+      offloadPanelRunning: "กำลังทำงาน",
+      offloadPanelLayer: "เลเยอร์ {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "แลกการประมวลผลกับหน่วยความจำด้วยการคำนวณค่า Activation ใหม่",

@@ -5253,10 +5253,12 @@ export const nl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "prefetch-diepte",
       offloadPanelPinned: "vastgezet",
-      offloadPanelSweepNote:
-        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Onbekende kaart",
+      offloadPanelSweepNote:
+        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
+      offloadPanelRunning: "Actief",
+      offloadPanelLayer: "Laag {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Ruil rekenkracht in voor geheugen door activaties opnieuw te berekenen.",

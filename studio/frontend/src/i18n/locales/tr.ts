@@ -5206,10 +5206,12 @@ export const tr = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ön getirme derinliği",
       offloadPanelPinned: "sabitlenmiş",
-      offloadPanelSweepNote:
-        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Bilinmeyen kart",
+      offloadPanelSweepNote:
+        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
+      offloadPanelRunning: "Çalışıyor",
+      offloadPanelLayer: "Katman {index}",
       gradCheckpoint: "Gradyan Kontrol Noktası Oluşturma",
       gradCheckpointTooltip:
         "Aktivasyonları yeniden hesaplayarak bellekten tasarruf için hesaplama gücünden ödün verir.",

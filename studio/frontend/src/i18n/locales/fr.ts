@@ -4966,6 +4966,8 @@ export const fr = {
       offloadPanelDepth: "profondeur de préchargement",
       offloadPanelPinned: "épinglée",
       offloadPanelSweepNote: "La fenêtre mobile montre l'ordre de chargement des couches, ralenti pour être visible ; les chiffres sont mesurés sur la dernière étape.",
+      offloadPanelRunning: "En cours",
+      offloadPanelLayer: "Couche {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Carte inconnue",
       gradCheckpoint: "Checkpoint de gradient",

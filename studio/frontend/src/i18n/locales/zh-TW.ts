@@ -4944,10 +4944,12 @@ export const zhTW = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "預先擷取深度",
       offloadPanelPinned: "已鎖定",
-      offloadPanelSweepNote:
-        "移動的視窗會以放慢的速度顯示各層的擷取順序；數值為最後一個步驟的實測結果。",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "未知的顯示卡",
+      offloadPanelSweepNote:
+        "移動的視窗會以放慢的速度顯示各層的擷取順序；數值為最後一個步驟的實測結果。",
+      offloadPanelRunning: "執行中",
+      offloadPanelLayer: "第 {index} 層",
       gradCheckpoint: "梯度檢查點",
       gradCheckpointTooltip: "透過重新計算激活值，以運算量換取記憶體。",
       none: "無",
