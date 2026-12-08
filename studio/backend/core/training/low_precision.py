@@ -97,7 +97,8 @@ def fp8_lora_gemm_summary(
         import sys
         module = sys.modules.get(_FP8_LORA_KERNELS)
         stats = getattr(module, "FP8_LORA_STATS", None)
-    if not isinstance(stats, dict):
+    # Core before the 16-bit counters would read as 0% fallback.
+    if not isinstance(stats, dict) or "fwd_16bit" not in stats or "dgrad_16bit" not in stats:
         return None
     try:
         fp8 = int(stats.get("fwd", 0)) + int(stats.get("dgrad", 0))

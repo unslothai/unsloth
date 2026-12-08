@@ -49,6 +49,8 @@ def test_summary_none_without_gemms_or_counters(monkeypatch):
     assert fp8_lora_gemm_summary({"fwd": "x"}) is None
     monkeypatch.delitem(sys.modules, low_precision._FP8_LORA_KERNELS, raising = False)
     assert fp8_lora_gemm_summary() is None
+    assert low_precision._FP8_LORA_KERNELS not in sys.modules
+    assert fp8_lora_gemm_summary({"fwd": 100, "dgrad": 0, "quantize": 28}) is None
 
 
 def test_summary_reads_imported_core_module(monkeypatch):
