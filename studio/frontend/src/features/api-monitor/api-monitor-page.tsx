@@ -51,6 +51,8 @@ import { MediaApiExamples } from "@/features/settings/components/media-api-examp
 import { useApiTunnelPref } from "@/features/settings/components/usage-examples";
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
+import { ApiToolsRows } from "@/features/settings/components/api-tools-section";
+import { CompactRowsContext } from "@/features/settings/components/settings-row";
 import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -1735,6 +1737,11 @@ export function ApiMonitorPage(): ReactElement {
           </div>
           <div className={cn("border-t px-5", DIVIDER)}>
             <MultiModelPanel />
+            {isOwner ? (
+              <CompactRowsContext.Provider value={true}>
+                <ApiToolsRows />
+              </CompactRowsContext.Provider>
+            ) : null}
           </div>
         </section>
 
