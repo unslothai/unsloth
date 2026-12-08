@@ -5,6 +5,7 @@
 Lookups dequantize only the gathered rows; value reads of `weight` see the dequantized table, and
 assigning a new weight restores a plain 16-bit embedding."""
 
+import contextlib
 import os
 import weakref
 import torch
@@ -16,6 +17,7 @@ __all__ = [
     "quantize_frozen_embeddings_nf4",
     "dequantize_nf4_embeddings",
     "is_nf4_embedding",
+    "nf4_weights_hidden",
 ]
 
 NF4_BLOCKSIZE = 64
@@ -62,7 +64,8 @@ def dequantize_rows_nf4(packed, absmax, dtype):
     code = _code(packed.device)
     hi = code[(packed >> 4).long()]
     lo = code[(packed & 0x0F).long()]
-    x = torch.stack((hi, lo), dim = -1).reshape(*packed.shape[:-1], -1, NF4_BLOCKSIZE)
+    blocks = packed.shape[-1] * 2 // NF4_BLOCKSIZE
+    x = torch.stack((hi, lo), dim = -1).reshape(*packed.shape[:-1], blocks, NF4_BLOCKSIZE)
     x = x * absmax.unsqueeze(-1)
     return x.reshape(*packed.shape[:-1], packed.shape[-1] * 2).to(dtype)
 
@@ -80,6 +83,9 @@ for _name in ("size", "dim", "numel", "element_size", "data_ptr", "nelement", "g
     _attr = getattr(torch.Tensor, _name, None)
     if _attr is not None:
         _METADATA.add(_attr)
+
+
+_DATA_SET = torch._C.TensorBase.data.__set__
 
 
 class _NF4EmbeddingWeight(torch.Tensor):
@@ -122,6 +128,12 @@ class _NF4EmbeddingWeight(torch.Tensor):
                 "UNSLOTH_NF4_EMBEDDING) before training it."
             )
         unwrap = lambda x: x._materialize() if isinstance(x, _NF4EmbeddingWeight) else x
+        if func == _DATA_SET:
+            # `weight.data = new` (resize_token_embeddings, merges): become a plain table, then assign.
+            owner = args[0]._nf4_owner()
+            _restore_plain(owner)
+            owner.weight.data = unwrap(args[1])
+            return None
         args, kwargs = tree_map(unwrap, args), tree_map(unwrap, kwargs)
         with torch._C.DisableTorchFunctionSubclass():
             return func(*args, **kwargs)
@@ -137,18 +149,26 @@ class _NF4EmbeddingWeight(torch.Tensor):
 
 
 def _nf4_forward(self, input):
-    packed = self.nf4_packed.index_select(0, input.reshape(-1).to(self.nf4_packed.device))
-    absmax = self.nf4_absmax.index_select(0, input.reshape(-1).to(self.nf4_absmax.device))
-    out = dequantize_rows_nf4(packed, absmax, self._nf4_dtype).reshape(*input.shape, -1)
+    ids = input.reshape(-1).to(self.nf4_packed.device)
+    packed = self.nf4_packed.index_select(0, ids)
+    absmax = self.nf4_absmax.index_select(0, ids)
+    out = dequantize_rows_nf4(packed, absmax, self._nf4_dtype)
+    out = out.reshape(*input.shape, packed.shape[-1] * 2)
+    # Output dtype of the replaced forward (forced-float32 Gemma 4 returns float32 from a 16-bit table).
+    out_dtype = self.__dict__.get("_nf4_out_dtype", self._nf4_dtype)
     scale = getattr(self, "embed_scale", None)
     if scale is not None:
-        out = out * scale.to(device = out.device, dtype = self._nf4_dtype)
+        out = out.to(out_dtype) * scale.to(device = out.device, dtype = out_dtype)
+    elif out.dtype != out_dtype:
+        out = out.to(out_dtype)
     return out
 
 
 def _nf4_weight_get(self):
     if "weight" in self._parameters:
         return self._parameters["weight"]
+    if self.__dict__.get("_nf4_hidden"):
+        return None
     return _NF4EmbeddingWeight(self)
 
 
@@ -184,7 +204,11 @@ def _state_dict_hook(module, state_dict, prefix, local_metadata):
 def _load_state_dict_pre_hook(module, state_dict, prefix, *args, **kwargs):
     key = prefix + "weight"
     if is_nf4_embedding(module) and key in state_dict:
-        value = state_dict.pop(key)
+        value = state_dict[key]
+        if tuple(value.shape) != tuple(module.weight.shape):
+            _restore_plain(module)  # the regular load reports the size mismatch
+            return
+        state_dict.pop(key)
         if isinstance(value, _NF4EmbeddingWeight):
             value = value._materialize()
         _quantize_into(module, value.to(module.nf4_packed.device))
@@ -244,10 +268,20 @@ def _quantize_into(module, weight):
     module.register_buffer("nf4_absmax", absmax, persistent = False)
 
 
+def _probe_out_dtype(module):
+    try:
+        with torch.no_grad():
+            ids = torch.zeros(1, 1, dtype = torch.long, device = module.weight.device)
+            return torch._dynamo.disable(type(module).forward)(module, ids).dtype
+    except Exception:
+        return module.weight.dtype
+
+
 def _quantize_module(module):
     weight = module._parameters["weight"]
     dtype = weight.dtype
     base = type(module)
+    object.__setattr__(module, "_nf4_out_dtype", _probe_out_dtype(module))
     _quantize_into(module, weight.detach())
     del module._parameters["weight"]
     object.__setattr__(module, "_nf4_dtype", dtype)
@@ -301,10 +335,9 @@ def quantize_frozen_embeddings_nf4(
     if force is None and not nf4_embedding_requested():
         return 0
     if not force:
-        if not (
-            getattr(model, "is_loaded_in_4bit", False)
-            or getattr(getattr(model, "config", None), "quantization_config", None) is not None
-        ):
+        qc = getattr(getattr(model, "config", None), "quantization_config", None)
+        qc = qc.get("load_in_4bit") if isinstance(qc, dict) else getattr(qc, "load_in_4bit", False)
+        if not (getattr(model, "is_loaded_in_4bit", False) or qc):
             return 0
         if (
             getattr(model, "_unsloth_fast_inference", False)
@@ -359,3 +392,16 @@ def quantize_frozen_embeddings_nf4(
                 f"{round(saved / 2**30, 2)} GB of VRAM."
             )
     return saved
+
+
+@contextlib.contextmanager
+def nf4_weights_hidden(model):
+    """NF4 tables report `weight = None` inside, so a merged export reads them from the checkpoint."""
+    modules = [m for m in model.modules() if is_nf4_embedding(m)]
+    for module in modules:
+        object.__setattr__(module, "_nf4_hidden", True)
+    try:
+        yield
+    finally:
+        for module in modules:
+            module.__dict__.pop("_nf4_hidden", None)

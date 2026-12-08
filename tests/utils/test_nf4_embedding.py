@@ -214,3 +214,61 @@ def test_peft_base_layer_skipped_and_ddp_ignores_buffers(monkeypatch):
         "embed_tokens.nf4_absmax",
     ]
     assert set(model._ddp_params_and_buffers_to_ignore) <= dict(model.named_buffers()).keys()
+
+
+def test_weight_data_assignment_restores_plain_table(monkeypatch):
+    # transformers' resize_token_embeddings ends with `old.weight.data = new.weight.data`.
+    model = Toy()
+    _convert(model, monkeypatch)
+    new = torch.randn(4100, 256, dtype = torch.bfloat16)
+    model.embed_tokens.weight.data = new
+    assert type(model.embed_tokens) is nn.Embedding
+    assert torch.equal(model.embed_tokens.weight, new)
+    assert model.embed_tokens(torch.tensor([4099])).shape == (1, 256)
+
+
+def test_strict_load_rejects_wrong_shape(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    sd = {k: v.contiguous() for k, v in model.state_dict().items()}
+    sd["embed_tokens.weight"] = torch.zeros(4097, 256, dtype = torch.bfloat16)
+    with pytest.raises(RuntimeError, match = "size mismatch"):
+        model.load_state_dict(sd)
+
+
+def test_empty_input_keeps_shape(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    assert model.embed_tokens(torch.zeros(1, 0, dtype = torch.long)).shape == (1, 0, 256)
+
+
+class ForcedFloat32ScaledWordEmbedding(ToyScaledWordEmbedding):
+    def forward(self, ids):
+        return F.embedding(ids, self.weight).float() * self.embed_scale.float()
+
+
+def test_keeps_replaced_forward_output_dtype(monkeypatch):
+    model = Toy()
+    model.per_layer.__class__ = ForcedFloat32ScaledWordEmbedding
+    ids = torch.randint(0, 4096, (2, 5))
+    _convert(model, monkeypatch)
+    full = model.per_layer.dequantize_weight()
+    out = model.per_layer(ids)
+    assert out.dtype == torch.float32
+    assert torch.equal(out, F.embedding(ids, full).float() * 16.0)
+
+
+def test_only_4bit_loads_convert(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_NF4_EMBEDDING", "1")
+    monkeypatch.setattr(nf4, "_MIN_BYTES", 64 * 1024)
+    model = Toy()
+    model.config = type("C", (), {"quantization_config": {"load_in_8bit": True}})()
+    assert nf4.quantize_frozen_embeddings_nf4(model, verbose = False) == 0
+
+
+def test_weights_hidden_inside_context(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    with nf4.nf4_weights_hidden(model):
+        assert model.embed_tokens.weight is None
+    assert model.embed_tokens.weight.shape == (4096, 256)
