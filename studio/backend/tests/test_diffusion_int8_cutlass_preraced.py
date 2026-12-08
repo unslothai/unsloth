@@ -302,10 +302,26 @@ def test_the_kill_switch_takes_effect_in_process(monkeypatch, card):
     _image_load(0, [_rec()])
     assert SKEY in table[CKEY]
     monkeypatch.setenv(pre.PRERACED_ENV, "0")
+    # a reload in this process: the card's plan survives the swap reset, as in ``_swap_on``
+    defer._reset_for_tests()
+    g8._step_reset(0)
+    assert _image_load(0, [_rec()]) == {} and SKEY not in table[CKEY]
+    assert g8._cutlass_tile(0, *_call(4176)) is None
+
+
+def test_the_kill_switch_takes_effect_after_an_unseeded_video_load(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    _restart(monkeypatch)
+    g8._plan_or_defer(0, [_rec()], True, False)  # a video load in the new process: nothing to seed
+    monkeypatch.setenv(pre.PRERACED_ENV, "0")
     g8._CUT_PLAN.clear()
     g8._CUT_DONE.clear()
     defer._reset_for_tests()
-    assert _image_load(0, [_rec()]) == {} and SKEY not in table[CKEY]
+    _image_load(0, [_rec()])
+    assert SKEY not in table[CKEY] and pre.provenance_key(CKEY) not in table
 
 
 def test_the_provenance_record_stays_clear_of_the_cache_trim(monkeypatch, card):
@@ -472,3 +488,30 @@ def test_a_table_without_a_finite_power_limit_is_not_shippable(power):
     doc = _doc(pre.seed_key(CKEY, 24))
     doc["card"]["power_w"] = power
     assert not pre._valid(doc)
+
+
+@pytest.mark.parametrize("card_field", ["not-a-dict", [450], 1, {"power_w": True}])
+def test_a_malformed_table_never_hides_the_good_ones(card, card_field):
+    bad = _doc(pre.seed_key(CKEY, 12))
+    bad["card"] = card_field
+    (card / "a_bad.json").write_text(json.dumps(bad), encoding = "utf-8")
+    (card / "z_good.json").write_text(json.dumps(_doc(pre.seed_key(CKEY, 24))), encoding = "utf-8")
+    pre.tables.cache_clear()
+    assert list(pre.tables()) == [pre.seed_key(CKEY, 24)]
+
+
+def test_export_drops_a_table_without_a_power_limit():
+    table = {CKEY.replace("power_w=350", "power_w="): {SKEY: dict(SEED_HIT)}}
+    assert pre.export(table, 24) == []
+
+
+def test_the_kill_switch_drops_a_chain_of_lent_buckets(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    table[CKEY][SKEY].update({"4800": 8, "5504": 8})
+    table[CKEY + "|inherited"] = {SKEY: {"4800": 4224, "5504": 4800}}
+    _restart(monkeypatch, kill = True)
+    _image_load(0, [_rec()])
+    assert SKEY not in table[CKEY] and SKEY not in table[CKEY + "|inherited"]

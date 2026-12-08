@@ -86,11 +86,13 @@ def _valid(doc: Any) -> bool:
     if not all(isinstance(s, str) and s.startswith("(") and _valid_hit(h) for s, h in race.items()):
         return False
     card = doc.get("card")
+    if not isinstance(card, dict) or isinstance(card.get("power_w"), bool):
+        return False
     try:
-        power = float((card or {}).get("power_w"))
+        power = float(card.get("power_w"))
     except (TypeError, ValueError):
         return False
-    if not isinstance(card, dict) or not math.isfinite(power) or power <= 0:
+    if not math.isfinite(power) or power <= 0:
         return False  # unmatchable: ``_power_ok`` needs the raced power limit
     # a row bucket the table has no verdict for would make every seeded load race that shape
     return all(
@@ -135,13 +137,15 @@ def _seeded_points(cur: Any, seeded: Any) -> set:
     return {m for m, v in seeded.items() if v not in _MARKERS and m in cur and cur[m] == v}
 
 
-def _unseed(table: dict, ckey: str) -> bool:
+def _unseed(table: dict, ckey: str) -> Optional[set]:
     """Drop every point a table seeded that still holds the seeded tile. A shape left without its fixed points races
-    again on the next load (``_cutlass_plan``), and buckets lent from a dropped point go with it (``_sift_inherited``).
-    A shape left with nothing also loses the row record the table gave it."""
+    again on the next load (``_cutlass_plan``), and buckets lent from a dropped point (or from a bucket lent from one)
+    go with it. A shape left with nothing also loses the row record the table gave it. Returns the shape keys it
+    touched, or None when nothing was seeded."""
     prov = table.get(provenance_key(ckey))
     if not isinstance(prov, dict):
-        return False
+        return None
+    touched: set = set()
     from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key
 
     cached = table.get(ckey)
@@ -153,16 +157,21 @@ def _unseed(table: dict, ckey: str) -> bool:
         gone = _seeded_points(cur, val)
         for m in gone:
             cur.pop(m)
-        # buckets lent from a dropped point go too
+        # buckets lent from a dropped point go too, and buckets lent from those
         lent_here = lent.get(skey) if isinstance(lent, dict) else None
-        if isinstance(lent_here, dict):
-            for b, src in list(lent_here.items()):
-                if str(src) in gone:
-                    lent_here.pop(b)
-                    if isinstance(cur, dict):
-                        cur.pop(b, None)
-            if not lent_here:
-                lent.pop(skey)
+        while isinstance(lent_here, dict):
+            more = [b for b, src in lent_here.items() if str(src) in gone]
+            if not more:
+                break
+            for b in more:
+                lent_here.pop(b)
+                gone.add(str(b))
+                if isinstance(cur, dict):
+                    cur.pop(b, None)
+        if isinstance(lent_here, dict) and not lent_here:
+            lent.pop(skey)
+        if gone:
+            touched.add(skey)
         if isinstance(cur, dict) and not any(v not in _MARKERS for v in cur.values()):
             cached.pop(skey)
             got = rows.get(skey) if isinstance(rows, dict) else None
@@ -170,7 +179,7 @@ def _unseed(table: dict, ckey: str) -> bool:
             if isinstance(got, list) and isinstance(was, list) and set(got) <= set(was):
                 rows.pop(skey)
     table.pop(provenance_key(ckey), None)
-    return True
+    return touched
 
 
 def _power_ok(ckey: str, doc: dict) -> bool:
@@ -182,6 +191,21 @@ def _power_ok(ckey: str, doc: dict) -> bool:
     except ValueError:
         return False
     return math.isfinite(a) and math.isfinite(b) and b > 0 and abs(a - b) <= _POWER_TOLERANCE * b
+
+
+def _forget(g8: Any, index: int, skeys: set) -> None:
+    """This process's plan of the unseeded shapes, so this load plans them from the cache again (a reload keeps the
+    card's plan across ``_swap_reset``)."""
+    for d in (g8._CUT_PLAN, g8._CUT_DONE, g8._CUT_HUGE_UNSEEN):
+        held = d.get(index)
+        for key in [k for k in (held or ()) if repr(k) in skeys]:
+            if isinstance(held, set):
+                held.discard(key)
+            else:
+                held.pop(key, None)
+    held = g8._CUT_INHERITED.get(index)
+    for kp in [kp for kp in (held or ()) if repr(kp[0]) in skeys]:
+        held.pop(kp, None)
 
 
 def seed(
@@ -202,15 +226,18 @@ def seed(
             return 0
         ckey = g8._cut_cache_key(index)
         on = enabled() and cut.step_check_enabled() and bool(image_load)
-        if not ckey or g8._CUT_PRERACED.get(index) == (ckey, on):
+        state = (ckey, on, enabled())
+        if not ckey or g8._CUT_PRERACED.get(index) == state:
             return 0
-        g8._CUT_PRERACED[index] = (ckey, on)
+        g8._CUT_PRERACED[index] = state
         if not on:
             # the kill switch, or no whole-step check to confirm the shipped winners here
             if not enabled():
                 table = g8._cut_cache_read()
-                if _unseed(table, ckey):
+                touched = _unseed(table, ckey)
+                if touched is not None:
                     g8._cut_cache_write(table)
+                    _forget(g8, index, touched)
             return 0
         mem = _mem_gib(index)
         found = tables().get(seed_key(ckey, mem))
@@ -323,28 +350,28 @@ def export(
         card = {
             f.split("=", 1)[0]: f.split("=", 1)[1] for f in fields if f.startswith(_LOCAL_FIELDS)
         }
-        out.append(
-            {
-                "format": FORMAT,
-                "key": seed_key(ckey, mem_gib),
-                "card": dict(card, name = fields[0], capability = fields[1], mem_gib = int(mem_gib)),
-                "source": dict(source or {}),
-                # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
-                "race_code": _sources_digest(None),
-                "key_code": key_code(),
-                "race": race,
-                # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
-                "rows": {
-                    s: [
-                        x
-                        for x in b
-                        if type(x) is int and race[s].get(str(x), _MARKERS[0]) not in _MARKERS
-                    ]
-                    for s, b in rows.items()
-                    if s in race and isinstance(b, list)
-                },
-            }
-        )
+        doc = {
+            "format": FORMAT,
+            "key": seed_key(ckey, mem_gib),
+            "card": dict(card, name = fields[0], capability = fields[1], mem_gib = int(mem_gib)),
+            "source": dict(source or {}),
+            # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
+            "race_code": _sources_digest(None),
+            "key_code": key_code(),
+            "race": race,
+            # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
+            "rows": {
+                s: [
+                    x
+                    for x in b
+                    if type(x) is int and race[s].get(str(x), _MARKERS[0]) not in _MARKERS
+                ]
+                for s, b in rows.items()
+                if s in race and isinstance(b, list)
+            },
+        }
+        if _valid(doc):  # e.g. no power limit read (no NVML): unmatchable, never shipped
+            out.append(doc)
     return out
 
 
