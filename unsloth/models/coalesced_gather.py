@@ -4,7 +4,7 @@
 """DTensor.full_tensor() for many tensors with one byte all_gather per (process group, device) bucket, bitwise
 equal to the per-tensor path. Only DTensors that are Replicate except at most one plain Shard(d) are coalesced
 (decided from metadata every rank shares, so ranks issue the same collectives); others use full_tensor().
-UNSLOTH_COALESCED_GATHER=0 disables it; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps a bucket (default 256)."""
+UNSLOTH_COALESCED_GATHER=0 disables it; UNSLOTH_COALESCED_GATHER_BUCKET_MB caps a bucket's send + recv bytes (default 256)."""
 
 __all__ = ["coalesced_full_tensors"]
 
@@ -109,13 +109,14 @@ def coalesced_full_tensors(tensors, fallback = None):
         for s in padded:
             nbytes *= s
         seg = -(-nbytes // _ALIGN) * _ALIGN
-        if seg * world > limit:  # larger than a bucket: gathered alone, no extra send / recv copies
+        # A bucket holds world + 1 rows (recv + send); a tensor too big for one is gathered alone.
+        if seg * (world + 1) > limit:
             slow.append(i)
             continue
         device = t.to_local().device
         key = (id(group), device)
         open_ = buckets.setdefault(key, [])
-        if not open_ or (open_[-1]["row"] + seg) * world > limit:
+        if not open_ or (open_[-1]["row"] + seg) * (world + 1) > limit:
             open_.append(
                 {
                     "group": group,
@@ -154,26 +155,26 @@ def _gather_bucket(dist, bucket, out):
                 f"expected {size} rows of {tuple(t.shape)} along dim {dim}. Set UNSLOTH_COALESCED_GATHER=0."
             )
         if size:
-            view = send[offset : offset + nbytes].view(t.dtype).view(padded)
-            view.narrow(dim, 0, size).copy_(local)
+            send[offset : offset + nbytes].view(t.dtype).view(padded).narrow(dim, 0, size).copy_(
+                local
+            )
     recv = torch.empty(world * row, dtype = torch.uint8, device = device)
     dist.all_gather_into_tensor(recv, send, group = bucket["group"])
+    del send
     recv = recv.view(world, row)
     for i, t, dim, padded, offset, nbytes in bucket["items"]:
         n = t.shape[dim]
         chunk = padded[dim]
-        pieces = []
+        # Copies into a preallocated result, not torch.cat: autocast would retype cat's inputs.
+        full = torch.empty(t.shape, dtype = t.dtype, device = device)
         for r in range(world):
             size = max(0, min(chunk, n - r * chunk))
             if size:
-                pieces.append(
+                piece = (
                     recv[r, offset : offset + nbytes]
                     .view(t.dtype)
                     .view(padded)
                     .narrow(dim, 0, size)
                 )
-        out[i] = (
-            torch.cat(pieces, dim = dim)
-            if pieces
-            else torch.empty(t.shape, dtype = t.dtype, device = device)
-        )
+                full.narrow(dim, r * chunk, size).copy_(piece)
+        out[i] = full
