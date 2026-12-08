@@ -914,6 +914,36 @@ def test_unused_engine_is_collected():
 
 @cuda
 @pytest.mark.gpu
+def test_worker_drops_its_job_and_the_exit_hook_joins_it():
+    # The exit hook (the finalizer) used to only wake the daemon worker, which then freed the last job's CUDA
+    # events while Python finalized: torch released the GIL there and the process aborted (exit code 134).
+    import time
+    import weakref
+
+    m = _load()
+    engine = _small_engine(m)
+    put, events = engine._queue.put, []
+
+    def record(item):
+        if item is not None:
+            events.extend(weakref.ref(x) for x in item if isinstance(x, torch.cuda.Event))
+        put(item)
+
+    engine._queue.put = record
+    p = torch.nn.Parameter(_bf16(4096))
+    engine.step_async([p], [_bf16(4096)], _hp()).wait_into_gpu()
+    assert events
+    deadline = time.monotonic() + 10
+    while any(r() is not None for r in events) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert all(r() is None for r in events)
+    thread = engine._thread
+    engine._finalizer()  # what runs at exit
+    assert not thread.is_alive()
+
+
+@cuda
+@pytest.mark.gpu
 def test_zero_clip_coefficient_is_applied_not_divided():
     m = _load()
     engine = _small_engine(m)

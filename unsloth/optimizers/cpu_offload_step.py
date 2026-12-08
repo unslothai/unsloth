@@ -665,6 +665,15 @@ class CpuStepHandle:
             stream.wait_event(event)
 
 
+def _stop_worker(jobs, thread):
+    # Also the exit hook (weakref.finalize runs at exit): join the daemon worker so it is gone before Python
+    # finalizes. Only woken, it freed CUDA events during finalization, where torch releases the GIL and Python 3.12
+    # answers the re-acquire with pthread_exit inside torch's dealloc: std::terminate, exit code 134.
+    jobs.put(None)
+    if thread is not threading.current_thread():
+        thread.join(10)
+
+
 class CpuStepEngine:
     """Host-side stochastically rounded AdamW for bfloat16 CUDA weights, with one worker thread.
     step_async() takes final gradients; a weight is not handed in again until its previous step finished."""
@@ -726,7 +735,7 @@ class CpuStepEngine:
             daemon = True,
         )
         self._thread.start()
-        self._finalizer = weakref.finalize(self, self._queue.put, None)
+        self._finalizer = weakref.finalize(self, _stop_worker, self._queue, self._thread)
 
     def slot(
         self,
@@ -1178,7 +1187,9 @@ class CpuStepEngine:
                 else:
                     engine._process(item)
             finally:
-                del engine
+                # Drop the job now, not when the next get() rebinds item: its CUDA events would otherwise be freed
+                # by whatever wakes this thread next, at exit the finalizer (see _stop_worker).
+                del engine, item
 
     def _process(self, item):
         # Measured on real updates (a microbenchmark raced the training thread; Colab L4 sometimes picked 5 over 11).
