@@ -21,7 +21,10 @@ torch = pytest.importorskip("torch")
 dist = pytest.importorskip("torch.distributed")
 
 if not dist.is_available() or not dist.is_gloo_available() or sys.platform != "linux":
-    pytest.skip("needs torch.distributed with gloo on Linux (fork)", allow_module_level = True)
+    pytest.skip(
+        reason = "needs torch.distributed with gloo and the fork start method (Linux only)",
+        allow_module_level = True,
+    )
 
 _PATH = Path(__file__).resolve().parents[1] / "unsloth" / "utils" / "token_budget.py"
 _spec = importlib.util.spec_from_file_location("_unsloth_token_budget_skew", _PATH)
