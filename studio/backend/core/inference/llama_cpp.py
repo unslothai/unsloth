@@ -796,11 +796,7 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
 
 
 class _SinceEpochCancelEvent:
-    """Cancelled by the request's own event, or by an unload issued after ``epoch`` was read.
-
-    ``unload_model`` leaves ``_cancel_event`` set until the next ``load_model`` clears it, so
-    work that runs before that clear must not read the flag: it may be a finished unload's.
-    """
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
 
     __slots__ = ("_backend", "_epoch", "_request")
 

@@ -1476,18 +1476,11 @@ class TestSwapMetadataIsBounded:
 
 
 class _ReachedHub(BaseException):
-    """Swap resolution got past its cancellation check to the Hub listing.
-
-    BaseException, so the resolver's cache fallback (``except Exception``) cannot swallow it.
-    """
+    """Reached the Hub listing; BaseException, so the resolver's ``except Exception`` misses it."""
 
 
 class TestUnloadLeavesNoCancelForTheNextLoad:
-    """#22178: ``unload_model`` leaves ``_cancel_event`` set until ``load_model`` clears it, after the swap.
-
-    The swap must not read a finished unload as this load's cancel, or every Engram load
-    after an unload answers 409 "Model load cancelled" until restart.
-    """
+    """#22178: a finished unload must not cancel the next Engram swap (409 until restart)."""
 
     @staticmethod
     def _backend(*, unloaded: bool):
@@ -1497,7 +1490,6 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
         backend._cancel_event = threading.Event()
         backend._unload_epoch = 0
         if unloaded:
-            # What a finished unload_model leaves behind.
             backend._cancel_event.set()
             backend._unload_epoch += 1
         return backend
