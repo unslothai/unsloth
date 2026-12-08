@@ -4616,10 +4616,17 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
             if want["log_sum_sq_probs"]:
                 parts.append((e * e).sum(-1))
             if want["is_top1"]:
-                parts.append((owned & (d_target == 0)).to(z.dtype))
+                top_max, top_target = at_max, d_target == 0
+                if want.get("top1_dtype") is not None:
+                    # argmax on logits rounded to the head's half dtype, as the model's own logits are.
+                    zr = z.to(want["top1_dtype"]).float()
+                    mr = _all_reduce_max(zr.amax(-1), group)
+                    top_max = zr == mr.unsqueeze(-1)
+                    top_target = zr.gather(-1, index).squeeze(-1) == mr
+                parts.append((owned & top_target).to(z.dtype))
                 # argmax takes the lowest id among tied maxima: count maxima before the target.
                 cols = torch.arange(z.shape[-1], device = z.device)
-                parts.append((at_max & (cols < raw_target.unsqueeze(-1))).sum(-1).to(z.dtype))
+                parts.append((top_max & (cols < raw_target.unsqueeze(-1))).sum(-1).to(z.dtype))
             stats = _all_reduce_sum(torch.stack(parts), group)
             total = stats[0] + stats[1]
             log_s = torch.log1p(stats[0] + (stats[1] - 1))
@@ -4701,6 +4708,7 @@ def vocab_parallel_log_probs_and_entropy(
     tile_rows = None,
     dtype = None,
     return_stats = (),
+    top1_dtype = None,
 ):
     """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
     group = head.__dict__["_unsloth_tp_group"]
@@ -4710,6 +4718,7 @@ def vocab_parallel_log_probs_and_entropy(
     t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
     want = {name: name in return_stats for name in _VOCAB_STATS}
     want["entropy"] = bool(return_entropy) or "entropy" in return_stats
+    want["top1_dtype"] = top1_dtype
     VOCAB_PARALLEL_CALLS["log_probs"] += 1
     VOCAB_PARALLEL_CALLS["log_prob_rows"] += int(t.numel())
     transforms = (
@@ -4813,21 +4822,18 @@ def vocab_parallel_head_for(weight):
     ]
     if not layout:
         return None
-    # A cast (fp32 scorer copy) carries the head's values; every tp rank must pick the same head, so the
-    # per-rank verdicts are min-reduced (layout is identical on every rank: heads are registered SPMD).
-    flags = torch.tensor(
-        [float(_same_values(_weight(h)[0], weight)) for h in layout],
-        device = _local(weight).device,
-    )
-    flags = -_all_reduce_max(-flags, layout[0].__dict__["_unsloth_tp_group"])
-    matches = [h for h, f in zip(layout, flags.tolist()) if f > 0.5]
+    # A cast (fp32 scorer copy) carries its head's values on every rank. No collective here: the live-head
+    # registry is process local (garbage collection can differ per rank). Heads with equal values and no active
+    # LoRA score identically, so the newest is taken; equal values with LoRA cannot be told apart.
+    matches = [h for h in layout if _same_values(_weight(h)[0], weight)]
     if not matches:
         return None
     if len(matches) > 1 and any(_head_lora_active(h) for h in matches):
         raise RuntimeError(
-            "Unsloth: a cast lm_head weight matches several vocab-parallel heads with different LoRA "
-            "adapters; pass the head's own weight to the scorer."
+            "Unsloth: a cast lm_head weight matches several vocab-parallel heads with LoRA adapters; pass the "
+            "head's own weight to the scorer."
         )
+    matches = matches[-1:]
     key = id(weight)
     _VOCAB_CASTS[key] = (
         weakref.ref(weight, lambda _, key = key: _VOCAB_CASTS.pop(key, None)),
@@ -4850,12 +4856,14 @@ def vocab_parallel_full_weight(
     W = _local(weight)
     if dtype is not None:
         W = W.to(dtype)
-    if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
+    if _head_lora_active(head):
+        # merged in float32: a small B @ A rounds away against a half base weight.
+        W = W.float()
         for adapter in head.active_adapters:
             if adapter not in head.lora_A.keys():
                 continue
-            A = _local(head.lora_A[adapter].weight).to(W.dtype)
-            B = _local(head.lora_B[adapter].weight).to(W.dtype)
+            A = _local(head.lora_A[adapter].weight).float()
+            B = _local(head.lora_B[adapter].weight).float()
             W = W + (B @ A) * head.scaling[adapter]
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
@@ -4901,10 +4909,17 @@ def vocab_parallel_masked_logprobs(
     return_log_sum_sq_probs = False,
     return_is_top1 = False,
     entropy_requires_grad = True,
+    is_top1_half_logits = False,
     head = None,
     **_,
 ):
     head = head if head is not None else vocab_parallel_head_for(weight)
+    head_dtype = _weight(head)[0].dtype
+    top1_dtype = (
+        head_dtype
+        if is_top1_half_logits and head_dtype in (torch.float16, torch.bfloat16)
+        else None
+    )
     vocab = head.__dict__["_unsloth_vocab_rows"][2]
     if bias is not None:
         raise ValueError("Unsloth: a vocab-parallel lm_head has no bias.")
@@ -4933,6 +4948,7 @@ def vocab_parallel_masked_logprobs(
         entropy_requires_grad = entropy_requires_grad is not False,
         dtype = _vocab_scorer_dtype(head, weight),
         return_stats = stats or ("logps",),
+        top1_dtype = top1_dtype,
     )
     result = [torch.where(keep, out["logps"], 0.0)]
     for name in stats:
@@ -4971,6 +4987,22 @@ _VOCAB_SCORER_POSITIONAL = (
 )
 
 
+def _vocab_fp32_head(head, options):
+    """The scorer's fp32 lm_head flag as the zoo resolves it (an explicit kwarg, else its default for this head),
+    so old- and current-policy passes project alike whether or not the caller pre-cast the weight."""
+    fp32 = options.get("fp32_lm_head")
+    if fp32 is not None:
+        return fp32 is True
+    try:
+        from unsloth_zoo.rl_replacements import grpo_fp32_lm_head_default
+    except Exception:
+        return None
+    try:
+        return bool(grpo_fp32_lm_head_default(_local(_weight(head)[0])))
+    except Exception:
+        return None
+
+
 def _vocab_rl_scorer(original):
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
@@ -5004,7 +5036,7 @@ def _vocab_rl_scorer(original):
             logit_softcapping = options.get("logit_softcapping", 0.0),
             return_entropy = bool(options.get("return_entropy", False)),
             entropy_requires_grad = options.get("entropy_requires_grad", True) is not False,
-            dtype = _vocab_scorer_dtype(head, lm_head, options.get("fp32_lm_head")),
+            dtype = _vocab_scorer_dtype(head, lm_head, _vocab_fp32_head(head, options)),
         )
 
     scorer._unsloth_vocab_parallel = True

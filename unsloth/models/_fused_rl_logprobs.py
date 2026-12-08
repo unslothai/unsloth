@@ -69,6 +69,10 @@ def _vocab_parallel_fused_head(model):
         return None
     if not tp._vocab_logprobs_enabled():
         return None
+    # FSDP2 reshards the head after the forward; it is scored inside the forward instead.
+    is_fsdp2 = getattr(sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+    if callable(is_fsdp2) and is_fsdp2(model):
+        return None
     from .dpo import _global_module_hooks
 
     if (

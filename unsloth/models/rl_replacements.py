@@ -7306,7 +7306,17 @@ def _unsloth_grpo_head_hooked(model):
             and any(getattr(_d, "p", 0) > 0 for _d in getattr(head, "lora_dropout", {}).values())
         )
     ):
-        # tp_native sets head.forward, which the check below would read as a hook; this head is not hooked.
+        # tp_native sets head.forward, which the check below would read as a hook; this head is not hooked,
+        # unless FSDP2 reshards it after the forward, or the offloaded kept-set scorer (whose autograd
+        # Function sees only the base weight) would drop head LoRA gradients.
+        _sys = __import__("sys")
+        _fsdp2 = getattr(_sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+        if callable(_fsdp2) and _fsdp2(model):
+            return True
+        if __import__("os").environ.get("UNSLOTH_GRPO_KEPT_SET_RECOMPUTE", "1") == "0" and (
+            "lora_A" in head._modules and not getattr(head, "disable_adapters", False)
+        ):
+            return True
         return False
     if "forward" in vars(head) and not hasattr(head, "_hf_hook"):
         return True

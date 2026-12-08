@@ -400,6 +400,35 @@ def _case_scorers(rank, world, tmp, head):
             vp_head.lora_dropout["default"] = saved
             vp_head.train(was_training)
 
+    # Kept-set recompute off: the offloaded scorer sees only the base weight, so a LoRA head keeps its forward.
+    os.environ["UNSLOTH_GRPO_KEPT_SET_RECOMPUTE"] = "0"
+    try:
+        out["hooked_kept_set_off"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
+    finally:
+        del os.environ["UNSLOTH_GRPO_KEPT_SET_RECOMPUTE"]
+
+    # The gathered fallback merges head LoRA in float32; fp32 flags resolve like the zoo's.
+    out["fallback_dtype"] = tpn.vocab_parallel_full_weight(vp_head, weight.dtype).dtype
+    out["fp32_flags"] = (
+        tpn._vocab_fp32_head(vp_head, {"fp32_lm_head": True}),
+        tpn._vocab_fp32_head(vp_head, {"fp32_lm_head": False}),
+    )
+
+    # is_top1_half_logits: 1.0 and 1.001 tie once rounded to bfloat16, so target 0 is argmax there only.
+    want = {"entropy": False, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": True}
+    z_half = torch.tensor([[1.0, 1.001, 0.0, -1.0]])[:, rank * width : (rank + 1) * width]
+    half_local = torch.tensor([0]) - rank * width
+    half_owned = (half_local >= 0) & (half_local < width)
+    group = vp_head.__dict__["_unsloth_tp_group"]
+    out["top1_half"] = [
+        bool(
+            tpn._VocabParallelSoftmaxStats.apply(
+                z_half, half_local, half_owned, group, 4, dict(want, top1_dtype = dtype)
+            )[4][0]
+        )
+        for dtype in (None, torch.bfloat16)
+    ]
+
     # RLOO / PPO fused_head: admitted only when asked, then scored per vocab slice.
     import unsloth.models._fused_rl_logprobs as fused_rl
 
@@ -561,6 +590,11 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         assert res["copy_grad_norm"] > 0
         if head == "lora":
             assert res["hooked_with_dropout"] is True
+        assert res["hooked_kept_set_off"] is (head == "lora")
+        if head == "lora":
+            assert res["fallback_dtype"] == torch.float32
+        assert res["fp32_flags"] == (True, False)
+        assert res["top1_half"] == [False, True]
         assert res["fused_head_default"] is False and res["fused_head_vocab"] is True
         assert res["rloo_logps"] is not None and res["rloo_gathers"] == 0
         _close(res["rloo_logps"], res["dpo_v1_ref"][0], "rloo logps", rtol = 1e-4)
