@@ -217,3 +217,13 @@ def test_the_kill_switch_refuses_a_vision_only_request_after_an_earlier_load(
         u.resolve_attention_implementation(
             cls, _tiny_config(), requested_attn_implementation = request
         )
+
+
+def test_a_nested_decoder_mapping_is_still_checked(_no_head_dim_preference):
+    config = _tiny_config()
+    config.text_config.attention_dropout = 0.1
+    request = {"": "sdpa", "text_config": {"": "flex_attention"}, "vision_config": "flex_attention"}
+    u.resolve_attention_implementation(
+        modeling.Qwen3_5ForConditionalGeneration, config, requested_attn_implementation = request
+    )
+    assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)

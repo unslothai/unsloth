@@ -831,8 +831,8 @@ def _decoder_requests_flex(requested_attn_implementation, config):
                 and _is_same_config(child_config, text_config)
                 and field_name in requested
             ):
-                return requested[field_name] == "flex_attention"
-    return requested.get("") == "flex_attention"
+                return requests_flex_attention(requested[field_name])
+    return requests_flex_attention(requested.get(""))
 
 
 def requests_flex_attention(requested_attn_implementation):
