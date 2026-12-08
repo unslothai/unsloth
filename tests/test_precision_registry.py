@@ -304,14 +304,14 @@ def test_gate_table_agrees_with_float8_hardware_check():
 
 def test_gpu_class_and_scaler_kind():
     assert (
-        P.gpu_class((7, 5)) == "sm75"
-        and P.gpu_class((8, 6)) == "sm80"
-        and P.gpu_class((8, 9)) == "sm89"
+        P.gpu_class((7, 5), hip = False) == "sm75"
+        and P.gpu_class((8, 6), hip = False) == "sm80"
+        and P.gpu_class((8, 9), hip = False) == "sm89"
     )
     assert (
-        P.gpu_class((9, 0)) == "sm90"
-        and P.gpu_class((10, 0)) == "sm100"
-        and P.gpu_class((12, 0)) == "sm120"
+        P.gpu_class((9, 0), hip = False) == "sm90"
+        and P.gpu_class((10, 0), hip = False) == "sm100"
+        and P.gpu_class((12, 0), hip = False) == "sm120"
     )
     assert P.gpu_class(None) is None and P.gpu_class((9, 0), hip = True) == "rocm"
     assert P.grad_scaler_kind("fp16", torch.float16) == "GradScaler"

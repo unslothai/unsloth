@@ -40,10 +40,6 @@ from .fp8_lora import (
 try:
     import triton
     import triton.language as tl
-
-    # The backend-neutral module: CUDA builds resolve rint to the same libdevice call as tl.extra.cuda, ROCm builds to
-    # the ocml one (tl.extra.cuda.libdevice does not lower on AMD GPUs).
-    from triton.language.extra import libdevice as _libdevice
 except Exception:
     triton = None
 
@@ -289,6 +285,22 @@ def _hadamard_pm1(device, dtype):
     return h
 
 
+if triton is not None and _ROCM:
+
+    @triton.jit
+    def _rint(x):
+        # Round half to even without libdevice (the ROCm wheels' Triton 3.6 has no hip rint, and
+        # tl.extra.cuda.libdevice does not lower on AMD): adding and removing 1.5 * 2**23 keeps only the fp32 add's
+        # own rounding, exact for |x| <= 2**22. Every caller rounds codes of at most 127.
+        return (x + 12582912.0) - 12582912.0
+
+elif triton is not None:
+
+    @triton.jit
+    def _rint(x):
+        return tl.extra.cuda.libdevice.rint(x)
+
+
 if triton is not None:
 
     @triton.jit(do_not_specialize = ["M"])
@@ -326,7 +338,7 @@ if triton is not None:
                 x_ptr + rows[:, None] * stride_x + (k0 + g)[None, :], mask = rmask[:, None], other = 0.0
             )
             xr = tl.dot(x, H)
-            y = _libdevice.rint(xr * mul[:, None])
+            y = _rint(xr * mul[:, None])
             y = tl.minimum(tl.maximum(y, -127.0), 127.0)
             tl.store(
                 q_ptr + rows[:, None] * K + (k0 + g)[None, :], y.to(tl.int8), mask = rmask[:, None]
@@ -360,7 +372,7 @@ if triton is not None:
         xr = tl.reshape(tl.dot(tl.reshape(x, (ROWS * NB, G)), H), (ROWS, NB * G))
         amax = tl.maximum(tl.max(tl.abs(xr), axis = 1), 1e-30)
         nans = tl.sum((xr != xr).to(tl.int32), axis = 1)
-        y = _libdevice.rint(xr * (127.0 / amax)[:, None])
+        y = _rint(xr * (127.0 / amax)[:, None])
         y = tl.reshape(tl.minimum(tl.maximum(y, -127.0), 127.0).to(tl.int8), (ROWS, NB, G))
         tl.store(q_ptr + rows[:, None, None] * K + cols, y, mask = mask)
         # tl.max drops NaN: a NaN row scale makes the whole output row NaN, as the 16-bit GEMM would.
@@ -394,7 +406,7 @@ if triton is not None:
             mask = n0 + offs < N
             x = tl.load(x_ptr + row * stride_x + n0 + offs, mask = mask, other = 0.0).to(tl.float32)
             c = tl.load(c_ptr + n0 + offs, mask = mask, other = 0.0)
-            y = _libdevice.rint(x * c * mul)
+            y = _rint(x * c * mul)
             y = tl.minimum(tl.maximum(y, -127.0), 127.0)
             tl.store(q_ptr + row * N + n0 + offs, y.to(tl.int8), mask = mask)
         tl.store(s_ptr + row, tl.where(tl.sum(nans, axis = 0) > 0, float("nan"), rmax / 127.0))
@@ -421,7 +433,7 @@ if triton is not None:
         xc = x * tl.load(c_ptr + offs, mask = offs < N, other = 0.0)[None, :]
         rmax = tl.maximum(tl.max(tl.abs(xc), axis = 1), 1e-30)
         nans = tl.sum((xc != xc).to(tl.int32), axis = 1)
-        y = _libdevice.rint(xc * (127.0 / rmax)[:, None])
+        y = _rint(xc * (127.0 / rmax)[:, None])
         y = tl.minimum(tl.maximum(y, -127.0), 127.0)
         tl.store(q_ptr + rows[:, None] * N + offs[None, :], y.to(tl.int8), mask = mask)
         tl.store(s_ptr + rows, tl.where(nans > 0, float("nan"), rmax / 127.0), mask = rows < M)
