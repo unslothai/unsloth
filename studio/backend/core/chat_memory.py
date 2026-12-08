@@ -245,10 +245,9 @@ def execute(arguments, thread_id):
             if arguments["value"] is None and name not in snapshot[3]:
                 return (
                     f"Memory unchanged: no {scope} memory has the key {arguments['key']}, "
-                    "so nothing was forgotten. If the user meant a fact listed in "
-                    "remembered_facts, forget its exact key instead. Otherwise tell the user "
-                    "no saved memory matched and that Settings > Personalization > Memory lists "
-                    "every saved memory; answer without repeating this call."
+                    "so nothing was forgotten. Tell the user no saved memory matched and that "
+                    "Settings > Personalization > Memory lists every saved memory; answer "
+                    "without calling update_memory again."
                 )
             return (
                 "Memory unchanged: "
