@@ -601,6 +601,7 @@ function TauriUpdateLayer({
       status={update.status}
       logs={update.logs}
       progress={update.progress}
+      withEngines={update.withEngines}
       error={update.error}
       onRetry={update.retryUpdate}
       onSkipRestart={update.skipAndRestart}

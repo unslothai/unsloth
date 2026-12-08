@@ -6240,6 +6240,7 @@ export const ko = {
   },
   desktopUpdate: {
     updatingBackend: "백엔드 업데이트 중...",
+    updatingUnslothAndBackend: "Unsloth 및 백엔드 업데이트 중...",
     downloadingApp: "앱 업데이트 다운로드 중...",
     installing: "업데이트 설치 중...",
     failed: "업데이트 실패",

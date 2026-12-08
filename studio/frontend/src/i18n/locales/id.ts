@@ -6671,6 +6671,7 @@ export const id = {
   },
   desktopUpdate: {
     updatingBackend: "Memperbarui backend...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
     downloadingApp: "Mengunduh pembaruan aplikasi...",
     installing: "Menginstal pembaruan...",
     failed: "Pembaruan gagal",

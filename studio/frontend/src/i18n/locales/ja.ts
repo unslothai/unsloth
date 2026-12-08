@@ -6202,6 +6202,7 @@ export const ja = {
   },
   desktopUpdate: {
     updatingBackend: "バックエンドを更新しています...",
+    updatingUnslothAndBackend: "Unslothとバックエンドを更新しています...",
     downloadingApp: "アプリの更新をダウンロードしています...",
     installing: "更新をインストールしています...",
     failed: "更新に失敗しました",

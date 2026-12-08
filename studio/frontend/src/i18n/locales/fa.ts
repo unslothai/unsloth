@@ -6641,6 +6641,7 @@ export const fa = {
   },
   desktopUpdate: {
     updatingBackend: "در حال به‌روزرسانی بک‌اند...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
     downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
     installing: "در حال نصب به‌روزرسانی...",
     failed: "به‌روزرسانی ناموفق بود",

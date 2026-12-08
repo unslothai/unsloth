@@ -6670,6 +6670,7 @@ export const vi = {
   },
   desktopUpdate: {
     updatingBackend: "Đang cập nhật backend...",
+    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend...",
     downloadingApp: "Đang tải xuống bản cập nhật ứng dụng...",
     installing: "Đang cài đặt bản cập nhật...",
     failed: "Cập nhật thất bại",

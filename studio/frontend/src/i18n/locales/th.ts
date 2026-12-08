@@ -6389,6 +6389,7 @@ export const th = {
   },
   desktopUpdate: {
     updatingBackend: "กำลังอัปเดตแบ็กเอนด์...",
+    updatingUnslothAndBackend: "กำลังอัปเดต Unsloth และแบ็กเอนด์...",
     downloadingApp: "กำลังดาวน์โหลดการอัปเดตแอป...",
     installing: "กำลังติดตั้งการอัปเดต...",
     failed: "อัปเดตไม่สำเร็จ",

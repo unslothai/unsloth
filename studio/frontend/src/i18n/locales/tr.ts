@@ -6666,6 +6666,7 @@ export const tr = {
   },
   desktopUpdate: {
     updatingBackend: "Arka uç güncelleniyor...",
+    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor...",
     downloadingApp: "Uygulama güncellemesi indiriliyor...",
     installing: "Güncelleme yükleniyor...",
     failed: "Güncelleme başarısız oldu",

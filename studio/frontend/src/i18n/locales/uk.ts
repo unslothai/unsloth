@@ -6712,6 +6712,7 @@ export const uk = {
   },
   desktopUpdate: {
     updatingBackend: "Оновлення серверної частини...",
+    updatingUnslothAndBackend: "Оновлення Unsloth і серверної частини...",
     downloadingApp: "Завантаження оновлення застосунку...",
     installing: "Інсталяція оновлення...",
     failed: "Не вдалося оновити",

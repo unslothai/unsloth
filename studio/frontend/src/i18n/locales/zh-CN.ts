@@ -6150,6 +6150,7 @@ export const zhCN = {
   },
   desktopUpdate: {
     updatingBackend: "正在更新后端...",
+    updatingUnslothAndBackend: "正在更新 Unsloth 和后端...",
     downloadingApp: "正在下载应用更新...",
     installing: "正在安装更新...",
     failed: "更新失败",

@@ -6326,6 +6326,7 @@ export const zhTW = {
   },
   desktopUpdate: {
     updatingBackend: "正在更新後端…",
+    updatingUnslothAndBackend: "正在更新 Unsloth 和後端…",
     downloadingApp: "正在下載應用程式更新…",
     installing: "正在安裝更新…",
     failed: "更新失敗",

@@ -6692,6 +6692,7 @@ export const cs = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizace backendu...",
+    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu...",
     downloadingApp: "Stahování aktualizace aplikace...",
     installing: "Instalace aktualizace...",
     failed: "Aktualizace se nezdařila",

@@ -6723,6 +6723,7 @@ export const pl = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizowanie backendu...",
+    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu...",
     downloadingApp: "Pobieranie aktualizacji aplikacji...",
     installing: "Instalowanie aktualizacji...",
     failed: "Aktualizacja nie powiodła się",

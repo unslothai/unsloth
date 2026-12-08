@@ -6392,6 +6392,7 @@ export const en = {
   },
   desktopUpdate: {
     updatingBackend: "Updating backend...",
+    updatingUnslothAndBackend: "Updating Unsloth and backend...",
     downloadingApp: "Downloading app update...",
     installing: "Installing update...",
     failed: "Update failed",
