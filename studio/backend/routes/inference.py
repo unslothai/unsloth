@@ -16580,7 +16580,6 @@ def _gguf_memory_breakdown(
             extras = extras,
             model_names = (getattr(config, "identifier", None), gguf_path),
             header_names = getattr(probe, "_gguf_general_names", ()),
-            # The launch's Qwen4 12-07 head depth, read from the file that drafts.
             new_head = drafter_kind == "mtp"
             and probe._qwen4_new_mtp_head(
                 (getattr(config, "identifier", None), gguf_path), gguf_path, drafter_path

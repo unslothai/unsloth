@@ -6542,11 +6542,9 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# GPU depth with the 12-07 MTP head (RTX 5090: 298.6 vs 289.7 tok/s at 2; R9700 ROCm: 97.7 vs 92.4); the old head lost at 3 (256.8 vs 269.2).
+# Resident GPU depth with the 12-07 MTP head; the old head lost at 3.
 _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
-# GPU families (_mtp_draft_gpu_backend) taking the 12-07 head's resident depth: discrete CUDA (Linux 5090 +3.1%,
-# Windows +3.7%) and ROCm (+5.7%). Metal (120.5 vs 120.6 tok/s) and the RTX Spark unified SoC (16K: 74.8 vs 79.1)
-# gained nothing at 3; Vulkan is unmeasured.
+# Families (_mtp_draft_gpu_backend) where 3 won; Metal and unified SoCs gained nothing, Vulkan is unmeasured.
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
@@ -30672,8 +30670,7 @@ class LlamaCppBackend:
                                 new_head = _mtp_new_head,
                             )
                         )
-                    # A spill drafts main's default, never the Qwen4 new head's deeper one: 3 lost to 2 under
-                    # every spill measured (16 GB 75.7 vs 78.2, 3090 127.3 vs 130.6, 12 GB 57.4 vs 60.3 tok/s).
+                    # A spill keeps main's depth: 3 lost to 2 under every spill measured.
                     _mtp_spill_n_max = _QWEN4_MTP_DRAFT_N_MAX if _mtp_new_head else _mtp_eff_n_max
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
@@ -36983,7 +36980,6 @@ class LlamaCppBackend:
                 _spec_args = [*cmd, *(_spec_placement_extras or [])]
                 spec_flags = self._build_speculative_flags(
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
-                    # Layers past the fit or routed experts on the CPU: the load spills to host RAM.
                     spilled = bool(
                         self._partially_offloads_layers(
                             _spec_args,
