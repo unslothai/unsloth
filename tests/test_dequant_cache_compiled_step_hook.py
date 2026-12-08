@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The dequant cache's global optimizer step hook must not break a compiled optimizer step.
-
-Importing the cache registers ``_on_optimizer_step`` as a global post hook, so it runs inside every
-``optimizer.step()``. Once a device has been seen it called ``torch.cuda.device_count()`` (and
-``mem_get_info``), which Dynamo cannot keep in the graph: ``torch.compile(opt.step)`` graph-broke on
-every step, which is how ``test_compiled_step_splits_without_graph_breaks`` failed in CI after another
-test in the worker left a device in ``_SEEN``.
-"""
+"""The dequant cache's global optimizer step hook must not graph-break a compiled optimizer step."""
 
 import pytest
 import torch
@@ -17,7 +10,6 @@ from unsloth.kernels import dequant_cache as dc
 
 @pytest.fixture
 def armed(monkeypatch):
-    # The state a quantized training run leaves behind: auto mode, a device seen, a run active.
     monkeypatch.setattr(dc, "_MODE", "auto")
     monkeypatch.setattr(dc, "_DISABLED", False)
     monkeypatch.setattr(dc, "_ACTIVE", 1, raising = False)
@@ -38,8 +30,7 @@ def _graph_breaks(step):
 
 
 def test_a_compiled_optimizer_step_does_not_trace_the_hook(armed):
-    # torch.optim's own step graph-breaks under torch.compile on some torch versions, so call the hook the
-    # way the optimizer's step wrapper does, inside a compiled function.
+    # torch.optim's step itself graph-breaks on some torch versions: call the hook as its wrapper does.
     x = torch.randn(8, 8)
 
     def step():
