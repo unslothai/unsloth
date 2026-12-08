@@ -3685,7 +3685,11 @@ _LATENCY_STORE_MARGIN = 0.05
 
 
 def _latency_clear(timing: dict) -> bool:
+    import math
+
     fused, stock = float(timing["fused"]), float(timing["stock"])
+    if not (math.isfinite(fused) and math.isfinite(stock) and fused > 0 and stock > 0):
+        return False  # a broken timer is no verdict
     return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
 
 

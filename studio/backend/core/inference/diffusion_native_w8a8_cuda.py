@@ -68,6 +68,7 @@ PERSIST_SOURCES = (
     "diffusion_native_w8a8_cuda.py",
     "diffusion_int8_gemm.py",
     "diffusion_convrot_quant.py",
+    "diffusion_convrot.py",
     "diffusion_triton_prefetch.py",
     "triton_closure_globals.py",
 )

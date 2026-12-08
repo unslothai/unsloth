@@ -218,6 +218,7 @@ def test_sources_cover_the_probed_kernels():
         "diffusion_native_w8a8_cuda.py",
         "diffusion_int8_gemm.py",
         "diffusion_convrot_quant.py",
+        "diffusion_convrot.py",
     } <= set(mod.PERSIST_SOURCES)
     assert "UNSLOTH_NATIVE_INT8" in pc._ENV_PREFIXES
 
