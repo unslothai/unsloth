@@ -1702,6 +1702,8 @@ def _launch_or_ref(index: int, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> A
 
 # index -> shape keys whose CUTLASS race waits for the first image to end (diffusion_int8_cutlass_defer)
 _CUT_DEFER_KEYS: dict = {}
+# index -> the race cache key a shipped pre-raced table was offered to this process (``diffusion_int8_cutlass_preraced``)
+_CUT_PRERACED: dict = {}
 
 
 def _cut_misses(index: int, recs: list) -> tuple:
@@ -1806,12 +1808,14 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
     missed: list = []
     try:
         import torch
-        if (
+
+        image_load = bool(
             recs
             and triton_gemm
             and not f16_card
@@ -1821,7 +1825,12 @@ def _plan_or_defer(
             and cutlass_wanted(torch.cuda.get_device_capability(index))
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
-        ):
+        )
+        if recs:
+            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
+            # only image loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load)
+        if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
