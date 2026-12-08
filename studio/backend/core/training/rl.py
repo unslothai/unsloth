@@ -273,9 +273,8 @@ def format_rl_dataset(
     roles = resolve_role_columns(columns, objective, mapping)
     # Rewards read their compare_to column by name, so keep it even when it also fills a role.
     extra = [c for c in keep_columns if c in columns and c not in _RL_OUTPUT_COLUMNS[objective]]
-    row_columns = _TRL_ROW_COLUMNS if objective != "grpo" else ("tools",)
     used = set(roles.values())
-    extra += [c for c in row_columns if c in columns and c not in used and c not in extra]
+    extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
     if objective == "grpo":
         present = set(extra) | {"prompt"} | ({"answer"} if "answer" in roles else set())
         absent = sorted({c for c in keep_columns if c not in present})
@@ -418,8 +417,12 @@ def render_grpo_prompts(
     tools = (
         text_only and "tools" in columns and any(_row_tools({"tools": t}) for t in dataset["tools"])
     )
-    drop = ["tools"] if "tools" in columns else []
-    if not (thinking or nulls or tools or _has_tool_ended_prompts(dataset)):
+    # TRL's GRPO reads no per-row template kwargs either (enable_thinking set by row).
+    row_kwargs = "chat_template_kwargs" in columns and any(
+        _row_template_kwargs({"chat_template_kwargs": k}) for k in dataset["chat_template_kwargs"]
+    )
+    drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
+    if not (thinking or nulls or tools or row_kwargs or _has_tool_ended_prompts(dataset)):
         return (dataset.remove_columns(drop) if drop else dataset), False
     kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
     # A text prompt loses TRL's assistant prefill, so keep it for the rewards (make_reward_func).
@@ -436,7 +439,9 @@ def render_grpo_prompts(
         )
         messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
-        variants = _template_variants(tokenizer, [messages], **tool_kwargs, **kwargs)
+        # The row's own kwargs win over the run's thinking switch, as for preference rows.
+        template_kwargs = {**kwargs, **_row_template_kwargs(row)}
+        variants = _template_variants(tokenizer, [messages], **tool_kwargs, **template_kwargs)
         out = {
             "prompt": _first_rendering(
                 variants,
@@ -446,7 +451,7 @@ def render_grpo_prompts(
                     add_generation_prompt = not prefill,
                     **({"continue_final_message": True} if prefill else {}),
                     **tool_kwargs,
-                    **kwargs,
+                    **template_kwargs,
                 ),
             )
         }

@@ -415,6 +415,34 @@ def test_thinking_switch_renders_prompts_only_for_templates_that_have_one():
     assert not rendered and same[0]["prompt"] == [{"role": "user", "content": "2+2?"}]
 
 
+def test_grpo_rows_keep_their_own_template_kwargs():
+    # TRL's GRPO reads no per-row kwargs: a row's enable_thinking wins over the run's switch.
+    class Tok:
+        chat_template = "{{ enable_thinking }}"
+
+        def apply_chat_template(
+            self,
+            messages,
+            tokenize,
+            add_generation_prompt,
+            enable_thinking = None,
+            **kwargs,
+        ):
+            return f"{messages[-1]['content']}|{enable_thinking}"
+
+    ds = Dataset.from_list(
+        [
+            {"question": "a", "answer": "1", "chat_template_kwargs": {"enable_thinking": False}},
+            {"question": "b", "answer": "2", "chat_template_kwargs": None},
+        ]
+    )
+    out, _ = format_rl_dataset(ds, "grpo")
+    assert "chat_template_kwargs" in out.column_names
+    rendered, done = render_grpo_prompts(out, Tok(), True)
+    assert done and "chat_template_kwargs" not in rendered.column_names
+    assert [r["prompt"] for r in rendered] == ["a|False", "b|True"]
+
+
 def test_resume_payload_from_stored_config_keeps_rl_settings():
     stored = {
         **BASE,
