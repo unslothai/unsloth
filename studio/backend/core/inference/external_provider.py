@@ -52,7 +52,7 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
-# custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
+# Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
     {
         "vllm",
@@ -110,6 +110,8 @@ _GEMINI_NO_PRESENCE_PENALTY = re.compile(
 _gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
+# Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
+_listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -128,6 +130,21 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     meta = entry.get("meta")
     return _positive_int(meta.get("n_ctx") if isinstance(meta, dict) else None) or _positive_int(
         entry.get("max_model_len")
+    )
+
+
+def _listed_window(entry: dict[str, Any]) -> Optional[int]:
+    top = entry.get("top_provider")
+    widest = _positive_int(entry.get("context_length"))
+    routed = _positive_int(top.get("context_length") if isinstance(top, dict) else None)
+    if widest and routed:
+        # OpenRouter's context_length is the widest route; the default route may be narrower.
+        return min(widest, routed)
+    return (
+        widest
+        or _positive_int(entry.get("context_window"))
+        or _positive_int(entry.get("max_context_length"))
+        or routed
     )
 
 
@@ -1626,12 +1643,14 @@ class ExternalProviderClient:
         *,
         api_type: str = "chat_completions",
         reasoning_config: Optional[dict] = None,
+        request_usage: bool = False,
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
     ):
         if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
             raise ValueError("GitHub Copilot subscription routing is fixed.")
         self.provider_type = provider_type
+        self.request_usage = request_usage and provider_type == "custom"
         self.api_type = api_type if provider_type == "custom" else "chat_completions"
         self.reasoning_config = (
             normalize_provider_reasoning_config(reasoning_config)
@@ -1768,6 +1787,13 @@ class ExternalProviderClient:
             if not speaks_native_gemini(self.base_url):
                 return True
         return info.get("openai_compatible", True)
+
+    @property
+    def folds_unseen_reasoning(self) -> bool:
+        """Usage counts hidden or summarized thinking with no reasoning split (Anthropic, Copilot)."""
+        if self.provider_type == "github_copilot":
+            return True
+        return not self._is_openai_compatible() and self.provider_type != "gemini"
 
     async def stream_chat_completion(
         self,
@@ -1974,6 +2000,7 @@ class ExternalProviderClient:
         if stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
+            or self.request_usage
             or (
                 self.provider_type == "custom"
                 and (self._engine is not None or self._known_served_window(model))
@@ -7788,11 +7815,12 @@ class ExternalProviderClient:
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
-        entry = by_id.get(model) or next(
+        matched = by_id.get(model) or next(
             (e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]),
-            # a single-model llama-server serves its only model for any requested id.
-            entries[0] if len(entries) == 1 else None,
+            None,
         )
+        # a single-model llama-server serves its only model for any requested id.
+        entry = matched or (entries[0] if len(entries) == 1 else None)
         if entry is None:
             return None
         window = _reported_window(entry)
@@ -7802,8 +7830,14 @@ class ExternalProviderClient:
             window = _reported_window(by_id[parent])
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
-        if window is not None or entry.get("owned_by") != "llamacpp":
+        if window is not None:
             return window
+        if entry.get("owned_by") != "llamacpp":
+            # A gateway listing one other model may still accept this id: its window is not ours.
+            listed = _listed_window(entry) if matched is not None else None
+            key = (self.provider_type, self.base_url, self._credential_digest(), model)
+            _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, listed)
+            return None
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
         entry_id = entry.get("id")
         props = await _client().get(
@@ -7879,10 +7913,20 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for stale in [k for k, (expiry, _) in _served_windows.items() if expiry <= now]:
-            del _served_windows[stale]
+        for cache in (_served_windows, _listed_windows):
+            for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
+                del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
         return window
+
+    async def listed_context_window(self, model: str) -> Optional[int]:
+        """A custom gateway's /v1/models window (context_length and kin), read with the served one."""
+        if self.provider_type != "custom":
+            return None
+        await self.served_context_window(model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _listed_windows.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def catalog_context_window(self, model: str) -> Optional[int]:
         """A hosted provider's listed window: Anthropic and Gemini input limits, OpenRouter context_length."""
@@ -8528,6 +8572,213 @@ def _with_fastflowlm_timings(line: str) -> str:
         return line
     chunk["timings"] = timings
     return "data: " + _json.dumps(chunk)
+
+
+def _int_field(container: Any, field: str) -> Optional[int]:
+    value = container.get(field) if isinstance(container, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+_MIN_RATE_WINDOW_S = 0.05
+_RAW_REASONING_SHARE = 0.5
+_CHARS_PER_TOKEN = 4.0
+
+
+class _Span:
+    """Clock span of one kind of streamed text, with the characters its first chunk carried."""
+
+    __slots__ = ("first", "last", "first_chars", "chars")
+
+    def __init__(self) -> None:
+        self.first: Optional[float] = None
+        self.last: Optional[float] = None
+        self.first_chars = 0
+        self.chars = 0
+
+    def add(self, now: float, chars: int) -> None:
+        if chars <= 0:
+            return
+        if self.first is None:
+            self.first = now
+            self.first_chars = chars
+        self.last = now
+        self.chars += chars
+
+    @property
+    def seconds(self) -> float:
+        return self.last - self.first if self.first is not None else 0.0
+
+
+def _studio_timings(
+    usage: dict[str, Any], start: float, streamed: _Span, answer: _Span
+) -> Optional[dict[str, Any]]:
+    """llama-server-shaped timings from provider usage and Studio's own clock."""
+    completion = _int_field(usage, "completion_tokens")
+    if completion is None:
+        return None
+    reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
+    split = reasoning is not None and 0 < reasoning <= completion
+    if split:
+        # Reasoning streamed at about its counted length is the reasoning itself: rate the
+        # whole reply. A summary or hidden reasoning is far shorter: rate the answer alone.
+        # A short answer's chars/token is noisy, so a fixed prior also counts.
+        reasoning_chars = streamed.chars - answer.chars
+        streamed_reasoning = reasoning_chars / _CHARS_PER_TOKEN
+        if answer.chars and completion > reasoning:
+            streamed_reasoning = max(
+                streamed_reasoning, reasoning_chars * (completion - reasoning) / answer.chars
+            )
+        split = streamed_reasoning < _RAW_REASONING_SHARE * reasoning
+    span = answer if split else streamed
+    tokens = completion - reasoning if split else completion
+    # "studio": prompt_ms is time to first token, network included.
+    timings: dict[str, Any] = {
+        "source": "studio",
+        "predicted_n": tokens,
+        "predicted_ms": span.seconds * 1000.0,
+    }
+    # A reply landing in one burst has no measurable decode window, and the
+    # first chunk's tokens were generated before the window opened.
+    after_first = span.chars - span.first_chars
+    if tokens >= 1 and span.seconds >= _MIN_RATE_WINDOW_S and after_first > 0:
+        timings["predicted_per_second"] = tokens * after_first / span.chars / span.seconds
+    cached = _int_field(usage.get("prompt_tokens_details"), "cached_tokens")
+    if cached is None:
+        cached = _int_field(usage, "cache_read_input_tokens")
+    if cached is not None:
+        timings["cache_n"] = cached
+    prompt = _int_field(usage, "prompt_tokens")
+    if prompt is not None:
+        prompt_n = max(prompt - (cached or 0), 0)
+        timings["prompt_n"] = prompt_n
+        # Time to first token can span reasoning that never streamed, so it is not prompt time.
+        # No prompt speed: queueing and network dominate a remote time to first token.
+        if not split:
+            timings["prompt_ms"] = (streamed.first - start) * 1000.0
+    return timings
+
+
+def _texts_len(value: Any) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list):
+        return sum(_texts_len(item) for item in value)
+    return _texts_len(value.get("text")) if isinstance(value, dict) else 0
+
+
+def _split_think(text: str, in_think: bool) -> tuple[int, int, bool]:
+    """(reasoning chars, answer chars, still inside <think>) of one content string."""
+    reasoning = answer = 0
+    while text:
+        tag = "</think>" if in_think else "<think>"
+        cut = text.find(tag)
+        piece = len(text) if cut < 0 else cut
+        if in_think:
+            reasoning += piece
+        else:
+            answer += piece
+        if cut < 0:
+            break
+        text = text[cut + len(tag) :]
+        in_think = not in_think
+    return reasoning, answer, in_think
+
+
+def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
+    """(reasoning chars, answer chars, still inside <think>) generated in one delta.
+
+    Replay metadata (signatures, encrypted reasoning, Gemini part echoes) is not generated text.
+    """
+    details = delta.get("reasoning_details")
+    detail_chars = sum(
+        _texts_len(part.get("text")) + _texts_len(part.get("summary"))
+        for part in (details if isinstance(details, list) else ())
+        if isinstance(part, dict)
+    )
+    # OpenRouter repeats one thought in `reasoning` and `reasoning_details`: count it once.
+    reasoning = max(
+        _texts_len(delta.get("reasoning_content")), _texts_len(delta.get("reasoning")), detail_chars
+    )
+    answer = _texts_len(delta.get("refusal"))
+    content = delta.get("content")
+    if isinstance(content, str):
+        # Responses and inline-think providers stream reasoning as <think> content.
+        r, a, in_think = _split_think(content, in_think)
+        reasoning += r
+        answer += a
+    elif isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            # Magistral streams thinking parts.
+            if part.get("type") in ("thinking", "reasoning"):
+                reasoning += _texts_len(part.get("thinking") or part.get("text"))
+            else:
+                answer += _texts_len(part.get("text"))
+    calls = delta.get("tool_calls")
+    for call in calls if isinstance(calls, list) else ():
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict):
+            answer += _texts_len(function.get("name")) + _texts_len(function.get("arguments"))
+    return reasoning, answer, in_think
+
+
+async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
+    """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
+    start = time.monotonic()
+    streamed = _Span()
+    answer = _Span()
+    in_think = False
+    upstream_timed = False
+    generated_image = False
+    try:
+        async for line in upstream:
+            if upstream_timed or not line.startswith("data:"):
+                yield line
+                continue
+            try:
+                chunk = _json.loads(line[len("data:") :])
+            except ValueError:
+                yield line
+                continue
+            if not isinstance(chunk, dict):
+                yield line
+                continue
+            if "timings" in chunk:
+                upstream_timed = True
+                yield line
+                continue
+            event = chunk.get("_toolEvent")
+            if isinstance(event, dict) and event.get("image_b64"):
+                generated_image = True
+            reasoning_chars = answer_chars = 0
+            choices = chunk.get("choices")
+            for choice in choices if isinstance(choices, list) else ():
+                delta = choice.get("delta") if isinstance(choice, dict) else None
+                if isinstance(delta, dict):
+                    r, a, in_think = _delta_text(delta, in_think)
+                    reasoning_chars += r
+                    answer_chars += a
+            if reasoning_chars or answer_chars:
+                now = time.monotonic()
+                streamed.add(now, reasoning_chars + answer_chars)
+                answer.add(now, answer_chars)
+            usage = chunk.get("usage")
+            if streamed.first is not None and isinstance(usage, dict):
+                # Generation ends at the last delta, not the trailing usage chunk.
+                timings = _studio_timings(usage, start, streamed, answer)
+                # Usage counts a generated image's tokens, which never enter the text spans.
+                if timings is not None and generated_image:
+                    timings.pop("predicted_per_second", None)
+                if timings is not None:
+                    chunk["timings"] = timings
+                    line = "data: " + _json.dumps(chunk)
+            yield line
+    finally:
+        aclose = getattr(upstream, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(RuntimeError, GeneratorExit, StopAsyncIteration):
+                await aclose()
 
 
 def _error_sse_line(

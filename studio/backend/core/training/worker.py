@@ -2817,7 +2817,7 @@ def _require_mlx_video_collation(*splits):
         raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -5240,6 +5240,24 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
 
+    # Resolved here so the diffusion check, the VRAM budget and the loader all see one value.
+    if config.get("offload_layers") is None:
+        from core.training.offload_default import default_offload_layers
+        _plain_text_run = not (
+            config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
+        )
+        config["offload_layers"] = (
+            default_offload_layers(
+                full_finetuning = config.get("training_type", "LoRA/QLoRA")
+                not in ("LoRA/QLoRA", "Continued Pretraining"),
+                use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
+                is_dataset_audio = bool(config.get("is_dataset_audio")),
+                gpu_ids = config.get("resolved_gpu_ids"),
+            )
+            if _plain_text_run
+            else 0
+        )
+
     if config.get("offload_layers"):
         from utils.models.diffusion_lm import diffusion_lm_profile_for_model
 
@@ -5612,7 +5630,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 actual_model_repo_id = config.get("actual_model_repo_id"),
                 model_revision = model_revision,
                 use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                offload_layers = config.get("offload_layers", 0),
+                offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
             )
@@ -5681,7 +5699,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         actual_model_repo_id = config.get("actual_model_repo_id"),
                         model_revision = model_revision,
                         use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                        offload_layers = config.get("offload_layers", 0),
+                        offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
                     )
@@ -6764,6 +6782,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
@@ -6771,7 +6794,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(

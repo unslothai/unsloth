@@ -976,6 +976,41 @@ def test_a_detect_that_loads_the_detector_records_its_account(monkeypatch):
     assert access._resident_accounts["vad"][0] == BOB.account_id
 
 
+def test_a_load_overtaken_by_another_records_no_owner(monkeypatch):
+    sidecar, _ = _fake_vad(monkeypatch)
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
+    monkeypatch.setattr(access, "require_model_access", lambda *a, **k: None)
+
+    def _load(model):
+        # Another account's load swaps the detector before this one publishes.
+        sidecar.loaded_model = "alice/vad-GGUF"
+        return model
+
+    sidecar.load = _load
+    bob = client_for(BOB)
+    assert bob.post("/api/inference/audio/vad/load", json = {"model": "bob/vad-GGUF"}).json() == {
+        "loaded_model": "bob/vad-GGUF"
+    }
+    assert "vad" not in access._resident_accounts
+
+
+@pytest.mark.parametrize(
+    "error, status", [("SttAudioDecodeError", 400), ("SttAudioTooLongError", 413)]
+)
+def test_a_bad_clip_is_the_callers_error_not_a_500(monkeypatch, error, status):
+    from core.inference import stt_sidecar
+
+    sidecar, _ = _fake_vad(monkeypatch)
+    monkeypatch.setattr(access, "require_model_access", lambda *a, **k: None)
+
+    def _detect(wav, model):
+        raise getattr(stt_sidecar, error)("bad clip")
+
+    sidecar.detect = _detect
+    res = client_for(BOB).post("/api/inference/audio/vad/detect", content = b"RIFF")
+    assert res.status_code == status
+
+
 def test_vad_routes_never_read_the_locked_resident_on_the_event_loop():
     import inspect
     assert "asyncio.to_thread(\n        sidecar.unload," in inspect.getsource(inference.vad_unload)

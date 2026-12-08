@@ -8,6 +8,7 @@ import type * as NativeFilesModule from "../src/lib/native-files.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
+import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -83,6 +84,7 @@ function loadApi(session: { epoch: number }, authFetch: (url: string, init?: Req
     "@/i18n": { translate: (key: string) => key },
     "@/lib/api-base": {},
     "@/lib/format-fastapi-error": {},
+    "@/lib/read-limited-blob": { readLimitedBlob },
     "./file-name": {},
     "./note-text": {},
   });

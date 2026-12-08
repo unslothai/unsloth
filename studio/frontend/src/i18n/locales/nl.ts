@@ -844,8 +844,6 @@ export const nl = {
       "Opdracht gekopieerd. Voer deze uit in een terminal op de computer waarop Unsloth draait en schakel daarna over naar Hoog.",
     ownerOnly:
       "Alleen de eigenaar kan deze installeren, vanaf de computer waarop Unsloth draait.",
-    windowsNote:
-      "Vereist na elke herstart een stap als beheerder. MXC is een preview, geen beveiligingsgrens.",
     running:
       "Bezig met instellen. Sta het verzoek om je wachtwoord of beheerdersrechten toe op de computer waarop Unsloth draait…",
     succeeded: "De OS-sandbox is klaar. Sandbox Hoog is ingeschakeld.",
@@ -858,6 +856,15 @@ export const nl = {
     retry: "Opnieuw proberen",
     keepsRunning:
       "Als je dit sluit, wordt het instellen niet gestopt. Het resultaat wordt weergegeven in Instellingen > Beveiliging.",
+    close: "Sluiten",
+    limitsNote:
+      "Beperkt Python en Terminal tot de chatmap door de mapmachtigingen tijdelijk te wijzigen terwijl een tool wordt uitgevoerd.",
+    adminHint: "Vereist toestemming van een beheerder. Die is na elke herstart opnieuw nodig.",
+    manualToggle: "Handmatig uitvoeren",
+    stepAdmin: "Open Terminal met beheerdersrechten",
+    stepPaste:
+      "Kopieer de onderstaande opdracht, plak deze in het geopende Terminal-venster en voer de opdracht uit.",
+    stepReturn: "Ga terug naar dit scherm en kies Hoog",
   },
   composerSettings: {
     shareDraft: "Concepten delen tussen chats",
@@ -1043,6 +1050,29 @@ export const nl = {
     tools: "Tools ({count})",
     messages: "Berichten",
     free: "Vrij",
+    systemPrompt: "Systeemprompt",
+    memoryFacts: "Opgeslagen herinneringen",
+    skillCatalog: "Vaardighedencatalogus",
+    mcpTools: "MCP-tools ({count})",
+    otherTools: "Andere tools ({count})",
+    replySpace: "Gereserveerd voor antwoord",
+    availableBeforeCompaction: "Vrij vóór inkorting",
+    deferredMcp: "Uitgestelde MCP-tools",
+    connectors: "MCP-verbindingen",
+    memoryTitle: "Geheugen in deze chat",
+    memoryLabel: "Geheugen gebruiken",
+    memoryThreadDisabled: "Het geheugen staat uit.",
+    memorySettingsDisabled: "Het geheugen staat uit in Instellingen.",
+    memoryTemporary: "Het geheugen staat uit in tijdelijke chats.",
+    memoryUnsaved: "Het geheugen is beschikbaar nadat deze chat is opgeslagen.",
+    memoryPersonal: "Persoonlijk",
+    memoryProject: "Project",
+    memorySavedHere: "Opgeslagen vanuit dit gesprek ({count})",
+    memoryNoneSavedHere: "Geen van de huidige herinneringen is voor het laatst vanuit dit gesprek opgeslagen.",
+    memoryNone: "Er zijn nog geen opgeslagen herinneringen voor dit gesprek.",
+    memoryOmitted: "Weggelaten herinneringen vanwege de contextlimiet ({count})",
+    memoryLoadFailed: "Het chatgeheugen kon niet worden geladen.",
+    memorySaveFailed: "Het chatgeheugen kon niet worden opgeslagen.",
     compactsAt: "Wordt automatisch gecomprimeerd bij {tokens} tokens",
     waitForResponse: "Wacht tot het huidige antwoord klaar is",
     noModel: "Laad een model om /context te gebruiken",
@@ -1111,8 +1141,10 @@ export const nl = {
     cantListenWith: "Spraakmodus kan nog niet luisteren met dat model.",
   },
   chatFiles: {
+    search: "Zoeken in bestandsnamen of prompts",
+    otherFiles: "Overige bestanden",
+    preview: "Voorbeeld van {name} bekijken",
     title: "Bestanden in deze chat",
-    code: "Codefragmenten",
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",
@@ -1655,6 +1687,99 @@ export const nl = {
       connections: "Verbindingen",
       dataAccess: "Gegevens & toegang",
     },
+    importExport: {
+      title: "Importeren en exporteren",
+      description:
+        "Importeer chats en projecten uit andere apps in Unsloth en exporteer je eigen chats en projecten om ze overal te gebruiken.",
+      syncSection: "Automatische synchronisatie",
+      keepInSync: "Geïmporteerde inhoud synchroniseren",
+      syncOn: "Controleert de bronapps elke {minutes} min en wanneer Unsloth start.",
+      syncPaused: "Synchronisatie gepauzeerd. Je selectie is opgeslagen.",
+      syncSaveFailed: "De automatische synchronisatie kon niet worden gewijzigd.",
+      contentToSync: "Te synchroniseren inhoud",
+      contentAfterFirstImport: "Beschikbaar na je eerste import",
+      customize: "Aanpassen",
+      customizeTitle: "Te synchroniseren inhoud",
+      customizeDescription:
+        "Kies welke projecten je wilt blijven synchroniseren. Nieuwe projecten worden meegenomen totdat je synchronisatie ervoor uitschakelt.",
+      selectionSaved: "Je selectie voor synchronisatie vanuit {source} is opgeslagen.",
+      fromAppsSection: "Importeren uit een andere app",
+      fromAppsDescription:
+        "Deze apps zijn op deze computer gevonden. Controleer vóór het importeren wat je wilt overnemen.",
+      lastImported: "Laatst geïmporteerd: {when}",
+      reviewFirst: "Beschikbare items controleren vóór het importeren",
+      recents: "Chats buiten projecten",
+      chatCount: "{count} chats",
+      chatCountOne: "1 chat",
+      nothingFound: "Geen gesprekken van {source} gevonden.",
+      saveSelection: "Opslaan",
+      unslothRow: "Een andere installatie van Unsloth",
+      otherApps: "Andere apps",
+      selectTitle: "Selecteer items om te importeren",
+      selectDescription:
+        "Kies wat je uit {source} wilt overnemen. Je bestaande chats en instellingen blijven behouden.",
+      toolsSetup: "Tools en configuratie",
+      mcpServersShort: "MCP-servers",
+      instructions: "Instructies",
+      instructionsDetail: "{path} aan het geheugen van Unsloth toevoegen",
+      instructionsAlready: "Staat al in het geheugen van Unsloth",
+      instructionsInfo:
+        "De instructies worden toegevoegd aan je geheugen onder Instellingen > Personalisatie. Unsloth leest ze in elke chat. Je kunt ze daar bewerken of verwijderen.",
+      mcpServers: "MCP-servers ({count})",
+      mcpServersInfo:
+        "De servers worden uitgeschakeld toegevoegd aan de lijst met MCP-servers in Unsloth. Elke server werkt pas wanneer je deze inschakelt.",
+      mcpAlready: "Al toegevoegd",
+      projects: "Projecten ({count})",
+      projectsDetail: "Je bestaande projectmappen gebruiken",
+      projectsInfo:
+        "Elke map die je voor chats gebruikte, wordt een Unsloth-project. Projecten die je niet aanvinkt, worden ook niet automatisch gesynchroniseerd.",
+      chatSessions: "Chatsessies ({count})",
+      chatSessionsDetail: "Gesprekken in de geselecteerde projecten",
+      chatSessionsRecents: "Recente chats worden toegevoegd aan ‘Recent’",
+      chatSessionsInfo:
+        "Inclusief berichten, toolaanroepen met hun resultaten en geplakte afbeeldingen. Bij opnieuw importeren wordt alleen nieuwe inhoud toegevoegd.",
+      importToUnsloth: "Importeren in Unsloth",
+      setupImported: "Configuratie geïmporteerd uit {source}.",
+      addedInstructions: "Instructies toegevoegd aan het geheugen.",
+      addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
+      addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
+      notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      fromFileSection: "Importeren uit bestanden",
+      importFiles: "Bestanden…",
+      importFolder: "Map…",
+      batchProgress: "Chats importeren: bestand {file} van {files}, tot nu toe {count} chats…",
+      batchDone: "{count} gesprekken uit {files} bestanden geïmporteerd naar ‘Recent’.",
+      batchNone: "Er zijn geen gesprekken geïmporteerd.",
+      batchNothing: "Deze map bevat geen JSON-, JSONL-, NDJSON-, CSV-, Markdown- of ZIP-bestanden.",
+      batchFailedChats: "{count} gesprekken konden niet worden opgeslagen.",
+      batchFailedChatsOne: "1 gesprek kon niet worden opgeslagen.",
+      batchEmptyFiles: "{count} bestanden bevatten geen gesprekken.",
+      batchEmptyFilesOne: "1 bestand bevatte geen gesprekken.",
+      batchUnreadable: "{count} bestanden konden niet worden gelezen ({names}).",
+      batchUnreadableOne: "1 bestand kon niet worden gelezen ({names}).",
+      batchPartial:
+        "De verwerking van {count} bestanden is onderbroken. De chats die al waren verwerkt, zijn geïmporteerd ({names}).",
+      batchPartialOne:
+        "De verwerking van 1 bestand is onderbroken. De chats die al waren verwerkt, zijn geïmporteerd ({names}).",
+      exportSection: "Exporteren",
+      exportChoose: "Kies wat je wilt exporteren",
+      exportChooseDescription:
+        "Selecteer projecten, gearchiveerde chats, een periode en een indeling.",
+      exportTitle: "Selecteer items om te exporteren",
+      exportDescription: "Kies wat er in de download komt. Er verandert niets in Unsloth.",
+      exportProjectsDetail: "Projecten en chats buiten projecten",
+      exportArchived: "Gearchiveerde chats ({count})",
+      exportArchivedDetail: "Chats opnemen die je hebt gearchiveerd",
+      exportRange: "Periode",
+      exportRange_all: "Alle datums",
+      exportRange_week: "Afgelopen 7 dagen",
+      exportRange_month: "Afgelopen 30 dagen",
+      exportRange_year: "Afgelopen 12 maanden",
+      exportFormat: "Indeling",
+      exportMerged: "Alle chats in één bestand plaatsen",
+      exportOne: "1 chat exporteren",
+      exportCount: "{count} chats exporteren",
+    },
     tabs: {
       sandbox: "Beveiliging",
       accounts: "Accounts",
@@ -1674,6 +1799,7 @@ export const nl = {
       keyboardShortcuts: "Sneltoetsen",
       debugging: "Logboeken",
       about: "Over",
+      importExport: "Importeren en exporteren",
     },
     keyboardShortcuts: {
       title: "Sneltoetsen",
@@ -2626,13 +2752,19 @@ export const nl = {
         timeFormatDescription: "Toon tijden in 12-uurs- of 24-uursnotatie.",
         timeFormatSystem: "Systeemstandaard",
         timeFormat12: "12-uurs",
-        timeFormat24: "24-uurs",
+        timeFormat24: "24-uursnotatie",
+        timeZone: "Tijdzone",
+        timeZoneDescription: "Toon tijden in de tijdzone die je kiest.",
+        time: "Tijd",
+        timeDescription: "Klokweergave en tijdzone voor alle tijden in Unsloth.",
+        timeZoneSystem: "Systeemstandaard",
+        timeZoneSearch: "Tijdzones zoeken",
+        timeZoneNoResults: "Geen overeenkomende tijdzones",
       },
       notifications: {
         sectionTitle: "Meldingen",
-        showLoadedModels: "Kaart met geladen modellen",
-        showLoadedModelsDescription:
-          "Een kaart in de hoek met alle geladen modellen, om er met één klik een te ontladen.",
+        showLoadedModels: "Kaart met geladen modellen tonen",
+        showLoadedModelsDescription: "Een klein kaartje in de hoek met de modellen in het geheugen, zodat je er elk met één klik kunt ontladen.",
         updateReminders: "Updateherinneringen",
         updateRemindersDescription:
           "Hoe vaak een nieuwe versie wordt aangeboden wanneer die klaarstaat.",
@@ -2665,6 +2797,12 @@ export const nl = {
         loadError: "Kan de instelling voor starten bij inloggen niet laden.",
         saveError:
           "Kan de instelling voor starten bij inloggen niet bijwerken.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktop-app",
+      },
+      transfers: {
+        sectionTitle: "Downloads en uploads",
       },
       power: {
         sectionTitle: "Energie",
@@ -3988,6 +4126,16 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
+      importFromUnslothDescription:
+        "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
+      importFromUnslothDialogDescription:
+        "Chats en projecten worden naast die van jou gekopieerd. Dezelfde map opnieuw importeren voegt alleen toe wat nieuw is.",
+      importFromUnslothFolder: "Unsloth-map",
+      importFromUnslothFolderHint:
+        "De map die studio.db bevat, meestal .unsloth/studio in de thuismap van de andere installatie.",
+      importFromUnslothFound: "Gevonden op deze computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Chatgeschiedenis wissen",
       clearHistoryDescription: "Chatgeschiedenis van dit apparaat verwijderen.",
       clearAction: "Wissen",
@@ -4210,6 +4358,10 @@ export const nl = {
         "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Tokengebruik rapporteren",
+        description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
       title: "API",
       description:
         "Toegang tot Unsloth via de met OpenAI en Anthropic compatibele API.",
@@ -4770,6 +4922,7 @@ export const nl = {
       advancedSettings: "Geavanceerde instellingen",
       defaultAdvancedSettings: "Standaard",
       nonDefaultAdvancedSettings: "{count} niet-standaard",
+      ggufQuant: "GGUF-kwantisatie",
     },
     datasetPicker: {
       noun: "datasets",
@@ -5118,6 +5271,8 @@ export const nl = {
       drafterDraftSteps: "Draft-tokens",
       maxSteps: "Max. stappen",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Aanbevolen instellingen voor {model} toegepast. Vervangen: {fields}.",
       useMaxSteps: "Max. stappen gebruiken",
       useEpochs: "Epochs gebruiken",
       stepGuidancePass: "Ongeveer {steps} stappen is één doorgang over je {rows} rijen bij een effectieve batch van {batch}.",
@@ -5190,6 +5345,8 @@ export const nl = {
       lrSchedulerOptions: {
         linear: "Lineair",
         cosine: "Cosinus",
+        constantWithWarmup: "Constant + opwarmen",
+        constant: "Constant",
       },
       batchSize: "Batchgrootte",
       batchSizeTooltip:
@@ -5257,10 +5414,12 @@ export const nl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "prefetch-diepte",
       offloadPanelPinned: "vastgezet",
-      offloadPanelSweepNote:
-        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Onbekende kaart",
+      offloadPanelSweepNote:
+        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
+      offloadPanelRunning: "Actief",
+      offloadPanelLayer: "Laag {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Ruil rekenkracht in voor geheugen door activaties opnieuw te berekenen.",
@@ -5523,6 +5682,7 @@ export const nl = {
       terminalStart: "> unsloth-training start...",
       preparingResources: "> Model en dataset voorbereiden...",
       gettingReady: "> We maken alles klaar voor je run...",
+      hide: "Verbergen (training loopt door)",
       resumingTraining: "Training hervatten...",
       startingTraining: "training starten...",
       dataset: "Dataset",
@@ -6729,6 +6889,7 @@ export const nl = {
   },
   desktopUpdate: {
     updatingBackend: "Backend bijwerken...",
+    updatingUnslothAndBackend: "Unsloth en backend bijwerken...",
     downloadingApp: "App-update downloaden...",
     installing: "Update installeren...",
     failed: "Update mislukt",

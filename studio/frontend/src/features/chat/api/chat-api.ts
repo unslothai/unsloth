@@ -538,6 +538,12 @@ export interface ChatCountTokensResponse {
     tools: number;
     messages: number;
     tool_names: string[];
+    memory_tokens?: number;
+    skill_tokens?: number;
+    mcp_tokens?: number;
+    mcp_names?: string[];
+    mcp_servers?: string[];
+    deferred_mcp_names?: string[];
   };
   context_length?: number | null;
   compaction_budget?: number | null;

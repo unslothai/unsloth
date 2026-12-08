@@ -202,6 +202,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -335,6 +336,12 @@ import {
   resolveToolsEnabledOnLoad,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import {
+  cancelContextBreakdownRefresh,
+  refreshContextBreakdown,
+} from "./api/context-breakdown-refresh";
+import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
   engramTableNeedsDownload,
@@ -3020,11 +3027,18 @@ type PendingHubAutoLoad = {
   originGgufVariant: string | null;
 };
 
+const ContextPanel = lazy(() =>
+  import("@/components/assistant-ui/context-report").then((module) => ({
+    default: module.ContextPanel,
+  })),
+);
+
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search,
   active,
 }: { search: ChatSearch; active: boolean }): ReactElement {
+  const [contextMeterHost, setContextMeterHost] = useState<HTMLDivElement | null>(null);
   const showContextWindowUsage = useChatPreferencesStore(
     (s) => s.showContextWindowUsage,
   );
@@ -3161,6 +3175,9 @@ export function ChatPage({
     (state) => state.nativeContextLength,
   );
   const contextUsage = useChatRuntimeStore((state) => state.contextUsage);
+  const contextBreakdown = useContextReportStore((state) => state.breakdown);
+  const contextBreakdownKey = useContextReportStore((state) => state.breakdownKey);
+  const breakdownScope = useChatRuntimeStore(contextBreakdownScope);
   const loadedEngine = useChatRuntimeStore((state) => state.loadedEngine);
   const usageRows = useMemo(
     () =>
@@ -3545,19 +3562,22 @@ export function ChatPage({
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
-  // A cloud model's window comes from the catalogue; the meter marks where the chat compacts.
+  const reportedExternalWindow = useChatRuntimeStore((s) =>
+    inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
+  );
   const cloudContextWindow = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection || !activeExternalProviderType) return null;
     return (
-      resolveModelCatalogEntry(activeExternalProviderType, selection.modelId)
-        ?.contextLength ?? null
+      reportedExternalWindow?.window ||
+      (resolveModelCatalogEntry(activeExternalProviderType, selection.modelId)
+        ?.contextLength ?? null)
     );
-  }, [activeExternalProviderType, inferenceCheckpoint]);
-  const cloudCompactAt =
-    isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"
+  }, [activeExternalProviderType, inferenceCheckpoint, reportedExternalWindow]);
+  const cloudCompactionThreshold =
+    isExternalModel && autoCompactEnabled
       ? cloudCompactionTrigger({
-          contextLength: cloudContextWindow,
+          contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
           autoCompactPercent: autoCompactPercentForModel(
             activeExternalProvider,
@@ -3565,6 +3585,7 @@ export function ChatPage({
           ),
         })
       : null;
+  const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
@@ -5561,34 +5582,7 @@ export function ChatPage({
             (view.mode === "single" ||
               (view.mode === "project" && activeThreadId != null)) &&
             (contextUsage || contextWindowKnown) ? (
-              <LiveContextUsageBar
-                // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
-                liveThreadKey={activeThreadId ?? "__default"}
-                compactUnknownAsIcon={view.mode === "single"}
-                used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
-                // A cloud model shows its catalogued window; null when the catalogue has none.
-                total={isExternalModel ? cloudContextWindow : loadedContextLength}
-                cloud={isExternalModel}
-                compactAt={cloudCompactAt}
-                cached={usageRows.cached}
-                cacheWrites={usageRows.cacheWrites}
-                promptTokens={usageRows.promptTokens}
-                // A tool turn's completionTokens sums every pass; the context holds only the last one.
-                completionTokens={usageRows.completionTokens}
-                compactionCount={compactionCount}
-                isMlx={isServedByMlx(
-                  Boolean(loadedIsGguf),
-                  platformDeviceType,
-                  platformChatOnlyReason,
-                  platformMlxInference,
-                )}
-                contextEnforced={loadedContextEnforced}
-                contextUnboundedWhenBatched={loadedContextUnboundedWhenBatched}
-                parallelSlots={loadedParallelSlots}
-                contextBudget={loadedContextBudget}
-                estimated={contextUsage?.estimated}
-                className="h-[var(--studio-chat-control-height,34px)]"
-              />
+              <div ref={setContextMeterHost} className="contents" />
             ) : null}
             {view.mode === "single" && incognito ? (
               <SaveTemporaryChatMenu
@@ -5721,6 +5715,57 @@ export function ChatPage({
                     <NativeAttachmentOwnerScopeContext.Provider
                       value={baseAttachmentOwnerScope}
                     >
+                      {contextMeterHost && active && !baseBackgrounded && createPortal(
+                        <LiveContextUsageBar
+                          // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
+                          liveThreadKey={activeThreadId ?? "__default"}
+                          key={JSON.stringify([activeThreadId, inferenceCheckpoint])}
+                          renderPanel={(renderUsage) => (
+                            <Suspense fallback={renderUsage()}>
+                              <ContextPanel
+                                cloud={isExternalModel}
+                                renderUsage={renderUsage}
+                                memoryContextLength={(isExternalModel ? cloudCompactionThreshold : loadedContextLength) ?? 4096}
+                              />
+                            </Suspense>
+                          )}
+                          compactUnknownAsIcon={view.mode === "single"}
+                          used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
+                          total={isExternalModel ? cloudContextWindow : loadedContextLength}
+                          cloud={isExternalModel}
+                          compactAt={cloudCompactAt}
+                          cached={usageRows.cached}
+                          cacheWrites={usageRows.cacheWrites}
+                          promptTokens={usageRows.promptTokens}
+                          // A tool turn's completionTokens sums every pass; the context holds only the last one.
+                          completionTokens={usageRows.completionTokens}
+                          compactionCount={compactionCount}
+                          isMlx={isServedByMlx(
+                            Boolean(loadedIsGguf),
+                            platformDeviceType,
+                            platformChatOnlyReason,
+                            platformMlxInference,
+                          )}
+                          contextEnforced={loadedContextEnforced}
+                          contextUnboundedWhenBatched={loadedContextUnboundedWhenBatched}
+                          parallelSlots={loadedParallelSlots}
+                          contextBudget={loadedContextBudget}
+                          estimated={contextUsage?.estimated}
+                          onOpen={refreshContextBreakdown}
+                          onClose={cancelContextBreakdownRefresh}
+                          breakdown={
+                            contextBreakdown &&
+                            breakdownInScope(contextBreakdownKey, breakdownScope) &&
+                            contextBreakdown.used ===
+                              (contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null) &&
+                            contextBreakdown.window === (isExternalModel ? cloudContextWindow : loadedContextLength)
+                              ? contextBreakdown
+                              : null
+                          }
+                          className="h-[var(--studio-chat-control-height,34px)]"
+                        />,
+                        contextMeterHost,
+                      )}
                       <ChatFilesBridge />
                       {baseView.mode === "project" ? (
                         <ProjectLanding

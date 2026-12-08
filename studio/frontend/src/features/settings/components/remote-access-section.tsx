@@ -17,6 +17,7 @@ import {
   loadRemoteAccess,
   startRemoteAccess,
   stopRemoteAccess,
+  updateRemoteAccessAllow,
   updateRemoteAccessAutoStart,
 } from "@/features/settings/api/remote-access";
 import {
@@ -36,11 +37,11 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { ChangePasswordDialog } from "./change-password-dialog";
-import { SettingsRow } from "./settings-row";
+import { CompactRowsContext, SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type RemoteAccessOperation = "start" | "stop" | "auto";
+type RemoteAccessOperation = "start" | "stop" | "auto" | "allow";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -134,28 +135,48 @@ function StatusMessage({
   );
 }
 
-function RemoteUrlPanel({ url }: { url: string | null }) {
-  const multi = useLoginMode() === "multi";
-  if (!url) {
+function RemoteUrlPanel({
+  status,
+  busy,
+  onAllow,
+  compact,
+}: {
+  status: RemoteAccessStatus | null;
+  busy: boolean;
+  onAllow: (allow: { tools?: boolean; mcp?: boolean }) => void;
+  compact: boolean;
+}) {
+  if (!status?.url) {
     return null;
   }
   return (
-    <div className="flex flex-col gap-1.5 py-3">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium text-foreground">Remote URL</span>
-        <RemoteUrlQrButton url={url} />
+    <CompactRowsContext.Provider value={compact}>
+      <div className="flex flex-col pb-1">
+        <UrlPill url={status.url} />
+        <SettingsRow
+          label="Allow tool calls"
+          description="Let tool calls run while this URL is on. They can run code on this computer."
+        >
+          <Switch
+            checked={status.allowTools}
+            disabled={busy}
+            onCheckedChange={(tools) => onAllow({ tools })}
+            aria-label="Allow tool calls"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Allow MCP"
+          description="Let MCP servers that run local commands work while this URL is on."
+        >
+          <Switch
+            checked={status.allowMcp}
+            disabled={busy}
+            onCheckedChange={(mcp) => onAllow({ mcp })}
+            aria-label="Allow MCP"
+          />
+        </SettingsRow>
       </div>
-      <UrlPill url={url} />
-      <span className="text-xs text-muted-foreground leading-snug">
-        {multi
-          ? "Anyone with this URL reaches the sign-in page, and every account and API key works here. Signing in as the owner gives full control, including running code on this computer through tools."
-          : "Anyone with this URL reaches the sign-in page. Signing in gives full control, including running code on this computer through tools. API keys also work here."}
-      </span>
-      <span className="text-xs text-muted-foreground leading-snug">
-        While remote access is on, MCP servers that run local commands are
-        paused.
-      </span>
-    </div>
+    </CompactRowsContext.Provider>
   );
 }
 
@@ -185,7 +206,11 @@ function RemotePasswordRow({
   );
 }
 
-export function RemoteAccessSection() {
+// `title`: the API screens show this same control as "Cloudflare HTTPS".
+export function RemoteAccessSection({
+  title = "Remote access",
+  inline = false,
+}: { title?: string; inline?: boolean } = {}) {
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
   const [pollRevision, setPollRevision] = useState(0);
@@ -301,6 +326,8 @@ export function RemoteAccessSection() {
     );
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
+  const setAllow = (allow: { tools?: boolean; mcp?: boolean }) =>
+    perform("allow", () => updateRemoteAccessAllow(allow));
 
   const blockMessage = remoteAccessBlockMessage(
     status?.blockReason ?? null,
@@ -322,43 +349,79 @@ export function RemoteAccessSection() {
           ? "Stop"
           : "Start";
 
-  return (
-    <SettingsSection
-      title="Remote access"
-      badge={<AccessStatus status={status} />}
+  const action = (
+    <Button
+      type="button"
+      size="sm"
+      variant={stopAction ? "outline" : "dark"}
+      className="gap-1.5"
+      onClick={stopAction ? stop : start}
+      disabled={actionDisabled}
     >
-      <SettingsRow
-        label="Cloudflare URL"
-        description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
-      >
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
-          {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
-          ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              className="size-3.5"
-            />
-          )}
-        </Button>
-      </SettingsRow>
-
+      {stopAction ? (
+        <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+      ) : null}
+      {actionLabel}
+      {stopAction ? null : (
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          strokeWidth={2}
+          // Trims the glyph's ~5px side bearing.
+          className="-mx-1 size-3.5"
+        />
+      )}
+    </Button>
+  );
+  // The QR sits beside the one button, so the URL below needs no heading of its own.
+  const actions = (
+    <div className="flex items-center gap-2">
+      {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
+      {action}
+    </div>
+  );
+  const messages = (
+    <>
       <StatusMessage
         message={remoteAccessErrorMessage(status?.error)}
         destructive={true}
       />
       <StatusMessage message={blockMessage} />
-      <RemoteUrlPanel url={status?.url ?? null} />
+      <RemoteUrlPanel
+        status={status}
+        busy={busy !== null}
+        onAllow={setAllow}
+        compact={inline}
+      />
+    </>
+  );
+
+  // The API screens: title, state and the one button on a single line. The password and
+  // Start automatically stay on Remote & LAN.
+  if (inline) {
+    return (
+      <section data-settings-label={title} className="flex flex-col">
+        <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
+          <h2 className="settings-heading flex min-w-0 items-center gap-2 text-base font-semibold font-heading">
+            {title}
+            <AccessStatus status={status} />
+          </h2>
+          {actions}
+        </div>
+        {messages}
+      </section>
+    );
+  }
+
+  return (
+    <SettingsSection title={title} badge={<AccessStatus status={status} />}>
+      <SettingsRow
+        label="Cloudflare URL"
+        description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
+      >
+        {actions}
+      </SettingsRow>
+
+      {messages}
 
       <RemotePasswordRow status={status} onDone={refreshStatus} />
 

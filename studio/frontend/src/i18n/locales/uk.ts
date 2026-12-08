@@ -843,8 +843,6 @@ export const uk = {
       "Команду скопійовано. Виконайте її в терміналі на комп’ютері, де працює Unsloth, а потім перейдіть на рівень «Високий».",
     ownerOnly:
       "Інсталювати його може лише власник, на комп’ютері, де працює Unsloth.",
-    windowsNote:
-      "Після кожного перезавантаження потрібна дія адміністратора. MXC — це попередня версія, а не межа безпеки.",
     running:
       "Налаштування. Підтвердьте запит пароля або прав адміністратора на комп’ютері, де працює Unsloth…",
     succeeded:
@@ -859,6 +857,15 @@ export const uk = {
     retry: "Повторити",
     keepsRunning:
       "Закриття цього вікна не зупиняє налаштування. Результат з’явиться в розділі «Налаштування > Безпека».",
+    close: "Закрити",
+    limitsNote:
+      "Обмежує доступ Python і Terminal папкою чату, тимчасово змінюючи права доступу до неї під час роботи інструмента.",
+    adminHint:
+      "Потрібне схвалення адміністратора. Його слід надати знову після кожного перезапуску.",
+    manualToggle: "Запустити вручну",
+    stepAdmin: "Відкрийте Terminal із правами адміністратора",
+    stepPaste: "Скопіюйте команду нижче, вставте її у відкрите вікно Terminal і виконайте.",
+    stepReturn: "Поверніться сюди й виберіть рівень «Високий»",
   },
   composerSettings: {
     shareDraft: "Спільна чернетка для чатів",
@@ -1039,6 +1046,29 @@ export const uk = {
     tools: "Інструменти ({count})",
     messages: "Повідомлення",
     free: "Вільно",
+    systemPrompt: "Системний промпт",
+    memoryFacts: "Збережені відомості",
+    skillCatalog: "Каталог навичок",
+    mcpTools: "Інструменти MCP ({count})",
+    otherTools: "Інші інструменти ({count})",
+    replySpace: "Зарезервовано для відповіді",
+    availableBeforeCompaction: "Вільно до стиснення",
+    deferredMcp: "Відкладені інструменти MCP",
+    connectors: "Підключення MCP",
+    memoryTitle: "Пам’ять у цьому чаті",
+    memoryLabel: "Використовувати пам’ять",
+    memoryThreadDisabled: "Пам’ять вимкнено.",
+    memorySettingsDisabled: "Пам’ять вимкнено в налаштуваннях.",
+    memoryTemporary: "Пам’ять вимкнено в тимчасових чатах.",
+    memoryUnsaved: "Пам’ять стане доступною після збереження цього чату.",
+    memoryPersonal: "Особисті",
+    memoryProject: "Проєкт",
+    memorySavedHere: "Збережено з цієї розмови ({count})",
+    memoryNoneSavedHere: "Жоден поточний запис не було востаннє збережено з цієї розмови.",
+    memoryNone: "Для цієї розмови ще немає збережених відомостей.",
+    memoryOmitted: "Відомості, пропущені через обмеження контексту ({count})",
+    memoryLoadFailed: "Не вдалося завантажити пам’ять чату.",
+    memorySaveFailed: "Не вдалося зберегти пам’ять чату.",
     compactsAt: "Автоматичне стиснення на {tokens} токенах",
     waitForResponse: "Зачекайте, доки поточна відповідь завершиться",
     noModel: "Завантажте модель, щоб використати /context",
@@ -1108,8 +1138,10 @@ export const uk = {
       "Голосовий режим поки що не може слухати за допомогою цієї моделі.",
   },
   chatFiles: {
+    search: "Пошук за назвами файлів або запитами",
+    otherFiles: "Інші файли",
+    preview: "Попередній перегляд {name}",
     title: "Файли в цьому чаті",
-    code: "Фрагменти коду",
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
@@ -1649,6 +1681,100 @@ export const uk = {
       connections: "Підключення",
       dataAccess: "Дані та доступ",
     },
+    importExport: {
+      title: "Імпорт та експорт",
+      description:
+        "Імпортуйте чати й проєкти з інших застосунків в Unsloth та експортуйте свої, щоб використовувати їх де завгодно.",
+      syncSection: "Автоматична синхронізація",
+      keepInSync: "Синхронізувати імпортований вміст",
+      syncOn:
+        "Перевіряє застосунки, з яких ви імпортували дані, кожні {minutes} хв і під час запуску Unsloth.",
+      syncPaused: "Синхронізацію призупинено. Вибраний вміст збережено.",
+      syncSaveFailed: "Не вдалося змінити налаштування автоматичної синхронізації.",
+      contentToSync: "Вміст для синхронізації",
+      contentAfterFirstImport: "Доступно після першого імпорту",
+      customize: "Налаштувати",
+      customizeTitle: "Вміст для синхронізації",
+      customizeDescription:
+        "Виберіть проєкти, які потрібно й далі синхронізувати. Нові проєкти синхронізуються, доки ви не вимкнете їх синхронізацію.",
+      selectionSaved: "Збережено вибір вмісту для синхронізації з джерела {source}.",
+      fromAppsSection: "Імпортувати з іншого застосунку",
+      fromAppsDescription:
+        "Ці застосунки виявлено на цьому комп’ютері. Перевірте, що хочете перенести, перш ніж почати імпорт.",
+      lastImported: "Останній імпорт: {when}",
+      reviewFirst: "Переглянути доступні елементи перед імпортом",
+      recents: "Чати поза проєктами",
+      chatCount: "Чати: {count}",
+      chatCountOne: "1 чат",
+      nothingFound: "Не знайдено розмов із джерела {source}.",
+      saveSelection: "Зберегти",
+      unslothRow: "Інша інсталяція Unsloth",
+      otherApps: "Інші застосунки",
+      selectTitle: "Виберіть елементи для імпорту",
+      selectDescription:
+        "Виберіть, що перенести з джерела {source}. Наявні чати й налаштування залишаться без змін.",
+      toolsSetup: "Інструменти й конфігурація",
+      mcpServersShort: "Сервери MCP",
+      instructions: "Інструкції",
+      instructionsDetail: "Додати {path} до пам’яті Unsloth",
+      instructionsAlready: "Уже в пам’яті Unsloth",
+      instructionsInfo:
+        "Інструкції додаються до пам’яті в розділі «Налаштування > Персоналізація». Unsloth зчитує їх у кожному чаті. Там їх можна відредагувати або видалити.",
+      mcpServers: "Сервери MCP ({count})",
+      mcpServersInfo:
+        "Сервери додаються до списку серверів MCP в Unsloth у вимкненому стані. Кожен сервер почне працювати після ввімкнення.",
+      mcpAlready: "Уже додано",
+      projects: "Проєкти ({count})",
+      projectsDetail: "Використовуйте наявні папки проєктів",
+      projectsInfo:
+        "Кожна папка, у якій ви вели чати, стає проєктом Unsloth. Непозначені проєкти також виключаються з автоматичної синхронізації.",
+      chatSessions: "Сеанси чату ({count})",
+      chatSessionsDetail: "Розмови у вибраних проєктах",
+      chatSessionsRecents: "Недавні чати додаються до розділу «Нещодавні»",
+      chatSessionsInfo:
+        "Імпортуються повідомлення, виклики інструментів та їхні результати, а також вставлені зображення. Повторний імпорт додає лише новий вміст.",
+      importToUnsloth: "Імпортувати в Unsloth",
+      setupImported: "Імпортовано конфігурацію з джерела {source}.",
+      addedInstructions: "Інструкції додано до пам’яті.",
+      addedMcpServer: "Додано 1 сервер MCP у вимкненому стані.",
+      addedMcpServers: "Додано сервери MCP ({count}). Усі вони вимкнені.",
+      notFound: "На цьому комп’ютері не знайдено чатів із джерела {source}.",
+      fromFileSection: "Імпортувати з файлів",
+      importFiles: "Файли…",
+      importFolder: "Папка…",
+      batchProgress: "Імпорт чатів: файл {file} із {files}, уже імпортовано чатів: {count}…",
+      batchDone: "Розмови імпортовано до розділу «Нещодавні». Розмов: {count}, файлів: {files}.",
+      batchNone: "Жодної розмови не імпортовано.",
+      batchNothing: "У цій папці немає файлів JSON, JSONL, NDJSON, CSV, Markdown або ZIP.",
+      batchFailedChats: "Не вдалося зберегти розмови. Кількість: {count}.",
+      batchFailedChatsOne: "Не вдалося зберегти 1 розмову.",
+      batchEmptyFiles: "Файлів без розмов: {count}.",
+      batchEmptyFilesOne: "1 файл не містив розмов.",
+      batchUnreadable: "Не вдалося прочитати файли ({names}). Кількість: {count}.",
+      batchUnreadableOne: "Не вдалося прочитати 1 файл ({names}).",
+      batchPartial:
+        "Обробку файлів перервано ({names}). Кількість: {count}. Чати, оброблені до цього моменту, імпортовано.",
+      batchPartialOne:
+        "Обробку 1 файлу перервано. Чати, оброблені до цього моменту, імпортовано ({names}).",
+      exportSection: "Експортувати",
+      exportChoose: "Виберіть, що експортувати",
+      exportChooseDescription: "Виберіть проєкти, архівовані чати, період і формат.",
+      exportTitle: "Виберіть елементи для експорту",
+      exportDescription:
+        "Виберіть, що включити до завантажуваного файлу. Дані в Unsloth залишаться без змін.",
+      exportProjectsDetail: "Проєкти й чати поза проєктами",
+      exportArchived: "Архівовані чати ({count})",
+      exportArchivedDetail: "Включити чати, які ви архівували",
+      exportRange: "Період",
+      exportRange_all: "За весь час",
+      exportRange_week: "За останні 7 днів",
+      exportRange_month: "За останні 30 днів",
+      exportRange_year: "За останні 12 місяців",
+      exportFormat: "Формат",
+      exportMerged: "Об’єднати всі чати в одному файлі",
+      exportOne: "Експортувати 1 чат",
+      exportCount: "Експортувати чати ({count})",
+    },
     tabs: {
       sandbox: "Безпека",
       accounts: "Облікові записи",
@@ -1668,6 +1794,7 @@ export const uk = {
       keyboardShortcuts: "Сполучення клавіш",
       debugging: "Журнали",
       about: "Про застосунок",
+      importExport: "Імпорт та експорт",
     },
     keyboardShortcuts: {
       title: "Сполучення клавіш",
@@ -2611,13 +2738,19 @@ export const uk = {
         timeFormatDescription: "Показувати час у 12- або 24-годинному форматі.",
         timeFormatSystem: "Як у системі",
         timeFormat12: "12-годинний",
-        timeFormat24: "24-годинний",
+        timeFormat24: "24-годинний формат",
+        timeZone: "Часовий пояс",
+        timeZoneDescription: "Показувати час у вибраному часовому поясі.",
+        time: "Час",
+        timeDescription: "Формат годинника й часовий пояс для всього часу в Unsloth.",
+        timeZoneSystem: "Як у системі",
+        timeZoneSearch: "Шукати часові пояси",
+        timeZoneNoResults: "Немає відповідних часових поясів",
       },
       notifications: {
         sectionTitle: "Сповіщення",
-        showLoadedModels: "Картка завантажених моделей",
-        showLoadedModelsDescription:
-          "Картка в кутку з усіма завантаженими моделями, щоб вивантажити будь-яку одним клацанням.",
+        showLoadedModels: "Показувати картку завантажених моделей",
+        showLoadedModelsDescription: "Невелика картка в кутку зі списком моделей у пам’яті, щоб вивантажити будь-яку одним клацанням.",
         updateReminders: "Нагадування про оновлення",
         updateRemindersDescription:
           "Як часто пропонувати нову версію, коли вона доступна.",
@@ -2649,6 +2782,12 @@ export const uk = {
           "Не вдалося оновити параметр піктограми в рядку меню.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
+      },
+      desktopApp: {
+        sectionTitle: "Застосунок для комп’ютера",
+      },
+      transfers: {
+        sectionTitle: "Завантаження та вивантаження",
       },
       power: {
         sectionTitle: "Живлення",
@@ -3977,6 +4116,16 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
+      importFromUnslothDescription:
+        "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",
+      importFromUnslothDialogDescription:
+        "Чати та проєкти копіюються поруч із вашими. Повторний імпорт тієї самої папки додає лише нове.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, що містить studio.db, зазвичай .unsloth/studio в домашній папці іншої інсталяції.",
+      importFromUnslothFound: "Знайдено на цьому комп'ютері",
+      importFromUnslothChatCount: "Чатів: {count}",
       clearHistory: "Очистити історію чатів",
       clearHistoryDescription: "Видалити історію чатів із цього пристрою.",
       clearAction: "Очистити",
@@ -4196,6 +4345,10 @@ export const uk = {
         "Отримуйте доступ до цього Unsloth з інших своїх пристроїв через локальну мережу або тимчасову загальнодоступну URL-адресу.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Повідомляти про використання токенів",
+        description: "Запитує в ендпоінта точну кількість токенів, щоб панель контексту показувала реальне використання. Вимкніть, якщо ендпоінт відхиляє запити.",
+      },
       title: "API",
       description:
         "Доступ до Unsloth через API, сумісний з OpenAI та Anthropic.",
@@ -4756,6 +4909,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",
@@ -5109,6 +5263,8 @@ export const uk = {
       drafterDraftSteps: "Чорнові токени",
       maxSteps: "Макс. кроків",
       epochs: "Епохи",
+      modelDefaultsReplacedEdits:
+        "Застосовано рекомендовані налаштування для {model}. Замінено: {fields}.",
       useMaxSteps: "Використовувати макс. кроків",
       useEpochs: "Використовувати епохи",
       stepGuidancePass: "Близько {steps} кроків це один прохід вашими {rows} рядками при ефективному батчі {batch}.",
@@ -5182,6 +5338,8 @@ export const uk = {
       lrSchedulerOptions: {
         linear: "Лінійний",
         cosine: "Косинусний",
+        constantWithWarmup: "Постійний + розігрів",
+        constant: "Постійний",
       },
       batchSize: "Розмір пакета",
       batchSizeTooltip:
@@ -5250,10 +5408,12 @@ export const uk = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "глибина попередньої вибірки",
       offloadPanelPinned: "закріплено",
-      offloadPanelSweepNote:
-        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Невідома карта",
+      offloadPanelSweepNote:
+        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
+      offloadPanelRunning: "Виконується",
+      offloadPanelLayer: "Шар {index}",
       gradCheckpoint: "Контрольні точки градієнта",
       gradCheckpointTooltip:
         "Економить пам’ять ціною обчислень, повторно обчислюючи активації.",
@@ -5514,6 +5674,7 @@ export const uk = {
       terminalStart: "> unsloth починає навчання...",
       preparingResources: "> Підготовка моделі та набору даних...",
       gettingReady: "> Готуємо все для вашого запуску...",
+      hide: "Сховати (навчання триває)",
       resumingTraining: "Відновлення навчання...",
       startingTraining: "початок навчання...",
       dataset: "Набір даних",
@@ -6714,6 +6875,7 @@ export const uk = {
   },
   desktopUpdate: {
     updatingBackend: "Оновлення серверної частини...",
+    updatingUnslothAndBackend: "Оновлення Unsloth і серверної частини...",
     downloadingApp: "Завантаження оновлення застосунку...",
     installing: "Інсталяція оновлення...",
     failed: "Не вдалося оновити",

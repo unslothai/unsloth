@@ -110,7 +110,11 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .ollama_template_mappers import OLLAMA_TEMPLATES, MODEL_TO_OLLAMA_TEMPLATE_MAPPER
+from .ollama_template_mappers import (
+    OLLAMA_TEMPLATES,
+    MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    _format_ollama_system_line,
+)
 from .device_type import clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
@@ -1137,6 +1141,9 @@ def _without_runtime_truncation(
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
@@ -3974,16 +3981,10 @@ def fix_tokenizer_bos_token(tokenizer):
 
 
 _OLLAMA_SYSTEM_RE = re.compile(r'^SYSTEM """.*?"""[ \t]*\n?', flags = re.DOTALL | re.MULTILINE)
-# Ollama ends a """ value at the first line break preceded by """, so such a message would be cut short.
-_OLLAMA_SYSTEM_CUT_RE = re.compile(r'"""\s*\n')
 
 
 def _set_ollama_system_message(modelfile, system_message):
-    if _OLLAMA_SYSTEM_CUT_RE.search(system_message):
-        raise ValueError(
-            'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
-        )
-    system_line = f'SYSTEM """{system_message}"""\n' if system_message != "" else ""
+    system_line = _format_ollama_system_line(system_message) + "\n" if system_message != "" else ""
     modelfile, n_found = _OLLAMA_SYSTEM_RE.subn(lambda _: system_line, modelfile, count = 1)
     if n_found == 0 and system_line:
         modelfile = modelfile.rstrip("\n") + "\n" + system_line
@@ -10168,6 +10169,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)

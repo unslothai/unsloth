@@ -838,8 +838,6 @@ export const cs = {
       "Příkaz byl zkopírován. Spusťte ho v terminálu na počítači, na kterém běží Unsloth, a potom přepněte na úroveň Vysoká.",
     ownerOnly:
       "Nainstalovat ho může pouze vlastník, a to z počítače, na kterém běží Unsloth.",
-    windowsNote:
-      "Po každém restartu vyžaduje krok s oprávněním správce. MXC je jen ve verzi preview a nepředstavuje bezpečnostní hranici.",
     running:
       "Probíhá nastavení. Na počítači, na kterém běží Unsloth, potvrďte výzvu k zadání hesla nebo k udělení oprávnění správce…",
     succeeded:
@@ -854,6 +852,15 @@ export const cs = {
     retry: "Zkusit znovu",
     keepsRunning:
       "Zavřením tohoto okna se nastavení nezastaví. Jeho výsledek se zobrazí v části Nastavení > Zabezpečení.",
+    close: "Zavřít",
+    limitsNote:
+      "Dočasně změní oprávnění složky během běhu nástroje, aby Python a Terminal měly přístup jen ke složce chatu.",
+    adminHint: "Vyžaduje schválení správce. Po každém restartu je potřeba nové schválení.",
+    manualToggle: "Spustit ručně",
+    stepAdmin: "Otevřete Terminal s oprávněními správce",
+    stepPaste:
+      "Zkopírujte příkaz níže, vložte ho do otevřeného okna aplikace Terminal a spusťte ho.",
+    stepReturn: "Vraťte se sem a přepněte na úroveň Vysoká",
   },
   composerSettings: {
     shareDraft: "Sdílet koncepty mezi chaty",
@@ -1034,6 +1041,29 @@ export const cs = {
     tools: "Nástroje ({count})",
     messages: "Zprávy",
     free: "Volné",
+    systemPrompt: "Systémový prompt",
+    memoryFacts: "Uložené vzpomínky",
+    skillCatalog: "Katalog dovedností",
+    mcpTools: "Nástroje MCP ({count})",
+    otherTools: "Ostatní nástroje ({count})",
+    replySpace: "Vyhrazeno pro odpověď",
+    availableBeforeCompaction: "Volné před zhuštěním",
+    deferredMcp: "Odložené nástroje MCP",
+    connectors: "Připojení MCP",
+    memoryTitle: "Paměť v tomto chatu",
+    memoryLabel: "Používat paměť",
+    memoryThreadDisabled: "Paměť je vypnutá.",
+    memorySettingsDisabled: "Paměť je vypnutá v nastavení.",
+    memoryTemporary: "Paměť je v dočasných chatech vypnutá.",
+    memoryUnsaved: "Paměť bude dostupná po uložení tohoto chatu.",
+    memoryPersonal: "Osobní",
+    memoryProject: "Projekt",
+    memorySavedHere: "Uloženo z této konverzace ({count})",
+    memoryNoneSavedHere: "Žádná ze současných vzpomínek nebyla naposledy uložena z této konverzace.",
+    memoryNone: "Pro tuto konverzaci zatím nejsou uložené žádné vzpomínky.",
+    memoryOmitted: "Vynechané vzpomínky kvůli limitu kontextu ({count})",
+    memoryLoadFailed: "Paměť chatu se nepodařilo načíst.",
+    memorySaveFailed: "Paměť chatu se nepodařilo uložit.",
     compactsAt: "Automaticky se zkomprimuje při {tokens} tokenech",
     waitForResponse: "Počkejte, až se dokončí aktuální odpověď",
     noModel: "Pro použití /context načtěte model",
@@ -1102,8 +1132,10 @@ export const cs = {
     cantListenWith: "Hlasový režim zatím s tímto modelem neumí poslouchat.",
   },
   chatFiles: {
+    search: "Hledat soubory nebo prompty",
+    otherFiles: "Ostatní soubory",
+    preview: "Zobrazit náhled {name}",
     title: "Soubory v tomto chatu",
-    code: "Úryvky kódu",
     showInChat: "Zobrazit v chatu",
     download: "Stáhnout {name}",
     saveFailed: "{name} se nepodařilo uložit.",
@@ -1643,6 +1675,100 @@ export const cs = {
       connections: "Připojení",
       dataAccess: "Data a přístup",
     },
+    importExport: {
+      title: "Import a export",
+      description:
+        "Importujte chaty a projekty z jiných aplikací do Unsloth a exportujte své vlastní, abyste je mohli používat kdekoli.",
+      syncSection: "Automatická synchronizace",
+      keepInSync: "Synchronizovat importovaný obsah",
+      syncOn:
+        "Kontroluje aplikace, ze kterých jste importovali, každých {minutes} min a při spuštění Unsloth.",
+      syncPaused: "Synchronizace je pozastavena. Výběr obsahu je uložený.",
+      syncSaveFailed: "Automatickou synchronizaci se nepodařilo změnit.",
+      contentToSync: "Obsah k synchronizaci",
+      contentAfterFirstImport: "K dispozici po prvním importu",
+      customize: "Přizpůsobit",
+      customizeTitle: "Obsah k synchronizaci",
+      customizeDescription:
+        "Vyberte projekty, které se mají dál synchronizovat. Nové projekty se synchronizují, dokud je nevyřadíte.",
+      selectionSaved: "Výběr obsahu pro synchronizaci z aplikace {source} byl uložen.",
+      fromAppsSection: "Importovat z jiné aplikace",
+      fromAppsDescription:
+        "Tyto aplikace byly nalezeny v tomto počítači. Před importem zkontrolujte, co chcete přenést.",
+      lastImported: "Poslední import: {when}",
+      reviewFirst: "Zkontrolovat dostupné položky před importem",
+      recents: "Chaty mimo projekty",
+      chatCount: "Počet chatů: {count}",
+      chatCountOne: "1 chat",
+      nothingFound: "V aplikaci {source} nebyly nalezeny žádné konverzace.",
+      saveSelection: "Uložit",
+      unslothRow: "Jiná instalace Unsloth",
+      otherApps: "Jiné aplikace",
+      selectTitle: "Vyberte položky k importu",
+      selectDescription:
+        "Vyberte, co přenést z aplikace {source}. Vaše stávající chaty a nastavení zůstanou beze změny.",
+      toolsSetup: "Nástroje a konfigurace",
+      mcpServersShort: "Servery MCP",
+      instructions: "Pokyny",
+      instructionsDetail: "Přidat {path} do paměti Unsloth",
+      instructionsAlready: "Již v paměti Unsloth",
+      instructionsInfo:
+        "Pokyny se přidají do paměti v nabídce Nastavení > Přizpůsobení. Unsloth je načítá v každém chatu. Tam je můžete upravit nebo odstranit.",
+      mcpServers: "Servery MCP ({count})",
+      mcpServersInfo:
+        "Servery se přidají do seznamu serverů MCP v Unsloth jako vypnuté. Každý server poběží až po zapnutí.",
+      mcpAlready: "Již přidáno",
+      projects: "Projekty ({count})",
+      projectsDetail: "Použít stávající složky projektů",
+      projectsInfo:
+        "Z každé složky, kterou jste používali pro chaty, vznikne projekt Unsloth. Nezaškrtnuté projekty se nebudou ani automaticky synchronizovat.",
+      chatSessions: "Relace chatu ({count})",
+      chatSessionsDetail: "Konverzace ve vybraných projektech",
+      chatSessionsRecents: "Nedávné chaty se přidají do sekce „Nedávné“",
+      chatSessionsInfo:
+        "Zahrnuje zprávy, volání nástrojů a jejich výsledky i vložené obrázky. Při opětovném importu se přidá jen nový obsah.",
+      importToUnsloth: "Importovat do Unsloth",
+      setupImported: "Konfigurace z aplikace {source} byla importována.",
+      addedInstructions: "Pokyny byly přidány do paměti.",
+      addedMcpServer: "Byl přidán 1 server MCP ve vypnutém stavu.",
+      addedMcpServers: "Přidáno serverů MCP: {count}. Všechny jsou vypnuté.",
+      notFound: "V tomto počítači nebyly nalezeny žádné chaty z aplikace {source}.",
+      fromFileSection: "Importovat ze souborů",
+      importFiles: "Soubory…",
+      importFolder: "Složka…",
+      batchProgress: "Import chatů: soubor {file} z {files}, zatím importováno {count}…",
+      batchDone:
+        "Počet konverzací importovaných do sekce „Nedávné“: {count}. Počet zdrojových souborů: {files}.",
+      batchNone: "Nebyly importovány žádné konverzace.",
+      batchNothing: "Ve složce nejsou žádné soubory JSON, JSONL, NDJSON, CSV, Markdown ani ZIP.",
+      batchFailedChats: "Počet neuložených konverzací: {count}.",
+      batchFailedChatsOne: "Nepodařilo se uložit 1 konverzaci.",
+      batchEmptyFiles: "Počet souborů bez konverzací: {count}.",
+      batchEmptyFilesOne: "1 soubor neobsahoval žádné konverzace.",
+      batchUnreadable: "Nepodařilo se přečíst soubory ({names}). Počet: {count}.",
+      batchUnreadableOne: "Nepodařilo se přečíst 1 soubor ({names}).",
+      batchPartial:
+        "Zpracování souborů se přerušilo ({names}). Počet: {count}. Chaty zpracované do té chvíle byly importovány.",
+      batchPartialOne:
+        "Zpracování 1 souboru se přerušilo. Chaty zpracované do té chvíle byly importovány ({names}).",
+      exportSection: "Exportovat",
+      exportChoose: "Vyberte, co chcete exportovat",
+      exportChooseDescription: "Vyberte projekty, archivované chaty, časové období a formát.",
+      exportTitle: "Vyberte položky k exportu",
+      exportDescription: "Vyberte, co má stažený soubor obsahovat. V Unsloth se nic nezmění.",
+      exportProjectsDetail: "Projekty a chaty mimo projekty",
+      exportArchived: "Archivované chaty ({count})",
+      exportArchivedDetail: "Zahrnout chaty, které jste archivovali",
+      exportRange: "Časové období",
+      exportRange_all: "Celé období",
+      exportRange_week: "Posledních 7 dní",
+      exportRange_month: "Posledních 30 dní",
+      exportRange_year: "Posledních 12 měsíců",
+      exportFormat: "Formát",
+      exportMerged: "Sloučit všechny chaty do jednoho souboru",
+      exportOne: "Exportovat 1 chat",
+      exportCount: "Exportovat chaty ({count})",
+    },
     tabs: {
       sandbox: "Zabezpečení",
       accounts: "Účty",
@@ -1662,6 +1788,7 @@ export const cs = {
       keyboardShortcuts: "Zkratky",
       debugging: "Protokoly",
       about: "O aplikaci",
+      importExport: "Import a export",
     },
     keyboardShortcuts: {
       title: "Klávesové zkratky",
@@ -2604,13 +2731,19 @@ export const cs = {
         timeFormatDescription: "Zobrazovat čas ve 12hodinovém nebo 24hodinovém formátu.",
         timeFormatSystem: "Podle systému",
         timeFormat12: "12hodinový",
-        timeFormat24: "24hodinový",
+        timeFormat24: "24hodinový čas",
+        timeZone: "Časové pásmo",
+        timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
+        time: "Čas",
+        timeDescription: "Formát hodin a časové pásmo pro všechny časy zobrazené v Unsloth.",
+        timeZoneSystem: "Podle systému",
+        timeZoneSearch: "Hledat časová pásma",
+        timeZoneNoResults: "Žádná odpovídající časová pásma",
       },
       notifications: {
         sectionTitle: "Oznámení",
-        showLoadedModels: "Karta načtených modelů",
-        showLoadedModelsDescription:
-          "Karta v rohu se všemi načtenými modely, které lze jedním kliknutím uvolnit.",
+        showLoadedModels: "Zobrazit kartu načtených modelů",
+        showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:
           "Jak často nabízet novou verzi, když je k dispozici.",
@@ -2643,6 +2776,12 @@ export const cs = {
         loadError: "Nastavení spouštění po přihlášení se nepodařilo načíst.",
         saveError:
           "Nastavení spouštění po přihlášení se nepodařilo aktualizovat.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktopová aplikace",
+      },
+      transfers: {
+        sectionTitle: "Stahování a nahrávání",
       },
       power: {
         sectionTitle: "Napájení",
@@ -3963,6 +4102,16 @@ export const cs = {
       sourceUpToDate: "Konverzace ze zdroje {source} jsou již aktuální.",
       importedSourcePartial:
         "Některé konverzace ze zdroje {source} se nepodařilo importovat.",
+      importFromUnsloth: "Importovat z jiné instalace Unsloth",
+      importFromUnslothDescription:
+        "Slučte chaty a projekty z jiné instalace Unsloth, například starší nebo kopie z jiného počítače.",
+      importFromUnslothDialogDescription:
+        "Chaty a projekty se zkopírují vedle vašich. Opakovaný import stejné složky přidá jen to, co je nové.",
+      importFromUnslothFolder: "Složka Unsloth",
+      importFromUnslothFolderHint:
+        "Složka obsahující studio.db, obvykle .unsloth/studio v domovské složce druhé instalace.",
+      importFromUnslothFound: "Nalezeno v tomto počítači",
+      importFromUnslothChatCount: "Chaty: {count}",
       clearHistory: "Vymazat historii chatů",
       clearHistoryDescription: "Smazat historii chatů z tohoto zařízení.",
       clearAction: "Vymazat",
@@ -4182,6 +4331,10 @@ export const cs = {
         "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo dočasnou veřejnou adresu URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Hlásit využití tokenů",
+        description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
       title: "API",
       description:
         "Přistupujte k Unsloth přes API kompatibilní s OpenAI a Anthropic.",
@@ -4739,6 +4892,7 @@ export const cs = {
       advancedSettings: "Pokročilá nastavení",
       defaultAdvancedSettings: "Výchozí",
       nonDefaultAdvancedSettings: "Nevýchozí: {count}",
+      ggufQuant: "Kvantizace GGUF",
     },
     datasetPicker: {
       noun: "datové sady",
@@ -5086,6 +5240,8 @@ export const cs = {
       drafterDraftSteps: "Návrhové tokeny",
       maxSteps: "Maximum kroků",
       epochs: "Epochy",
+      modelDefaultsReplacedEdits:
+        "Použito doporučené nastavení pro {model}. Nahrazeno: {fields}.",
       useMaxSteps: "Použít Maximum kroků",
       useEpochs: "Použít epochy",
       stepGuidancePass: "Přibližně {steps} kroků je jeden průchod vašimi {rows} řádky při efektivní dávce {batch}.",
@@ -5157,6 +5313,8 @@ export const cs = {
       lrSchedulerOptions: {
         linear: "Lineární",
         cosine: "Kosinový",
+        constantWithWarmup: "Konstantní + zahřívání",
+        constant: "Konstantní",
       },
       batchSize: "Velikost dávky",
       batchSizeTooltip:
@@ -5223,10 +5381,12 @@ export const cs = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "hloubka předběžného načítání",
       offloadPanelPinned: "připnuto",
-      offloadPanelSweepNote:
-        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
+      offloadPanelSweepNote:
+        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
+      offloadPanelRunning: "Běží",
+      offloadPanelLayer: "Vrstva {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Šetří paměť za cenu výpočtů tím, že aktivace počítá znovu.",
@@ -5489,6 +5649,7 @@ export const cs = {
       terminalStart: "> spouští se trénování unsloth...",
       preparingResources: "> Příprava modelu a datové sady...",
       gettingReady: "> Připravujeme vše pro váš běh...",
+      hide: "Skrýt (trénink poběží dál)",
       resumingTraining: "Obnovování trénování...",
       startingTraining: "spouštění trénování...",
       dataset: "Datová sada",
@@ -6693,6 +6854,7 @@ export const cs = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizace backendu...",
+    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu...",
     downloadingApp: "Stahování aktualizace aplikace...",
     installing: "Instalace aktualizace...",
     failed: "Aktualizace se nezdařila",

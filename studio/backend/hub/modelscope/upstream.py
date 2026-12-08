@@ -338,6 +338,12 @@ _ALIAS_INDEX = {
 _ORG_INDEX = {org.casefold(): target for org, target in _ORG_ALIASES.items()}
 
 
+def has_explicit_repo_alias(kind: str, repo: str) -> bool:
+    """Whether the adapter explicitly maps this repo to a different repo."""
+    key = repo.casefold()
+    return _ALIAS_INDEX[kind].get(key, repo).casefold() != key
+
+
 def upstream_id(kind: str, repo: str) -> str:
     hit = _ALIAS_INDEX[kind].get(repo.casefold())
     if hit is not None:

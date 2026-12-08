@@ -2639,6 +2639,26 @@ def _fp8_dequantize_quantization_config(model_config):
         return None
 
 
+def _int8_target_cuda_index(device_map):
+    """The CUDA device a single-GPU load lands on, else None (CPU, disk or a split device_map)."""
+    # The default "unsloth" plan fills one card first, like "sequential".
+    if device_map is None or device_map in ("sequential", "auto", "cuda", UNSLOTH_DEVICE_MAP):
+        return torch.cuda.current_device()
+    if isinstance(device_map, dict):
+        devices = {str(v) for v in device_map.values()}
+        if len(devices) != 1:
+            return None
+        device_map = next(iter(device_map.values()))
+    if isinstance(device_map, int) and not isinstance(device_map, bool):
+        return device_map
+    if isinstance(device_map, torch.device):
+        device_map = str(device_map)
+    if isinstance(device_map, str) and device_map.startswith("cuda"):
+        device = torch.device(device_map)
+        return torch.cuda.current_device() if device.index is None else device.index
+    return None
+
+
 def _keep_fp8_checkpoint_for_int8(
     old_model_name,
     new_model_name,
@@ -2649,8 +2669,15 @@ def _keep_fp8_checkpoint_for_int8(
     fast_inference = False,
     full_finetuning = False,
     fp8_lora = None,
+    dtype = None,
+    device_map = None,
+    cache_dir = None,
+    local_files_only = False,
 ):
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
+        return False
+    # The probe below reads the Hugging Face Hub; a ModelScope run resolves its repos elsewhere.
+    if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1":
         return False
     lower = old_model_name.lower()
     if lower == new_model_name.lower() or os.path.isdir(old_model_name):
@@ -2664,23 +2691,46 @@ def _keep_fp8_checkpoint_for_int8(
         # Another float8_training recipe takes no FP8Linear base.
         if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
             return False
+        # The dequantized base is bf16 only: float16 / float32 runs keep the 16-bit copy.
+        if isinstance(dtype, str):
+            dtype = getattr(torch, dtype, None)
+        if dtype is not None and dtype != torch.bfloat16:
+            return False
+        index = _int8_target_cuda_index(device_map)
+        if index is None:
+            return False
         if not int8_lora_auto_expected(
             full_finetuning = full_finetuning,
             qat_scheme = qat_scheme,
             fast_inference = fast_inference,
+            device = index,
         ):
             return False
         # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
-        import torch
-
-        if tuple(torch.cuda.get_device_capability(torch.cuda.current_device())) < (8, 9):
+        if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
             return False
         from transformers import AutoConfig
 
         config = AutoConfig.from_pretrained(
-            old_model_name, revision = revision, token = token, trust_remote_code = trust_remote_code
+            old_model_name,
+            revision = revision,
+            token = token,
+            trust_remote_code = trust_remote_code,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
         )
+        from ..kernels.int8_lora import MIN_HIDDEN
     except Exception:
+        return False
+    text = getattr(config, "text_config", None) or config
+    hidden = getattr(text, "hidden_size", None)
+    # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
+    if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+        return False
+    stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
+    if isinstance(stored, str):
+        stored = getattr(torch, stored, None)
+    if dtype is None and stored is not None and stored != torch.bfloat16:
         return False
     quant = getattr(config, "quantization_config", None)
     if quant is None:
@@ -3470,8 +3520,43 @@ def _patch_peft_for_native_fp8(model):
             )
         ):
             _patch_peft_for_routed_compressed_tensors()
+            _patch_peft_adapter_dtype_for_fp8()
             return True
     return False
+
+
+def _patch_peft_adapter_dtype_for_fp8():
+    """PEFT casts new adapters to the base weight's dtype: an fp8 base would round the fp32 init to fp8."""
+    try:
+        from peft.tuners.tuners_utils import BaseTunerLayer
+    except Exception:
+        return
+    move = BaseTunerLayer._move_adapter_to_device_of_base_layer
+    if getattr(move, "_unsloth_fp8", False):
+        return
+
+    @functools.wraps(move)
+    def patched_move(
+        self,
+        adapter_name,
+        device = None,
+    ):
+        base = self.get_base_layer()
+        weight = getattr(base, "weight", None)
+        if not isinstance(weight, torch.Tensor) or weight.dtype not in _FP8_DTYPES:
+            return move(self, adapter_name, device)
+        target = device if device is not None else weight.device
+        for name in self.adapter_layer_names + self.other_param_names:
+            layer = getattr(self, name, None)
+            if not isinstance(layer, torch.nn.Module) or adapter_name not in layer:
+                continue
+            if any(p.device.type == "meta" for p in layer.parameters()):
+                continue
+            # Device only: the adapter keeps its init dtype, as it would on a 16-bit base before the fp32 upcast.
+            layer[adapter_name] = layer[adapter_name].to(target)
+
+    patched_move._unsloth_fp8 = True
+    BaseTunerLayer._move_adapter_to_device_of_base_layer = patched_move
 
 
 def _dequantize_routed_linear_(module):
@@ -4921,6 +5006,9 @@ def check_and_disable_bitsandbytes_loading(
         from .packed_expert_loader import install_packed_expert_loading
 
         install_packed_expert_loading()
+        from .modelopt_nvfp4 import arm_saved_fp8_tables
+
+        arm_saved_fp8_tables(model_config)
 
     # Packed compressed-tensors: drop its quant config here and keep load_in_4bit for on-the-fly bnb re-quantization.
     if (

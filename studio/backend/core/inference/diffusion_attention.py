@@ -4880,6 +4880,33 @@ def _hunyuan_trim_post_hook(module, _args, output):
     return output
 
 
+def hunyuan_branch_null_mask(kwargs: dict) -> bool:
+    """The null-mask flag ``_hunyuan_trim_pre_hook`` sets for a call whose kwargs it already trimmed: no padded slot
+    left in any stream. False (the stock masked path) when unsure."""
+    import torch
+    try:
+        primary = kwargs.get("encoder_hidden_states")
+        if not torch.is_tensor(primary) or (primary.dim() == 3 and primary.shape[1] == 0):
+            return False
+        for skey, mkey in (
+            ("encoder_hidden_states", "encoder_attention_mask"),
+            ("encoder_hidden_states_2", "encoder_attention_mask_2"),
+        ):
+            mask = kwargs.get(mkey)
+            if (
+                skey in kwargs
+                and torch.is_tensor(mask)
+                and mask.dim() == 2
+                and not bool(mask.bool().all())
+            ):
+                return False
+        image = kwargs.get("image_embeds")
+        # an untrimmed t2v image stream is all padding (the forward masks it out)
+        return not (torch.is_tensor(image) and image.numel() > 0 and bool(torch.all(image == 0)))
+    except Exception:  # noqa: BLE001 - unreadable inputs: keep the mask
+        return False
+
+
 def _install_null_processors(dit: Any, logger: Any) -> bool:
     """Swap stock block processors for the null-mask subclass; keep any pinned attention backend"""
     try:
