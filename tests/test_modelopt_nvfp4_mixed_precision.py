@@ -472,3 +472,37 @@ def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
     want = ref["model.embed_tokens"]
     got = emb(torch.arange(V)).float()
     assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+@pytest.mark.parametrize("table_mode", ["gpu", "ram"])
+def test_nvfp4_embedding_table_is_refused(tmp_path, monkeypatch, table_mode):
+    # Some exports list the n-gram table as NVFP4; there is no NVFP4 embedding decode, so refuse it clearly.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
+    _, table_name = _qwen4_checkpoint(str(tmp_path))
+    cfg_path = os.path.join(str(tmp_path), "config.json")
+    cfg = json.load(open(cfg_path))
+    cfg["quantization_config"]["quantized_layers"][table_name] = {
+        "quant_algo": "NVFP4",
+        "group_size": 16,
+    }
+    json.dump(cfg, open(cfg_path, "w"))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    with pytest.raises(RuntimeError, match = "embedding table .* in NVFP4"):
+        transformers.Qwen4MoeForConditionalGeneration.from_pretrained(
+            str(tmp_path), config = config, dtype = torch.bfloat16
+        )
+
+
+def test_text_only_config_keeps_the_saved_fp8_table_record():
+    from unsloth.models._utils import _get_text_only_config
+
+    if not hasattr(transformers, "Qwen4MoeConfig"):
+        pytest.skip("transformers without qwen4_moe")
+    parent = transformers.Qwen4MoeConfig()
+    parent.quantization_config = {"quant_method": "compressed-tensors"}
+    names = ["model.language_model.layers.1.ple.ple_embedding.ngram_embedding"]
+    setattr(parent, mo.FP8_TABLES_SAVED_ATTR, names)
+    text = _get_text_only_config(parent, "x")
+    assert getattr(text, mo.FP8_TABLES_SAVED_ATTR) == names
+    assert mo.arm_saved_fp8_tables(text)

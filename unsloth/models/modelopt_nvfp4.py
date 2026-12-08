@@ -34,6 +34,7 @@ __all__ = [
 MODELOPT_NVFP4_ATTR = "_unsloth_modelopt_nvfp4"
 _PLAN_ATTR = "_unsloth_modelopt_nvfp4_plan"
 _FP8_TABLES_ATTR = "_unsloth_modelopt_fp8_tables"
+_NVFP4_NAMES_ATTR = "_unsloth_modelopt_nvfp4_names"
 # Serialized with the config: a saved base checkpoint (compressed-tensors) has no other record of its FP8 tables.
 FP8_TABLES_SAVED_ATTR = "unsloth_fp8_embedding_tables"
 # text_only loads drop the VLM wrapper prefix from module names.
@@ -211,11 +212,15 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
     if plan is None or not install_modelopt_nvfp4_loading():
         return None
     fp8_tables = modelopt_fp8_embedding_names(config)
+    plan_source = getattr(config, "quantization_config", None)
     try:
         config.quantization_config = plan
         setattr(config, MODELOPT_NVFP4_ATTR, True)
         if fp8_tables:
             setattr(config, _FP8_TABLES_ATTR, fp8_tables)
+        nvfp4 = _mixed_layers(_as_dict(plan_source) or {})
+        if nvfp4:
+            setattr(config, _NVFP4_NAMES_ATTR, sorted(n for n, a in nvfp4.items() if a == "NVFP4"))
     except Exception:
         return None
     from .packed_expert_loader import install_packed_expert_loading
@@ -363,6 +368,26 @@ def _swap_in_fp8_tables(model, names) -> int:
     return swapped
 
 
+def _refuse_nvfp4_tables(model, names) -> None:
+    """NVFP4 is decoded for Linears and expert stacks only: an NVFP4 embedding table would fail deep in the load."""
+    from .modelopt_fp8 import _checkpoint_renames
+
+    renames = _checkpoint_renames(model.config)
+    wanted = {v: name for name in names for v in _variants(name, renames)}
+    for mod_name, module in model.named_modules():
+        hit = wanted.get(mod_name) or next(
+            (n for v, n in wanted.items() if mod_name.endswith("." + v)), None
+        )
+        if hit is not None and (
+            isinstance(module, torch.nn.Embedding)
+            or type(module).__name__ == "UnslothFrozenTableEmbedding"
+        ):
+            raise RuntimeError(
+                f"Unsloth: the ModelOpt checkpoint stores the embedding table `{hit}` in NVFP4, which is not "
+                "supported yet; only NVFP4 Linears / routed experts and FP8 embedding tables are."
+            )
+
+
 def arm_saved_fp8_tables(config) -> bool:
     """A compressed-tensors checkpoint saved from a MIXED_PRECISION load: swap its FP8 tables in again."""
     tables = getattr(config, FP8_TABLES_SAVED_ATTR, None)
@@ -379,6 +404,9 @@ def _before_loading(model, checkpoint_files):
     config = getattr(model, "config", None)
     if config is None:
         return
+    nvfp4_names = config.__dict__.pop(_NVFP4_NAMES_ATTR, None)
+    if nvfp4_names:
+        _refuse_nvfp4_tables(model, nvfp4_names)
     tables = config.__dict__.pop(_FP8_TABLES_ATTR, None)
     if tables:
         _swap_in_fp8_tables(model, tables)
