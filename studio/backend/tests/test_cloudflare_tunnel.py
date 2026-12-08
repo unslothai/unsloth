@@ -1200,6 +1200,41 @@ def _no_url_stub(
     return _Stub
 
 
+def _rate_limited_stub(attempts):
+    class _Stub:
+        def __init__(self, port, binary, protocol = None, origin_host = "localhost"):
+            self.url = None
+            attempts.append(protocol)
+
+        def start(self):
+            pass
+
+        def wait_for_ready(self, timeout):
+            return None
+
+        def stop(self):
+            pass
+
+        def output_tail(self):
+            return "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed"
+
+    return _Stub
+
+
+def test_a_rate_limited_start_is_reported_as_such_and_not_retried(monkeypatch):
+    attempts, slept = [], []
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _rate_limited_stub(attempts))
+    monkeypatch.setattr(ct, "_wait_before_retry", lambda d: slept.append(d) or False)
+    try:
+        assert ct.start_studio_tunnel(8080) is None
+        assert attempts == [None]
+        assert slept == []
+        assert ct.get_studio_tunnel_status()["error"] == ct.RATE_LIMITED_ERROR
+    finally:
+        ct.stop_studio_tunnel()
+
+
 def test_start_studio_tunnel_retries_when_no_url(monkeypatch):
     attempts, slept = [], []
     monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")

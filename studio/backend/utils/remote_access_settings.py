@@ -216,6 +216,7 @@ def remote_access_status(app_state) -> dict:
         None,
         "cloudflared is unavailable",
         "cloudflared did not produce a URL",
+        "Cloudflare rate limited the request",
         "Cloudflare URL was not reachable",
         "cloudflared did not register a connection",
         "cloudflared exited",

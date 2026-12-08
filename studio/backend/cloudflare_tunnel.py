@@ -42,6 +42,9 @@ _PUBLIC_PROBE_MARKER_RE = re.compile(
     rb'"service"\s*:\s*"' + re.escape(_PUBLIC_PROBE_MARKER.encode()) + rb'"'
 )
 _PUBLIC_PROBE_READ_LIMIT = 4096
+# cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
+_RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
+RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
 # One deadline for DNS propagation + the health probe, bounding the startup stall.
 _PUBLIC_PROBE_TIMEOUT = 45.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
@@ -945,8 +948,10 @@ def start_studio_tunnel(
                     return None
                 return url
             saw_url = tunnel.url is not None
-            retry_no_url = not saw_url and bool(no_url_delays)
             tail = tunnel.output_tail() if hasattr(tunnel, "output_tail") else ""
+            # A refusal for asking too often is not cured by asking again in two seconds.
+            rate_limited = not saw_url and _RATE_LIMITED_RE.search(tail) is not None
+            retry_no_url = not saw_url and not rate_limited and bool(no_url_delays)
             logging.getLogger(__name__).warning(
                 "cloudflared attempt failed (protocol=%s, url=%s, registered=%s)%s",
                 protocol or "auto",
@@ -991,6 +996,9 @@ def start_studio_tunnel(
                     if _wait_before_retry(no_url_delays.pop(0)):
                         return None
                     continue
+            if rate_limited:
+                _set_failed(generation, managed_by, port, RATE_LIMITED_ERROR)
+                return None
             if not saw_url:
                 _set_failed(generation, managed_by, port, "cloudflared did not produce a URL")
                 return None
