@@ -29,9 +29,23 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
+def _load_gguf_tokenizer(gguf_file: str):
+    """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
+    from transformers import AutoTokenizer
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    folder, name = os.path.split(gguf_file)
+    tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+    if tokenizer is None:
+        tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
+    return tokenizer
+
+
 def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
+    if config.get("gguf_file"):
+        return _load_gguf_tokenizer(config["gguf_file"])
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:
@@ -400,7 +414,13 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         from utils.transformers_version import activate_transformers_for_subprocess
         from utils.transformers_backports import install as guard_transformers_parsing
 
-        activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
+        if config.get("gguf_file"):
+            from utils.transformers_version import activate_transformers_for_gguf_training
+
+            # The GGUF sidecar training uses: the default transformers may not read this architecture.
+            activate_transformers_for_gguf_training(config["gguf_file"])
+        else:
+            activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
         # The unsloth import below comes too late: the tokenizer load parses the repo's config.json.
         guard_transformers_parsing()
         tokenizer = _load_tokenizer(config)

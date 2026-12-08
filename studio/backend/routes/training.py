@@ -2071,9 +2071,23 @@ async def token_preview(
     # path would skip the account checks above.
     # Same repo the trainer reads: MLX loads the picked name as given (see _metadata_lookup_name).
     source = model_name
-    if not should_use_mlx_training_backend():
+    # A GGUF repo or folder has no tokenizer files: read the tokenizer from the GGUF training loads.
+    gguf_file = _plan_gguf_file(
+        {
+            "model_name": model_name,
+            "model_format": request.model_format,
+            "model_local_path": request.model_local_path,
+            "gguf_variant": request.gguf_variant,
+        }
+    )
+    if gguf_file is None and (request.model_format or "").strip().lower() == "gguf":
+        raise HTTPException(
+            status_code = 422,
+            detail = "This GGUF is not on this device. Download it from Chat first, then preview its tokens.",
+        )
+    if gguf_file is None and not should_use_mlx_training_backend():
         source = unsloth_public_mirror(model_name, request.load_in_4bit) or model_name
-    remote = not is_local_path(source)
+    remote = gguf_file is None and not is_local_path(source)
     if remote and anonymous_and_offline(hf_token, repo_id = source):
         raise HTTPException(status_code = 404, detail = "This model is not available offline.")
 
@@ -2098,12 +2112,17 @@ async def token_preview(
             "num_samples": request.num_samples,
             "seed": request.seed,
         }
-        key = (current_account_id(), model_name, source, hf_token)
+        key = (current_account_id(), model_name, source, gguf_file, hf_token)
         # The tokenizer is loaded only when a worker starts, and which files that load resolves is not
         # known up front, so every load is recorded; a warm worker fetches nothing.
         return run_token_preview(
             key,
-            {"model_name": model_name, "tokenizer_source": source, "hf_token": hf_token},
+            {
+                "model_name": model_name,
+                "tokenizer_source": source,
+                "hf_token": hf_token,
+                "gguf_file": gguf_file,
+            },
             payload,
             (lambda: recording_a_request_token_fetch(hf_token, source, "model"))
             if remote

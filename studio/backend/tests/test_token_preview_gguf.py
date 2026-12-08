@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The token preview of a GGUF selection reads the GGUF's own tokenizer, as training does."""
+
+import asyncio
+import queue
+
+import pytest
+from fastapi import HTTPException
+
+from core.training import token_preview, token_preview_worker
+from models.training import TokenPreviewRequest
+
+
+def _bytes_to_unicode():
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(0xA1, 0xAD)) + list(range(0xAE, 0x100))
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return [chr(c) for c in cs]
+
+
+def _tiny_gguf(folder, name = "tiny-Q8_0.gguf"):
+    """A GGUF folder with no tokenizer files: its byte-level BPE tokenizer lives in the GGUF metadata."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+
+    hidden, heads = 16, 2
+    tokens = _bytes_to_unicode() + ["Ġt", "he", "<|endoftext|>"]
+    vocab = len(tokens)
+    folder.mkdir(parents = True, exist_ok = True)
+    path = folder / name
+    w = gguf.GGUFWriter(str(path), "llama")
+    w.add_context_length(64)
+    w.add_embedding_length(hidden)
+    w.add_block_count(1)
+    w.add_feed_forward_length(32)
+    w.add_head_count(heads)
+    w.add_head_count_kv(1)
+    w.add_layer_norm_rms_eps(1e-6)
+    w.add_rope_dimension_count(hidden // heads)
+    w.add_vocab_size(vocab)
+    w.add_tokenizer_model("gpt2")
+    w.add_tokenizer_pre("default")
+    w.add_token_list(tokens)
+    w.add_token_types([1] * (vocab - 1) + [3])
+    w.add_token_merges(["Ġ t", "h e"])
+    w.add_eos_token_id(vocab - 1)
+    w.add_bos_token_id(vocab - 1)
+    w.add_tensor("token_embd.weight", np.zeros((vocab, hidden), dtype = np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    return path, vocab
+
+
+def _call_route(request: TokenPreviewRequest):
+    from routes import training as training_routes
+    return asyncio.run(
+        training_routes.token_preview(request, hf_token = None, current_subject = "owner")
+    )
+
+
+@pytest.fixture
+def captured(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        token_preview,
+        "run_token_preview",
+        lambda key, config, payload, record_load = None: calls.append((key, config, record_load))
+        or {"samples": []},
+    )
+    return calls
+
+
+def test_a_gguf_folder_previews_the_gguf_it_would_train(tmp_path, captured):
+    path, _ = _tiny_gguf(tmp_path / "model")
+    _call_route(
+        TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
+    )
+    key, config, record_load = captured[-1]
+    assert config["gguf_file"] == str(path)
+    assert str(path) in key
+    # A file on this device: nothing is fetched from the Hub.
+    assert record_load is None
+
+
+def test_a_gguf_not_on_this_device_is_refused_by_name(tmp_path, captured):
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(model_name = str(tmp_path / "empty"), model_format = "gguf", text = "hi")
+        )
+    assert excinfo.value.status_code == 422 and "GGUF" in excinfo.value.detail
+    assert captured == []
+
+
+def test_a_safetensors_model_has_no_gguf_file(captured):
+    _call_route(TokenPreviewRequest(model_name = "unsloth/Qwen3-0.6B", text = "hi"))
+    assert captured[-1][1].get("gguf_file") is None
+
+
+def test_the_worker_reads_the_tokenizer_from_the_gguf(tmp_path):
+    pytest.importorskip("transformers")
+    path, vocab = _tiny_gguf(tmp_path / "model")
+    tokenizer = token_preview_worker._load_tokenizer(
+        {
+            "model_name": str(tmp_path / "model"),
+            "tokenizer_source": str(tmp_path / "model"),
+            "gguf_file": str(path),
+        }
+    )
+    assert len(tokenizer) == vocab
+    ids = tokenizer("the", add_special_tokens = False)["input_ids"]
+    assert ids and all(0 <= i < vocab for i in ids)
+
+
+def test_the_worker_switches_to_the_gguf_training_transformers(monkeypatch, tmp_path):
+    from utils import transformers_backports, transformers_version
+    from utils.security import dataset_media, hub_data_files
+
+    calls = []
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    monkeypatch.setenv("PYTHONWARNINGS", "ignore")
+    monkeypatch.setattr(hub_data_files, "install", lambda: None)
+    monkeypatch.setattr(dataset_media, "install", lambda: None)
+    monkeypatch.setattr(transformers_backports, "install", lambda: None)
+    monkeypatch.setattr(
+        transformers_version,
+        "activate_transformers_for_subprocess",
+        lambda *args: calls.append(("default", args[0])),
+    )
+    monkeypatch.setattr(
+        transformers_version,
+        "activate_transformers_for_gguf_training",
+        lambda gguf_file = None: calls.append(("gguf", gguf_file)),
+    )
+
+    def load(config):
+        raise OSError("stop here")
+
+    monkeypatch.setattr(token_preview_worker, "_load_tokenizer", load)
+    commands, replies = queue.Queue(), queue.Queue()
+    commands.put({"id": 1, "text": "hi"})
+    gguf_file = str(tmp_path / "model" / "tiny-Q8_0.gguf")
+    token_preview_worker.run_token_preview_process(
+        cmd_queue = commands,
+        resp_queue = replies,
+        config = {"model_name": "org/model-GGUF", "gguf_file": gguf_file},
+    )
+    assert calls == [("gguf", gguf_file)]
+    assert replies.get_nowait()["fatal"] is True
