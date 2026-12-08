@@ -139,6 +139,24 @@ def _global_module_hooks():
     )
 
 
+def _vocab_parallel_head(unwrapped, head):
+    """``(unwrapped, (weight, None))`` for a tensor parallel vocab-parallel lm_head still holding its shard: the
+    zoo kernels route its weight to tp_native's vocab-parallel statistics (LoRA included, no whole logits)."""
+    if head is None or not head.__dict__.get("_unsloth_vocab_parallel"):
+        return None
+    weight = getattr(head, "weight", None)
+    if type(weight).__name__ != "DTensor" or _global_module_hooks():
+        return None
+    if head._forward_hooks or head._forward_pre_hooks or head._backward_hooks:
+        return None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None
+    return unwrapped, (weight, None)
+
+
 def _output_head(trainer, model):
     # FSDP1 frees or reshards the unwrapped head's parameter view outside its own forward.
     if isinstance(model, torch.nn.Module) and _uses_fsdp1(trainer, model):
@@ -157,6 +175,9 @@ def _output_head(trainer, model):
         head = get_head()
     except Exception:
         return None, None
+    vocab_head = _vocab_parallel_head(unwrapped, head)
+    if vocab_head is not None:
+        return vocab_head
     # A LoRA / modules_to_save head computes more than weight @ h; leave it to its own forward.
     if head is None or hasattr(head, "base_layer") or hasattr(head, "modules_to_save"):
         return None, None

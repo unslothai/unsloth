@@ -497,6 +497,9 @@ def _hidden_state_route(model):
         # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
         # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
         modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
+        vocab_route = _vocab_parallel_route(model)
+        if vocab_route is not None:
+            return vocab_route
         if modes and modes != ["expert parallel"]:
             return None
         head, transforms, _ = fused_head(model)
@@ -507,6 +510,36 @@ def _hidden_state_route(model):
         return None
     if head is None or transforms is None or kernel is None:
         return None
+    return head, transforms, kernel
+
+
+def _vocab_parallel_route(model):
+    """The route for a tensor parallel vocab-parallel lm_head: tp_native's vocab-parallel statistics score each rank's
+    vocab slice (LoRA included) and never gather the whole logits; None for any other head."""
+    from .dpo import _global_module_hooks
+    from .rl_replacements import _unsloth_pref_logit_transforms
+    from .tp_native import vocab_parallel_active, vocab_parallel_masked_logprobs
+
+    # teacher_model = "base" holds no modules: its head is the student's (adapter disabled while it scores).
+    unwrapped = _unwrap(model.__dict__.get("_unsloth_student", model))
+    get_head = getattr(unwrapped, "get_output_embeddings", None)
+    head = get_head() if get_head is not None else None
+    if not isinstance(head, torch.nn.Module) or not vocab_parallel_active(head):
+        return None
+    if (
+        _global_module_hooks()
+        or head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+    ):
+        return None
+    transforms = _unsloth_pref_logit_transforms(unwrapped)
+    if transforms is None:
+        return None
+
+    def kernel(hidden, weight, targets, **kwargs):
+        return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
+
     return head, transforms, kernel
 
 
