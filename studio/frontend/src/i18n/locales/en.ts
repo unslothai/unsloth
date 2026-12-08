@@ -4893,8 +4893,6 @@ export const en = {
       offloadPanelPinned: "pinned",
       offloadPanelRunning: "Running",
       offloadPanelLayer: "Layer {index}",
-      offloadPanelOrder: "Layers run left to right. An offloaded layer waits in RAM and is copied to the GPU just before it runs.",
-      offloadPanelSweepNote: "The moving highlight replays one step, slowed down so you can follow it; the numbers are measured on the last step.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Unknown card",
       gradCheckpoint: "Grad Checkpointing",

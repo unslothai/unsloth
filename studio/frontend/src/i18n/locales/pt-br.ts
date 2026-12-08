@@ -4906,8 +4906,6 @@ export const ptBR = {
       offloadPanelPinned: "fixada",
       offloadPanelRunning: "Em execução",
       offloadPanelLayer: "Camada {index}",
-      offloadPanelOrder: "As camadas são executadas da esquerda para a direita. Uma camada descarregada espera na RAM e é copiada para a GPU logo antes de ser executada.",
-      offloadPanelSweepNote: "A janela móvel mostra a ordem em que as camadas são buscadas, desacelerada para ficar visível; os números são medidos no último passo.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Placa desconhecida",
       gradCheckpoint: "Checkpoint de gradiente",

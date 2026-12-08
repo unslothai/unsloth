@@ -5197,13 +5197,10 @@ export const id = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "kedalaman prefetch",
       offloadPanelPinned: "disematkan",
-      offloadPanelSweepNote:
-        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Kartu tidak dikenal",
       offloadPanelRunning: "Berjalan",
       offloadPanelLayer: "Lapisan {index}",
-      offloadPanelOrder: "Lapisan berjalan dari kiri ke kanan. Lapisan yang di-offload menunggu di RAM dan disalin ke GPU sesaat sebelum berjalan.",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "Tukar komputasi dengan memori dengan menghitung ulang aktivasi.",

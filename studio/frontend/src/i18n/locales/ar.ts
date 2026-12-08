@@ -4883,8 +4883,6 @@ export const ar = {
       offloadPanelPinned: "مثبّتة",
       offloadPanelRunning: "قيد التشغيل",
       offloadPanelLayer: "الطبقة {index}",
-      offloadPanelOrder: "تعمل الطبقات من اليسار إلى اليمين. تنتظر الطبقة المُفرَّغة في الذاكرة ثم تُنسخ إلى وحدة الرسوميات قبل تشغيلها مباشرة.",
-      offloadPanelSweepNote: "تُظهر النافذة المتحركة ترتيب جلب الطبقات بعد إبطائها لتكون مرئية؛ أما الأرقام فمقاسة في آخر خطوة.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "بطاقة غير معروفة",
       gradCheckpoint: "نقطة تحقق التدرّج",

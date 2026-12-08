@@ -5214,13 +5214,10 @@ export const cs = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "hloubka předběžného načítání",
       offloadPanelPinned: "připnuto",
-      offloadPanelSweepNote:
-        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
       offloadPanelRunning: "Běží",
       offloadPanelLayer: "Vrstva {index}",
-      offloadPanelOrder: "Vrstvy běží zleva doprava. Přesunutá vrstva čeká v RAM a těsně před během se zkopíruje na GPU.",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Šetří paměť za cenu výpočtů tím, že aktivace počítá znovu.",

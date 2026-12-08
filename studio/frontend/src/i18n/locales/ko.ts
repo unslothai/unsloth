@@ -4855,8 +4855,6 @@ export const ko = {
       offloadPanelPinned: "고정됨",
       offloadPanelRunning: "실행 중",
       offloadPanelLayer: "레이어 {index}",
-      offloadPanelOrder: "레이어는 왼쪽에서 오른쪽으로 실행됩니다. 오프로드된 레이어는 RAM에서 대기하다가 실행 직전에 GPU로 복사됩니다.",
-      offloadPanelSweepNote: "움직이는 창은 레이어를 가져오는 순서를 보이도록 느리게 보여 줍니다. 숫자는 마지막 스텝에서 측정한 값입니다.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "알 수 없는 카드",
       gradCheckpoint: "그래디언트 체크포인팅",

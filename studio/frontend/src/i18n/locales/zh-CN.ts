@@ -4777,8 +4777,6 @@ export const zhCN = {
       offloadPanelPinned: "已固定",
       offloadPanelRunning: "运行中",
       offloadPanelLayer: "第 {index} 层",
-      offloadPanelOrder: "各层从左到右依次运行。被卸载的层先在内存中等待，并在运行前一刻复制到 GPU。",
-      offloadPanelSweepNote: "移动窗口放慢显示各层的取入顺序；数字是上一步的实测值。",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "未知显卡",
       gradCheckpoint: "梯度检查点",

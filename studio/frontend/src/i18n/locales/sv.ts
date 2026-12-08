@@ -5080,8 +5080,6 @@ export const sv = {
       offloadPanelPinned: "låst",
       offloadPanelRunning: "Körs",
       offloadPanelLayer: "Lager {index}",
-      offloadPanelOrder: "Lagren körs från vänster till höger. Ett avlastat lager väntar i RAM och kopieras till GPU:n strax innan det körs.",
-      offloadPanelSweepNote: "Det rörliga fönstret visar i vilken ordning lagren hämtas, saktat ner för att synas; siffrorna är uppmätta på det senaste steget.",
       gradCheckpoint: "Gradientkontrollpunkt",
       gradCheckpointTooltip:
         "Byt beräkningskraft mot minne genom att beräkna aktiveringar igen.",

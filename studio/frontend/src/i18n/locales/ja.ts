@@ -4821,8 +4821,6 @@ export const ja = {
       offloadPanelPinned: "ピン留め",
       offloadPanelRunning: "実行中",
       offloadPanelLayer: "レイヤー {index}",
-      offloadPanelOrder: "レイヤーは左から右へ実行されます。オフロードされたレイヤーは RAM で待機し、実行の直前に GPU へコピーされます。",
-      offloadPanelSweepNote: "移動するウィンドウは層を取り込む順序を、見えるように遅くして示します。数値は直前のステップの実測値です。",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "不明なカード",
       gradCheckpoint: "勾配チェックポイント",

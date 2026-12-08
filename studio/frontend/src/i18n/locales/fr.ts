@@ -4959,8 +4959,6 @@ export const fr = {
       offloadPanelPinned: "épinglée",
       offloadPanelRunning: "En cours",
       offloadPanelLayer: "Couche {index}",
-      offloadPanelOrder: "Les couches s'exécutent de gauche à droite. Une couche déchargée attend en RAM et est copiée sur le GPU juste avant son exécution.",
-      offloadPanelSweepNote: "La fenêtre mobile montre l'ordre de chargement des couches, ralenti pour être visible ; les chiffres sont mesurés sur la dernière étape.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Carte inconnue",
       gradCheckpoint: "Checkpoint de gradient",

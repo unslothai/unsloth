@@ -4949,8 +4949,6 @@ export const de = {
       offloadPanelPinned: "gepinnt",
       offloadPanelRunning: "Läuft",
       offloadPanelLayer: "Schicht {index}",
-      offloadPanelOrder: "Die Schichten laufen von links nach rechts. Eine ausgelagerte Schicht wartet im RAM und wird kurz vor ihrer Ausführung auf die GPU kopiert.",
-      offloadPanelSweepNote: "Das wandernde Fenster zeigt, in welcher Reihenfolge Schichten geholt werden, verlangsamt, damit man es sieht; die Zahlen sind am letzten Schritt gemessen.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Unbekannte Karte",
       gradCheckpoint: "Grad-Checkpoint",

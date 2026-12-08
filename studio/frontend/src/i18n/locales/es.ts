@@ -4942,8 +4942,6 @@ export const es = {
       offloadPanelPinned: "fijada",
       offloadPanelRunning: "En ejecución",
       offloadPanelLayer: "Capa {index}",
-      offloadPanelOrder: "Las capas se ejecutan de izquierda a derecha. Una capa descargada espera en la RAM y se copia a la GPU justo antes de ejecutarse.",
-      offloadPanelSweepNote: "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Tarjeta desconocida",
       gradCheckpoint: "Checkpoint de gradiente",

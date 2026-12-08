@@ -5240,13 +5240,10 @@ export const uk = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "глибина попередньої вибірки",
       offloadPanelPinned: "закріплено",
-      offloadPanelSweepNote:
-        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Невідома карта",
       offloadPanelRunning: "Виконується",
       offloadPanelLayer: "Шар {index}",
-      offloadPanelOrder: "Шари виконуються зліва направо. Вивантажений шар чекає в ОЗП і копіюється на GPU безпосередньо перед запуском.",
       gradCheckpoint: "Контрольні точки градієнта",
       gradCheckpointTooltip:
         "Економить пам’ять ціною обчислень, повторно обчислюючи активації.",

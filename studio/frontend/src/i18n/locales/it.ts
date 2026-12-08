@@ -4942,8 +4942,6 @@ export const it = {
       offloadPanelPinned: "bloccata",
       offloadPanelRunning: "In esecuzione",
       offloadPanelLayer: "Livello {index}",
-      offloadPanelOrder: "I livelli vengono eseguiti da sinistra a destra. Un livello scaricato attende nella RAM e viene copiato sulla GPU poco prima dell'esecuzione.",
-      offloadPanelSweepNote: "La finestra mobile mostra l'ordine in cui i livelli vengono caricati, rallentato per essere visibile; i numeri sono misurati sull'ultimo passo.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Scheda sconosciuta",
       gradCheckpoint: "Checkpoint del gradiente",
