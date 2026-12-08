@@ -974,3 +974,38 @@ def test_a_manual_cpu_load_keeps_two_with_the_new_head(tmp_path, monkeypatch):
 )
 def test_a_target_kept_on_cpu(argv, env, expected):
     assert lc._args_keep_target_on_cpu(argv, env) is expected
+
+
+def test_a_cpu_drafter_keeps_two_with_the_new_head(tmp_path, monkeypatch):
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    depth, charged = _launched_and_priced(tmp_path / "d", Q4, extra_args = ["-ngld", "0"])
+    assert depth == QWEN4_N
+    assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
+
+
+def test_manual_mode_prices_the_depth_it_launches_over_an_inherited_ngl(
+    tmp_path, monkeypatch, capsys
+):
+    from test_spilled_moe_auto_context import _flag
+
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "0")
+    backend, gguf = _placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._n_experts = 256
+
+    backend._read_gguf_metadata = read_qwen4exp
+    cmd = _placement._launch_auto_spec(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-GGUF",
+        speculative_type = "mtp",
+        gpu_memory_mode = "manual",
+        gpu_layers = 999,
+    )["cmd"]
+    assert _flag(cmd, "--spec-draft-n-max") == str(NEW_N), cmd
+    assert f"n_max {NEW_N})" in capsys.readouterr().out

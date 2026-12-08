@@ -30665,10 +30665,15 @@ class LlamaCppBackend:
                         _mtp_eff_n_max = spec_draft_n_max
                     _mtp_new_head = False
                     if _mtp_eff_n_max is None:
+                        # The env the launch classifies placement with (_spec_placement_env).
+                        _depth_env = dict(os.environ)
+                        if gpu_memory_mode == "manual":
+                            self._clear_manual_placement_env(_depth_env)
                         _mtp_new_head = (
                             _mtp_effective not in ("dspark", "dflash")
                             and not (gpu_memory_mode == "manual" and gpu_layers == 0)
-                            and not _args_keep_target_on_cpu(extra_args, os.environ)
+                            and not _args_keep_target_on_cpu(extra_args, _depth_env)
+                            and not _extra_args_draft_offloaded_to_cpu(extra_args, env = _depth_env)
                         ) and self._qwen4_new_mtp_head(
                             (model_identifier, hf_repo, self._gguf_path),
                             model_path,
@@ -37006,6 +37011,7 @@ class LlamaCppBackend:
                         )
                         or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
                         or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
+                        or _extra_args_draft_offloaded_to_cpu(extra_args, env = _spec_placement_env)
                     ),
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
