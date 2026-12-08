@@ -266,7 +266,9 @@ class FastLanguageModel(FastCPUModel):
         except Exception as error:
             # As the GPU loaders: name the transformers release a model type needs.
             if "architecture" in str(error):
-                minimum = _import_without_triton("models._transformers_minimum")
+                minimum = _load_by_file(
+                    "_cpu_transformers_minimum", "models", "_transformers_minimum.py"
+                )
                 minimum._raise_if_transformers_too_old(str(error))
             raise
 

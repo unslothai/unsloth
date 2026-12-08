@@ -2338,6 +2338,8 @@ def _packed_config_archs():
 
 
 def gguf_packed_retry_kwargs(error, kwargs):
+    if getattr(error, "_unsloth_transformers_minimum", False):
+        return None  # the installed transformers lacks the model type: a packed load cannot help
     arch = packed_only_gguf_arch(error)
     if arch is None:
         return None

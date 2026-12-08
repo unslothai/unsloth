@@ -13,6 +13,7 @@ _NAMES = {
     "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
     "_transformers_model_types",
     "_raise_if_transformers_too_old",
+    "TransformersTooOldError",
 }
 
 
@@ -22,13 +23,13 @@ def _load_helper(registered = ()):
     nodes = [
         n
         for n in tree.body
-        if (isinstance(n, ast.FunctionDef) and n.name in _NAMES)
+        if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in _NAMES)
         or (
             isinstance(n, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id in _NAMES for t in n.targets)
         )
     ]
-    assert len(nodes) == 3
+    assert len(nodes) == 4
     ns = {"re": re, "transformers_version": "5.18.0"}
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(MINIMUM), "exec"), ns)
     ns["_transformers_model_types"] = lambda: frozenset(registered)
@@ -126,12 +127,21 @@ class _FakeCPUModel:
 
 
 _cpu_init.FastCPUModel = _FakeCPUModel
-try:
-    _cpu_init.FastLanguageModel.from_pretrained("unsloth/Inkling-2-Mini")
-    error = None
-except Exception as e:
-    error = [type(e).__name__, str(e)]
-print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "error": error}))
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+
+errors = {}
+for registered in (False, True):
+    if registered:
+        CONFIG_MAPPING_NAMES["inkling2_loop"] = "Inkling2LoopConfig"
+    else:
+        CONFIG_MAPPING_NAMES.pop("inkling2_loop", None)
+    try:
+        _cpu_init.FastLanguageModel.from_pretrained("unsloth/Inkling-2-Mini")
+        errors[str(registered)] = None
+    except Exception as e:
+        errors[str(registered)] = [type(e).__name__, str(e), isinstance(e, ImportError)]
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "errors": errors,
+                             "gpu_stack": "unsloth.models.loader" in sys.modules}))
 """
 
 
@@ -172,11 +182,9 @@ def test_cpu_loader_names_the_minimum():
     if probe["device_type"] != "cpu":
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
     assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
-    from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
-
-    if "inkling2_loop" in CONFIG_MAPPING_NAMES:
-        assert probe["error"][0] == "ValueError"  # registered: not a version issue
-    else:
-        assert probe["error"][0] == "ImportError", probe["error"]
-        assert "does not support Inkling 2" in probe["error"][1]
-        assert '"transformers>=5.24.0"' in probe["error"][1]
+    unregistered, registered = probe["errors"]["False"], probe["errors"]["True"]
+    assert unregistered[2], unregistered  # an ImportError, as on the GPU loaders
+    assert "does not support Inkling 2" in unregistered[1]
+    assert '"transformers>=5.24.0"' in unregistered[1]
+    assert registered[0] == "ValueError"  # registered: not a version issue
+    assert not probe["gpu_stack"]  # the CPU backend never imports the GPU loaders

@@ -6,7 +6,16 @@ import re
 
 from transformers import __version__ as transformers_version
 
-__all__ = ["_MIN_TRANSFORMERS_FOR_MODEL_TYPE", "_raise_if_transformers_too_old"]
+__all__ = [
+    "TransformersTooOldError",
+    "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
+    "_raise_if_transformers_too_old",
+]
+
+
+class TransformersTooOldError(ImportError):
+    # Final: the GGUF packed retry must not replace it (its own refusals name older minimums).
+    _unsloth_transformers_minimum = True
 
 
 # (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
@@ -31,7 +40,7 @@ def _raise_if_transformers_too_old(autoconfig_error):
         # Probe the registry, not the version (dev builds parse above the release): a transformers that registers
         # the type can still refuse it (e.g. its GGUF loader), which is not a version issue.
         if match and match.group(0) not in _transformers_model_types():
-            raise ImportError(
+            raise TransformersTooOldError(
                 f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
                 f"The minimum required version is {minimum}.\n"
                 f'Try `pip install --upgrade "transformers>={minimum}"`\n'

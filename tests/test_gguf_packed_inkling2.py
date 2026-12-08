@@ -405,6 +405,23 @@ def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
         mapping(SimpleNamespace())
 
 
+@pytest.mark.parametrize("gguf_packed", [None, False])
+def test_named_minimum_is_not_retried_packed(gguf_packed):
+    # The loaders' minimum check raises from the GGUF refusal: retrying packed would replace it.
+    from unsloth.models._transformers_minimum import TransformersTooOldError
+
+    kwargs = {"gguf_file": "m.gguf"}
+    if gguf_packed is not None:
+        kwargs["gguf_packed"] = gguf_packed
+    try:
+        try:
+            raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+        except ValueError:
+            raise TransformersTooOldError("Unsloth: ... does not support Inkling 2.")
+    except ImportError as error:
+        assert gp.gguf_packed_retry_kwargs(error, dict(kwargs)) is None
+
+
 def test_config_builder_stays_usable_for_the_tokenizer():
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
