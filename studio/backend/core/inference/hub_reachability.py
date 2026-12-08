@@ -63,6 +63,14 @@ def hub_unanswered(exc: BaseException) -> bool:
     except ImportError:
         pass
     try:
+        import requests
+
+        # huggingface_hub 0.x: the body dropped mid-response.
+        if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+            return True
+    except ImportError:
+        pass
+    try:
         from huggingface_hub.errors import OfflineModeIsEnabled
         if isinstance(exc, OfflineModeIsEnabled):
             return True

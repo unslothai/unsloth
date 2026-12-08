@@ -94,6 +94,9 @@ def test_hub_unanswered_classification():
     assert reach.hub_unanswered(httpx.ReadError("reset"))
     assert reach.hub_unanswered(httpx.RemoteProtocolError("closed early"))
     assert not reach.hub_unanswered(httpx.ProxyError("proxy"))
+    import requests
+
+    assert reach.hub_unanswered(requests.exceptions.ChunkedEncodingError("dropped"))
 
 
 # --- transformers' Mistral regex probe -----------------------------------------------------------------------------
