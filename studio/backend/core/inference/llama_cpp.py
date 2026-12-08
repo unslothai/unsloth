@@ -42236,8 +42236,9 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
-            if self._spec_drafter_kind == "dflash":
+            if self._spec_drafter_kind == "dflash" and gpus:
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
+                # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
                 return _dflash_default_draft_n_max(
                     dflash_draft_path, backend = self._mtp_draft_gpu_backend(binary), spilled = spilled
                 )

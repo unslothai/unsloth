@@ -142,3 +142,21 @@ def test_mtp_loads_keep_the_mtp_rule(monkeypatch):
     assert "draft-mtp" in flags
     assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
     assert not called
+
+
+def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
+    flags = backend._build_speculative_flags(
+        speculative_type = "dflash",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = "org/qwen4-test-gguf",
+        model_path = None,
+        gpus = False,
+        binary = "/fake/llama-server",
+        dflash_draft_path = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf"),
+    )
+    assert "draft-dflash" in flags
+    assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
