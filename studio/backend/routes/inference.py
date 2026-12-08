@@ -19823,14 +19823,12 @@ _pending_load_attempts: dict[str, _ScopedLoadAttempt] = {}
 
 
 def model_load_in_flight() -> bool:
-    """A /load is registered and not finished. A large GGUF load can starve /api/liveness of
-    answers for tens of seconds, so the desktop watchdog must see it as busy (#22198)."""
+    """A large GGUF load can starve /api/liveness for tens of seconds; the watchdog must see it as busy (#22198)."""
     return bool(_pending_load_attempts)
 
 
 def _log_model_loads_in_flight(count: int) -> None:
-    """One line per load start and end. The desktop watchdog reads it from stdout, so it knows a
-    load is running even when no liveness probe answered between the load starting and the stall."""
+    """Read from stdout by the desktop watchdog (commands.rs), which may see no probe answer before the stall."""
     logger.info("model_loads_in_flight", count = count)
 
 

@@ -84,9 +84,8 @@ fn watchdog_may_still_act(
     current_generation == watched_generation && has_owned && !shutting_down
 }
 
-/// The backend logs `model_loads_in_flight` with a count on every model load start and end. A
-/// large GGUF load can stall the backend before any probe answers with the busy marker (#22198),
-/// so the watchdog also reads the latest count from the backend's own stdout.
+/// Latest `model_loads_in_flight` count on backend stdout: a load can stall the backend before any
+/// probe reports the busy marker (#22198).
 fn backend_logs_show_model_load<'a>(logs: impl DoubleEndedIterator<Item = &'a String>) -> bool {
     const EVENT: &str = "\"model_loads_in_flight\"";
     const COUNT: &str = "\"count\":";
@@ -1582,7 +1581,6 @@ mod tests {
     #[test]
     fn a_model_load_logged_on_stdout_widens_the_stall_budget() {
         let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        // The exact line the backend prints when a load starts and ends.
         let started = r#"[backend] {"timestamp": "2026-12-08T08:26:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 1}"#;
         let finished = r#"[backend] {"timestamp": "2026-12-08T08:29:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 0}"#;
         let other =
@@ -1595,7 +1593,6 @@ mod tests {
         assert!(!super::backend_logs_show_model_load(
             lines(&[started, finished, other]).iter()
         ));
-        // A second load that starts after the first one ended.
         assert!(super::backend_logs_show_model_load(
             lines(&[started, finished, started]).iter()
         ));
