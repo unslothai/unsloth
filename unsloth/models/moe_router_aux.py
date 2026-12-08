@@ -235,9 +235,17 @@ def _takes_standard_arguments(fn) -> bool:
     )
 
 
+def _decoder_of(owner):
+    """The backbone the owner's forward calls: .model, else Hugging Face's base_model (DBRX: transformer)."""
+    decoder = getattr(owner, "model", None)
+    if not isinstance(decoder, torch.nn.Module):
+        decoder = getattr(owner, "base_model", None)
+    return decoder if isinstance(decoder, torch.nn.Module) and decoder is not owner else None
+
+
 def _router_loss_owner(model):
-    """The module whose forward calls load_balancing_loss_func: the CausalLM, or a composite (Qwen3.5 MoE)
-    that reads the coefficient from its text config."""
+    """The module whose forward calls load_balancing_loss_func: the CausalLM, or one reading the coefficient
+    from its (text) config (Qwen3.5 MoE) or naming it aux_loss_coef (JetMoE)."""
     from ..context_parallel import _causal_lm, _forward_globals
 
     inner = _causal_lm(model)
@@ -246,11 +254,11 @@ def _router_loss_owner(model):
     for module in model.modules():
         config = getattr(module, "config", None)
         text = getattr(config, "text_config", None) or config
-        if getattr(text, "router_aux_loss_coef", None) is None:
-            continue
-        if isinstance(getattr(module, "model", None), torch.nn.Module) and (
-            _forward_globals(module) is not None
+        if all(
+            getattr(text, name, None) is None for name in ("router_aux_loss_coef", "aux_loss_coef")
         ):
+            continue
+        if _decoder_of(module) is not None and _forward_globals(module) is not None:
             return module
     return None
 
@@ -273,7 +281,7 @@ def install_packed_router_aux_mask(model) -> bool:
         from ..context_parallel import _forward_globals
 
         inner = _router_loss_owner(model)
-        decoder = getattr(inner, "model", None) if inner is not None else None
+        decoder = _decoder_of(inner) if inner is not None else None
         if not isinstance(decoder, torch.nn.Module):
             return False
         scope = _forward_globals(inner)

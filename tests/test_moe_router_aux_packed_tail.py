@@ -555,3 +555,62 @@ def test_prepended_prompt_rows_are_not_cut(restore_globals):
     assert out.router_logits[0].shape[0] == sum(_LENS) + virtual
     base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
     torch.testing.assert_close(out.aux_loss, base(out.router_logits, _E, _K, None))
+
+
+def _family(name):
+    if name == "jetmoe":
+        from transformers import JetMoeConfig, JetMoeForCausalLM
+        config = JetMoeConfig(
+            vocab_size = 97,
+            hidden_size = 32,
+            num_hidden_layers = 2,
+            num_key_value_heads = 2,
+            kv_channels = 8,
+            intermediate_size = 32,
+            num_local_experts = 4,
+            num_experts_per_tok = 2,
+            output_router_logits = True,
+            max_position_embeddings = 128,
+        )
+        cls = JetMoeForCausalLM
+    else:
+        from transformers import DbrxConfig, DbrxForCausalLM
+        config = DbrxConfig(
+            d_model = 32,
+            n_heads = 4,
+            n_layers = 2,
+            max_seq_len = 128,
+            vocab_size = 97,
+            attn_config = {"kv_n_heads": 2, "rope_theta": 10000.0, "clip_qkv": 8.0},
+            ffn_config = {"ffn_hidden_size": 32, "moe_num_experts": 4, "moe_top_k": 2},
+            output_router_logits = True,
+        )
+        cls = DbrxForCausalLM
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    return cls(config).eval()
+
+
+@pytest.mark.parametrize("name", ["jetmoe", "dbrx"])
+def test_families_with_other_coefficient_or_decoder_names(name, restore_globals):
+    """JetMoE names the coefficient aux_loss_coef, DBRX its backbone transformer."""
+    try:
+        model = _family(name)
+    except Exception as exc:
+        pytest.skip(f"{name} unavailable: {exc}")
+    scope = _forward_globals(model)
+    saved = scope["load_balancing_loss_func"]
+    base = getattr(saved, "_unsloth_packed_mask_original", saved)
+    if not moe_router_aux._takes_standard_arguments(base):
+        pytest.skip(f"{name}'s loss takes other arguments on this transformers")
+    scope["load_balancing_loss_func"] = base
+    try:
+        assert _install(model)
+        try:
+            out = model(**_packed(_TAIL), output_router_logits = True)
+        except Exception as exc:
+            pytest.skip(f"{name} forward fails on this transformers: {exc}")
+        rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+        torch.testing.assert_close(out.aux_loss, base(rows, 4, 2, None))
+    finally:
+        scope["load_balancing_loss_func"] = saved
