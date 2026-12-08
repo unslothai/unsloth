@@ -499,7 +499,18 @@ export function useTauriBackend() {
   // own, and leave a one-shot intent for the remounted update layer. Each step is the ordinary one,
   // so a refused stop keeps the app attached and a failed start shows the usual startup error.
   async function stopAttachedServerAndUpdate() {
-    if (stoppingRef.current || externalServerPort === null) {
+    const port = externalServerPort;
+    if (stoppingRef.current || port === null) {
+      return;
+    }
+    const { invoke } = await import("@tauri-apps/api/core");
+    // Both checks the update makes, asked while the attached server and its work are still there.
+    if (!(await invoke<boolean>("confirm_backend_update"))) {
+      return;
+    }
+    const blocker = await invoke<string | null>("attached_update_blocker", { port });
+    if (blocker) {
+      toast.error("Could not update", { description: blocker });
       return;
     }
     updateAfterTakeoverRef.current = true;

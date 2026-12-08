@@ -814,6 +814,15 @@ fn backend_update_confirmed(
     }
 }
 
+/// The update's conflict check, ignoring the attached server on `port`: asked before the app stops
+/// that server to update, so it is not interrupted for an update another server would block.
+#[tauri::command]
+pub async fn attached_update_blocker(port: u16) -> Option<String> {
+    crate::preflight::mutation_blocking_backend_ignoring(&[port])
+        .await
+        .map(|conflict| external_conflict_message(&conflict))
+}
+
 #[tauri::command]
 pub async fn confirm_backend_update(app: AppHandle) -> bool {
     // blocking_show parks its thread until the user answers: keep it off the async workers.
