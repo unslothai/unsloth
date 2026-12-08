@@ -782,4 +782,9 @@ def test_tokenizer_retry_fetches_no_other_shards(tmp_path, monkeypatch):
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: fetched.append(a))
     tokenizer = load_gguf_tokenizer_if_missing(str(snapshot), name)
     assert tokenizer is not None and len(tokenizer.get_vocab()) > 1
+    # Another thread's plain read while a load holds the shared reader patch: no model load, no shard scan.
+    import sys
+
+    with gp._extra_gguf_config_archs():
+        sys.modules["transformers.integrations.gguf"].read_gguf_metadata(str(snapshot / name))
     assert fetched == []

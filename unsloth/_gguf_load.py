@@ -6,7 +6,6 @@
 No torch / transformers import at module level: the MLX branch of `unsloth/__init__.py` uses this too.
 """
 
-import contextlib
 import importlib.util
 import os
 
@@ -405,18 +404,7 @@ def _packed_config_scope():
             return None
     except Exception:
         return None
-    return _tokenizer_only_scope(gguf_packed)
-
-
-@contextlib.contextmanager
-def _tokenizer_only_scope(gguf_packed):
-    # The tokenizer is in the first shard: never fetch a split GGUF's other shards for it.
-    reset = gguf_packed._HUB_OPTIONS.set((True, None))
-    try:
-        with gguf_packed._extra_gguf_config_archs():
-            yield
-    finally:
-        gguf_packed._HUB_OPTIONS.reset(reset)
+    return gguf_packed._extra_gguf_config_archs()
 
 
 def _packed_only_arch(error):

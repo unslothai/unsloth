@@ -2262,6 +2262,8 @@ def gguf_dense_load_goes_packed(
 
 
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
+# Set by model loads only: a tokenizer read in any thread never scans (or fetches) split GGUF shards.
+_SCAN_GGUF_SPLITS = contextvars.ContextVar("_unsloth_scan_gguf_splits", default = False)
 _AUTOCONFIG_HOOKED = []
 
 
@@ -2517,6 +2519,7 @@ def gguf_packed_config_scope(fn):
         if base:
             names.add(base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
+        scan = _SCAN_GGUF_SPLITS.set(True)
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
                 with _extra_gguf_config_archs():
@@ -2548,6 +2551,7 @@ def gguf_packed_config_scope(fn):
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
         finally:
+            _SCAN_GGUF_SPLITS.reset(scan)
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
@@ -2888,6 +2892,8 @@ def _split_aware_gguf_metadata():
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
+        if not _SCAN_GGUF_SPLITS.get():
+            return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
         except Exception:
@@ -4365,11 +4371,15 @@ def gguf_packed_load(gguf_path = None):
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
-    with _gguf_packed_patches():
-        if gguf_path is not None:
-            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
-            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
-        yield
+    scan = _SCAN_GGUF_SPLITS.set(True)
+    try:
+        with _gguf_packed_patches():
+            if gguf_path is not None:
+                import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+                _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
+            yield
+    finally:
+        _SCAN_GGUF_SPLITS.reset(scan)
 
 
 @_shared_patches
