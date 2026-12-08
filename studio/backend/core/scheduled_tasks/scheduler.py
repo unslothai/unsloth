@@ -33,7 +33,15 @@ _POLL_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 1.0
 _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
+# A run ends after this long without progress, as Chat's background runs do; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+# Comments the stream sends while the model is still working. `: keep-alive` is also sent while stalled.
+_PROGRESS_MARKERS = (
+    b": tool-heartbeat",
+    b": prefill-progress",
+    b": admission-wait",
+    b": admission-done",
+)
 _CANCEL_GRACE_SECONDS = 10.0
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
@@ -734,6 +742,45 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     }
 
 
+def _shows_progress(chunk: Any) -> bool:
+    """A data line or a progress comment: the model is still working on the run."""
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and (not line.startswith(b":") or line.startswith(_PROGRESS_MARKERS)):
+            return True
+    return False
+
+
+def _streamed_model(chunk: Any) -> Optional[str]:
+    """The model a stream's data chunk names, which a collected reply would otherwise lose."""
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        if line.startswith(b"data:"):
+            try:
+                model = json.loads(line[len(b"data:") :]).get("model")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(model, str) and model:
+                return model
+    return None
+
+
+async def _stamping_progress(chunks: Any, stamp: Any, seen: Optional[dict] = None):
+    """Relay a reply's stream unchanged, stamping each chunk that shows progress."""
+    try:
+        async for chunk in chunks:
+            if _shows_progress(chunk):
+                stamp()
+                if seen is not None and "model" not in seen and (model := _streamed_model(chunk)):
+                    seen["model"] = model
+            yield chunk
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 def _pins_local_model(model: Optional[str]) -> bool:
     from routes.inference import _connection_model_ref
     return bool(model) and _connection_model_ref(model) is None
@@ -781,7 +828,15 @@ async def generate_answer(
     if holder is not None:
         holder.pending = swap or carried
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RUN_TIMEOUT_SECONDS
+    # Moved on by every sign of progress, so a slow model that keeps working is not cut off.
+    progressed_at = loop.time()
+
+    def stamp_progress() -> None:
+        nonlocal progressed_at
+        progressed_at = loop.time()
+
+    def time_left() -> float:
+        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
     )
@@ -829,7 +884,7 @@ async def generate_answer(
                     asyncio.to_thread(
                         lambda: (_run_instructions(task, db.now_ms()), _chat_history(task))
                     ),
-                    timeout = max(0.0, deadline - loop.time()),
+                    timeout = time_left(),
                 )
             except TimeoutError:
                 raise RunFailed("timeout") from None
@@ -850,7 +905,9 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    "stream": False,
+                    # Streamed as Chat streams it: its chunks and progress comments show the run is still working.
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
                     # History is budgeted in characters, so a small window must drop turns, not fail.
                     **(
@@ -888,14 +945,21 @@ async def generate_answer(
                         task["ownerSubject"],
                         cancel_on_disconnect = False,
                     )
-                    if provider is not None and isinstance(reply, StreamingResponse):
+                    if isinstance(reply, StreamingResponse):
+                        reply.body_iterator = _stamping_progress(
+                            reply.body_iterator,
+                            stamp_progress,
+                            # A connection run is named by its connection, not by what the provider calls itself.
+                            serving if provider is None else None,
+                        )
+                        # Thinking can arrive as a leading <think> block in content, the form Chat shows; save it apart.
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
                             parse_thinking = payload.enable_thinking is not False,
                         )
                         reply = await _chat_completion_from_connection_stream(reply, payload.model)
-                    elif provider is None:
+                    if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
@@ -909,9 +973,9 @@ async def generate_answer(
                     )
 
             producer = asyncio.ensure_future(produce())
-            done, _ = await asyncio.wait({producer}, timeout = max(0.0, deadline - loop.time()))
-            if not done:
-                raise RunFailed("timeout")
+            while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
+                if not time_left():
+                    raise RunFailed("timeout")
             try:
                 response = producer.result()
             except HTTPException as exc:
@@ -982,7 +1046,7 @@ async def generate_answer(
     return Answer(
         content = content,
         reasoning = message.get("reasoning_content") or "",
-        model = data.get("model") or None,
+        model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
