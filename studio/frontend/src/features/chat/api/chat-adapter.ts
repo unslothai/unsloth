@@ -2495,6 +2495,8 @@ export async function buildLocalTokenCountExtras(
     sandbox_level: sandboxLevel,
     // Off suppresses the loop, and the relay renders no schemas or nudge: same zero.
     max_tool_calls_per_message: maxToolCallsPerMessage,
+    // The completion offers background_task and the background parameter with it.
+    background_tool_calls: true,
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [

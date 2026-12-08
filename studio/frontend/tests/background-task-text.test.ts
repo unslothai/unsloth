@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
@@ -98,4 +99,15 @@ test("durations read naturally", () => {
   assert.equal(formatTaskDurationLong(19), "19 seconds");
   assert.equal(formatTaskDurationLong(120), "2 minutes");
   assert.equal(formatTaskDurationLong(7200), "2 hours");
+});
+
+test("the token count asks for the background tool schemas the completion gets", () => {
+  const adapter = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  const start = adapter.indexOf("export async function buildLocalTokenCountExtras");
+  const countExtras = adapter.slice(start, adapter.indexOf("\n}\n", start));
+  const withTools = countExtras.slice(countExtras.indexOf("enable_tools: true,"));
+  assert.match(withTools, /^\s*background_tool_calls: true,$/m);
 });
