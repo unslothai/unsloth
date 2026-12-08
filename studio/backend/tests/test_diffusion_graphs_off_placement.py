@@ -248,14 +248,6 @@ def test_a_graph_envelope_that_streams_everything_still_tries_the_graph_free_pea
     assert not _place(pipe, free = FREE_6G, total = TOTAL_6G).resident_transformer_mib
 
 
-def test_a_graph_free_peak_too_large_for_any_group_streams_everything(pipe):
-    _prime("step", 2488)
-    _prime("off", 4500)
-    placed = _place(pipe)
-    assert _planned(pipe)
-    assert not placed.resident_transformer_mib
-
-
 def test_requested_block_graphs_are_not_planned_off(monkeypatch):
     import core.inference.diffusion_block_graph as bg
     import core.inference.diffusion_cuda_graph as cg
@@ -331,3 +323,13 @@ def test_a_second_card_in_the_selection_keeps_the_graph_envelope(monkeypatch):
     assert dm._may_split_across_cards(None) is False
     monkeypatch.setattr(mg, "current_selection", lambda: None)
     assert dm._may_split_across_cards(None) is False
+
+
+def test_a_small_host_plan_counts_as_partly_streamed():
+    plan = types.SimpleNamespace(
+        stream_transformer = True,
+        offload_policy = dm.OFFLOAD_GROUP,
+        resident_transformer_mib = 1500,
+        estimates = {"small_host_loaded_transformer_mib": 6922},
+    )
+    assert dm._denoiser_partly_streamed(plan)

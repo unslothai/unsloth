@@ -4933,28 +4933,14 @@ def refine_plan_from_loaded_weights(
             on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
             if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
                 off_labels = {**labels, "graphs": "off"}
-                starved: list = []
-                token = _STARVED_HEADROOM.set(starved)
-                try:
-                    off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
-                finally:
-                    _STARVED_HEADROOM.reset(token)
-                off_headroom = _headroom_mib(off)
-                if starved and not _resident_dit_mib(off):
-                    # the graph-free peak leaves no room for a resident group: it streams everything
-                    off_headroom = max(off_headroom, max(starved))
+                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
                 # Where it keeps more of the denoiser resident, or where the graph-free whole-render peak needs more
                 # room than the envelope read (never reserve below it). Else (no graph peak recorded, so the envelope
                 # read is the static seed) the seed placement stands, as it did before graph-free peaks were read.
-                # neither keeps a group resident: the same placement, so keep the graph envelope's labels
-                kept_any = bool(_resident_dit_mib(on) or _resident_dit_mib(off))
-                if (
-                    kept_any
-                    and _denoiser_partly_streamed(off)
-                    and (
-                        _resident_dit_mib(off) > _resident_dit_mib(on)
-                        or off_headroom > _headroom_mib(on)
-                    )
+                # An unrefined graph-free plan (no room for a resident group) reads no reserve and never wins.
+                if _denoiser_partly_streamed(off) and (
+                    _resident_dit_mib(off) > _resident_dit_mib(on)
+                    or _headroom_mib(off) > _headroom_mib(on)
                 ):
                     labels = off_labels
                     try:
@@ -5003,16 +4989,13 @@ def _denoiser_partly_streamed(plan: Any) -> bool:
     if getattr(plan, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
         return False
     resident = int(getattr(plan, "resident_transformer_mib", None) or 0)
-    dit = (getattr(plan, "estimates", None) or {}).get("loaded_transformer_mib")
+    estimates = getattr(plan, "estimates", None) or {}
+    dit = estimates.get("loaded_transformer_mib") or estimates.get(
+        "small_host_loaded_transformer_mib"
+    )
     if not dit:
         return resident == 0
     return resident < int(dit)
-
-
-# Collects the headroom of a refinement that left no room for any resident group (it returns the plan unrefined).
-_STARVED_HEADROOM: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
-    "unsloth_refine_starved_headroom", default = None
-)
 
 
 def _may_split_across_cards(plan: Any) -> bool:
@@ -5357,8 +5340,16 @@ def prefer_whole_module_offload(
             # the generate guard prices it as main's flat whole-module plan
             kept.pop("calibrated_headroom_mib", None)
         try:
-            # whole-module offload replaces any graph-free group placement: graphs may arm on it
-            pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+            # whole-module offload replaces any graph-free group placement: graphs may arm on it, so the learned-peak
+            # key goes back to graphs:on (resolved to the engaged mode after placement)
+            if pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None):
+                identity = getattr(pipe, "_unsloth_peak_identity", None)
+                if identity and len(identity) >= 3:
+                    pipe._unsloth_peak_identity = (
+                        identity[0],
+                        with_label_part(str(identity[1]), "graphs", "on"),
+                        *identity[2:],
+                    )
         except Exception:  # noqa: BLE001
             pass
         return replace(
@@ -5918,9 +5909,6 @@ def _refine_plan_from_loaded_weights(
         if te_yields and te_room > 0:
             estimates["te_yields_to_edit"] = True
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
-            sink = _STARVED_HEADROOM.get()
-            if sink is not None:
-                sink.append(int(estimates.get("measured_streamed_headroom_mib") or headroom))
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)
