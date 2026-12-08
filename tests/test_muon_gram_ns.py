@@ -289,3 +289,28 @@ def test_replica_tile_agreement_ignores_float16_gram_space_entries():
     # Triton builds without dtypes in the key keep matching on the prefix alone.
     _Syrk.cache = {(2048, 6144, 1, False): "c2"}
     assert M._half_gram_config(_Kernel, key) == 2
+
+
+@pytest.mark.parametrize(
+    "coefficients, ok",
+    [
+        (CO, True),
+        ((2.0, -1.5, 0.5), True),
+        ((48.0, -96.0, 49.0), False),  # 48^3 overflows the float16 accumulator
+        ((64.0, -63.0, 0.0), False),
+        ((torch.tensor(3.4445), -4.7750, 2.0315), False),  # Triton takes `a` as a scalar argument
+    ],
+)
+def test_gram_path_only_for_coefficients_float16_can_hold(monkeypatch, coefficients, ok):
+    M = _load()
+    kernel = _kernel_module()
+    _on_cpu(monkeypatch, M, kernel, _torch_sym_gram)
+    X = torch.zeros(16, 40, dtype = torch.bfloat16)
+    X[0, 0] = 1
+    assert M._gram_gpu_coefficients_ok(coefficients) is ok
+    before = M._GRAM_GPU_CALLS["triton"]
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, coefficients, 3, 1e-7)
+    assert M._GRAM_GPU_CALLS["triton"] == before + int(ok)
+    assert torch.isfinite(out).all()
