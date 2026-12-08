@@ -283,12 +283,28 @@ def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
     return out
 
 
+# diffusion_qwenimage21_qkrope's per-attention mark (TP-2 shards, compiled loads); read here without importing it.
+_QKROPE_MARK = "_unsloth_q21_qkrope"
+
+
+def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
+    """The Q/K-RoPE fusion claims this attention: it runs its own q/k prologue, so this one steps aside whichever
+    of the two wrapped the QKV helper first (never both on one attention)."""
+    if not attn.__dict__.get(_QKROPE_MARK, False):
+        return False
+    try:
+        from .diffusion_qwenimage21_qkrope import wants
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(wants(attn, hidden_states, rotary_emb))
+
+
 def _make_prepare(mod: Any, stock: Any) -> Any:
     @functools.wraps(stock)
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
-        if rotary_emb is None or not active(attn):
+        if rotary_emb is None or not active(attn) or _shard_fused(attn, hidden_states, rotary_emb):
             return stock(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
@@ -325,11 +341,31 @@ def _make_prepare(mod: Any, stock: Any) -> Any:
     return _qwenimage21_prepare_qkv
 
 
+def _unpatched_rmsnorm_forward(forward: Any) -> Any:
+    """The stock forward under the eager tier's compile-safe RMSNorm patch, which ``_stock_norm`` accepts too."""
+    import inspect
+
+    try:
+        from . import diffusion_eager_patches as ep
+    except Exception:  # noqa: BLE001
+        return forward
+    orig = ep._orig_rmsnorm_forward
+    if (
+        forward is not None
+        and orig is not None
+        and getattr(inspect.unwrap(forward), "__code__", None) is ep._rmsnorm_forward.__code__
+    ):
+        return orig
+    return forward
+
+
 def why_unsupported(mod: Any) -> Optional[str]:
     for name, want in _FINGERPRINTS.items():
         obj = mod
         for part in name.split("."):
             obj = getattr(obj, part, None)
+        if name == "RMSNorm.forward":
+            obj = _unpatched_rmsnorm_forward(obj)
         got = source_digest(obj)
         if got not in want:
             return f"{name} differs from the version this was written against ({got})"
@@ -348,14 +384,18 @@ def install(logger: Any = None) -> bool:
         current = getattr(mod, "_qwenimage21_prepare_qkv", None)
         if getattr(current, "__unsloth_q21_eager__", False):
             return True
+        installed = _STOCK.get("installed")
+        if installed is not None and getattr(current, "__unsloth_q21_fused__", False):
+            # the fused-QKV helper wrapped ours after it installed (TP-2 shard fusion): still in the chain
+            return True
         why = why_unsupported(mod)
         if why is not None:
             if logger is not None:
                 logger.info("diffusion.q21_eager: stock eager step kept: %s", why)
             return False
         _STOCK["prepare"] = current
-        _STOCK["rmsnorm_forward"] = mod.RMSNorm.forward
-        mod._qwenimage21_prepare_qkv = _make_prepare(mod, current)
+        _STOCK["rmsnorm_forward"] = _unpatched_rmsnorm_forward(mod.RMSNorm.forward)
+        _STOCK["installed"] = mod._qwenimage21_prepare_qkv = _make_prepare(mod, current)
     return True
 
 
@@ -365,11 +405,33 @@ def uninstall() -> None:
     except Exception:  # noqa: BLE001
         return
     with _LOCK:
-        stock = _STOCK.pop("prepare", None)
-        if stock is not None and getattr(
+        # Only from the top: under another wrapper (the fused-QKV helper) ours stays, and with it its state.
+        if not getattr(
             getattr(mod, "_qwenimage21_prepare_qkv", None), "__unsloth_q21_eager__", False
         ):
+            return
+        stock = _STOCK.pop("prepare", None)
+        _STOCK.pop("installed", None)
+        if stock is not None:
             mod._qwenimage21_prepare_qkv = stock
+
+
+def wanted_on_load(
+    speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool
+) -> bool:
+    """Every load whose renders run eager: the deferred profile's first renders, the eager tier (explicit, or unset
+    speed promoted on ROCm) and an unset-speed ROCm load that never compiles (RDNA W8A8). Never an explicit `off`."""
+    from .diffusion_speed import SPEED_EAGER, SPEED_OFF, normalize_speed_mode
+
+    if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+        return False
+    if deferred or effective_speed == SPEED_EAGER:
+        return True
+    return (
+        speed_mode is None
+        and effective_speed == SPEED_OFF
+        and getattr(target, "backend", None) == "rocm"
+    )
 
 
 def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
@@ -381,8 +443,7 @@ def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
     set_state(transformer, EAGER)
     if logger is not None:
         logger.info(
-            "diffusion.q21_eager: renders before the deferred compile run the fused q/k RMSNorm + RoPE "
-            "and broadcast modulation"
+            "diffusion.q21_eager: eager renders run the fused q/k RMSNorm + RoPE and broadcast modulation"
         )
     return True
 

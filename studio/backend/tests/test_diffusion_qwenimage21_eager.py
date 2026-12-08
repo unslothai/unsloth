@@ -189,3 +189,216 @@ def test_the_eager_tier_rmsnorm_patch_still_takes_the_kernel(monkeypatch):
     assert e._stock_norm(norm)
     monkeypatch.setattr(qmod.RMSNorm, "forward", lambda self, x: x)
     assert not e._stock_norm(norm)
+
+
+# Which loads arm the eager step: every load whose renders run eager, never an explicit `off`.
+_ROCM = types.SimpleNamespace(backend = "rocm", device = "cuda", ordinal = 0)
+_CUDA = types.SimpleNamespace(backend = "cuda", device = "cuda", ordinal = 0)
+
+
+@pytest.mark.parametrize(
+    "speed_mode, effective, target, deferred, want",
+    [
+        (None, "off", _CUDA, True, True),  # the deferred profile's first renders (unchanged)
+        ("eager", "eager", _CUDA, False, True),  # explicit eager tier
+        ("eager", "eager", _ROCM, False, True),
+        (None, "off", _ROCM, False, True),  # unset speed that never compiles on ROCm (RDNA W8A8)
+        ("off", "off", _ROCM, False, False),  # explicit off stays stock
+        ("off", "off", _CUDA, False, False),
+        (None, "off", _CUDA, False, False),
+        ("default", "default", _ROCM, False, False),  # compiled tiers keep their compiled kernels
+        (None, "default", _CUDA, False, False),
+        ("max", "max", _CUDA, False, False),
+    ],
+)
+def test_eager_loads_arm_the_eager_step(speed_mode, effective, target, deferred, want):
+    assert e.wanted_on_load(speed_mode, effective, target, deferred = deferred) is want
+
+
+def test_the_rocm_auto_eager_promotion_arms_the_eager_step(monkeypatch):
+    from core.inference import diffusion_speed as ds
+
+    monkeypatch.setattr(ds, "rocm_auto_eager", lambda target: True)
+    promoted = ds.unset_speed_on_rocm(None, ds.SPEED_OFF, _ROCM, deferred = False, quantized = False)
+    assert promoted == ds.SPEED_EAGER
+    assert e.wanted_on_load(None, promoted, _ROCM, deferred = False)
+
+
+def test_the_load_site_arms_the_eager_step_on_every_eager_load():
+    import ast
+    import inspect
+
+    from core.inference import diffusion
+
+    tree = ast.parse(inspect.getsource(diffusion))
+    gates = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If):
+            continue
+        calls = {
+            n.func.id
+            for n in ast.walk(ast.Module(body = node.body, type_ignores = []))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        if "q21_eager" in calls:
+            gates.append(ast.unparse(node.test))
+    assert gates == [
+        "q21_eager_wanted(speed_mode, effective_speed, target, deferred=speed_deferred)"
+    ]
+
+
+def test_the_kill_switch_keeps_an_eager_load_stock(monkeypatch):
+    monkeypatch.setenv(e.EAGER_FAST_ENV, "0")
+    m = _model()
+    assert e.wanted_on_load("eager", "eager", _ROCM, deferred = False)
+    assert not e.install_for_pipe(types.SimpleNamespace(transformer = m))
+    assert e._ATTR not in m.__dict__
+    assert not getattr(qmod._qwenimage21_prepare_qkv, "__unsloth_q21_eager__", False)
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+def test_installs_after_the_eager_tier_compile_safe_patches(rocm, monkeypatch):
+    """STAGE_LOAD_EAGER swaps RMSNorm.forward before this installs; the stock digest is read through it."""
+    from core.inference import diffusion_eager_patches as ep
+
+    monkeypatch.setattr(e, "is_rocm_torch", lambda _torch: rocm)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_EAGER_PATCHES", raising = False)
+    stock_forward = qmod.RMSNorm.forward
+    ep.uninstall_patches()
+    try:
+        assert ep.install_compile_safe_patches() > 0
+        patched = qmod.RMSNorm.forward
+        assert patched is not stock_forward
+        inp = _valid(_inputs())
+        ref = _render(_model(), inp)
+        assert e.why_unsupported(qmod) is None
+        m = _model()
+        before = e.STATS["mod_broadcast"]
+        assert q.install()
+        assert e.install_for_pipe(types.SimpleNamespace(transformer = m))
+        assert e._STOCK["rmsnorm_forward"] is stock_forward
+        assert qmod.RMSNorm.forward is patched  # the eager tier's patch stays in place
+        assert e._stock_norm(m.transformer_blocks[0].attn.norm_q)
+        got = _render(m, inp)
+        for a, b in zip(ref, got):
+            assert torch.equal(a, b)
+        assert e.STATS["mod_broadcast"] > before
+    finally:
+        ep.uninstall_patches()
+    assert qmod.RMSNorm.forward is stock_forward
+
+
+def test_a_foreign_rmsnorm_forward_still_refuses(monkeypatch):
+    monkeypatch.setattr(qmod.RMSNorm, "forward", lambda self, x: x)
+    assert e.why_unsupported(qmod) is not None
+    assert not e.install()
+
+
+def test_the_qkrope_mark_name_matches():
+    from core.inference import diffusion_qwenimage21_qkrope as qk
+    assert e._QKROPE_MARK == qk._MARK
+
+
+def _bare_helper(monkeypatch):
+    """Start from diffusers' own QKV helper and an empty fused-helper state, whatever earlier tests left wrapped."""
+    import inspect
+
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    e.uninstall()
+    monkeypatch.setattr(q21f, "_STATE", {})
+    monkeypatch.setattr(
+        qmod, "_qwenimage21_prepare_qkv", inspect.unwrap(qmod._qwenimage21_prepare_qkv)
+    )
+    return qmod._qwenimage21_prepare_qkv
+
+
+@pytest.mark.parametrize("eager_first", [True, False])
+def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first, monkeypatch):
+    """An eager TP-2 load installs both: this step at the load site, the Q/K-RoPE shard fusion after placement. In
+    either wrapping order an attention the fusion claims runs only its kernel; an unclaimed one keeps this one."""
+    from core.inference import diffusion_qwenimage21_fused as q21f
+    from core.inference import diffusion_qwenimage21_qkrope as qk
+
+    stock = _bare_helper(monkeypatch)
+    inp = _valid(_inputs())
+    ref = _render(_model(), inp)
+    took = {"qkrope": 0, "eager": 0}
+
+    def eager_kernel(x, norm, freqs):
+        took["eager"] += 1
+        return None  # the stock pair runs: same values
+
+    def qk_kernel(*args):
+        took["qkrope"] += 1
+        return None  # the helper's stock body runs: same values
+
+    monkeypatch.setattr(e, "_norm_rope", eager_kernel)
+    monkeypatch.setattr(qk, "prepare", qk_kernel)
+    monkeypatch.setattr(qk, "wants", lambda attn, hs, rope: bool(attn.__dict__.get(qk._MARK)))
+    try:
+        if eager_first:
+            assert e.install()
+            assert q21f._patch_prepare(None, "qkrope")
+        else:
+            assert q21f._patch_prepare(None, "qkrope")
+            assert e.install()
+        m = _model()
+        assert e.install_for_pipe(types.SimpleNamespace(transformer = m))
+        attns = qk._attention_modules(m)
+        assert len(attns) == 2
+        for attn in attns:
+            attn.__dict__[qk._MARK] = True
+        got = _render(m, inp)
+        for a, b in zip(ref, got):
+            torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-5)
+        assert took["qkrope"] > 0 and took["eager"] == 0
+        attns[0].__dict__.pop(qk._MARK)
+        took.update(qkrope = 0, eager = 0)
+        _render(m, inp)
+        assert took["qkrope"] > 0 and took["eager"] > 0
+    finally:
+        # undo outermost first
+        undo = [e.uninstall, lambda: q21f.release_prepare("qkrope")]
+        for fn in undo if not eager_first else reversed(undo):
+            fn()
+        with q21f._LOCK:
+            q21f._restore_prepare()
+    assert qmod._qwenimage21_prepare_qkv is stock
+
+
+def test_a_later_load_does_not_rewrap_under_the_fused_qkv_helper(monkeypatch):
+    """The fused-QKV helper wrapped ours (shard fusion after placement): the next load's install finds ours in the
+    chain and wraps nothing; uninstall from under the other wrapper leaves both in place."""
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    stock = _bare_helper(monkeypatch)
+    try:
+        assert e.install()
+        assert q21f._patch_prepare(None, "qkrope")
+        outer = qmod._qwenimage21_prepare_qkv
+        assert e.install_for_pipe(types.SimpleNamespace(transformer = _model()))
+        assert qmod._qwenimage21_prepare_qkv is outer
+        e.uninstall()
+        assert qmod._qwenimage21_prepare_qkv is outer
+    finally:
+        q21f.release_prepare("qkrope")
+        e.uninstall()
+        with q21f._LOCK:
+            q21f._restore_prepare()
+    assert qmod._qwenimage21_prepare_qkv is stock
+
+
+def test_the_load_site_installs_before_tp2_placement():
+    """Studio's order on an eager TP-2 load: this step at the load site, then TP-2 placement (and any shard fusion
+    after it), so the fused-QKV helper wraps ours. Either order is safe (the test above), this pins the usual one."""
+    import inspect
+
+    from core.inference import diffusion
+
+    src = inspect.getsource(diffusion)
+    site = src.index("q21_eager(pipe, logger)")
+    place = src.index("_tp2_place(", site)
+    engage = src.index("_tp2_engage(", site)
+    assert site < min(place, engage)
+    assert src.count("q21_eager(pipe, logger)") == 1
