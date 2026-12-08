@@ -208,7 +208,7 @@ def export(
 ) -> list:
     """The shippable tables in a card's race cache file ``table``: one per race cache key, raced points only (buckets a
     serving point lent its tile to and seeded shapes never ran here are left out)."""
-    from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key
+    from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key, _sources_digest
 
     out = []
     for ckey, entry in table.items():
@@ -243,6 +243,8 @@ def export(
                 "key": seed_key(ckey, mem_gib),
                 "card": dict(card, name = fields[0], capability = fields[1], mem_gib = int(mem_gib)),
                 "source": dict(source or {}),
+                # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
+                "race_code": _sources_digest(None),
                 "race": race,
                 "rows": {s: list(b) for s, b in rows.items() if s in race and isinstance(b, list)},
             }
@@ -250,9 +252,37 @@ def export(
     return out
 
 
+def file_name(doc: dict) -> str:
+    """``<card>_<GiB>g_<key hash>.json``: one file per card model and build."""
+    import hashlib
+
+    name = doc["card"]["name"].replace("NVIDIA ", "").replace(" ", "_").lower()
+    return f"{name}_{doc['card']['mem_gib']}g_{hashlib.sha256(doc['key'].encode()).hexdigest()[:10]}.json"
+
+
+def stale_reasons(doc: dict) -> list:
+    """Why a shipped table can no longer match this code (CPU only): its race code digest, or the Triton tiles its key
+    names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked only at run time."""
+    from . import diffusion_int8_gemm as g8
+
+    out = []
+    if doc.get("race_code") != g8._sources_digest(None):
+        out.append(f"race code {doc.get('race_code')} != {g8._sources_digest(None)}")
+    fields = doc["key"].split("|")
+    try:
+        cap = tuple(int(x) for x in fields[1].split("."))
+    except ValueError:
+        return out + [f"capability {fields[1]!r}"]
+    want = g8.arch_config(cap)
+    if want is not None:
+        today = next((f for f in fields if f.startswith("today=")), "")
+        if not today.startswith(f"today={want}+{g8.shape_tiles(cap)}+fix="):
+            out.append(f"{today} != today={want}+{g8.shape_tiles(cap)}+fix=...")
+    return out
+
+
 def _main(argv: Optional[list] = None) -> int:
     import argparse
-    import hashlib
 
     ap = argparse.ArgumentParser(description = "Export a card's race cache as pre-raced tables.")
     ap.add_argument("cache", help = "diffusion_int8_cutlass_race.json of a card that ran the race")
@@ -268,9 +298,9 @@ def _main(argv: Optional[list] = None) -> int:
     os.makedirs(a.out, exist_ok = True)
     docs = export(table, a.mem_gib, {"note": a.source} if a.source else None)
     for doc in docs:
-        name = doc["card"]["name"].replace("NVIDIA ", "").replace(" ", "_").lower()
-        digest = hashlib.sha256(doc["key"].encode()).hexdigest()[:10]
-        path = Path(a.out) / f"{name}_{doc['card']['mem_gib']}g_{digest}.json"
+        path = Path(a.out) / file_name(doc)
+        for why in stale_reasons(doc):
+            print(f"warning: {path.name}: {why} (export with the build that raced)")
         path.write_text(json.dumps(doc, indent = 1, sort_keys = True) + "\n", encoding = "utf-8")
         print(path, len(doc["race"]), "shape(s)")
     return 0 if docs else 1

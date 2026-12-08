@@ -261,13 +261,25 @@ def test_export_ships_raced_points_only(monkeypatch):
     assert pre._valid(doc)
 
 
+def _shipped():
+    return [(p, json.loads(p.read_text(encoding = "utf-8"))) for p in sorted(pre._DIR.glob("*.json"))]
+
+
 def test_shipped_tables_load_and_are_packaged():
     pre.tables.cache_clear()
-    files = sorted(pre._DIR.glob("*.json"))
-    for path in files:
-        doc = json.loads(path.read_text(encoding = "utf-8"))
+    files = _shipped()
+    assert files, "no shipped table"
+    for path, doc in files:
         assert pre._valid(doc), path.name
-        assert doc["key"].split("|")[2] == f"mem_gib={doc['card']['mem_gib']}", path.name
+        fields = doc["key"].split("|")
+        # the key names the card the file says it is, and the file name is that key's
+        assert fields[:3] == [
+            doc["card"]["name"],
+            doc["card"]["capability"],
+            f"mem_gib={doc['card']['mem_gib']}",
+        ], path.name
+        assert path.name == pre.file_name(doc), path.name
+        assert not any(f.startswith(pre._LOCAL_FIELDS) for f in fields), path.name
     assert len(pre.tables()) == len(files)
     root = pathlib.Path(pre.__file__).resolve().parents[4]
     assert (
@@ -281,3 +293,30 @@ def test_the_seed_module_stays_out_of_the_race_key():
     names = {n for ns in g8._RACE_SOURCES.values() for n in ns}
     assert "_plan_or_defer" not in names and "seed" not in names
     assert "diffusion_int8_cutlass_preraced" not in g8._RACE_SOURCES
+
+
+def test_shipped_tables_match_this_race_code_and_tiles():
+    """A race code edit (``_RACE_SOURCES``) or an arch tile table edit re-races every card and makes each shipped
+    table dead weight that no card matches. Re-export the tables from a card that raced on the new code, or drop them."""
+    for path, doc in _shipped():
+        assert pre.stale_reasons(doc) == [], f"{path.name}: re-export or drop it"
+
+
+@pytest.mark.parametrize("edit", ["race_code", "tiles"])
+def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
+    key = pre.seed_key(
+        CKEY.replace("|8.6|", "|8.9|").replace("today=(64, 128)+()", "today=X+()"), 24
+    )
+    doc = dict(_doc(key), race_code = g8._sources_digest(None))
+    want = g8.arch_config((8, 9))
+    doc["key"] = doc["key"].replace("today=X", f"today={want}")
+    assert pre.stale_reasons(doc) == []
+    if edit == "race_code":
+        monkeypatch.setattr(g8, "_RACE_FORMAT", g8._RACE_FORMAT + 1)
+        g8._sources_digest.cache_clear()
+    else:
+        monkeypatch.setattr(g8, "arch_config", lambda cap: (128, 64, 64, 4, 4, 2))
+    try:
+        assert pre.stale_reasons(doc)
+    finally:
+        g8._sources_digest.cache_clear()
