@@ -150,7 +150,7 @@ test("the reasoning header says Worked for", async () => {
 });
 
 test("a chat row carries its own actions, revealed by hovering it", async () => {
-  const start = PAGE.indexOf("{chats.map((chat) => {");
+  const start = PAGE.indexOf("const chatPinned = pinnedChatIdSet.has(chat.id);");
   assert.notEqual(start, -1, "the chat list moved");
   const row = PAGE.slice(start, PAGE.indexOf("</DropdownMenu>", start));
   assert.match(row, /className="group\/chat-row /);
@@ -211,7 +211,7 @@ test("the chat menu writes through the shared chat helpers", () => {
 });
 
 test("the chat menu carries the sidebar's items, without the move", () => {
-  const start = PAGE.indexOf("{chats.map((chat) => {");
+  const start = PAGE.indexOf("const chatPinned = pinnedChatIdSet.has(chat.id);");
   const menu = PAGE.slice(
     PAGE.indexOf("<DropdownMenuContent", start),
     PAGE.indexOf("</DropdownMenuContent>", start),
@@ -301,4 +301,11 @@ test("the page renders no untranslated text", async () => {
   assert.equal(PAGE.match(/toast\.(?:error|info)\("/), null);
   assert.match(PAGE, /return then\.toLocaleDateString\(locale, \{/);
   assert.match(PAGE, /formatRelativeTime\(locale, -dayDiff, "day"\)/);
+});
+
+test("project folders stay reachable in an empty project, and a menu-made folder files its chat", () => {
+  assert.doesNotMatch(PAGE, /chats\.length === 0 \? \(/);
+  assert.match(PAGE, /newProjectFolderAt\(project\.id, null, chat\.id\)/);
+  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog()"));
+  assert.match(commit.slice(0, commit.indexOf("\n  }\n")), /setChatProjectFolder\(dialog\.chatId, id\)/);
 });
