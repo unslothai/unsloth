@@ -1246,7 +1246,8 @@ def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     assert answer == Answer(content = "Dawn light.", reasoning = "Short.", model = "gemma-3")
     payload = producer.payload
     assert "model" not in payload.model_fields_set
-    assert payload.stream is False
+    # Streamed as Chat streams it, so the run can see the model is still working.
+    assert payload.stream is True
     assert payload.tool_choice == "none" and payload.enabled_tools == []
     assert payload.cancel_id == "run-1"
     system, user = payload.messages
@@ -2637,6 +2638,106 @@ def test_a_run_that_never_answers_is_stopped(monkeypatch):
         generate(monkeypatch, producer, cancel_event = cancel_event)
     assert failure.value.code == "timeout"
     assert cancel_event.is_set() and producer.cancelled
+
+
+def _local_stream(*parts, pause = 0.0):
+    """A local model's reply stream: bytes as sent, with a pause before each."""
+    from fastapi.responses import StreamingResponse
+
+    async def chunks():
+        for part in parts:
+            await asyncio.sleep(pause)
+            yield part.encode()
+
+    return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
+    chunk = {"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
+    # Each step comes within the limit, but together they take far longer than it.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(
+        ": prefill-progress\n\n",
+        ": tool-heartbeat\n\n",
+        _delta("Server "),
+        _delta("is fine."),
+        "data: [DONE]\n\n",
+        pause = 0.1,
+    )
+    producer = FakeProducer(stream)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen4-35B-A3B-GGUF"
+    )
+
+    answer = generate(monkeypatch, producer)
+
+    assert answer.content == "Server is fine."
+    # The collected reply keeps the name the stream gave the model, as a non-streamed reply did.
+    assert answer.model == "Qwen4-35B-A3B-GGUF"
+
+
+def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
+    # A local stream carries thinking as a leading <think> block, the form Chat shows.
+    stream = _local_stream(
+        _delta("<think>Check the server.</think>"),
+        _delta("All good."),
+        "data: [DONE]\n\n",
+    )
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("All good.", "Check the server.")
+
+
+def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+    # A wedged engine still gets keep-alives, so they must not count as progress.
+    stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
+    cancel_event = threading.Event()
+
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, FakeProducer(stream), cancel_event = cancel_event)
+
+    assert failure.value.code == "timeout"
+    assert cancel_event.is_set()
+
+
+def test_a_local_run_that_stops_progressing_midway_is_stopped(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+
+    async def stalls():
+        yield _delta("Half ").encode()
+        await asyncio.sleep(3600)
+        yield _delta("never.").encode()
+
+    from fastapi.responses import StreamingResponse
+
+    producer = FakeProducer(StreamingResponse(stalls(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer)
+    assert failure.value.code == "timeout"
+
+
+@pytest.mark.parametrize(
+    "chunk, progress",
+    [
+        (b": keep-alive\n\n", False),
+        (b"\n\n", False),
+        (b": prefill-progress\n\n", True),
+        (b": tool-heartbeat\n\n", True),
+        (b": admission-wait\n\n", True),
+        (b": keep-alive\n\ndata: {}\n\n", True),
+        ("data: [DONE]\n\n", True),
+    ],
+)
+def test_only_data_and_progress_comments_count_as_progress(chunk, progress):
+    assert scheduler_module._shows_progress(chunk) is progress
 
 
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):
