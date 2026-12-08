@@ -142,9 +142,16 @@ def test_compiled_step_splits_without_graph_breaks(name):
             fused_blocks = {id(fused): spec},
         )  # fmt: skip
         step = torch.compile(opt.step, backend = "eager") if compiled else opt.step
-        for g in steps:
-            fused.grad = g.float()
-            step()
+        if compiled:
+            # A break seen only in CI (shared xdist worker): log where it happened, pytest shows it on failure.
+            torch._logging.set_logs(graph_breaks = True)
+        try:
+            for g in steps:
+                fused.grad = g.float()
+                step()
+        finally:
+            if compiled:
+                torch._logging.set_logs()
         out.append(fused.detach().clone())
         if compiled:
             assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])

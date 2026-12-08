@@ -226,8 +226,26 @@ def account_tool_stream(stream):
     return scoped
 
 
-def get_tool_policy() -> Optional[bool]:
+def _tunnel_blocks_tools() -> bool:
+    """A public tunnel runs no tool calls until the owner allows them (Remote & LAN / API screen)."""
+    from utils.host_policy import tunnel_connector_active
+
+    if not tunnel_connector_active():
+        return False
+    from utils.remote_access_settings import remote_access_allows_tools
+
+    return not remote_access_allows_tools()
+
+
+def get_cli_tool_policy() -> Optional[bool]:
+    """The operator's --enable-tools / --disable-tools alone, without the tunnel's tool-call block."""
     if _force_disabled.get():
+        return False
+    return _tool_policy
+
+
+def get_tool_policy() -> Optional[bool]:
+    if _force_disabled.get() or _tunnel_blocks_tools():
         return False
     return _tool_policy
 

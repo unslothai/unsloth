@@ -2593,13 +2593,19 @@ export const es419 = {
         timeFormatDescription: "Muestra las horas en formato de 12 o 24 horas.",
         timeFormatSystem: "Predeterminado del sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
+        timeZone: "Zona horaria",
+        timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
+        time: "Hora",
+        timeDescription: "Formato de reloj y zona horaria de todas las horas que muestra Unsloth.",
+        timeZoneSystem: "Predeterminado del sistema",
+        timeZoneSearch: "Buscar zonas horarias",
+        timeZoneNoResults: "No hay zonas horarias que coincidan",
       },
       notifications: {
         sectionTitle: "Notificaciones",
-        showLoadedModels: "Tarjeta de modelos cargados",
-        showLoadedModelsDescription:
-          "Una tarjeta en la esquina con cada modelo cargado, para descargarlo de la memoria con un clic.",
+        showLoadedModels: "Mostrar tarjeta de modelos cargados",
+        showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription:
           "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",
@@ -2632,6 +2638,12 @@ export const es419 = {
         loadError: "No se pudo cargar la opción de ejecutar al iniciar sesión.",
         saveError:
           "No se pudo actualizar la opción de ejecutar al iniciar sesión.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplicación de escritorio",
+      },
+      transfers: {
+        sectionTitle: "Descargas y subidas",
       },
       power: {
         sectionTitle: "Energía",
@@ -5375,10 +5387,12 @@ export const es419 = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "profundidad de precarga",
       offloadPanelPinned: "fijada",
-      offloadPanelSweepNote:
-        "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Tarjeta desconocida",
+      offloadPanelSweepNote:
+        "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
+      offloadPanelRunning: "En ejecución",
+      offloadPanelLayer: "Capa {index}",
       gradCheckpoint: "Checkpoint de gradiente",
       gradCheckpointTooltip:
         "Intercambia cómputo por memoria recalculando las activaciones.",
@@ -6862,6 +6876,7 @@ export const es419 = {
   },
   desktopUpdate: {
     updatingBackend: "Actualizando el backend...",
+    updatingUnslothAndBackend: "Actualizando Unsloth y el backend...",
     downloadingApp: "Descargando la actualización de la app...",
     installing: "Instalando la actualización...",
     failed: "Error en la actualización",

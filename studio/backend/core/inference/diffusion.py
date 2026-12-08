@@ -3292,9 +3292,12 @@ def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     """A layer split replaced the one-card plan whose partial residency the measured reserve priced. Left in place, a
     conditioned request past it would give the split denoiser on-demand offload hooks onto the primary
     (``hook_resident_denoiser``), pulling every block off its card. True when dropped."""
-    if getattr(plan, "layer_split", None) is None or not getattr(
-        pipe, "_unsloth_measured_reserve", None
-    ):
+    from .diffusion_tp2 import is_installed as _tp2_installed
+
+    split = getattr(plan, "layer_split", None) is not None or _tp2_installed(
+        getattr(pipe, "transformer", None)
+    )
+    if not split or not getattr(pipe, "_unsloth_measured_reserve", None):
         return False
     try:
         pipe._unsloth_measured_reserve = None
@@ -3854,10 +3857,11 @@ def _start_peak_probe(state: Any) -> Any:
     try:
         from .diffusion_measured_peaks import PeakProbe, enabled
         from .diffusion_multigpu import is_split
+        from .diffusion_tp2 import is_installed as _tp2_installed
 
-        if is_split(pipe):
+        if is_split(pipe) or _tp2_installed(getattr(pipe, "transformer", None)):
             # Splits are priced from one-card samples: a padded split sample would raise the shared
-            # max-wins key and decline the next split (Z-Image 2x T4: 1782 vs 1151 MiB).
+            # max-wins key and decline the next split (Z-Image 2x T4: 1782 vs 1151 MiB). TP-2 shards likewise.
             return None
         index = _peak_device_index(state)
         graphs = cuda_graph.live_graph_count(index)
@@ -12925,6 +12929,10 @@ class DiffusionBackend:
                                     fp8_widen_chosen = self._fp8_widen_for(
                                         single_file_path, target, loras
                                     ),
+                                    # a LoRA needs dense Linears: full-precision layers keep their runtime then
+                                    full_precision_storage = comfy_fp8_storage(
+                                        target, lora = _has_active_lora(loras)
+                                    ),
                                 )
                                 comfy_compile = comfy_torchao_quantized(transformer)
                                 if _comfy_fp8_plan is not None and comfy_compile:
@@ -14272,7 +14280,6 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
-                    # UNSLOTH_DIFFUSION_TP=1 (or Krea 2 streaming its denoiser, env unset): sharded over two cards, resident
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
@@ -14293,6 +14300,13 @@ class DiffusionBackend:
                         ),
                         logger,
                     )
+                    from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
+
+                    _tp_tr = getattr(pipe, "transformer", None)
+                    if speed_applied.get("compiled") and _tp2_uncompiled(_tp_tr):
+                        speed_applied["compiled"] = False
+                        for _mark in ("_unsloth_regional_compile_kwargs", "_unsloth_compile_guard"):
+                            _tp_tr.__dict__.pop(_mark, None)
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
                     plan = applied_plan(pipe, plan)
@@ -17839,6 +17853,8 @@ class DiffusionBackend:
             entry["reason"] = (
                 "auto: compiled on the 3rd image this session "
                 "(repeated use amortises the one-time compile)"
+                if speed_applied.get("compiled")
+                else "auto: default speed profile engaged on the 3rd image (the denoiser stays eager)"
             )
         autoopt.record_load_steps(
             audit,
@@ -20839,8 +20855,17 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             "UNSLOTH_DIFFUSION_COMFY_MXFP8=0, or name the LoRA in the API load request (Unsloth then dequantizes "
             "those layers)."
         )
+    from .diffusion_comfy_quant import FULL_PRECISION_MM_ENV, full_precision_layers
     from .diffusion_grouped_int8 import GROUPED_PACKED_ENV, grouped_packed_layers
     from .diffusion_packed_block import PACKED_BLOCK_ENV, packed_block_layers
+
+    if full_precision_layers(getattr(pipe, "transformer", None)):
+        return (
+            "LoRA is not available on this load: the file declares full-precision matmuls for its quantized "
+            "layers and they are kept compact and widened per layer, which cannot carry adapters. Unset "
+            f"{FULL_PRECISION_MM_ENV}, or name the LoRA in the API load request (Unsloth then keeps those layers "
+            "on the quantized runtime)."
+        )
 
     if grouped_packed_layers(getattr(pipe, "transformer", None)):
         return (

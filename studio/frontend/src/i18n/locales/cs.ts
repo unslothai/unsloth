@@ -2575,13 +2575,19 @@ export const cs = {
         timeFormatDescription: "Zobrazovat čas ve 12hodinovém nebo 24hodinovém formátu.",
         timeFormatSystem: "Podle systému",
         timeFormat12: "12hodinový",
-        timeFormat24: "24hodinový",
+        timeFormat24: "24hodinový čas",
+        timeZone: "Časové pásmo",
+        timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
+        time: "Čas",
+        timeDescription: "Formát hodin a časové pásmo pro všechny časy zobrazené v Unsloth.",
+        timeZoneSystem: "Podle systému",
+        timeZoneSearch: "Hledat časová pásma",
+        timeZoneNoResults: "Žádná odpovídající časová pásma",
       },
       notifications: {
         sectionTitle: "Oznámení",
-        showLoadedModels: "Karta načtených modelů",
-        showLoadedModelsDescription:
-          "Karta v rohu se všemi načtenými modely, které lze jedním kliknutím uvolnit.",
+        showLoadedModels: "Zobrazit kartu načtených modelů",
+        showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:
           "Jak často nabízet novou verzi, když je k dispozici.",
@@ -2614,6 +2620,12 @@ export const cs = {
         loadError: "Nastavení spouštění po přihlášení se nepodařilo načíst.",
         saveError:
           "Nastavení spouštění po přihlášení se nepodařilo aktualizovat.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktopová aplikace",
+      },
+      transfers: {
+        sectionTitle: "Stahování a nahrávání",
       },
       power: {
         sectionTitle: "Napájení",
@@ -5316,10 +5328,12 @@ export const cs = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "hloubka předběžného načítání",
       offloadPanelPinned: "připnuto",
-      offloadPanelSweepNote:
-        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
+      offloadPanelSweepNote:
+        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
+      offloadPanelRunning: "Běží",
+      offloadPanelLayer: "Vrstva {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Šetří paměť za cenu výpočtů tím, že aktivace počítá znovu.",
@@ -6787,6 +6801,7 @@ export const cs = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizace backendu...",
+    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu...",
     downloadingApp: "Stahování aktualizace aplikace...",
     installing: "Instalace aktualizace...",
     failed: "Aktualizace se nezdařila",

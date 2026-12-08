@@ -2927,6 +2927,75 @@ _MUON_MARKER = "unsloth_muon"
 _TRUE_VALUES = ("1", "true", "yes")
 _FALSE_VALUES = ("0", "false", "no")
 _announced = False
+_MUON_8BIT_DEFAULT_ENV = "UNSLOTH_MUON_8BIT_DEFAULT"
+
+
+def _distributed_world():
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized():
+            return dist.get_world_size()
+    except Exception:
+        pass
+    try:
+        return int(os.environ.get("WORLD_SIZE", "1") or 1)
+    except ValueError:
+        return 1
+
+
+def default_momentum_8bit(args, model):
+    """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
+    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES + ("off",):
+        return False
+    if model is None or getattr(model, "peft_config", None):
+        return False
+    if _distributed_world() > 1 or _sharded_launch(args):
+        return False
+    try:
+        trainable = [p for p in model.parameters() if p.requires_grad]
+    except Exception:
+        return False
+    # 8-bit momentum needs whole matrices: DTensor weights stay float32, even on one rank.
+    if any(_is_dtensor(p) for p in trainable):
+        return False
+    if len({p.device for p in trainable}) != 1:
+        return False
+    floor = _muon_8bit_min_numel()
+    adamw_ids = adamw_param_ids_for(model)
+    large = [
+        p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
+    ]
+    # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
+    fused = fused_blocks_for(model) if _split_fused_on() else {}
+    if any(id(p) in fused for p in large):
+        return False
+    return any(_on_gpu(p) for p in large)
+
+
+def _sharded_launch(args):
+    if getattr(args, "fsdp", None) or getattr(args, "deepspeed", None):
+        return True
+    return any(
+        os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+        for name in ("ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED")
+    )
+
+
+def _on_gpu(p):
+    return p.is_cuda
+
+
+def resolve_momentum_8bit(
+    args,
+    model,
+    explicit = None,
+    sharded = False,
+):
+    if explicit is not None:
+        return bool(explicit)
+    if sharded:
+        return False
+    return default_momentum_8bit(args, model)
 
 
 def is_muon(optim):
@@ -3087,6 +3156,13 @@ def get_muon_cls_and_kwargs(args, model):
         "fused_blocks": fused_blocks_for(model),
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
+    if "momentum_8bit" not in kwargs and default_momentum_8bit(args, model):
+        kwargs["momentum_8bit"] = True
+        print(
+            "Unsloth: Muon keeps 8-bit momentum for hidden weights of at least "
+            f"{_muon_8bit_min_numel()} elements (full finetuning, one process). "
+            "Set optim_args = 'momentum_8bit=false' or UNSLOTH_MUON_8BIT_DEFAULT=0 for float32 momentum."
+        )
     if not _announced:
         _announced = True
         print(

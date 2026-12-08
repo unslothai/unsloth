@@ -2391,12 +2391,19 @@ export const fr = {
         timeFormatDescription: "Afficher l'heure au format 12 heures ou 24 heures.",
         timeFormatSystem: "Valeur par défaut du système",
         timeFormat12: "12 heures",
-        timeFormat24: "24 heures",
+        timeFormat24: "Format 24 heures",
+        timeZone: "Fuseau horaire",
+        timeZoneDescription: "Afficher l'heure dans le fuseau horaire de votre choix.",
+        time: "Heure",
+        timeDescription: "Format d'horloge et fuseau horaire de toutes les heures affichées dans Unsloth.",
+        timeZoneSystem: "Valeur par défaut du système",
+        timeZoneSearch: "Rechercher un fuseau horaire",
+        timeZoneNoResults: "Aucun fuseau horaire correspondant",
       },
       notifications: {
         sectionTitle: "Notifications",
-        showLoadedModels: "Carte des modèles chargés",
-        showLoadedModelsDescription: "Une carte dans le coin avec chaque modèle chargé, à décharger en un clic.",
+        showLoadedModels: "Afficher la carte des modèles chargés",
+        showLoadedModelsDescription: "Une petite carte dans le coin liste les modèles en mémoire, pour décharger n'importe lequel en un clic.",
         updateReminders: "Rappels de mise à jour",
         updateRemindersDescription: "À quelle fréquence proposer une nouvelle version quand elle est prête.",
         llamaHint: "Modèles de chat et GGUF",
@@ -2431,6 +2438,12 @@ export const fr = {
           "Impossible de charger le réglage de lancement à la connexion.",
         saveError:
           "Impossible de mettre à jour le réglage de lancement à la connexion.",
+      },
+      desktopApp: {
+        sectionTitle: "Application de bureau",
+      },
+      transfers: {
+        sectionTitle: "Téléchargements et envois",
       },
       power: {
         sectionTitle: "Alimentation",
@@ -5060,6 +5073,8 @@ export const fr = {
       offloadPanelDepth: "profondeur de préchargement",
       offloadPanelPinned: "épinglée",
       offloadPanelSweepNote: "La fenêtre mobile montre l'ordre de chargement des couches, ralenti pour être visible ; les chiffres sont mesurés sur la dernière étape.",
+      offloadPanelRunning: "En cours",
+      offloadPanelLayer: "Couche {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Carte inconnue",
       gradCheckpoint: "Checkpoint de gradient",
@@ -6452,6 +6467,7 @@ export const fr = {
   },
   desktopUpdate: {
     updatingBackend: "Mise à jour du backend...",
+    updatingUnslothAndBackend: "Mise à jour d'Unsloth et du backend...",
     downloadingApp: "Téléchargement de la mise à jour de l'application...",
     installing: "Installation de la mise à jour...",
     failed: "Échec de la mise à jour",
