@@ -769,21 +769,48 @@ def test_create_skill_tool_does_not_commit_when_override_clear_fails(isolated_sk
     assert not (home / ".agents" / "skills" / "blocked").exists()
 
 
-def test_catalog_is_bounded_at_complete_entries():
+def test_catalog_is_bounded_and_names_every_skill_that_fits():
     candidates = [{"name": f"skill-{index}", "description": "x" * 300} for index in range(20)]
 
     catalog = skills.format_skill_catalog(candidates)
 
-    *listed, marker = catalog.splitlines()
-    assert len("\n".join(listed).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
-    assert all(line.startswith("- skill-") for line in listed)
-    assert (
-        marker
-        == f"- {20 - len(listed)} more enabled skills not listed; mention one as @skill-name."
-    )
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    *described, names = catalog.splitlines()
+    assert described and all(line.startswith("- skill-") for line in described)
+    assert names.startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    for index in range(20):
+        assert f"skill-{index}" in catalog
+    assert "more enabled skills" not in catalog
     large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
-    assert len(large.splitlines()) > len(listed)
-    assert "more enabled skills" not in skills.format_skill_catalog(candidates[:2])
+    assert len(large.splitlines()) > len(described)
+    assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
+
+
+def test_catalog_counts_only_names_that_cannot_fit():
+    candidates = [{"name": f"skill-{index:04d}", "description": "x"} for index in range(400)]
+
+    *lines, marker = skills.format_skill_catalog(candidates).splitlines()
+
+    assert len("\n".join(lines).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    shown = sum(line.count("skill-") for line in lines)
+    assert marker == f"- {400 - shown} more enabled skills not listed; mention one as @skill-name."
+
+
+def test_catalog_keeps_an_orchestrator_visible_behind_many_helpers():
+    # Discord report: bs-* sorts before bs2, the helpers' descriptions ate the budget
+    # and bs2 was reduced to a count, so the model only ever tried the helpers.
+    helpers = [f"bs-sa{i}" for i in range(1, 9)] + ["bs-fixes", "bs-stub2", "bs-stub3"]
+    candidates = [{"name": name, "description": "Helper step. " * 20} for name in helpers]
+    candidates += [
+        {"name": "bs2", "description": "Orchestrator that runs every bs step. " * 10},
+        {"name": "bs2-selftest", "description": "Self test for bs2."},
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    for skill in candidates:
+        assert skill["name"] in re.split(r"[\s,:]+", catalog)
 
 
 def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp_path):
@@ -812,7 +839,7 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         skills.read_skill_resource("linked", "escape.md", home = home)
 
 
-def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
+def test_catalog_names_an_oversized_entry_without_hiding_later_skills():
     candidates = [
         {"name": "oversized", "description": "界" * 600},
         {"name": "usable", "description": "Use this skill."},
@@ -820,10 +847,9 @@ def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
 
     catalog = skills.format_skill_catalog(candidates)
 
-    assert "oversized" not in catalog
     assert catalog.splitlines() == [
         "- usable: Use this skill.",
-        "- 1 more enabled skills not listed; mention one as @skill-name.",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "oversized",
     ]
 
 
@@ -1438,6 +1464,28 @@ def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
     record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
 
     assert record["valid"] is True and record.get("user_invocable") is expected
+
+
+@pytest.mark.parametrize("value", ["true", '"True"'])
+def test_disable_model_invocation_hides_a_skill_from_the_catalog_only(isolated_skills, value):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+    _write_skill(home, "agents", "plain")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    catalog = skills.format_skill_catalog(skills.enabled_skills(home = home))
+
+    assert record["valid"] is True and record["disable_model_invocation"] is True
+    assert "helper" not in catalog and "- plain: " in catalog
+    assert skills.read_skill_resource("helper", home = home).endswith("Instructions")
+
+
+@pytest.mark.parametrize("value", ["false", "0", "[]"])
+def test_disable_model_invocation_other_values_keep_the_skill_listed(isolated_skills, value):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills(home = home))
 
 
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):

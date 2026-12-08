@@ -33,6 +33,12 @@ A skill whose winning `SKILL.md` sets `user-invocable: false` is agent-only: it 
 in the model's catalog and `read_skill` can load it, but the @ menu leaves it out and a
 typed `@name` for it is plain text, like an unknown name.
 
+A skill that sets `disable-model-invocation: true` is the reverse: it is left out of the
+model's catalog, so the model won't pick it on its own, but `@name` and `read_skill` by
+exact name still load it. Use it for helper skills another skill calls. When the catalog's
+byte budget runs out, skills that don't fit with their description are still listed by
+name.
+
 ## Context and evidence
 
 The secure resource reader provides one full manifest snapshot (no paginated

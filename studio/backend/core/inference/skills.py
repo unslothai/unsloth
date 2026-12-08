@@ -36,6 +36,7 @@ MAX_SKILL_PAGE_CHARS = 8_000
 MIN_SKILL_PAGE_CHARS = 64
 MAX_SKILL_CATALOG_BYTES = 1_536
 LARGE_SKILL_CATALOG_BYTES = 4_096
+SKILL_CATALOG_NAMES_PREFIX = "- Also enabled (read_skill for details): "
 MAX_SKILL_RESOURCE_PATH_BYTES = 400
 MAX_SKILL_PATH_COMPONENTS = 256
 MAX_SKILLS_PER_ROOT = 1_000
@@ -466,6 +467,14 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
     elif not isinstance(user_invocable, bool):
         user_invocable = None
+    # Same Claude Code extension: kept out of the model's catalog, still loadable by name.
+    disable_model_invocation = frontmatter.get("disable-model-invocation")
+    if isinstance(disable_model_invocation, str):
+        disable_model_invocation = {"true": True, "false": False}.get(
+            disable_model_invocation.strip().lower()
+        )
+    elif not isinstance(disable_model_invocation, bool):
+        disable_model_invocation = None
 
     parsed = {
         "name": name,
@@ -475,6 +484,11 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
         **({"user_invocable": user_invocable} if user_invocable is not None else {}),
+        **(
+            {"disable_model_invocation": disable_model_invocation}
+            if disable_model_invocation is not None
+            else {}
+        ),
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
@@ -1148,19 +1162,44 @@ def import_skill_archive(data: bytes, *, home: Optional[Path] = None) -> dict:
 def format_skill_catalog(
     skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
 ) -> str:
-    candidates = enabled_skills() if skills is None else skills
-    lines: list[str] = []
-    size = 0
+    candidates = [
+        skill
+        for skill in (enabled_skills() if skills is None else skills)
+        if skill.get("disable_model_invocation") is not True
+    ]
+    entries = [
+        (skill["name"], f"- {skill['name']}: {' '.join(skill['description'].split())}")
+        for skill in candidates
+    ]
+
+    def size(lines: list[str]) -> int:
+        return len("\n".join(lines).encode("utf-8"))
+
+    def names_line(names: list[str]) -> list[str]:
+        return [SKILL_CATALOG_NAMES_PREFIX + ", ".join(names)] if names else []
+
+    listed: list[int] = []
+    for index, (_, line) in enumerate(entries):
+        if size([entries[i][1] for i in listed] + [line]) <= budget:
+            listed.append(index)
+    # A skill the model can't name can't be read, so names outrank descriptions:
+    # drop the longest description into the names line until everything fits.
+    while listed:
+        unlisted = [name for i, (name, _) in enumerate(entries) if i not in listed]
+        if size([entries[i][1] for i in listed] + names_line(unlisted)) <= budget:
+            break
+        listed.remove(max(listed, key = lambda i: len(entries[i][1].encode("utf-8"))))
+    lines = [entries[i][1] for i in listed]
+    named: list[str] = []
     dropped = 0
-    for skill in candidates:
-        line = f"- {skill['name']}: {' '.join(skill['description'].split())}"
-        encoded = line.encode("utf-8")
-        separator = 1 if lines else 0
-        if size + separator + len(encoded) > budget:
-            dropped += 1
+    for i, (name, _) in enumerate(entries):
+        if i in listed:
             continue
-        lines.append(line)
-        size += separator + len(encoded)
+        if size(lines + names_line(named + [name])) <= budget:
+            named.append(name)
+        else:
+            dropped += 1
+    lines += names_line(named)
     if dropped:
         # read_skill accepts any enabled name, so the model must know the list is cut.
         lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
