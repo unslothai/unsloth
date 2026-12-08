@@ -1376,7 +1376,10 @@ export function ProjectsPage({
           }
         }}
       >
-        <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-md">
+        <DialogContent
+          className="corner-squircle dialog-soft-surface sm:max-w-md"
+          aria-describedby={undefined}
+        >
           <DialogHeader>
             <DialogTitle>
               {t(
