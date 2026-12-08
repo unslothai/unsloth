@@ -15,7 +15,11 @@ from core.inference.tool_call_parser import parse_tool_calls_from_text
 CONTENT = "def f():\n    return 1\n"
 
 
-def _args(text, allow_incomplete, parser = parse_tool_calls_from_text):
+def _args(
+    text,
+    allow_incomplete,
+    parser = parse_tool_calls_from_text,
+):
     calls = parser(text, allow_incomplete = allow_incomplete)
     assert len(calls) == 1
     return json.loads(calls[0]["function"]["arguments"])
