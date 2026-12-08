@@ -1046,7 +1046,11 @@ def _spec_covers(spec, shape):
     if axis >= len(shape):
         return False
     n = shape[axis]
-    return sum(len(range(*s.indices(n))) for s in slices) == n
+    # torch 2.10 cannot trace slice.indices or sum's generator/reduce path.
+    covered = 0
+    for s in slices:
+        covered += len(range(n)[s])
+    return covered == n
 
 
 class UnslothMuon(torch.optim.Optimizer):
@@ -1098,6 +1102,8 @@ class UnslothMuon(torch.optim.Optimizer):
         self.process_group = process_group
         self.momentum_8bit = bool(momentum_8bit)
         self.fused_blocks = dict(fused_blocks or {}) if split_fused else {}
+        # Creating an instance attribute inside the compiled step breaks torch 2.10 Dynamo.
+        self._fused_views = {}
         self._ns_replicated = {}
         muon_defaults = {
             "momentum": momentum,
@@ -1569,7 +1575,7 @@ class UnslothMuon(torch.optim.Optimizer):
             axis, slices = spec
             n, stride = p.shape[axis], p.stride(axis)
             for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
-                for row, t in zip(out, (v, gv, bv, p, s.indices(n)[0] * stride)):
+                for row, t in zip(out, (v, gv, bv, p, range(n)[s].start * stride)):
                     row.append(t)
         return out
 

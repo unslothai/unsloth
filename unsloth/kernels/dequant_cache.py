@@ -418,7 +418,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
     """Safe point: the step's activations are freed; size every device's budget from what is free now."""
     if _MODE is None or _DISABLED or not _SEEN:
         return
-    if (_MODE == "auto" and not _auto_allowed()) or not _ACTIVE:
+    if not _ACTIVE or (_MODE == "auto" and not _auto_allowed()):
         if _CACHE:
             clear_dequant_cache(release = True)
         return
