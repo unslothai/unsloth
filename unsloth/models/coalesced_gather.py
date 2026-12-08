@@ -91,18 +91,15 @@ def coalesced_full_tensors(tensors, fallback = None):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        # Autograd needs the differentiable full_tensor(); meta / offloaded shards have no collective on
-        # the mesh's device; a tensor subclass or sparse shard must keep its own gather.
+        # Autograd needs the differentiable full_tensor(); meta / offloaded shards have no collective on the
+        # mesh's device; a tensor subclass or sparse shard keeps its own gather. _local_tensor, not to_local():
+        # its view_as fails on some subclasses.
         plan = None
-        local = t.to_local()
-        plain = (
-            type(local) is torch.Tensor
-            and local.layout == torch.strided
-            and local.device.type
-            == t.device_mesh.device_type  # not offloaded off the mesh's device
-        )
-        if enabled and plain and not (t.requires_grad and torch.is_grad_enabled()):
-            plan = _plan(t, orders)
+        local = getattr(t, "_local_tensor", None)
+        if enabled and not (t.requires_grad and torch.is_grad_enabled()):
+            on_mesh = local.device.type == t.device_mesh.device_type
+            if type(local) is torch.Tensor and local.layout == torch.strided and on_mesh:
+                plan = _plan(t, orders)
         if plan is None:
             slow.append(i)
             continue
@@ -111,7 +108,7 @@ def coalesced_full_tensors(tensors, fallback = None):
             out[i] = t.to_local()
             continue
         if t.numel() == 0:
-            out[i] = torch.empty(t.shape, dtype = t.dtype, device = t.to_local().device)
+            out[i] = torch.empty(t.shape, dtype = t.dtype, device = local.device)
             continue
         shape = list(t.shape)
         chunk = _chunk(shape[dim], world)
@@ -124,7 +121,7 @@ def coalesced_full_tensors(tensors, fallback = None):
         if seg * (world + 1) > limit:
             slow.append(i)
             continue
-        device = t.to_local().device
+        device = local.device
         key = (id(group), device)
         open_ = buckets.setdefault(key, [])
         if not open_ or (open_[-1]["row"] + seg) * (world + 1) > limit:
