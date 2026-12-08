@@ -20,8 +20,7 @@ from typing import Optional
 import torch
 
 PG_ATTN_IMPL = "unsloth_prefix_grouper"
-# Same kernel. Qwen4's indexed attention builds a dense [T, T] mask from the indexer's picks unless the backend
-# consumes indices itself, which transformers tells from "flash" in the name; under PrefixGrouper nothing is picked.
+# Same kernel. "flash" in the name makes transformers skip the dense [T, T] index mask; PrefixGrouper picks nothing.
 PG_INDEXED_ATTN_IMPL = "unsloth_prefix_grouper_flash_free"
 # Eligibility is per module config, not attention_dispatch's class-level APPLIES_PREFIX_SEG_INFO.
 _WRAPPED = "_unsloth_pg_hf_wrapper"
@@ -73,7 +72,7 @@ def _gdn_hybrid_attention_ok(module) -> bool:
 
 
 def _qwen4_attention_ok(module) -> bool:
-    # Qwen4-Exp / Qwen4-MoE route per token too, so the MoE layers need no gate beyond qwen3_moe's.
+    # Per-token MoE routing, as in qwen3_moe: the prompt dedup leaves routing unchanged, so no extra gate.
     config = getattr(module, "config", None)
     return (
         getattr(config, "model_type", None) in _QWEN4_TEXT_TYPES
@@ -105,8 +104,7 @@ _FAMILIES = {
     "Qwen4MoeTextAttention": _qwen4_attention_ok,
 }
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention"))
-# Qwen4's softmax layers are indexed (QSA) attention: each query keeps its top budget // ratio complete blocks of
-# ratio tokens plus the unfinished block, so a span of at most that many blocks keeps every causal token.
+# QSA keeps the top budget // ratio blocks plus the partial one: a span of that many blocks or fewer keeps every token.
 _INDEXED_FAMILIES = frozenset(
     ("Qwen4TextAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention")
 )
@@ -132,7 +130,6 @@ _GDN_OP_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 _GDN_WRAPPED = "_unsloth_pg_gdn_wrapper"
 _TREE_KEY = "_unsloth_pg_tree_kwargs"
 
-# Qwen4-Exp / Qwen4-MoE PLE layers read n-gram token ids and run a conv dilated by ngram_size; both walk the tree.
 _PLE_FAMILIES = frozenset(("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"))
 _PLE_REQUIRED_ATTRS = ("ple_embedding", "conv1d", "_short_conv", "layer_idx")
 _NGRAM_WRAPPED = "_unsloth_pg_ngram_wrapper"
@@ -229,10 +226,7 @@ class _IndexedConfigView(_ConfigView):
 
 
 class _SkipIndexer:
-    """Stands in for the QSA indexer during a PrefixGrouper forward. Only installed after _check_indexed_span:
-    every causal token is selected, so there is nothing to pick. It still answers the budget reads of forwards
-    that pick a path from them (unsloth_zoo's top-k QSA forward runs the stock dense path when the sequence fits
-    the budget): the budget is unbounded here."""
+    """QSA indexer stand-in: selects every causal token; token_budget stays unbounded for zoo's budget reads."""
 
     token_budget = sys.maxsize // 4
 
@@ -361,7 +355,7 @@ _PREVIOUS_CACHE = [None, None]
 
 
 def _tree_previous(tree, device):
-    """Each token's predecessor on its own path ([T] long, -1 at a root); a completion's first token points at its prompt's last."""
+    """Predecessor on each token's own path (-1 at a root); a completion's first token points at its prompt's last."""
     key = tree["tree_cu_seqlens_q"]
     if _PREVIOUS_CACHE[0] is key and _PREVIOUS_CACHE[1].device == device:
         return _PREVIOUS_CACHE[1]
@@ -389,10 +383,6 @@ def torch_tree_causal_conv1d(
     dilation = 1,
     **tree,
 ):
-    """Depthwise causal conv over a tree-packed [1, C, T] row: a completion's first tokens read their prompt's tail.
-
-    Tap j reads the token j * dilation steps back on the token's own path, zero past the root.
-    """
     T, width = hidden_states.shape[-1], weight.shape[-1]
     dilation = 1 if dilation is None else int(dilation)
     if dilation < 1:
@@ -529,14 +519,11 @@ def _gdn_tree_ready(
         from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
     except Exception:
         return False
-    # A PLE layer reaches only the conv, which it shares with the GDN layers.
     families = (_GDN_OP_NAMES, _GDN_OP_NAMES[:1]) if ples else (_GDN_OP_NAMES,)
     plan = _tree_gdn_plan(model, families)
     if not plan:
         return False
-    # The walk above starts at each class forward; a PLE layer calls its conv through `self._short_conv`, an
-    # attribute the walk cannot follow, and packing may have bound its own `_short_conv` on the instance that
-    # calls the class method captured at that time. Patch every namespace those functions read the conv from.
+    # The walk cannot follow self._short_conv or packing's instance copy: patch every namespace that reads the conv.
     plan = list(plan)
     for space in _ple_conv_spaces(ples):
         if not any(space is known for known, _ in plan):
@@ -545,9 +532,7 @@ def _gdn_tree_ready(
     for space, names in plan:
         if not _patch_tree_recurrent_namespace(space, {name: ops[name] for name in names}):
             return False
-        # Unsloth's compiled modeling files keep transformers' __name__, and Dynamo resolves an inlined function's
-        # globals through sys.modules[__name__]: a block-compiled layer would trace the stock kernel and drop the
-        # tree. Mirror the wrappers there, as packing does for its kwargs probes.
+        # Compiled files keep transformers' __name__; Dynamo reads sys.modules[__name__]: mirror the wrappers there.
         alias = _alias_namespace(space)
         if alias is not None:
             for name in names:
@@ -660,8 +645,7 @@ def _gdn_tree_post_hook(module, args, kwargs, output):
     return None
 
 
-# unsloth_zoo swaps the PLE conv's class for this Conv1d subclass on CUDA (a compile-only forward); the tree path
-# never calls the conv's forward, only its weight, bias and dilation, so it is the same layer here.
+# unsloth_zoo swaps in this Conv1d subclass on CUDA; the tree path uses only its weight, bias and dilation.
 _PLE_CONV_SUBCLASSES = frozenset(("UnslothDilatedDepthwiseConv1d",))
 
 
@@ -697,7 +681,6 @@ def _ple_pre_hook(module, args, kwargs):
 
 @torch.compiler.disable
 def _ple_tree_pre_hook(module, args, kwargs):
-    # Called as ple(hidden_states, input_ids, cache, conv_mask = ..., **kwargs).
     seg = kwargs["prefix_seg_info"]
     cache = args[2] if len(args) > 2 else kwargs.get("cache", kwargs.get("past_key_values", None))
     if cache is not None or len(args) > 3:
@@ -750,8 +733,7 @@ def _ple_tree_post_hook(module, args, kwargs, output):
 
 
 def tree_shift_right_ignore_eos(token_ids, shift, eos_token_id, **tree):
-    """The n-gram shift along each token's own path: the token shift steps back, or EOS when the walk passes the
-    root or crosses an EOS. token_ids is [B, context + T]; the context columns are dropped by the caller."""
+    """N-gram shift along each token's own path; the walk yields EOS at a root or after an EOS."""
     if shift == 0:
         return token_ids
     previous = _tree_previous(tree, token_ids.device)

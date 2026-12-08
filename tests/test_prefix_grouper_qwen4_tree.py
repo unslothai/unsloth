@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on Qwen4 / Qwen4-Exp / Qwen4-MoE must match unshared rows.
-
-Qwen4 stacks gated DeltaNet layers, indexed (QSA) attention and, on Exp / MoE, PLE layers whose n-gram ids and
-short conv (dilated by ngram_size) read earlier tokens. A completion's first tokens must read its prompt's tail
-through all of them. In fp64 both arms use an exact delta rule and a dense masked attention.
-"""
+"""PrefixGrouper on Qwen4 / Qwen4-Exp / Qwen4-MoE must match unshared rows."""
 
 import os
 
@@ -150,7 +145,7 @@ def _config(
             heads_per_ngram = 2,
             ngram_vocab_size_base = 97,
             make_ngram_vocab_size_divisible_by = 8,
-            ple_embed_dim = 48,  # divisible by (ngram_size - 1) * heads_per_ngram for ngram_size 2, 3 and 4
+            ple_embed_dim = 48,  # divisible by (ngram_size - 1) * heads_per_ngram for ngram_size 2-4
             ple_conv_kernel_size = 4,
             ple_layer_ids = list(ple_layer_ids),
             **common,
@@ -370,22 +365,22 @@ def test_gate_marks_qwen4_and_counts_dispatches(exact_ops, family):
     ple = 0 if family == "qwen4" else len(model.config.ple_layer_ids)
     assert counts["causal_conv1d_fn"] - before["causal_conv1d_fn"] == gdn + ple
     assert counts["torch_chunk_gated_delta_rule"] - before["torch_chunk_gated_delta_rule"] == gdn
-    assert pghf.PLE_TREE_CALLS["ngram_shift"] - shifts == ple * 2  # ngram_size 3: shifts 1 and 2
+    assert pghf.PLE_TREE_CALLS["ngram_shift"] - shifts == ple * 2
     assert len(calls) == len(LAYERS) - gdn
     if family != "qwen4":
         assert getattr(model, pghf.MOE_OK_ATTR, False) is True
 
 
 SPECS = [
-    ((40, (7, 12, 5)), (14, (9, 3, 30))),  # G = 3
-    ((23, (6, 11)), (9, (4, 2))),  # G = 2
-    ((30, (5, 1, 9, 13)),),  # G = 4
+    ((40, (7, 12, 5)), (14, (9, 3, 30))),
+    ((23, (6, 11)), (9, (4, 2))),
+    ((30, (5, 1, 9, 13)),),
     (
         (1, (1, 2)),
         (2, (3,)),
         (5, (4, 1)),
-    ),  # prompts shorter than the dilated PLE span (9) and conv width
-    ((7, (64 - 7, 1)),),  # span 64 = indexer budget: every block is still kept
+    ),
+    ((7, (64 - 7, 1)),),
 ]
 
 
@@ -412,7 +407,6 @@ def test_fp64_logps_and_grads_match_unshared_rows(exact_ops, family, spec):
 
 @pytest.mark.parametrize("ngram_size", [2, 4])
 def test_fp64_other_ngram_sizes_and_eos_in_prompts(exact_ops, ngram_size):
-    # EOS restarts the n-gram context; a prompt ending near an EOS must reset the completion's n-grams too.
     model = _model("qwen4_moe", ngram_size = ngram_size, ple_layer_ids = (1, 2, 4))
     model.train()
     assert pg.prefix_seg_info_applied(model) is True
@@ -446,9 +440,9 @@ def test_no_leak_across_completions(exact_ops, family):
 @pytest.mark.parametrize(
     "broken",
     [
-        "flat_ngram",  # n-gram ids read the flat stream (the previous completion's tail)
-        "flat_conv",  # the dilated PLE conv reads the flat stream
-        "undilated",  # the PLE conv ignores its dilation
+        "flat_ngram",
+        "flat_conv",
+        "undilated",
     ],
 )
 def test_parity_catches_a_flat_ple(exact_ops, broken):
@@ -516,7 +510,6 @@ def test_span_past_indexer_budget_is_refused(exact_ops):
     with pytest.raises(RuntimeError, match = "indexer budget"):
         with torch.no_grad():
             _pg_logps(model, groups)
-    # One token short of the next block keeps every block, so it still runs and matches.
     groups = _groups(seed = 3, spec = ((8, (BUDGET + RATIO - 9, 2)),))
     _use_dense(exact_ops, groups)
     worst_lp, _, _ = _parity(model, groups)
@@ -563,7 +556,6 @@ def _swap_ple_conv_class(
 
 
 def test_zoo_dilated_conv_subclass_keeps_qwen4_on(exact_ops):
-    # unsloth_zoo turns the PLE conv into UnslothDilatedDepthwiseConv1d on CUDA; the gate must still pass.
     model = _swap_ple_conv_class(_model("qwen4_moe"), "UnslothDilatedDepthwiseConv1d")
     assert pg.prefix_seg_info_applied(model) is True
     groups = _groups(seed = 3, spec = SPECS[0])
@@ -589,8 +581,7 @@ def test_routing_replay_keeps_qwen4_moe_off(monkeypatch):
 
 
 def test_fp32_real_flex_kernel_matches_rows(monkeypatch):
-    # The shared-prefix flex kernel itself, not the dense stand-in (its compile probe runs a backward, which CPU
-    # flex attention does not have).
+    # Real flex kernel, not the dense stand-in: its compile probe runs a backward, which CPU flex lacks.
     monkeypatch.setattr(pgk, "_COMPILE_CHECK_ON", False)
     model = _model("qwen4_moe", dtype = torch.float32, std = 0.05)
     assert pg.prefix_seg_info_applied(model) is True
@@ -614,9 +605,6 @@ def _stock_conv(fn):
 
 
 def test_ple_conv_in_another_namespace_behind_packing_wrapper(exact_ops, monkeypatch):
-    # Unsloth's compiler rebinds the PLE layer's _short_conv from its cache module (its own globals, transformers'
-    # __name__), and packing binds a boundary wrapper on each PLE instance that calls the method captured then. The
-    # GDN walk never reaches that conv: PrefixGrouper must still route it along the tree.
     from types import FunctionType
 
     from unsloth.utils import packing
@@ -650,14 +638,9 @@ def test_ple_conv_in_another_namespace_behind_packing_wrapper(exact_ops, monkeyp
 
 
 def test_attention_forward_reading_the_indexer_budget(exact_ops, monkeypatch):
-    # unsloth_zoo's top-k QSA attention forward reads self.indexer.token_budget / compress_ratio to pick its path
-    # (stock dense forward when the sequence fits the budget). Under PrefixGrouper the indexer is swapped out, and
-    # the stand-in must answer those reads with a budget that keeps the stock forward.
     cls = qwen4_moe_modeling.Qwen4MoeTextAttention
     stock = cls.forward
-    stock = getattr(
-        stock, pghf._ORIGINAL, stock
-    )  # an earlier test may have left PrefixGrouper's wrapper on
+    stock = getattr(stock, pghf._ORIGINAL, stock)
     reads = []
 
     def budget_forward(self, hidden_states, *args, **kwargs):
@@ -671,7 +654,7 @@ def test_attention_forward_reading_the_indexer_budget(exact_ops, monkeypatch):
     model = _model("qwen4_moe")
     model.train()
     assert pg.prefix_seg_info_applied(model) is True
-    groups = _groups(seed = 3, spec = SPECS[0])  # stream of 120 tokens: longer than BUDGET + RATIO
+    groups = _groups(seed = 3, spec = SPECS[0])
     _use_dense(exact_ops, groups)
     worst_lp, worst_grad, _ = _parity(model, groups)
     assert reads
