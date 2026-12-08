@@ -316,9 +316,12 @@ def format_rl_dataset(
                 chosen_cell, rejected_cell = _implicit_text_prompt(chosen_cell, rejected_cell)
             chosen = _as_messages(chosen_cell, "assistant")
             rejected = _as_messages(rejected_cell, "assistant")
-            for name, branch in (("chosen", chosen), ("rejected", rejected)):
-                if not branch:
-                    # An empty conversation cell ([]) has no reply to prefer or to reject.
+            for name, branch, cell in (
+                ("chosen", chosen, chosen_cell),
+                ("rejected", rejected, rejected_cell),
+            ):
+                if not branch or cell is None or (isinstance(cell, str) and not cell.strip()):
+                    # An empty cell (null, blank, []) has no reply to prefer or to reject.
                     raise ValueError(
                         f"{objective.upper()} needs a chosen and a rejected reply in every row; "
                         f"a row has an empty {name} cell."
@@ -752,6 +755,17 @@ def _config_kwargs(config_cls, config_args: dict) -> dict:
     return {k: v for k, v in config_args.items() if k in allowed}
 
 
+_UNSLOTH_OPTIMIZERS = frozenset({"adamw_4bit_unsloth", "muon", "muon_8bit"})
+
+
+def _build_config(config_cls, **kwargs):
+    # Unsloth's 4-bit AdamW and Muon are not TRL optimizer names: build them as SFT does.
+    if str(kwargs.get("optim") or "").strip().lower() not in _UNSLOTH_OPTIMIZERS:
+        return config_cls(**kwargs)
+    from unsloth.optimizers.muon import build_training_args
+    return build_training_args(config_cls, **kwargs)
+
+
 def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int, int]:
     """(max_prompt_length, max_completion_length) within max_seq_length."""
     max_seq_length = max(int(max_seq_length or 2048), 64)
@@ -819,7 +833,8 @@ def build_rl_trainer(
             train_dataset = drop_long_prompts(train_dataset, tokenizer, max_prompt_length)
             if eval_dataset is not None:
                 eval_dataset = drop_long_prompts(eval_dataset, tokenizer, max_prompt_length)
-        args = config_cls(
+        args = _build_config(
+            config_cls,
             **_config_kwargs(
                 config_cls,
                 {
@@ -934,7 +949,8 @@ def build_rl_trainer(
         if eval_batch:
             step = num_generations // math.gcd(world, num_generations)
             grpo_base["per_device_eval_batch_size"] = -(-int(eval_batch) // step) * step
-        args = trl.GRPOConfig(
+        args = _build_config(
+            trl.GRPOConfig,
             **_config_kwargs(trl.GRPOConfig, grpo_base),
             **variant_args,
             use_vllm = False,
