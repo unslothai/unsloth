@@ -3778,6 +3778,11 @@ def _refuse_private_push_to_public_repo(
         )
 
 
+def _create_upload_branch(api, repo_id, revision, create_pr):
+    if revision is not None and not create_pr and not revision.startswith("refs/pr/"):
+        api.create_branch(repo_id = repo_id, repo_type = "model", branch = revision, exist_ok = True)
+
+
 def _determine_username(save_directory, old_username, token):
     username = ""
     save_directory = save_directory.lstrip("./")
@@ -9839,6 +9844,12 @@ def _unsloth_save_compressed_tensors(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _create_upload_branch(
+                api,
+                repo_id,
+                merge_kwargs.get("revision", None),
+                merge_kwargs.get("create_pr", False),
+            )
 
         # Merge to 16bit at local_dir via unsloth_generic_save, so adapters are merged and full-finetuned models written in 16bit alike. The subprocess reloads this staging checkpoint with default weight filenames, so never write variant-named shards here; the user's variant goes on the final compressed checkpoint.
         variant = merge_kwargs.pop("variant", None)
@@ -10101,6 +10112,12 @@ def _unsloth_save_torchao(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _create_upload_branch(
+                api,
+                repo_id,
+                merge_kwargs.get("revision", None),
+                merge_kwargs.get("create_pr", False),
+            )
 
         # Merge to 16bit at a staging dir, LoRA and base alike. The reload reads default weight filenames, so never write variant-named shards here.
         merge_kwargs.pop("variant", None)
@@ -10561,6 +10578,7 @@ def _unsloth_save_openvino(
             api = HfApi(token = token)
             api.create_repo(repo_id = repo_id, repo_type = "model", private = private, exist_ok = True)
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
+            _create_upload_branch(api, repo_id, revision, create_pr)
 
         print("Unsloth: Merging to 16bit before OpenVINO export...")
         unsloth_generic_save(
