@@ -3401,6 +3401,17 @@ def resolve_attention_implementation(
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
             )
+    if (
+        not automatic_flex
+        and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS
+        and not supports_flex_attention
+    ):
+        # The class flag an earlier load set would let transformers accept this one; refuse at load as it would.
+        raise ValueError(
+            f"Unsloth: {getattr(model_class, '__name__', model_type)} cannot use flex_attention here "
+            "(attention dropout, a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0). "
+            'Use attn_implementation = "sdpa" instead.'
+        )
     # An explicit 1 forces flex over flash_attention_2 too, but only when flex can be scoped to the decoder
     flex_forced_for_head_dim = (
         _flex_large_head_dim_override() is True
