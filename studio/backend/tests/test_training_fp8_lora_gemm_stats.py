@@ -43,11 +43,14 @@ def test_summary_all_fp8_has_no_fallback():
 def test_summary_under_compile_with_nothing_counted_still_warns():
     # Every GEMM fell back inside compiled layers: all counters stay 0.
     line, warn = fp8_lora_gemm_summary(_stats(), compiled = True)
-    assert warn is True and "fp8 forward 0, backward 0" in line
+    assert warn is True and "no base GEMM was counted" in line
+    assert fp8_lora_gemm_summary(_stats(quantize = 5)) == (
+        "FP8 LoRA: no base GEMM was counted",
+        False,
+    )
 
 
 def test_summary_none_without_gemms_or_counters(monkeypatch):
-    assert fp8_lora_gemm_summary(_stats(quantize = 5)) is None
     assert fp8_lora_gemm_summary({"fwd": "x"}) is None
     monkeypatch.delitem(sys.modules, low_precision._FP8_LORA_KERNELS, raising = False)
     assert fp8_lora_gemm_summary() is None

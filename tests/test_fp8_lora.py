@@ -202,6 +202,14 @@ def test_linear_fallback_counts_its_input_gradient_once():
     FL.reset_fp8_lora_stats()
     torch.autograd.grad(lin(x).float().sum(), lin.bias)
     assert FL.FP8_LORA_STATS["dgrad_16bit"] == 0, FL.FP8_LORA_STATS
+    # An inference tensor that requires grad keeps working (no view, no hook).
+    with torch.inference_mode():
+        xi = torch.nn.Parameter(torch.randn(8, 64, dtype = torch.bfloat16))
+    assert xi.is_inference() and xi.requires_grad
+    lin(xi).float().sum().backward()
+    assert xi.grad is not None
+    # TorchScript tracing sees the same graph with and without grad.
+    torch.jit.trace(lin, x.detach().requires_grad_())
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):

@@ -109,8 +109,9 @@ def fp8_lora_gemm_summary(
     except (KeyError, TypeError, ValueError):
         return None
     fp8, fallback = fwd + dgrad, fwd_16 + dgrad_16
-    if fp8 + fallback == 0 and not compiled:
-        return None
+    if fp8 + fallback == 0:
+        # e.g. fused kernels reading the weight directly; under compile also every fallback
+        return "FP8 LoRA: no base GEMM was counted", compiled
     line = (
         f"FP8 LoRA base GEMMs: fp8 forward {fwd}, backward {dgrad}; "
         f"16-bit fallbacks forward {fwd_16}, backward {dgrad_16} "

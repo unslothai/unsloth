@@ -1007,7 +1007,13 @@ def _fp8_base_forward(self, x):
             else:
                 weight = state._dense(weight)
         counting = not _compiling()
-        if counting and x.requires_grad and torch.is_grad_enabled():
+        if (
+            counting
+            and x.requires_grad
+            and torch.is_grad_enabled()
+            and not x.is_inference()
+            and not torch.jit.is_tracing()
+        ):
             # autograd runs the input gradient outside these counters: a hook on this edge fires only when that
             # GEMM runs (not for a bias-only grad, not on a discarded checkpoint recompute)
             x = x.view_as(x)
