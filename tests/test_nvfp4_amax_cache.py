@@ -230,6 +230,15 @@ def test_not_cached():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
+class _swap_future:
+    def __enter__(self):
+        self.old = torch.__future__.get_swap_module_params_on_conversion()
+        torch.__future__.set_swap_module_params_on_conversion(True)
+
+    def __exit__(self, *exc):
+        torch.__future__.set_swap_module_params_on_conversion(self.old)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph capture needs a GPU")
 @torch.no_grad()
 def test_not_cached_during_cuda_graph_capture():
@@ -246,3 +255,25 @@ def test_not_cached_during_cuda_graph_capture():
     graph.replay()
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
     assert torch.equal(out, amax(p))
+
+
+@torch.no_grad()
+def test_no_weakref_on_parameter_and_entries_die_with_it():
+    import copy
+    import gc
+    import pickle
+
+    amax = fused.nvfp4_expert_amax
+    model = torch.nn.Linear(32, 16)
+    a1 = cache.cached_weight_amax(model.weight, amax)
+    assert cache.cached_weight_amax(model.weight, amax) is a1
+    # swap_tensors refuses a Parameter with Python weakrefs: load_state_dict with swapping must still work.
+    with _swap_future():
+        model.load_state_dict({"weight": torch.ones(16, 32), "bias": torch.zeros(16)})
+    assert torch.equal(cache.cached_weight_amax(model.weight, amax), torch.ones(()))
+    clone = pickle.loads(pickle.dumps(copy.deepcopy(model)))
+    assert torch.equal(cache.cached_weight_amax(clone.weight, amax), torch.ones(()))
+    assert cache.nvfp4_amax_cache_stats()["entries"] > 0
+    del model, clone
+    gc.collect()
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0

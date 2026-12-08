@@ -14,8 +14,8 @@ one) that requires grad, with the same storage pointer, offset, shape, strides, 
 (any in-place write bumps it) and CUDA stream. Every optimizer step (any torch.optim.Optimizer, also ones that
 write weights through raw pointers without bumping the version) drops the whole cache. Frozen weights, plain
 tensors (merged QAT-LoRA's W + delta), tensor subclasses / DTensors, inference tensors, torch.compile traces,
-CUDA graph captures and fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the
-cache off."""
+CUDA graph captures / cudagraph tree warmups, weights off the current device and fake / functorch tensors are
+computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
 
 import os
 import weakref
@@ -32,8 +32,9 @@ __all__ = [
 
 NVFP4_AMAX_CACHE_ENV = "UNSLOTH_NVFP4_AMAX_CACHE"
 
-# (id(root parameter), amax function name, view key) -> (weakref to the root parameter, version, amax tensor)
+# (id(root parameter), amax function name, view key) -> (weakref to the root's lifetime token, version, amax)
 _CACHE = {}
+_TOKEN_ATTR = "_unsloth_nvfp4_amax_token"
 _STATS = {"hits": 0, "misses": 0, "clears": 0}
 _HOOK = []
 
@@ -85,11 +86,44 @@ def _cacheable_root(w):
     return root
 
 
+class _Token:
+    """Owned by the parameter (in its __dict__), weakly referenced here: a weakref to the Parameter itself would
+    make torch.utils.swap_tensors (load_state_dict / .to() with swapped conversion) refuse it."""
+
+    __slots__ = ("__weakref__",)
+
+    def __reduce__(
+        self,
+    ):  # pickled / deep-copied parameters carry a plain object, replaced on next use
+        return (object, ())
+
+
+def _evict(ref):
+    for key in [k for k, v in _CACHE.items() if v[0] is ref]:
+        del _CACHE[key]
+
+
+def _token_ref(root):
+    token = root.__dict__.get(_TOKEN_ATTR)
+    if type(token) is not _Token:
+        token = _Token()
+        root.__dict__[_TOKEN_ATTR] = token
+    return token
+
+
+def _on_graph_stream(w):
+    # A captured graph would bake in a cached amax that outlives the optimizer step's clear, and a cudagraph
+    # tree's warmup allocates into the tree's private pool, which must hold only graph outputs.
+    if w.device.index != torch.cuda.current_device() or torch.cuda.is_current_stream_capturing():
+        return True
+    from .dequant_cache import on_graph_tree_stream
+    return on_graph_tree_stream(w.device.index)
+
+
 def _declined(w):
     if torch.compiler.is_compiling() or torch.jit.is_tracing():
         return True
-    # A captured graph would bake in a cached amax that outlives the optimizer step's clear.
-    if w.is_cuda and torch.cuda.is_current_stream_capturing():
+    if w.is_cuda and _on_graph_stream(w):
         return True
     stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack is not None and stack() != 0:
@@ -123,8 +157,9 @@ def cached_weight_amax(w, amax_fn):
         stream,
     )
     version = w._version
+    token = _token_ref(root)
     entry = _CACHE.get(key)
-    if entry is not None and entry[0]() is root and entry[1] == version:
+    if entry is not None and entry[0]() is token and entry[1] == version:
         _STATS["hits"] += 1
         return entry[2]
     _STATS["misses"] += 1
@@ -132,5 +167,6 @@ def cached_weight_amax(w, amax_fn):
     if amax.requires_grad:  # a graph would be kept alive and reused across steps
         return amax
     # One entry per weight view: a newer version replaces the old one.
-    _CACHE[key] = (weakref.ref(root), version, amax)
+    # The token dies with the parameter: its callback drops the entries, so no amax outlives its weight.
+    _CACHE[key] = (weakref.ref(token, _evict), version, amax)
     return amax
