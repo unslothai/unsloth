@@ -233,6 +233,12 @@ export function useTauriBackend() {
   const startupProfileRef = useRef<StartupProfile | null>(null);
   const [profileHydrationError, setProfileHydrationError] = useState<string | null>(null);
   const remoteGenerationRef = useRef(0);
+  // One relaunch attempt per mount: React StrictMode double-invokes the hydration effect,
+  // and the second invocation must join the first attempt instead of marking and
+  // relaunching again. The attempt stays cached after failure so a duplicate hydration
+  // cannot retry on its own; an explicit user retry clears it first, because that is a
+  // new attempt.
+  const relaunchAttemptRef = useRef<Promise<void> | null>(null);
   // Bumped only when a remote profile becomes the active target, never by a benign local port refresh.
   const remoteActivationRef = useRef(0);
   // Read through: the listener lives in an effect that cannot reach this render's setState.
@@ -946,6 +952,38 @@ export function useTauriBackend() {
     }
   }, [elevationPackages]);
 
+  /**
+   * Mark an in-app relaunch and restart the native process, at most once per mount.
+   * Concurrent callers (the StrictMode twin of the hydration effect) await the same
+   * attempt: on success the process is restarting, on failure the error reaches every
+   * waiter so each can surface recovery instead of reconnecting against a stale CSP.
+   */
+  async function relaunchAfterMarking(): Promise<void> {
+    let attempt = relaunchAttemptRef.current;
+    if (attempt === null) {
+      attempt = (async () => {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("mark_in_app_relaunch");
+          const { relaunch } = await import("@tauri-apps/plugin-process");
+          await relaunch();
+        } catch (cause) {
+          // The marker must not survive a relaunch that never happened: the next start
+          // would otherwise consume it as an unrelated relaunch.
+          try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("clear_in_app_relaunch");
+          } catch {
+            // Best effort; never mask the relaunch failure.
+          }
+          throw cause;
+        }
+      })();
+      relaunchAttemptRef.current = attempt;
+    }
+    return attempt;
+  }
+
   async function retryActiveProfile() {
     const active = startupProfileRef.current;
     if (active?.kind === "remote") {
@@ -957,17 +995,20 @@ export function useTauriBackend() {
           if (stored.profiles.length > 0) {
             const sync = await synchronizeVerifiedProfiles(stored.profiles);
             if (sync.reloadRequired) {
-              const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("mark_in_app_relaunch");
-              const { relaunch } = await import("@tauri-apps/plugin-process");
-              await relaunch();
+              // An explicit retry is a new attempt, not the StrictMode twin of the
+              // hydration relaunch, so it may try again after a failure.
+              relaunchAttemptRef.current = null;
+              await relaunchAfterMarking();
               return;
             }
           }
         }
       } catch (cause) {
         // A still-failing mirror must surface as recovery, not reconnect against a stale CSP.
+        // Keep the hydration error set: the startup effect would otherwise reconnect
+        // once this retry clears it, against the mirror that just failed.
         if (startupProfileRef.current?.kind === "remote") {
+          setProfileHydrationError(String(cause));
           setBackendError(String(cause));
         }
         return;
@@ -1029,12 +1070,11 @@ export function useTauriBackend() {
         // Verify every stored hub natively (native HTTP is not bound by this webview's CSP),
         // then mirror only the origins that answered; every verified hub stays selectable.
         if (isTauri && stored.profiles.length > 0) {
-          const { invoke } = await import("@tauri-apps/api/core");
           const sync = await synchronizeVerifiedProfiles(stored.profiles);
           if (sync.reloadRequired) {
-            await invoke("mark_in_app_relaunch");
-            const { relaunch } = await import("@tauri-apps/plugin-process");
-            await relaunch();
+            // The StrictMode twin of this effect awaits the same attempt; on failure
+            // its error surfaces recovery below instead of a second relaunch.
+            await relaunchAfterMarking();
             return;
           }
         }
