@@ -143,7 +143,8 @@ function useClickPin(enabled: boolean) {
   };
 }
 
-type RenderPanel = (usage: ReactNode) => ReactNode;
+export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
 
 function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
   const t = useT();
@@ -202,10 +203,10 @@ export const ContextUsageBar: FC<
   ...input
 }) => {
   const t = useT();
-  // With a panel, hovering the ring opens that same panel and a click pins it, so hover and click show one thing.
   const [panelPinned, setPanelPinned] = useState(false);
   const [panelHovered, setPanelHovered] = useState(false);
   const panelOpen = panelPinned || panelHovered;
+  const restoreTriggerFocus = useRef(false);
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hoverIntent = (open: boolean) => {
     clearTimeout(hoverTimer.current);
@@ -243,13 +244,13 @@ export const ContextUsageBar: FC<
       {...(renderPanel
         ? {
             onClick: (event: MouseEvent<HTMLButtonElement>) => {
-              // The panel is open from hover already: a click pins it instead of toggling it shut.
               event.preventDefault();
               clearTimeout(hoverTimer.current);
               if (panelPinned) {
                 setPanelPinned(false);
                 setPanelHovered(false);
               } else {
+                restoreTriggerFocus.current = true;
                 setPanelPinned(true);
                 setPanelHovered(true);
               }
@@ -329,13 +330,12 @@ export const ContextUsageBar: FC<
     </div>
   );
 
-  const usage = (
+  const renderUsage = (includeTotals = true) => (
     <div className={cn(
       "grid min-w-48",
       renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
     )}>
-      {/* The panel states usage, prompt, completion and total in its own rows above; only the hover card repeats them. */}
-      {percent !== null && !renderPanel ? (
+      {percent !== null && includeTotals ? (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">
             {input.estimated ? "Estimated context usage" : "Context usage"}
@@ -346,7 +346,7 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       ) : null}
-      {promptTokens !== undefined && !renderPanel && (
+      {promptTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Prompt tokens</span>
           <span className={detailValueClass}>
@@ -354,7 +354,7 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       )}
-      {completionTokens !== undefined && !renderPanel && (
+      {completionTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Completion</span>
           <span className={detailValueClass}>
@@ -397,7 +397,7 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       )}
-      {renderPanel ? null : (
+      {includeTotals && (
         <div
           className={cn(
             "flex items-center justify-between gap-4",
@@ -478,7 +478,7 @@ export const ContextUsageBar: FC<
           variant="none"
           className="dropdown-surface grid gap-2 rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
         >
-          {usage}
+          {renderUsage()}
           {breakdown && <ContextBreakdownPreview breakdown={breakdown} />}
         </TooltipContent>
       )}
@@ -490,7 +490,6 @@ export const ContextUsageBar: FC<
     <Popover
       open={panelOpen}
       onOpenChange={(open) => {
-        // Radix asks to close on an outside press or Escape; opening is ours (hover or click).
         if (open) return;
         clearTimeout(hoverTimer.current);
         setPanelPinned(false);
@@ -506,12 +505,15 @@ export const ContextUsageBar: FC<
         className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
         onPointerEnter={() => clearTimeout(hoverTimer.current)}
         onPointerLeave={() => hoverIntent(false)}
-        // A hover-opened panel must not take focus from the chat box.
         onOpenAutoFocus={(event) => {
           if (!panelPinned) event.preventDefault();
         }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreTriggerFocus.current) event.preventDefault();
+          restoreTriggerFocus.current = false;
+        }}
       >
-        {renderPanel(usage)}
+        {renderPanel(renderUsage)}
       </PopoverContent>
     </Popover>
   );
