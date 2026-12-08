@@ -57,7 +57,7 @@ def _tiny_gguf(folder, name = "tiny-Q8_0.gguf"):
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
-    return path, vocab
+    return path, tokens
 
 
 def _call_route(request: TokenPreviewRequest):
@@ -108,7 +108,8 @@ def test_a_safetensors_model_has_no_gguf_file(captured):
 
 def test_the_worker_reads_the_tokenizer_from_the_gguf(tmp_path):
     pytest.importorskip("transformers")
-    path, vocab = _tiny_gguf(tmp_path / "model")
+    path, tokens = _tiny_gguf(tmp_path / "model")
+    vocab = len(tokens)
     tokenizer = token_preview_worker._load_tokenizer(
         {
             "model_name": str(tmp_path / "model"),
@@ -116,7 +117,10 @@ def test_the_worker_reads_the_tokenizer_from_the_gguf(tmp_path):
             "gguf_file": str(path),
         }
     )
-    assert len(tokenizer) == vocab
+    # Some transformers versions add their own special tokens on top (CodeLlama's FIM ones on 5.5).
+    assert {token: tokenizer.convert_tokens_to_ids(token) for token in tokens} == {
+        token: i for i, token in enumerate(tokens)
+    }
     ids = tokenizer("the", add_special_tokens = False)["input_ids"]
     assert ids and all(0 <= i < vocab for i in ids)
 
