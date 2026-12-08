@@ -5842,10 +5842,13 @@ class DiffusionBackend:
         # The INDEXED string, so _resolve_device_target can rebuild a selection an override would erase.
         return target.torch_device, target.dtype
 
-    def _stop_load_prefetch(self) -> None:
-        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone."""
+    def _stop_load_prefetch(self, join_probes: bool = True) -> None:
+        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone.
+        ``join_probes=False`` only where a new prefetch starts and no timing follows (the warm-up keeps compiling)."""
         stop_prefetch(getattr(self, "_load_prefetch", None))
         self._load_prefetch = None
+        if not join_probes:
+            return
         from .diffusion_int8_gemm import join_early_probe_prewarm
 
         join_early_probe_prewarm()
@@ -7873,6 +7876,22 @@ class DiffusionBackend:
                 )
             )
             kwargs["_pipeline_prequant_skipped"] = tuple(skipped_transformer_files)
+            if (
+                kind == "pipeline"
+                and kwargs["_pipeline_prequant_planned"] == "int8"
+                and self._state is None
+                and self._active_generate_cancel is None
+            ):
+                # The probe compiles need only the card and the family: start them beside the downloads and the
+                # encoder read. load_pipeline's own kick (at the denoiser read) then finds them running. Only on an
+                # idle engine: a resident model may still render or race until load_pipeline unloads it, so a model
+                # switch keeps the kick at the denoiser read.
+                try:
+                    _kick_early_probe_prewarm(
+                        fam, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    )
+                except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
+                    pass
             # No seed, yet the DiT shards were swapped for a staged file: the fp16-card hosted int8 ConvRot read.
             kwargs["_fp16_hosted_planned"] = bool(skip_transformer_weights and not pipeline_planned)
             kwargs["_te_prequant_resolved"] = bool(te_prequant_files)
@@ -8068,6 +8087,13 @@ class DiffusionBackend:
                 if self._load_token == token:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
+            # A load that failed or was cancelled before load_pipeline's own stop leaves no warm-up compiling
+            # beside whatever runs next (its timed probes join only their own load's warm-up).
+            try:
+                from .diffusion_int8_gemm import join_early_probe_prewarm
+                join_early_probe_prewarm()
+            except Exception:  # noqa: BLE001
+                pass
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
@@ -12264,7 +12290,9 @@ class DiffusionBackend:
                                     base = base,
                                     skip = tuple(_te_replaced or ()),
                                 )
-                                self._stop_load_prefetch()
+                                # No timing follows: the warm-up kicked when the load started keeps compiling
+                                # beside the denoiser read (joined at the next stop, before any timed probe).
+                                self._stop_load_prefetch(join_probes = False)
                                 self._stop_te_prefetch()
                                 if pipeline_seed_scheme == "int8":
                                     _kick_early_probe_prewarm(fam, target)

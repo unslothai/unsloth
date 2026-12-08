@@ -210,8 +210,9 @@ def test_gemm_probe_jobs_cover_device_config_candidates(monkeypatch):
     monkeypatch.setattr(gemm, "_probe", lambda index, cfg, tma = False: probed.append(cfg) or True)
     for job in gemm._gemm_probe_jobs(0):
         job()
+    # The fallback tile is probed only when the arch tile fails: it compiles then, not on every passing card.
     expected = []
-    for cfg in (want, gemm._FALLBACK_CONFIG, *(rule[4] for rule in gemm.shape_tiles((8, 9)))):
+    for cfg in (want, *(rule[4] for rule in gemm.shape_tiles((8, 9)))):
         if cfg not in expected:
             expected.append(cfg)
     assert probed == expected
