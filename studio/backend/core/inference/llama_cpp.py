@@ -6753,9 +6753,9 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
 # RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
 # (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
-# (3090 1.16-1.22, 4090 1.13-1.14, 5060 Ti 1.10-1.13); the integrated RTX Spark peaks at 5. Studio's MTP rule gave 2.
+# The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
 # Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
-_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5}
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 
@@ -13861,6 +13861,10 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        kind = self._mtp_draft_gpu_backend(binary)
+        return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -31178,7 +31182,7 @@ class LlamaCppBackend:
                             if _mtp_effective == "dspark"
                             else _dflash_default_draft_n_max(
                                 mtp_draft_path,
-                                backend = self._mtp_draft_gpu_backend(binary),
+                                backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
@@ -42310,7 +42314,9 @@ class LlamaCppBackend:
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
                 return _dflash_default_draft_n_max(
-                    dflash_draft_path, backend = self._mtp_draft_gpu_backend(binary), spilled = spilled
+                    dflash_draft_path,
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
                 )
             if (
                 split_across_gpus
