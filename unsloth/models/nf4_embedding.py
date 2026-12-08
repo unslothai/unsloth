@@ -6,6 +6,8 @@ Lookups dequantize only the gathered rows; value reads of `weight` see the dequa
 assigning a new weight restores a plain 16-bit embedding."""
 
 import contextlib
+import copy
+import json
 import os
 import weakref
 import torch
@@ -201,9 +203,13 @@ def _state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
-def _load_state_dict_pre_hook(module, state_dict, prefix, *args, **kwargs):
+def _load_state_dict_pre_hook(
+    module, state_dict, prefix, local_metadata, strict, missing_keys, *args
+):
     key = prefix + "weight"
-    if is_nf4_embedding(module) and key in state_dict:
+    if is_nf4_embedding(module) and key not in state_dict and "weight" not in module._parameters:
+        missing_keys.append(key)
+    elif is_nf4_embedding(module) and key in state_dict:
         value = state_dict[key]
         if tuple(value.shape) != tuple(module.weight.shape):
             _restore_plain(module)  # the regular load reports the size mismatch
@@ -212,6 +218,13 @@ def _load_state_dict_pre_hook(module, state_dict, prefix, *args, **kwargs):
         if isinstance(value, _NF4EmbeddingWeight):
             value = value._materialize()
         _quantize_into(module, value.to(module.nf4_packed.device))
+
+
+def _nf4_deepcopy(self, memo):
+    # Copies are dense (PEFT modules_to_save / trainable copies need a real parameter).
+    dup = copy._reconstruct(self, memo, *self.__reduce_ex__(4))
+    _restore_plain(dup)
+    return dup
 
 
 _NF4_CLASSES = {}
@@ -229,6 +242,7 @@ def _nf4_class(base):
                 "__setattr__": _nf4_setattr,
                 "dequantize_weight": _nf4_dequantize_weight,
                 "extra_repr": _nf4_extra_repr,
+                "__deepcopy__": _nf4_deepcopy,
                 "_unsloth_nf4_embedding": True,
                 "_unsloth_nf4_base_class": base,
                 "__module__": base.__module__,
@@ -326,6 +340,29 @@ def _shared_with_output(weight, model):
     return head is weight or head.data_ptr() == weight.data_ptr()
 
 
+def _input_table_matches_checkpoint(model, embeddings):
+    """Merged exports read a frozen NF4 table back from the checkpoint, so tables with rows the
+    checkpoint lacks (resized, or seeded by add_new_tokens) stay 16-bit."""
+    if any(getattr(m, "_need_to_train_embeddings", False) for m in model.modules()):
+        return False
+    weight = getattr(embeddings, "weight", None)
+    path = getattr(getattr(model, "config", None), "_name_or_path", None)
+    if weight is None or not path:
+        return False
+    try:
+        if os.path.isdir(path):
+            config_file = os.path.join(path, "config.json")
+        else:
+            from huggingface_hub import try_to_load_from_cache
+            config_file = try_to_load_from_cache(path, "config.json")
+        with open(config_file, "r", encoding = "utf-8") as f:
+            config = json.load(f)
+    except Exception:
+        return False
+    vocab = config.get("vocab_size", config.get("text_config", {}).get("vocab_size"))
+    return vocab == weight.shape[0]
+
+
 def quantize_frozen_embeddings_nf4(
     model,
     force = None,
@@ -344,6 +381,11 @@ def quantize_frozen_embeddings_nf4(
             or getattr(model, "vllm_engine", None) is not None
         ):
             return 0  # vLLM reads the 16-bit table directly
+    try:
+        input_embeddings = model.get_input_embeddings()
+    except Exception:
+        input_embeddings = None
+    input_table_ok = force or _input_table_matches_checkpoint(model, input_embeddings)
     saved = 0
     converted = []
     for name, module in model.named_modules():
@@ -372,7 +414,12 @@ def quantize_frozen_embeddings_nf4(
             or name.endswith(".base_layer")
         ):
             continue
-        before, after = _quantize_module(module)
+        if module is input_embeddings and not input_table_ok:
+            continue
+        try:
+            before, after = _quantize_module(module)
+        except torch.OutOfMemoryError:
+            continue  # stays 16-bit; the embedding offload can still move it
         saved += before - after
         converted.append(name)
     if converted:

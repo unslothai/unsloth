@@ -3,6 +3,7 @@
 
 import copy
 import io
+import json
 import importlib.util
 import pathlib
 
@@ -272,3 +273,47 @@ def test_weights_hidden_inside_context(monkeypatch):
     with nf4.nf4_weights_hidden(model):
         assert model.embed_tokens.weight is None
     assert model.embed_tokens.weight.shape == (4096, 256)
+
+
+def _checkpoint(model, tmp_path, vocab):
+    (tmp_path / "config.json").write_text(json.dumps({"vocab_size": vocab}))
+    model.config = type("C", (), {"_name_or_path": str(tmp_path)})()
+    return nf4._input_table_matches_checkpoint(model, model.embed_tokens)
+
+
+def test_input_table_must_match_the_checkpoint(tmp_path):
+    assert _checkpoint(Toy(), tmp_path, 4096)
+    assert not _checkpoint(Toy(), tmp_path, 4000)  # resized
+    seeded = Toy()
+    seeded._need_to_train_embeddings = True  # add_new_tokens
+    assert not _checkpoint(seeded, tmp_path, 4096)
+    unknown = Toy()
+    unknown.config = type("C", (), {"_name_or_path": str(tmp_path / "missing")})()
+    assert not nf4._input_table_matches_checkpoint(unknown, unknown.embed_tokens)
+
+
+def test_deepcopy_gives_a_trainable_dense_table(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    dup = copy.deepcopy(model.embed_tokens)
+    assert type(dup) is nn.Embedding and isinstance(dup.weight, nn.Parameter)
+    assert torch.equal(dup.weight, model.embed_tokens.dequantize_weight())
+    assert nf4.is_nf4_embedding(model.embed_tokens)
+
+
+def test_strict_load_reports_missing_weight(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    sd = {k: v.contiguous() for k, v in model.state_dict().items() if k != "embed_tokens.weight"}
+    with pytest.raises(RuntimeError, match = "embed_tokens.weight"):
+        model.load_state_dict(sd)
+
+
+def test_out_of_memory_leaves_table_16bit(monkeypatch):
+    def oom(module):
+        raise torch.OutOfMemoryError("simulated")
+
+    monkeypatch.setattr(nf4, "_quantize_module", oom)
+    model = Toy()
+    assert _convert(model, monkeypatch) == 0
+    assert isinstance(model.embed_tokens.weight, nn.Parameter)
