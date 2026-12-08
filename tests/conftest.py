@@ -95,8 +95,7 @@ def pytest_runtest_teardown(item, nextitem):
         or os.path.realpath(after) == _REPO_TESTS_INIT
     ):
         return result
-    # Restore rather than fail: Studio's own helpers put studio/backend on sys.path by design (a test calling
-    # them has nothing to undo), and once restored nothing leaks to the next test.
+    # Restore rather than fail: Studio's helpers put studio/backend on sys.path by design.
     sys.path[:] = [p for p in sys.path if p in before]
 
 

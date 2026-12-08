@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/conftest.py restores sys.path after a test that leaves studio/backend in front of it.
-
-studio/backend has its own ``tests`` package. Left first on sys.path (a test, or a Studio helper the test
-calls, inserts it), it shadows the repo's ``tests`` for later spawned children in the same worker, which
-then fail with ``No module named 'tests.<file>'``. The guard removes what the test added; it does not fail
-the test, since Studio's own helpers add the path by design.
-"""
+"""Checks conftest undoes a leaked studio/backend sys.path entry, which shadows the repo's tests in spawned children."""
 
 import importlib.machinery
 import os
