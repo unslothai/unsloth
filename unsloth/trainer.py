@@ -64,6 +64,7 @@ from unsloth.utils.packing import (
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
     per_document_packing_blocker,
+    set_relayout_min_rows,
     splits_rows_per_document,
 )
 from unsloth.utils.token_budget import install_token_budget
@@ -2359,12 +2360,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 requested_padding_free = False
             blocked = True
-        if (
-            boundary_blocker is None
-            and not blocked
-            and splits_rows_per_document(model, model_types)
-        ):
-            per_document_blocker = per_document_packing_blocker(config_arg)
+        if boundary_blocker is None and splits_rows_per_document(model, model_types):
+            per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
                 if _should_pack(config_arg):
                     logger.warning(
@@ -2374,9 +2371,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     requested_pack = False
                 default_packing_off = True
             # Without packing the eval collator emits no position resets, which the model splits documents on.
-            if (per_document_blocker is not None or not _should_pack(config_arg)) and getattr(
-                config_arg, "eval_packing", None
-            ):
+            if (
+                blocked or per_document_blocker is not None or not _should_pack(config_arg)
+            ) and getattr(config_arg, "eval_packing", None):
                 setattr(config_arg, "eval_packing", False)
         if blocked:
             if hasattr(config_arg, "packing"):
@@ -2473,6 +2470,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             configure_sample_packing(config_arg)
             packing_active = True
             logger.info("Unsloth: Sample packing enabled for SFTTrainer instance.")
+        set_relayout_min_rows(model, packing_active)
 
         # Resolve padding_free: None (default) means auto-enable unless env-disabled or packing.
         auto_padding_free_active = False

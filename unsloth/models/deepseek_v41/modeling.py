@@ -2324,7 +2324,15 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
         from unsloth.utils.packing import relayout_groups
 
-        for group in relayout_groups([length for _, _, length in segments], bsz * seqlen):
+        # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
+        min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
+        lengths = [length for _, _, length in segments]
+        groups = (
+            relayout_groups(lengths, bsz * seqlen)
+            if min_rows is None
+            else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
+        )
+        for group in groups:
             longest = max(segments[k][2] for k in group)
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
             for j, k in enumerate(group):
@@ -2343,9 +2351,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 **kwargs,
             )
             dsts.append(idx[valid])
-            lasts.append(out.last_hidden_state[valid])
+            # A device map can leave the last (or an intermediate) hidden state on another GPU than the embeddings.
+            lasts.append(out.last_hidden_state[valid.to(out.last_hidden_state.device)])
             if out.hidden_states is not None:
-                states = [h[valid] for h in out.hidden_states]
+                states = [h[valid.to(h.device)] for h in out.hidden_states]
                 layers = (
                     [[h] for h in states]
                     if layers is None
@@ -2356,7 +2365,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         def back(parts):
             h = torch.cat(parts) if len(parts) > 1 else parts[0]
             full = h.new_zeros(bsz * seqlen, h.shape[-1])
-            full = full.index_put((dst,), h)
+            full = full.index_put((dst.to(h.device),), h)
             return full.view(bsz, seqlen, h.shape[-1])
 
         hidden_states = None

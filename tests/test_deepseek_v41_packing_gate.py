@@ -257,6 +257,62 @@ def test_auto_processor_keeps_the_text_only_native_port_packable(monkeypatch):
 
 
 @needs_native
+def test_blocked_packing_also_turns_eval_packing_off(monkeypatch):
+    # A blocked trainer (here: eval logits wanted) still lets TRL pack the eval set unless eval_packing is cleared.
+    model = _tiny_native()
+    monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")
+    args = _sft(monkeypatch, model, packing = True, eval_packing = True)
+    assert args.packing is False
+    assert args.eval_packing is False
+
+
+@needs_native
+def test_dataset_packing_caps_each_relayout_forward_at_the_input_tokens(monkeypatch):
+    # A long document beside short ones in one packed row: no 8 x longest widening.
+    assert packing.relayout_groups([1010] + [2] * 7, 1024, min_rows = 1) == [[0], list(range(1, 8))]
+    assert packing.relayout_groups([1010] + [2] * 7, 1024) == [list(range(8))]
+    model = _tiny_native()
+    _sft(monkeypatch, model, packing = True)
+    assert model.model._unsloth_relayout_min_rows == 1
+    _sft(monkeypatch, model, padding_free = True)
+    assert getattr(model.model, "_unsloth_relayout_min_rows", None) is None
+
+
+@needs_native
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "needs a second device for the hidden states"
+)
+def test_relayout_scatters_hidden_states_from_another_device():
+    # A device map can leave the decoder's last hidden state on another device than the embeddings (a GPU mask
+    # cannot index a tensor on another device).
+    text = _tiny_native().model.cuda()
+    lengths = [5, 3, 7]
+    ids = torch.randint(
+        0, 512, (1, sum(lengths)), generator = torch.Generator().manual_seed(3)
+    ).cuda()
+    pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0).cuda()
+    want = text(input_ids = ids, position_ids = pos, output_hidden_states = True)
+    forward = type(text).forward
+
+    def elsewhere(self, *args, **kwargs):
+        out = forward(self, *args, **kwargs)
+        if kwargs.get("position_ids") is None and kwargs.get("attention_mask") is not None:
+            out.last_hidden_state = out.last_hidden_state.cpu()
+            out.hidden_states = tuple(h.cpu() for h in out.hidden_states)
+        return out
+
+    type(text).forward = elsewhere
+    try:
+        got = text(input_ids = ids, position_ids = pos, output_hidden_states = True)
+    finally:
+        type(text).forward = forward
+    assert got.last_hidden_state.device.type == "cpu"
+    torch.testing.assert_close(got.last_hidden_state, want.last_hidden_state.cpu())
+    for a, b in zip(got.hidden_states, want.hidden_states):
+        torch.testing.assert_close(a, b.cpu())
+
+
+@needs_native
 def test_grpo_keeps_packed_forwards_on_for_the_native_port():
     model = _tiny_native()
     _grpo_check()(_grpo_trainer(), model)

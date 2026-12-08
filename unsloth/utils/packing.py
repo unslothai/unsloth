@@ -625,6 +625,20 @@ def _packer_keeps_document_lengths(strategy) -> bool:
         return False
 
 
+def set_relayout_min_rows(model, dataset_packed) -> None:
+    """Dataset-packed rows are full already: cap every relayout forward at the input's tokens (min_rows 1), else a
+    long document beside short ones would widen to RELAYOUT_MIN_ROWS full-width rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return
+    for module in modules():
+        if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+            if dataset_packed:
+                module._unsloth_relayout_min_rows = 1
+            else:
+                module.__dict__.pop("_unsloth_relayout_min_rows", None)
+
+
 def per_document_packing_blocker(config) -> Optional[str]:
     """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
     packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
@@ -641,9 +655,13 @@ def per_document_packing_blocker(config) -> Optional[str]:
     return None
 
 
-def relayout_groups(lengths, budget):
+def relayout_groups(
+    lengths,
+    budget,
+    min_rows = RELAYOUT_MIN_ROWS,
+):
     """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
-    max(budget, RELAYOUT_MIN_ROWS * its longest) tokens, kept in input order inside a group (routing replay and the
+    max(budget, min_rows * its longest) tokens, kept in input order inside a group (routing replay and the
     expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
     every batch under torch.distributed: ranks with other document lengths would run another number of forwards
     and desync the expert all-to-all / FSDP all-gathers."""
@@ -652,7 +670,7 @@ def relayout_groups(lengths, budget):
     order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
     groups, group, width = [], [], 0
     for k in order:
-        if group and width * (len(group) + 1) > max(budget, RELAYOUT_MIN_ROWS * width):
+        if group and width * (len(group) + 1) > max(budget, min_rows * width):
             groups.append(group)
             group = []
         if not group:
@@ -2624,4 +2642,5 @@ __all__ = [
     "relayout_groups",
     "per_document_packing_blocker",
     "splits_rows_per_document",
+    "set_relayout_min_rows",
 ]
