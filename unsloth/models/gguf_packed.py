@@ -797,10 +797,16 @@ class UnslothGGUFLinear(nn.Linear):
         dtype = _compute_dtype(x)
         if x.dtype != dtype:
             x = x.to(dtype)
+        if _gguf_int8_wanted(self):
+            # A LoRA base outside Unsloth's fused kernels (FastModel's PEFT forward, bias = "all", dropout): the
+            # same int8 GEMMs, called here.
+            y = self._int8_forward(x, bias)
+            if y is not None:
+                return y
         packed = self.weight_packed
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
         if offloaded:
-            # Blocks in host RAM (int8 codes on the GPU): the fused LoRA kernels never come here; other callers
+            # Blocks in host RAM (int8 codes on the GPU): the int8 path above never comes here; other callers
             # use a device copy of the blocks, which backward keeps (not a decoded weight).
             packed = _resident_packed(self)
         inverse = self._inverse_permutation()
@@ -844,6 +850,22 @@ class UnslothGGUFLinear(nn.Linear):
                 keep_weight,
             )
         return _cached_matmul(x, packed, self.ggml_type, self.shape, inverse, bias, False)
+
+    def _int8_forward(self, x, bias):
+        """x @ W.T (+ bias) on the int8 codes, input gradient on them too; None when the int8 kernels decline x."""
+        state = self.mxfp4_quant_state()
+        if not isinstance(state, GgufInt8PackedState) or not state._int8(
+            x.reshape(-1, x.shape[-1])
+        ):
+            return None
+        wq, ws = state._codes()
+        if torch.is_grad_enabled() and x.requires_grad:
+            y = _GGUFInt8LinearFunction.apply(x, wq, ws)
+        else:
+            shape = x.shape
+            y = _int8_kernels().int8_lora_fwd(x.reshape(-1, shape[-1]), wq, ws)
+            y = y.view(*shape[:-1], y.shape[-1])
+        return y if bias is None else y + bias.to(y.dtype)
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -1030,8 +1052,9 @@ class GgufPackedState:
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
-# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, "1" = any
-# GPU that runs the kernels, "0" = never.
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, bases
+# under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every LoRA base (the others through
+# forward); "0" = never.
 def _gguf_int8_mode(value):
     """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
@@ -1042,7 +1065,8 @@ def _gguf_int8_mode(value):
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
 # Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
+# sm_75: T4 1.21x and RTX 2080 Ti 1.28x on Qwen3-4B Q4_K_M (2048-row steps), last-10 loss within 0.2%.
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (7, 5): True}
 
 
 def _gguf_int8_auto_class_ok(device):
@@ -1103,7 +1127,8 @@ def _gguf_int8_auto_margin(device):
 
 
 def _gguf_int8_fused_bases(model):
-    """ids of base Linears under Unsloth's fused LoRA kernels, the only int8 GEMM callers; None if unknown."""
+    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: the
+    other LoRA bases (FastModel's PEFT forward, e.g. Gemma 4) gained less and lost more accuracy when measured."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1126,8 +1151,9 @@ def _gguf_int8_fused_bases(model):
     return ids
 
 
-# With int8 codes on the GPU, the fused LoRA kernels never read the packed GGUF blocks, so prepare_gguf_int8 moves
-# them to (pinned) host RAM: the base then holds 1 byte per weight on the GPU, not 1 + the GGUF bytes.
+# With int8 codes on the GPU, the int8 GEMMs (fused LoRA kernels or forward) never read the packed GGUF blocks, so
+# prepare_gguf_int8 moves them to (pinned) host RAM: the base then holds 1 byte per weight on the GPU, not 1 + the
+# GGUF bytes.
 # UNSLOTH_GGUF_LORA_INT8_OFFLOAD=0 keeps them on the GPU. Readers that still need the blocks decode a device copy
 # (dequantize_weight); for_inference, densify (merge / export), a device move and a reload bring them back.
 def _gguf_offload_wanted():
@@ -1497,10 +1523,10 @@ def prepare_gguf_int8(model):
         swapped = _block_swapped_modules(model)
     except Exception:
         swapped = set()
-    fused = _gguf_int8_fused_bases(model)
     bases = []
     returned = []
     marked = False
+    fused = _gguf_int8_fused_bases(model) if auto else None
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
@@ -1516,11 +1542,11 @@ def prepare_gguf_int8(model):
             continue
         base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
-        ok = (
-            id(base) not in swapped
-            and (fused is None or id(base) in fused)
-            and _gguf_int8_refusal(base) is None
-        )
+        ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
+        if ok and fused is not None and id(base) not in fused:
+            # Auto: only under the fused LoRA kernels; UNSLOTH_GGUF_LORA_INT8=1 runs the others through forward.
+            ok = False
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
         marked = True
         if ok:
@@ -1619,6 +1645,24 @@ def _drop_gguf_int8(bases):
         base.__dict__.pop("_unsloth_gguf_int8_codes", None)
         base.__dict__.pop("_unsloth_packed_state", None)
         _restore_gguf_packed(base)
+
+
+class _GGUFInt8LinearFunction(torch.autograd.Function):
+    """Frozen GGUF base on its int8 codes: int8 forward, int8 input gradient, no weight gradient."""
+
+    @staticmethod
+    def forward(ctx, x, wq, ws):
+        ctx.save_for_backward(wq, ws)
+        shape = x.shape
+        y = _int8_kernels().int8_lora_fwd(x.reshape(-1, shape[-1]), wq, ws)
+        return y.view(*shape[:-1], y.shape[-1])
+
+    @staticmethod
+    def backward(ctx, dy):
+        wq, ws = ctx.saved_tensors
+        shape = dy.shape
+        dx = _int8_kernels().int8_lora_dgrad(dy.reshape(-1, shape[-1]), wq, ws, None, None)
+        return dx.view(*shape[:-1], dx.shape[-1]), None, None
 
 
 class GgufInt8PackedState(GgufPackedState):

@@ -69,7 +69,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
     monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8", raising = False)
-    # The stand-in models have no fused LoRA modules: every LoRA base counts as a fused-kernel caller.
+    # The stand-in models have no fused LoRA modules: auto counts every LoRA base as a fused-kernel caller.
     monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
@@ -406,7 +406,8 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
         ((8, 6), False, False),
         ((8, 0), True, False),
         ((12, 0), True, False),
-        ((7, 5), True, False),
+        ((7, 5), True, True),
+        ((7, 5), False, True),
     ],
 )
 def test_auto_classes(monkeypatch, capability, geforce, ok):
@@ -417,13 +418,13 @@ def test_auto_classes(monkeypatch, capability, geforce, ok):
     assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
 
 
-def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
+def test_lora_bases_outside_the_fused_kernels_are_prepared(monkeypatch, fake):
+    # FastModel's PEFT forward, bias = "all" or dropout call the base layer itself: it runs int8 there too.
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
-    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
-    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
-    assert fake.calls == ["quantize"]
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 2
+    assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
+    assert fake.calls == ["quantize", "quantize"]
 
 
 def test_fused_bases_follow_the_patched_modules():
@@ -444,6 +445,51 @@ def test_fused_bases_follow_the_patched_modules():
         id(attn.k_proj.base_layer),
         id(attn.v_proj.base_layer),
     }
+
+
+def test_auto_keeps_bases_outside_the_fused_kernels_packed(monkeypatch, fake):
+    # Auto: only the fused-kernel bases; =1 also runs the others through forward.
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    assert gp.prepare_gguf_int8(model) == 1
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    assert bases[1].__dict__.get("_unsloth_gguf_int8_auto_refused") is True
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    assert gp.prepare_gguf_int8(model) == 1
+    assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
+    assert fake.calls == ["quantize", "quantize"]
+
+
+def test_forward_runs_int8_with_an_int8_input_gradient(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.bias = nn.Parameter(torch.randn(256))
+    X = torch.randn(2, 4, 256, requires_grad = True)
+    y = m(X)
+    torch.testing.assert_close(y, X @ w.t() + m.bias)
+    dY = torch.randn_like(y)
+    y.backward(dY)
+    torch.testing.assert_close(X.grad, dY @ w)
+    torch.testing.assert_close(m.bias.grad, dY.sum((0, 1)))
+    assert fake.calls == ["quantize", "fwd", "dgrad"]
+    # no grad: one int8 forward, no autograd node
+    fake.calls.clear()
+    with torch.no_grad():
+        torch.testing.assert_close(m(X), X @ w.t() + m.bias)
+    assert fake.calls == ["fwd"]
+
+
+def test_forward_under_the_row_floor_or_unprepared_stays_packed(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(2, 256)  # 2 rows < the stand-in floor of 4
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls == []
+    m.__dict__["_unsloth_gguf_int8_ok"] = False
+    torch.testing.assert_close(m(torch.randn(8, 256)).shape, torch.Size([8, 256]))
+    assert fake.calls == []
 
 
 def test_the_budget_honours_the_process_memory_cap(monkeypatch, fake, capsys):
@@ -710,8 +756,10 @@ def test_offloaded_fallbacks_decode_the_blocks(fake):
     d = torch.randn(8, 256, dtype = torch.float64)
     torch.testing.assert_close(st.dgrad_accum(dY, W, d.clone()), dY @ w + d)
     torch.testing.assert_close(st.dequantize(W.t(), torch.float64), w.t())
-    torch.testing.assert_close(m(X.float()), (X.float() @ m.dequantize_weight(torch.float32).t()))
     assert fake.calls == ["quantize"]
+    # the stub's int8 dtype: the forward runs on the codes, never on the blocks in host RAM
+    torch.testing.assert_close(m(X.float()), (X.float() @ m.dequantize_weight(torch.float32).t()))
+    assert fake.calls == ["quantize", "fwd"]
 
 
 def test_offloaded_layers_run_int8_at_any_row_count(monkeypatch):
@@ -909,8 +957,10 @@ def test_reloaded_layer_is_offloaded_again(monkeypatch, fake):
     assert "_unsloth_gguf_packed_home" in m.__dict__
 
 
-def test_offloaded_forward_keeps_blocks_not_a_dense_weight_for_backward(fake):
+def test_offloaded_forward_keeps_blocks_not_a_dense_weight_for_backward(monkeypatch, fake):
     m = _offloaded(_packed_linear())
+    # A call the int8 kernels decline (make_fx, an unsupported dtype) runs the packed forward on a device copy.
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_int8", lambda self, X: False)
     x = torch.randn(4, 256, requires_grad = True)
     saved = []
     with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
