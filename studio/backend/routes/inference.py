@@ -198,6 +198,7 @@ from core.inference.llama_cpp import (
     _llama_chunk_has_generated_output,
     _local_ssl_context,
     _report_stopping_word,
+    _serving_backends_snapshot,
     register_serving_backend,
     requested_video_fps,
 )
@@ -55261,9 +55262,20 @@ def _hires_kwargs(generate: Any, request: Any) -> dict:
 _diffusion_persist_active = 0
 
 
+def _llama_load_in_flight() -> bool:
+    """A llama-server is spawned but not healthy yet: a large load can starve the backend of probe answers."""
+    for backend in _serving_backends_snapshot():
+        try:
+            if backend.is_active and not backend._healthy:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def generation_in_flight() -> bool:
-    """Stays true past marker clearing while gallery records are written; else watchdog cuts a live job"""
-    return _diffusion_persist_active > 0
+    """Stays true past marker clearing while gallery records are written, and while a GGUF loads; else watchdog cuts a live job"""
+    return _diffusion_persist_active > 0 or _llama_load_in_flight()
 
 
 _GENERATE_FAILURE_FALLBACK = "Image generation failed."

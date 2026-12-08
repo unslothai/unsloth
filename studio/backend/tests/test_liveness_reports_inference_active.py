@@ -282,6 +282,31 @@ def test_liveness_covers_the_image_persist_tail():
     assert routes_inference.generation_in_flight() is False
 
 
+def test_liveness_covers_a_gguf_load_in_flight():
+    """A llama-server still loading is busy: a 125 GB load starves probes and was killed at three misses."""
+    import importlib
+
+    routes_inference = importlib.import_module("routes.inference")
+    backend = routes_inference._llama_cpp_backend
+
+    class _Proc:
+        pid = 1
+
+        def poll(self):
+            return None
+
+    saved = (backend._process, backend._healthy)
+    try:
+        backend._process, backend._healthy = None, False
+        assert routes_inference.generation_in_flight() is False
+        backend._process = _Proc()
+        assert routes_inference.generation_in_flight() is True
+        backend._healthy = True
+        assert routes_inference.generation_in_flight() is False
+    finally:
+        backend._process, backend._healthy = saved
+
+
 _PERSIST_COUNTER = "_diffusion_persist_active"
 # The image routes' run bodies: /images/generate, its X/Y grid, and the OpenAI-compatible /images/generations.
 _PERSIST_ROUTES = {"_generate_diffusion_image_run", "_generate_openai_images", "_generate_xy_grid"}
