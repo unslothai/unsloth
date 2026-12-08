@@ -123,6 +123,7 @@ def _sft(
     processing_class = SimpleNamespace(pad_token_id = 0),
     trainer_class = None,
     train_dataset = None,
+    eval_dataset = None,
     **overrides,
 ):
     args = SimpleNamespace(packing = False, padding_free = None, max_length = 64, eval_packing = None)
@@ -133,7 +134,11 @@ def _sft(
     module = SimpleNamespace(SFTTrainer = trainer_class or type("SFTTrainer", (_StubTrainer,), {}))
     trainer_module._patch_sft_trainer_auto_packing(module)
     # The composite V4.1 config reads as a VLM; a text tokenizer keeps the processor gates out of the way.
-    extra = {} if train_dataset is None else {"train_dataset": train_dataset}
+    extra = {
+        key: value
+        for key, value in (("train_dataset", train_dataset), ("eval_dataset", eval_dataset))
+        if value is not None
+    }
     module.SFTTrainer(model = model, args = args, processing_class = processing_class, **extra)
     return args
 
@@ -322,6 +327,7 @@ def _string_sft(
     loaded,
     resolvable = True,
     processing_class = SimpleNamespace(pad_token_id = 0),
+    datasets = None,
     **overrides,
 ):
     config = DeepseekV41Config() if resolvable else None
@@ -352,7 +358,9 @@ def _string_sft(
         setattr(args, key, value)
     module = SimpleNamespace(SFTTrainer = Loads)
     trainer_module._patch_sft_trainer_auto_packing(module)
-    module.SFTTrainer(model = "org/v41", args = args, processing_class = processing_class)
+    module.SFTTrainer(
+        model = "org/v41", args = args, processing_class = processing_class, **(datasets or {})
+    )
     return args
 
 
@@ -540,6 +548,22 @@ def test_streaming_datasets_stay_padded(monkeypatch):
     args = _sft(monkeypatch, model, train_dataset = Stream(), padding_free = True)
     assert args.padding_free is False
     assert args.packing is False
+    # Named eval splits.
+    args = _sft(monkeypatch, _tiny_native(), eval_dataset = {"val": Stream()}, padding_free = True)
+    assert args.padding_free is False
+    assert trainer_module._is_streaming_dataset({"val": Stream()}) is True
+    assert trainer_module._is_streaming_dataset({"val": [1]}) is False
+    # Named model whose config resolves only after loading.
+    with pytest.raises(ValueError, match = "streaming dataset"):
+        _string_sft(
+            monkeypatch,
+            auto_map = False,
+            loaded = _tiny_native(),
+            resolvable = False,
+            packing = False,
+            padding_free = True,
+            datasets = {"train_dataset": Stream()},
+        )
 
 
 @needs_native

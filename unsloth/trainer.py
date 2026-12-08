@@ -1279,6 +1279,8 @@ def _string_model_trust_remote_code(config_arg):
 def _is_streaming_dataset(dataset) -> bool:
     if dataset is None:
         return False
+    if isinstance(dataset, dict):
+        return any(_is_streaming_dataset(split) for split in dataset.values())
     try:
         import torch
         if isinstance(dataset, torch.utils.data.IterableDataset):
@@ -2397,6 +2399,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
             per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
                 if _should_pack(config_arg):
+                    setattr(config_arg, "packing", False)
+                    requested_pack = False
                     padding_free_left = getattr(config_arg, "padding_free", None) is not False and (
                         requested_padding_free or _should_auto_padding_free(config_arg)
                     )
@@ -2404,8 +2408,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
                         f"Unsloth: packing=True ignored ({per_document_blocker})"
                         + ("; padding-free batching stays on." if padding_free_left else ".")
                     )
-                    setattr(config_arg, "packing", False)
-                    requested_pack = False
                 default_packing_off = True
             # Without packing the eval collator emits no position resets, which the model splits documents on.
             if (blocked or per_document_blocker is not None) and getattr(
@@ -2676,6 +2678,12 @@ def _patch_sft_trainer_auto_packing(trl_module):
             late = per_document_packing_blocker(config_arg) if packing_active else None
             if late is None and not packing_active and getattr(config_arg, "eval_packing", False):
                 late = "unpacked training leaves the eval batches without document boundaries"
+            if (
+                late is None
+                and (packing_active or getattr(config_arg, "padding_free", False))
+                and any(_is_streaming_dataset(d) for d in (train_dataset, eval_dataset))
+            ):
+                late = "streaming dataset"
             if late is not None:
                 raise ValueError(
                     f"Unsloth: DeepSeek-V4.1 cannot pack here ({late}), which could not be detected before the "
