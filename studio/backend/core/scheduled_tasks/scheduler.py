@@ -766,7 +766,11 @@ def _streamed_model(chunk: Any) -> Optional[str]:
     return None
 
 
-async def _stamping_progress(chunks: Any, stamp: Any, seen: Optional[dict] = None):
+async def _stamping_progress(
+    chunks: Any,
+    stamp: Any,
+    seen: Optional[dict] = None,
+):
     """Relay a reply's stream unchanged, stamping each chunk that shows progress."""
     try:
         async for chunk in chunks:
@@ -837,6 +841,7 @@ async def generate_answer(
 
     def time_left() -> float:
         return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
     )
