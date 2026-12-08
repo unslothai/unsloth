@@ -1116,7 +1116,7 @@ class UnslothTrainer:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
     def _report_fp8_lora_gemms(self) -> None:
-        if (self.lora_base_precision or "default") != "fp8_lora":
+        if (getattr(self, "lora_base_precision", None) or "default") != "fp8_lora":
             return
         try:
             model = getattr(self, "model", None)

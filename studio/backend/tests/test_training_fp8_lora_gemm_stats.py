@@ -7,6 +7,8 @@ import inspect
 import sys
 import types
 
+import pytest
+
 from core.training import low_precision
 from core.training.low_precision import fp8_lora_gemm_summary
 
@@ -62,6 +64,8 @@ def test_summary_reads_imported_core_module(monkeypatch):
 
 
 def _trainer(precision, model = None):
+    pytest.importorskip("unsloth")
+    pytest.importorskip("trl")
     from core.training.trainer import UnslothTrainer
 
     trainer = object.__new__(UnslothTrainer)
@@ -101,6 +105,8 @@ def test_trainer_logs_fallbacks_as_warning(monkeypatch):
 
 
 def test_finalize_reports_before_any_save():
+    pytest.importorskip("unsloth")
+    pytest.importorskip("trl")
     from core.training.trainer import UnslothTrainer
 
     source = inspect.getsource(UnslothTrainer._finalize_training)
