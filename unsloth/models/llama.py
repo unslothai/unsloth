@@ -2082,6 +2082,10 @@ def _LlamaModel_fast_forward_inference(
                 block_swap.leave(idx)
 
             next_decoder_cache.append(present_key_value)
+        # A split map can put the final norm on another card than the last layer.
+        _norm_weight = getattr(self.model.norm, "weight", None)
+        if isinstance(_norm_weight, torch.Tensor) and _norm_weight.device.type != "meta":
+            X, residual = move_to_device(_norm_weight.device, X, residual)
         X = add_rms_layernorm_inference(
             self.model.norm,
             X,
