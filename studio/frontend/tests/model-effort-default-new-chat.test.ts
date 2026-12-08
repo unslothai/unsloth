@@ -15,6 +15,9 @@ const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.
 const { clampReasoningEffortToLevels } = await import(
   "../src/features/chat/provider-capabilities.ts"
 );
+const { snapshotQueuedChatRunSettings } = await import(
+  "../src/features/chat/utils/queued-chat-run-settings.ts"
+);
 const runtimeUrl = new URL(
   "../src/features/chat/stores/chat-runtime-store.ts",
   import.meta.url,
@@ -26,15 +29,16 @@ const applyUrl = new URL(
 
 const QWEN3 = "unsloth/Qwen3-8B";
 const QWEN4 = "unsloth/Qwen4-35B-A3B-GGUF";
+const KIMI = "unsloth/Kimi-K3-GGUF";
 const ladder = ["low", "high", "xhigh"];
 
-function effortStatus(model: string, modelDefault: string | null) {
+function effortStatus(model: string, modelDefault: string | null, levels = ladder) {
   return {
     active_model: model,
     model_identifier: model,
     supports_reasoning: true,
     reasoning_style: "enable_thinking_effort",
-    reasoning_effort_levels: ladder,
+    reasoning_effort_levels: levels,
     reasoning_effort_default: modelDefault,
   } as never;
 }
@@ -131,4 +135,27 @@ test("a model without its own default still steps down to the nearest offered le
   const { sent, openChat } = await loadInsideChat(t, null);
   await openChat(null);
   assert.equal(sent(), "low");
+});
+
+test("a queued turn keeps its own model's default after another resident model is picked", async (t) => {
+  const { store, applyActiveModelStatusToStore } = await freshStudio(t);
+  store.getState().setCheckpoint(KIMI, null);
+  applyActiveModelStatusToStore(effortStatus(KIMI, "low", ["low", "high"]), {
+    previousCheckpoint: "",
+  });
+  store.setState({ reasoningEffort: "medium" });
+  const queued = snapshotQueuedChatRunSettings(store.getState());
+  store.getState().setCheckpoint(QWEN4, null);
+  applyActiveModelStatusToStore(effortStatus(QWEN4, "high"), {
+    previousCheckpoint: KIMI,
+  });
+  const runtime = { ...store.getState(), ...queued };
+  assert.equal(
+    clampReasoningEffortToLevels(
+      runtime.reasoningEffort,
+      runtime.reasoningEffortLevels,
+      runtime.reasoningEffortDefault,
+    ),
+    "low",
+  );
 });
