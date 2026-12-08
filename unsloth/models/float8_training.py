@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import types
 from typing import Optional
 from functools import lru_cache
@@ -671,9 +672,9 @@ def int8_lora_disabled() -> bool:
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
-# Data-center cards (full-rate FP32 accumulation, int8 still 2x bf16 peak): capability -> (card, smallest hidden
-# size measured faster than bf16 with A/A + 5% margin). Dense models only: MoE experts stay bf16 grouped GEMMs, so
-# only attention would run int8 (8-layer Qwen3-30B-A3B shape on A100: 0.99x).
+# Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
+# faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
+# bf16 grouped GEMMs (Qwen3-30B-A3B shape on A100: 0.99x).
 INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
 _INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
@@ -686,6 +687,19 @@ def _is_geforce(index) -> bool:
     except Exception:
         return False
     return "GEFORCE" in name
+
+
+def _datacenter_entry(index, capability):
+    """(card, min_hidden) when this device is the measured data-center card of its capability, else None."""
+    entry = INT8_LORA_AUTO_DATACENTER.get(capability)
+    if entry is None:
+        return None
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return None
+    # Word match: "L4" must not match "L40S".
+    return entry if re.search(rf"\b{entry[0]}\b", name) else None
 
 
 def _single_cuda_device(model):
@@ -817,7 +831,7 @@ def int8_lora_auto_reason(
     # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
     if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
         return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-    datacenter = None if geforce else INT8_LORA_AUTO_DATACENTER.get(capability)
+    datacenter = None if geforce else _datacenter_entry(index, capability)
     if not geforce and datacenter is None:
         if capability not in INT8_LORA_AUTO_CAPABILITIES:
             return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
@@ -866,7 +880,7 @@ def int8_lora_auto_datacenter_refusal(config, index):
             return None
     except Exception:
         return None
-    entry = INT8_LORA_AUTO_DATACENTER.get(capability)
+    entry = _datacenter_entry(index, capability)
     if entry is None:
         return None
     card, min_hidden = entry
@@ -912,7 +926,7 @@ def int8_lora_auto_expected(
         if _is_geforce(index):
             if capability not in INT8_LORA_AUTO_CAPABILITIES:
                 return False
-        elif capability not in INT8_LORA_AUTO_DATACENTER:
+        elif _datacenter_entry(index, capability) is None:
             return False
         if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
             return False

@@ -79,6 +79,10 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
         (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
         # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
+        # Same capability as a measured data-center card, but not that card.
+        (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
+        (dict(name = "NVIDIA RTX 6000 Ada Generation", cap = (8, 9)), "data-center"),
+        (dict(name = "NVIDIA A30", cap = (8, 0)), "sm_80"),
         (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
@@ -374,12 +378,10 @@ def test_datacenter_explicit_request_still_runs_on_moe(geforce, monkeypatch, cap
 
 
 def test_datacenter_capabilities_are_measured_in_the_registry():
+    from unsloth.kernels.int8_lora import MIN_HIDDEN
     from unsloth.precision.hardware import gpu_class
     for cap, (card, min_hidden) in f8t.INT8_LORA_AUTO_DATACENTER.items():
         assert gpu_class(cap) in f8t.INT8_LORA_AUTO_CLASSES
         gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
         assert gate.status == "explicit" and card in gate.evidence
-        assert (
-            min_hidden
-            >= __import__("unsloth.kernels.int8_lora", fromlist = ["MIN_HIDDEN"]).MIN_HIDDEN
-        )
+        assert min_hidden >= MIN_HIDDEN

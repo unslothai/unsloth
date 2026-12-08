@@ -1041,9 +1041,9 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
-# sm_80: A100 80GB, Qwen3-8B Q4_K_M, bs 4 x 2048: 1.24x the packed 16-bit path (A/A 0.2%), last-10 loss within 0.5%.
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (8, 0): True}
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86),
+# "datacenter" = the measured card only (A100 80GB, Qwen3-8B Q4_K_M, bs 4 x 2048: 1.24x packed 16-bit, A/A 0.2%).
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (8, 0): "datacenter"}
 
 
 def _gguf_int8_auto_class_ok(device):
@@ -1054,11 +1054,15 @@ def _gguf_int8_auto_class_ok(device):
     any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
     if any_card is None:
         return False
-    if any_card:
+    if any_card is True:
         return True
     try:
-        from .float8_training import _is_geforce
-        return bool(_is_geforce(torch.device(device).index or 0))
+        from .float8_training import _datacenter_entry, _is_geforce
+
+        index = torch.device(device).index or 0
+        if any_card == "datacenter":
+            return _datacenter_entry(index, capability) is not None
+        return bool(_is_geforce(index))
     except Exception:
         return False
 

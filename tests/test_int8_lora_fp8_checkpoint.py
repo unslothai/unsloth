@@ -158,6 +158,8 @@ def test_load_expectation_follows_the_auto_gates(geforce, monkeypatch):
     # Measured data-center cards are expected (model-size / MoE cutoffs are checked on the config).
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     assert f8t.int8_lora_auto_expected()
+    geforce.update(name = "NVIDIA L40S", cap = (8, 9))
+    assert not f8t.int8_lora_auto_expected()
     geforce.update(name = "NVIDIA RTX A6000", cap = (8, 6))
     assert not f8t.int8_lora_auto_expected()
     # An explicit request runs on any card the int8 kernels support.

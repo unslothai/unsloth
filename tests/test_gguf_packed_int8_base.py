@@ -398,24 +398,23 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
 
 
 @pytest.mark.parametrize(
-    "capability, geforce, ok",
+    "capability, name, ok",
     [
-        ((8, 9), False, True),
-        ((8, 9), True, True),
-        ((8, 6), True, True),
-        ((8, 6), False, False),
-        ((8, 0), True, True),
-        ((8, 0), False, True),
-        ((9, 0), False, False),
-        ((12, 0), True, False),
-        ((7, 5), True, False),
+        ((8, 9), "NVIDIA L40S", True),
+        ((8, 9), "NVIDIA GeForce RTX 4090", True),
+        ((8, 6), "NVIDIA GeForce RTX 3090", True),
+        ((8, 6), "NVIDIA RTX A6000", False),
+        ((8, 0), "NVIDIA A100-SXM4-80GB", True),
+        ((8, 0), "NVIDIA A100 80GB PCIe", True),
+        ((8, 0), "NVIDIA A30", False),
+        ((9, 0), "NVIDIA H100 80GB HBM3", False),
+        ((12, 0), "NVIDIA GeForce RTX 5090", False),
+        ((7, 5), "NVIDIA GeForce RTX 2080 Ti", False),
     ],
 )
-def test_auto_classes(monkeypatch, capability, geforce, ok):
-    from unsloth.models import float8_training
-
+def test_auto_classes(monkeypatch, capability, name, ok):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
-    monkeypatch.setattr(float8_training, "_is_geforce", lambda index: geforce)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: name)
     assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
 
 
