@@ -421,6 +421,19 @@ def test_provider_error_after_short_intent_prevents_nudge(executed):
     assert lines.count(error) == 1
 
 
+@pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
+def test_provider_error_keeps_text_the_healer_held(executed, text):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport([[_sse({"content": text}), error], _answer_turn()])
+
+    lines = _run(transport)
+
+    assert _visible_text(lines) == text
+    assert executed == []
+    assert len(transport.requests) == 1
+    assert list(_payloads(lines))[-1] == {"error": _OPENROUTER_ERROR}
+
+
 @pytest.mark.parametrize("field", ["choices", "usage"])
 def test_provider_error_in_mixed_chunk_relays_only_error(executed, field):
     if field == "choices":

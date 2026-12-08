@@ -1718,6 +1718,11 @@ async def _stream_with_studio_tools(
                     # Choice and usage filtering can swallow a mixed error chunk.
                     if "choices" in payload or "usage" in payload:
                         line = _sse({"error": error})
+                    if healer is not None:
+                        for kind, value in healer.finalize(promote = False):
+                            if kind == "text" and value:
+                                turn.text.append(value)
+                                yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
                     provider_error_line = line
                     break
                 if "usage" in payload:
