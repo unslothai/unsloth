@@ -3,8 +3,9 @@
 
 """Queued LTX-2.5 image-to-video clips that share one denoise (video_batch): each row is built from its own start
 frame (its own CRF round trip, VAE encode, first-frame overwrite and noise draw, in both stages), a neighbour never
-changes a clip, each clip's prompt still reaches the encoder alone through the condition pipeline, text-to-video and
-image-to-video clips never share a batch, and UNSLOTH_VIDEO_BATCH_LTX25_I2V=0 renders them one at a time again.
+changes a clip, each clip's prompt still reaches the encoder alone through the condition pipeline, and text-to-video and
+image-to-video clips never share a batch. Auto renders them one at a time unless UNSLOTH_VIDEO_BATCH_LTX25_I2V=1 or
+UNSLOTH_VIDEO_BATCH=force.
 
 The numeric tests run the tiny real Diffusers LTX-2 pipeline of test_video_batch_ltx25 on the CPU through the real
 VideoBackend; they skip where this Diffusers has no LTX-2 pipeline."""
@@ -58,7 +59,7 @@ _I2V_ENV = "UNSLOTH_VIDEO_BATCH_LTX25_I2V"
 def backend(monkeypatch):
     from core.inference import video_ltx25
 
-    monkeypatch.delenv(_I2V_ENV, raising = False)
+    monkeypatch.setenv(_I2V_ENV, "1")
     # The reference scales a start frame to a 1536 px long side before its CRF round trip; a tiny canvas needs less.
     monkeypatch.setattr(video_ltx25, "LTX25_FIRST_FRAME_LONG_EDGE", 64)
     calls: list = []
@@ -169,18 +170,36 @@ def test_a_neighbours_start_frame_prompt_and_seed_never_change_a_clip(
     )
 
 
-def test_the_kill_switch_renders_first_frame_clips_one_at_a_time(backend, saved, monkeypatch):
-    monkeypatch.setenv(_I2V_ENV, "0")
+@pytest.mark.parametrize(
+    "batch_mode, switch, joins",
+    [("auto", None, False), ("auto", "1", True), ("force", "0", False)],
+)
+def test_auto_renders_first_frame_clips_one_at_a_time_until_opted_in(
+    backend, saved, monkeypatch, batch_mode, switch, joins
+):
+    monkeypatch.setenv(video_batch.ENV, batch_mode)
+    if batch_mode == "auto":
+        # A CPU load never batches on Auto; take the load gate out so only the first-frame switch decides.
+        monkeypatch.setattr(video_batch, "load_decline_reason", lambda state: None)
+    if switch is None:
+        monkeypatch.delenv(_I2V_ENV, raising = False)
+    else:
+        monkeypatch.setenv(_I2V_ENV, switch)
     backend.begin_generate(
         prompt = "a cat", seed = 1, video_id = "k1", first_frame = RED, batch_open = True, **_SHAPE
     )
-    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+    if joins:
         backend.begin_generate(
             prompt = "a dog", seed = 2, video_id = "k2", first_frame = BLUE, join = True, **_SHAPE
         )
+    else:
+        with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+            backend.begin_generate(
+                prompt = "a dog", seed = 2, video_id = "k2", first_frame = BLUE, join = True, **_SHAPE
+            )
     backend.seal_batch()
     base._wait_idle(backend)
-    assert "k1" in saved and "k2" not in saved
+    assert "k1" in saved and ("k2" in saved) == joins
 
 
 def test_a_text_clip_never_joins_a_first_frame_batch(backend, saved):
@@ -333,9 +352,30 @@ def test_a_dev_render_never_batches_start_frames():
 # ---- which clips batch -----------------------------------------------------------------------
 
 
-def test_ltx25_first_frame_clips_batch_unless_switched_off(monkeypatch):
+def test_auto_keeps_ltx25_first_frame_clips_alone_until_opted_in(monkeypatch):
     frame = object()
+    monkeypatch.delenv(video_batch.ENV, raising = False)
     monkeypatch.delenv(video_batch.LTX25_I2V_ENV, raising = False)
+    assert not video_batch.first_frame_batches("ltx-2.5")
+    assert video_batch.request_decline_reason(first_frame = frame, family = "ltx-2.5")
+    assert video_batch.request_decline_reason(family = "ltx-2.5") is None
+    assert video_batch.first_frame_batches("wan2.2-ti2v-5b")
+    for on in ("1", "on", "true"):
+        monkeypatch.setenv(video_batch.LTX25_I2V_ENV, on)
+        assert video_batch.first_frame_batches("ltx-2.5")
+        assert video_batch.request_decline_reason(first_frame = frame, family = "ltx-2.5") is None
+    monkeypatch.delenv(video_batch.LTX25_I2V_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.first_frame_batches("ltx-2.5")
+    # An explicit 0 wins over force.
+    monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "0")
+    assert not video_batch.first_frame_batches("ltx-2.5")
+
+
+def test_ltx25_first_frame_clips_batch_when_opted_in_unless_switched_off(monkeypatch):
+    frame = object()
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "1")
     assert video_batch.first_frame_batches("ltx-2.5")
     assert video_batch.request_decline_reason(first_frame = frame, family = "ltx-2.5") is None
     for off in ("0", "off", "false"):
@@ -372,6 +412,9 @@ def test_the_queue_hands_ltx25_first_frame_clips_to_a_first_frame_head(monkeypat
         entries.append(entry)
     head, image, text = entries
     monkeypatch.setattr(video_batch, "admitted_rows", lambda family, waiting, state = None: waiting)
+    # Auto: no first-frame batch until opted in.
+    assert routes._batch_mates(head, [head, image, text]) == []
+    monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "1")
     assert routes._batch_mates(head, [head, image, text]) == [image]
     assert routes._batch_mates(text, [text, image]) == []
     monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "0")

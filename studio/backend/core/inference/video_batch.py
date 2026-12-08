@@ -46,7 +46,8 @@ BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
 # LTX-2.5 neither: LTX2ConditionPipeline VAE-encodes each start frame (argmax, after its CRF round trip) and overwrites
 # that clip's first latent frame, so each row gets its own condition and noise (per_row_ltx25_conditions).
 FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
-# ``0``: LTX-2.5 image-to-video clips render one at a time again (text-to-video batching is unaffected).
+# Opt-in (``1``, or UNSLOTH_VIDEO_BATCH=force; ``0`` wins): batched LTX-2.5 image-to-video clips drift from their solo
+# renders and no paired quality gate vs a high-precision reference has run, so Auto renders them one at a time.
 LTX25_I2V_ENV = "UNSLOTH_VIDEO_BATCH_LTX25_I2V"
 
 
@@ -55,7 +56,10 @@ def first_frame_batches(family: Optional[str]) -> bool:
     if family not in FIRST_FRAME_FAMILIES:
         return False
     if family == LTX25_FAMILY:
-        return (os.environ.get(LTX25_I2V_ENV) or "").strip().lower() not in _OFF
+        raw = (os.environ.get(LTX25_I2V_ENV) or "").strip().lower()
+        if raw in _OFF:
+            return False
+        return raw in _FORCE or mode() == "force"
     return True
 
 
