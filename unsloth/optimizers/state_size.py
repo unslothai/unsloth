@@ -159,8 +159,7 @@ def state_bytes_fn(
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world. sharded: FSDP2 steps the weights
-    as DTensor shards (one rank included)."""
+    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     kwargs_built = options is not None
     options = options or {}

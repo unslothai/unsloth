@@ -75,7 +75,6 @@ def test_default_stays_off(tmp_path, gpu, monkeypatch, case):
     elif case == "env_off_word":
         monkeypatch.setenv("UNSLOTH_MUON_8BIT_DEFAULT", "off")
     elif case == "embeddings_only_large":
-        # Only the embedding (AdamW) reaches the floor; no Muon weight would take 8-bit momentum.
         model = _Tiny()
         model.embed_tokens = torch.nn.Embedding(4096, 512)
     elif case == "peft":
@@ -114,7 +113,7 @@ def test_state_pricing_follows_the_default(tmp_path, gpu, monkeypatch):
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     muon = S._sibling("muon")
-    # by-path sibling is a separate module object (cached in sys.modules): the gpu fixture doesn't patch it.
+    # by-path sibling is a separate module object (cached in sys.modules); the gpu fixture misses it.
     monkeypatch.setattr(muon, "_on_gpu", lambda p: True)
     model = _big_model()
     p = model.proj.weight
@@ -184,7 +183,7 @@ def test_single_rank_dtensor_keeps_float32_momentum(tmp_path, gpu, one_rank_grou
     opt = cls(list(model.parameters()), **kwargs)
     for p in model.parameters():
         p.grad = torch.ones_like(p)
-    opt.step()  # 8-bit momentum would raise on DTensor weights
+    opt.step()
 
 
 @pytest.mark.parametrize("how", ["world_4", "sharded"])
@@ -200,7 +199,6 @@ def test_sharded_state_pricing_keeps_float32_momentum(tmp_path, gpu, monkeypatch
     assert S.state_bytes_fn("muon", model)(p) == p.numel() + 4 * (p.numel() // 256)
     kw = {"world": 4} if how == "world_4" else {"sharded": True}
     fn = S.state_bytes_fn("muon", model, **kw)
-    # world 4: the costliest rank's 256-row shard times 4 ranks.
     assert fn(p) == p.numel() * 4
     explicit = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)
     assert explicit(p) < p.numel() * 4

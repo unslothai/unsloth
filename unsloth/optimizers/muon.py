@@ -2955,13 +2955,12 @@ def default_momentum_8bit(args, model):
         trainable = [p for p in model.parameters() if p.requires_grad]
     except Exception:
         return False
-    # 8-bit momentum steps whole matrices only: sharded (DTensor) weights, even on one rank, keep float32.
+    # 8-bit momentum needs whole matrices: DTensor weights stay float32, even on one rank.
     if any(_is_dtensor(p) for p in trainable):
         return False
     if len({p.device for p in trainable}) != 1:
         return False
     floor = _muon_8bit_min_numel()
-    # Embeddings and lm_head step on AdamW, so they never take 8-bit momentum.
     adamw_ids = adamw_param_ids_for(model)
     large = [
         p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
@@ -2974,7 +2973,6 @@ def default_momentum_8bit(args, model):
 
 
 def _sharded_launch(args):
-    """FSDP / DeepSpeed requested through the trainer args or an accelerate launch (single rank included)."""
     if getattr(args, "fsdp", None) or getattr(args, "deepspeed", None):
         return True
     return any(
@@ -2993,7 +2991,6 @@ def resolve_momentum_8bit(
     explicit = None,
     sharded = False,
 ):
-    """sharded: the weights will step as FSDP2 shards (or world > 1), where the default stays float32."""
     if explicit is not None:
         return bool(explicit)
     if sharded:
