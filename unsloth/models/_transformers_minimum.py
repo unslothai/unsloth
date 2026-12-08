@@ -19,6 +19,7 @@ __all__ = [
 _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
     (re.compile(r"qwen4(?:_moe)?(?:_text)?"), "Qwen4", "5.26.0"),
     (re.compile(r"qwen3_5(?:_moe)?(?:_text)?"), "Qwen3.5", "5.2.0"),
+    (re.compile(r"qwen3_5(?:_moe)?_vision"), "Qwen3.5 vision", "5.6.0"),
     (re.compile(r"inkling2(?:_loop)?(?:_text)?"), "Inkling 2", "5.24.0"),
 )
 

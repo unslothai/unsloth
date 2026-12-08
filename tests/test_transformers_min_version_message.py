@@ -59,6 +59,8 @@ def _unrecognized(model_type):
         ("qwen4_moe_text", "Qwen4", "5.26.0"),
         ("qwen3_5", "Qwen3.5", "5.2.0"),
         ("qwen3_5_moe", "Qwen3.5", "5.2.0"),
+        ("qwen3_5_vision", "Qwen3.5 vision", "5.6.0"),
+        ("qwen3_5_moe_vision", "Qwen3.5 vision", "5.6.0"),
         ("inkling2", "Inkling 2", "5.24.0"),
         ("inkling2_text", "Inkling 2", "5.24.0"),
         ("inkling2_loop", "Inkling 2", "5.24.0"),
@@ -73,7 +75,7 @@ def test_names_minimum_version(model_type, name, minimum):
     assert f"The minimum required version is {minimum}." in message
     assert f'"transformers>={minimum}"' in message
     # transformers 5.23.0 onwards requires Python >= 3.11.
-    assert ("Python 3.11 or newer" in message) == (minimum != "5.2.0")
+    assert ("Python 3.11 or newer" in message) == (minimum in ("5.24.0", "5.26.0"))
 
 
 @pytest.mark.parametrize(
