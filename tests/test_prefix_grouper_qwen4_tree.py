@@ -647,3 +647,33 @@ def test_ple_conv_in_another_namespace_behind_packing_wrapper(exact_ops, monkeyp
     worst_lp, worst_grad, _ = _parity(model, groups)
     assert worst_lp < 1e-10
     assert worst_grad < 1e-10
+
+
+def test_attention_forward_reading_the_indexer_budget(exact_ops, monkeypatch):
+    # unsloth_zoo's top-k QSA attention forward reads self.indexer.token_budget / compress_ratio to pick its path
+    # (stock dense forward when the sequence fits the budget). Under PrefixGrouper the indexer is swapped out, and
+    # the stand-in must answer those reads with a budget that keeps the stock forward.
+    cls = qwen4_moe_modeling.Qwen4MoeTextAttention
+    stock = cls.forward
+    stock = getattr(
+        stock, pghf._ORIGINAL, stock
+    )  # an earlier test may have left PrefixGrouper's wrapper on
+    reads = []
+
+    def budget_forward(self, hidden_states, *args, **kwargs):
+        budget = self.indexer.token_budget + self.indexer.compress_ratio
+        reads.append(budget)
+        if hidden_states.shape[1] > budget:
+            raise AssertionError("took the sparse path under PrefixGrouper")
+        return stock(self, hidden_states, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "forward", budget_forward)
+    model = _model("qwen4_moe")
+    model.train()
+    assert pg.prefix_seg_info_applied(model) is True
+    groups = _groups(seed = 3, spec = SPECS[0])  # stream of 120 tokens: longer than BUDGET + RATIO
+    _use_dense(exact_ops, groups)
+    worst_lp, worst_grad, _ = _parity(model, groups)
+    assert reads
+    assert worst_lp < 1e-10
+    assert worst_grad < 1e-10

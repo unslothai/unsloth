@@ -228,9 +228,19 @@ class _IndexedConfigView(_ConfigView):
         return PG_INDEXED_ATTN_IMPL
 
 
-def _skip_indexer(*args, **kwargs):
-    # Only reached after _check_indexed_span: every causal token is selected, so there is nothing to pick.
-    return None
+class _SkipIndexer:
+    """Stands in for the QSA indexer during a PrefixGrouper forward. Only installed after _check_indexed_span:
+    every causal token is selected, so there is nothing to pick. It still answers the budget reads of forwards
+    that pick a path from them (unsloth_zoo's top-k QSA forward runs the stock dense path when the sequence fits
+    the budget): the budget is unbounded here."""
+
+    token_budget = sys.maxsize // 4
+
+    def __init__(self, compress_ratio):
+        self.compress_ratio = compress_ratio
+
+    def __call__(self, *args, **kwargs):
+        return None
 
 
 def _check_indexed_span(module, seg):
@@ -263,7 +273,7 @@ def _wrap_forward(original):
         indexed = type(self).__name__ in _INDEXED_FAMILIES
         if indexed:
             _check_indexed_span(self, seg)
-            self.__dict__["indexer"] = _skip_indexer
+            self.__dict__["indexer"] = _SkipIndexer(int(self.indexer.compress_ratio))
         base = self.__dict__.get("config", None)
         self.__dict__["config"] = (_IndexedConfigView if indexed else _ConfigView)(base)
         self.__dict__["_unsloth_pg_hf_hit"] = False
