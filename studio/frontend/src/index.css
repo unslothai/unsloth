@@ -8809,3 +8809,13 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
 		opacity: 0.6;
 	}
 }
+
+/* Prompt enhancer fields and list draw the app's floating thumb (ListScrollbar) instead of the native
+   bar. !important beats the global `* { scrollbar-width: thin }` and the Windows restore rule; a native
+   bar here also squared off the rounded field's corner. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

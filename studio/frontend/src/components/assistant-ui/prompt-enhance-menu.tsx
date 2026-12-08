@@ -4,7 +4,6 @@
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -101,6 +100,10 @@ function keepKeys(event: KeyboardEvent) {
   if (event.key !== "Escape") event.stopPropagation();
 }
 
+// The model picker's row action: a 20px box whose hover wash is a circle drawn apart from it.
+const ROW_ACTION =
+  "relative flex size-[calc(20px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground opacity-0 transition-[opacity,color] hover:text-foreground focus-visible:opacity-100 group-hover/enhance:opacity-100 group-data-[highlighted]/enhance:opacity-100 max-md:opacity-100 before:pointer-events-none before:absolute before:inset-0 before:rounded-full before:transition-colors before:content-[''] hover:before:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:before:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] [&>svg]:relative";
+
 type Draft = {
   id?: string;
   name: string;
@@ -138,8 +141,6 @@ export function PromptEnhanceSubmenu({
   const [describe, setDescribe] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // Editing turns a click on one of your options into "open its form" instead of "run it".
-  const [editing, setEditing] = useState(false);
   // The app's floating thumb (as in the model picker) in place of the native bar.
   const describeRef = useRef<HTMLTextAreaElement | null>(null);
   const instructionRef = useRef<HTMLTextAreaElement | null>(null);
@@ -156,10 +157,19 @@ export function PromptEnhanceSubmenu({
     run(instruction, "Rewriting");
   };
 
+  // Two-line rows: the name, then what it does.
+  const rowText = (o: PromptEnhanceOption) => (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="truncate">{o.name}</span>
+      <span className="truncate text-ui-12 text-muted-foreground">
+        {o.hint}
+      </span>
+    </span>
+  );
+
   const builtIn = (o: PromptEnhanceOption) => (
     <DropdownMenuItem
       key={o.id}
-      title={o.hint}
       onSelect={() =>
         run(o.instruction, o.id === "improve" ? "Improving" : "Rephrasing")
       }
@@ -168,45 +178,74 @@ export function PromptEnhanceSubmenu({
         icon={o.id === "improve" ? SparklesIcon : Refresh01Icon}
         strokeWidth={2}
       />
-      {o.name}
+      {rowText(o)}
     </DropdownMenuItem>
   );
 
-  const yours = (o: PromptEnhanceOption) => (
-    <DropdownMenuItem
-      key={o.id}
-      title={o.instruction}
-      onSelect={(event) => {
-        if (!editing) {
-          run(o.instruction, o.name);
-          return;
-        }
-        event.preventDefault();
-        setDraft({
-          id: o.id,
-          name: o.name,
-          instruction: o.instruction,
-          pinned: o.pinned,
-        });
-      }}
-    >
-      <HugeiconsIcon icon={QuillWrite02Icon} strokeWidth={2} />
-      <span className="truncate">{o.name}</span>
-      {editing ? (
-        <HugeiconsIcon
-          icon={PencilEdit02Icon}
-          strokeWidth={2}
-          className="ml-auto text-muted-foreground"
-        />
-      ) : o.pinned ? (
-        <HugeiconsIcon
-          icon={PinIcon}
-          strokeWidth={2}
-          className="ml-auto text-muted-foreground"
-        />
-      ) : null}
-    </DropdownMenuItem>
-  );
+  const yours = (o: PromptEnhanceOption) => {
+    const actions = [
+      {
+        label: o.pinned ? "Unpin" : "Pin",
+        icon: o.pinned ? PinOffIcon : PinIcon,
+        onClick: () => togglePin(o.id),
+      },
+      {
+        label: "Edit",
+        icon: PencilEdit02Icon,
+        onClick: () =>
+          setDraft({
+            id: o.id,
+            name: o.name,
+            instruction: o.instruction,
+            pinned: o.pinned,
+          }),
+      },
+      { label: "Delete", icon: Delete02Icon, onClick: () => deleteOption(o) },
+    ];
+    return (
+      <DropdownMenuItem
+        key={o.id}
+        className="group/enhance"
+        onSelect={() => run(o.instruction, o.name)}
+      >
+        <HugeiconsIcon icon={QuillWrite02Icon} strokeWidth={2} />
+        {rowText(o)}
+        <span className="relative flex shrink-0 items-center gap-1">
+          {o.pinned ? (
+            // Pinned reads at rest; the actions take its place on hover.
+            <HugeiconsIcon
+              icon={PinIcon}
+              strokeWidth={1.75}
+              className="absolute right-0 size-[calc(14px*var(--ui-space-scale,1))] text-muted-foreground transition-opacity group-hover/enhance:opacity-0 group-data-[highlighted]/enhance:opacity-0"
+            />
+          ) : null}
+          {actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              aria-label={`${action.label} ${o.name}`}
+              title={action.label}
+              className={ROW_ACTION}
+              // Radix selects the row on pointerup when it saw no pointerdown, so stop both.
+              onPointerDown={(event) => event.stopPropagation()}
+              onPointerUp={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                action.onClick();
+              }}
+            >
+              <HugeiconsIcon
+                icon={action.icon}
+                strokeWidth={1.75}
+                className="size-[calc(14px*var(--ui-space-scale,1))]"
+              />
+            </button>
+          ))}
+        </span>
+      </DropdownMenuItem>
+    );
+  };
 
   const canSave = Boolean(draft?.name.trim() && draft.instruction.trim());
   const saveDraft = () => {
@@ -229,7 +268,6 @@ export function PromptEnhanceSubmenu({
         if (!open) {
           setDraft(null);
           setExpanded(false);
-          setEditing(false);
         }
       }}
     >
@@ -239,7 +277,7 @@ export function PromptEnhanceSubmenu({
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent
         collisionPadding={16}
-        className="unsloth-plus-menu w-[calc(272px*var(--ui-space-scale,1))]"
+        className="unsloth-plus-menu w-[calc(296px*var(--ui-space-scale,1))]"
       >
         {draft ? (
           <div className="flex flex-col gap-2 p-1" onKeyDown={keepKeys}>
@@ -268,13 +306,12 @@ export function PromptEnhanceSubmenu({
                 onChange={(e) =>
                   setDraft({ ...draft, instruction: e.target.value })
                 }
-                className="no-scrollbar min-h-20 max-h-[calc(160px*var(--ui-space-scale,1))] overflow-y-auto"
+                className="prompt-enhance-scroll min-h-20 max-h-[calc(160px*var(--ui-space-scale,1))] overflow-y-auto"
               />
               <ListScrollbar
                 target={
                   instructionRef as unknown as RefObject<HTMLDivElement | null>
                 }
-                flush={true}
               />
             </div>
             <div className="flex items-center gap-1">
@@ -342,13 +379,12 @@ export function PromptEnhanceSubmenu({
                       }
                     }}
                     // Grows with the text up to the cap, then scrolls on a thin bar at the edge.
-                    className="no-scrollbar min-h-28 max-h-[calc(200px*var(--ui-space-scale,1))] overflow-y-auto pr-9"
+                    className="prompt-enhance-scroll min-h-28 max-h-[calc(200px*var(--ui-space-scale,1))] overflow-y-auto pr-9"
                   />
                   <ListScrollbar
                     target={
                       describeRef as unknown as RefObject<HTMLDivElement | null>
                     }
-                    flush={true}
                   />
                   <div className="mt-2 flex justify-end">
                     <Button
@@ -403,22 +439,11 @@ export function PromptEnhanceSubmenu({
             {BUILT_IN_ENHANCE_OPTIONS.map(builtIn)}
             {custom.length > 0 ? (
               <>
-                <DropdownMenuSeparator />
-                <div className="flex items-center justify-between">
-                  <DropdownMenuLabel>Your options</DropdownMenuLabel>
-                  <button
-                    type="button"
-                    className="mr-2 rounded-md px-1.5 py-0.5 text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
-                    onClick={() => setEditing((v) => !v)}
-                  >
-                    {editing ? "Done" : "Edit"}
-                  </button>
-                </div>
                 {/* Scrolls past a handful so a long list never outgrows the screen; pinned ones lead. */}
                 <div className="relative">
                   <div
                     ref={listRef}
-                    className="no-scrollbar max-h-[calc(200px*var(--ui-space-scale,1))] overflow-y-auto overscroll-contain"
+                    className="prompt-enhance-scroll max-h-[calc(200px*var(--ui-space-scale,1))] overflow-y-auto overscroll-contain"
                   >
                     {orderEnhanceOptions(custom).map(yours)}
                   </div>
