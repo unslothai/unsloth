@@ -803,6 +803,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_SEEN,
         _CUT_HUGE_PACE,
         _CUT_HUGE_VETO,
+        _CUT_PLACE,
     ):
         d.pop(index, None)
 
@@ -1891,6 +1892,9 @@ _CUT_STEP_HOOK: dict = {}
 _CUT_STEP_LOWMEM: dict = {}
 # index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
 _CUT_PLACE: dict = {}
+# "place" -> the placement the current load noted; ``install`` clears it, so a first-forward ``_swap_on`` (deferred
+# install, after the load noted it) keeps this load's placement and never a previous load's
+_NOTED_PLACE: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
@@ -1958,10 +1962,12 @@ def _verdict_holds(verdict: dict, index: Any = None) -> bool:
         return True
     from . import diffusion_int8_cutlass_defer as defer
 
+    place = _CUT_PLACE.get(index)
     return (
-        defer.render_check_enabled()
+        place is not None
+        and defer.render_check_enabled()
         and verdict.get("rc") == _render_digest()
-        and verdict.get("place") == _CUT_PLACE.get(index)
+        and verdict.get("place") == place
     )
 
 
@@ -1978,6 +1984,13 @@ def _step_reset(index: int) -> None:
         _CUT_PLACE,
     ):
         d.pop(index, None)
+
+
+def _swap_reset(index: int) -> None:
+    """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
+    _step_reset(index)
+    if "place" in _NOTED_PLACE:
+        _CUT_PLACE[index] = _NOTED_PLACE["place"]
 
 
 def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
@@ -2038,11 +2051,25 @@ def _step_table(index: int) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _render_sig(sig: str, place: Any) -> str:
+    """Where a render check's verdict is stored: per placement, never over the placement-free sustained verdict."""
+    return f"{sig}|place={place}"
+
+
 def _step_stored(index: int, sig: str) -> Optional[dict]:
     sigs = _step_table(index).get("sigs")
-    hit = sigs.get(sig) if isinstance(sigs, dict) else None
-    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit, index)
-    return hit if ok else None
+    if not isinstance(sigs, dict):
+        return None
+    place = _CUT_PLACE.get(index)
+    for key in ((_render_sig(sig, place),) if place is not None else ()) + (sig,):
+        hit = sigs.get(key)
+        if (
+            isinstance(hit, dict)
+            and isinstance(hit.get("keep"), bool)
+            and _verdict_holds(hit, index)
+        ):
+            return hit
+    return None
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
@@ -2192,8 +2219,10 @@ def note_placement(
     check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
     another placement do not (``_verdict_holds``). Returns the plan entries moved."""
     moved = 0
+    place = None if placement is None else str(placement)
+    _NOTED_PLACE["place"] = place
     for index in list(indices if indices is not None else _CUT_CKEY):
-        _CUT_PLACE[index] = None if placement is None else str(placement)
+        _CUT_PLACE[index] = place
         try:
             moved += _step_apply(index, logger)
         except Exception:  # noqa: BLE001 - the race verdicts stand
@@ -2965,7 +2994,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
         return
     try:
         mix = _step_mix(index)
-        if mix:
+        place = _CUT_PLACE.get(index)
+        # a load that never noted its placement: the veto holds for this load only
+        if mix and place is not None:
             sig = _step_sig(mix)
             verdict = {
                 "keep": False,
@@ -2976,9 +3007,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
                 "rc": _render_digest(),
                 # whole renders: the verdict of this placement only (``_verdict_holds``)
-                "place": _CUT_PLACE.get(index),
+                "place": place,
             }
-            _step_store(index, mix, sig, verdict)
+            _step_store(index, mix, _render_sig(sig, place), verdict)
             _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")
     except Exception:  # noqa: BLE001 - the plan still goes back below
         pass
@@ -4630,6 +4661,7 @@ def install(
 ) -> int:
     """Idempotent, returns the candidate count; must run before the first compiled forward; block-streamed denoisers need device or keep stock path.
     ``exact``: only the routes bit-identical to torchao's eager Linear (``install_eager``)."""
+    _NOTED_PLACE.clear()
     if int8_gemm_mode() == "off" or transformer is None:
         return 0
     if device is not None:
@@ -5023,7 +5055,7 @@ def _swap_on(
     # bf16 cards: the Triton path takes any bias dtype; only the prebuilt kernel needs bf16 bias
     cut_recs = [(m, r) for m, r in recs if f16_card or _card_dtypes_ok(m, r, False)]
     _CUT_TRITON_ON[index] = bool(triton_gemm)
-    _step_reset(index)
+    _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
     if plan:

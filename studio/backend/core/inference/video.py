@@ -277,6 +277,7 @@ def native_quant_scheme(
 
 
 from .diffusion import (
+    note_int8_placement,
     _comfy_keep_fp32_pricing,
     _family_override_resolved,
     _SplitPreviewRefine,
@@ -14420,6 +14421,7 @@ class VideoBackend:
                 from .diffusion_nvfp4_install import record_install_reason
 
                 record_install_reason(self, *(_nvfp4_install_outcome or (True, None)), device)
+                note_int8_placement(pipe, offload_policy, logger)
                 self._state = _VideoLoadState(
                     pipe = pipe,
                     family = fam,
@@ -16127,6 +16129,7 @@ class VideoBackend:
             from .diffusion_nvfp4_install import record_install_reason
 
             record_install_reason(self, *(_nvfp4_install_outcome or (True, None)), device)
+            note_int8_placement(pipe, offload_policy, logger)
             self._state = _VideoLoadState(
                 pipe = pipe,
                 family = fam,

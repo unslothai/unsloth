@@ -30,6 +30,7 @@ def _clean(monkeypatch):
     for env in (defer.RENDER_CHECK_ENV, cut.STEP_CHECK_ENV):
         monkeypatch.delenv(env, raising = False)
     defer._reset_for_tests()
+    monkeypatch.setattr(g8, "_NOTED_PLACE", {})
     for d in _cut_dicts():
         d.pop(_IDX, None)
     yield
@@ -132,6 +133,37 @@ def test_the_render_check_switch_still_drops_render_vetoes(disk, monkeypatch):
     assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
 
 
+def _deferred_load(placement):
+    """A resident load whose INT8 swap waits for the first forward: ``install`` at the speed layer, the placement noted
+    at the end of the load (no INT8 card known yet), then the swap's reset and the plan from the race cache."""
+    assert g8.install(None) == 0
+    assert g8.note_placement(placement, None, indices = []) == 0
+    g8._swap_reset(_IDX)
+    g8._CUT_CKEY[_IDX] = "fake-card"
+    g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
+    g8._CUT_DONE[_IDX] = {_KEY}
+    g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
+    return g8._step_apply(_IDX, None)
+
+
+def test_a_deferred_swap_keeps_the_placement_the_load_noted(disk):
+    assert _deferred_load("group") == 0
+    assert g8._CUT_PLACE[_IDX] == "group"
+    g8._render_verdict(_IDX, None, False, 2.807, 2.885)
+    sigs = g8._step_table(_IDX)["sigs"]
+    assert [v.get("place") for v in sigs.values()] == ["group"]
+    assert _deferred_load("group") == 1
+    assert _deferred_load("none") == 0
+    assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
+
+
+def test_a_deferred_swap_never_inherits_a_previous_loads_placement(disk):
+    _veto_under("streaming")
+    assert g8.install(None) == 0  # the next load's speed layer, before it notes its placement
+    g8._swap_reset(_IDX)
+    assert g8._CUT_PLACE.get(_IDX) is None
+
+
 def test_note_placement_without_an_int8_plan_is_a_no_op(disk):
     assert g8.note_placement("none", None, indices = [_IDX]) == 0
 
@@ -140,3 +172,60 @@ def test_this_suite_imports_its_own_tree():
     here = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
     for module in (g8, cut, defer):
         assert os.path.realpath(module.__file__).startswith(here + os.sep), module.__file__
+
+
+def test_a_sustained_verdict_of_another_placement_keeps_the_render_veto(disk):
+    """A resident load re-runs the sustained check on the same signature; a streamed load still gets its render veto."""
+    _veto_under("streaming")
+    _load("none")
+    mix = g8._step_mix(_IDX)
+    sig = g8._step_sig(mix)
+    assert g8._step_stored(_IDX, sig) is None
+    g8._step_store(_IDX, mix, sig, {"keep": True, "ratio": 0.9, "us": [], "mhz": [], "w": []})
+    assert _load("streaming") == 1
+    assert g8._step_stored(_IDX, sig)["keep"] is False
+
+
+def test_render_vetoes_of_two_placements_live_side_by_side(disk):
+    _veto_under("streaming")
+    _veto_under("group:streamed")
+    assert _load("streaming") == 1
+    assert _load("group:streamed") == 1
+    assert _load("group:resident") == 0
+
+
+def test_a_load_that_never_noted_its_placement_stores_no_render_veto(disk):
+    _load()
+    g8._render_verdict(_IDX, None, False, 2.807, 2.885)
+    assert g8._CUT_PLAN.get(_IDX, {}) == {}  # this load still goes back to the Triton kernel
+    assert disk == {} or not any(
+        "render_s" in v for t in disk.values() for v in t.get("sigs", {}).values()
+    )
+    assert _load("streaming") == 0
+
+
+def test_forgetting_a_card_drops_its_placement(disk):
+    _load("streaming")
+    g8._cut_forget_card(_IDX)
+    assert g8._CUT_PLACE.get(_IDX) is None
+
+
+@pytest.mark.parametrize(
+    "policy, residency, expect",
+    [
+        ("none", None, "none"),
+        ("streaming", None, "streaming"),
+        ("group", "streamed", "group:streamed"),
+        ("group", "resident", "group:resident"),
+        (None, None, None),
+    ],
+)
+def test_the_noted_placement_splits_group_offload_by_denoiser_residency(
+    disk, monkeypatch, policy, residency, expect
+):
+    from core.inference import diffusion as dif
+
+    monkeypatch.setattr(dif, "denoiser_offload", lambda pipe, p: residency)
+    _load()
+    dif.note_int8_placement(object(), policy)
+    assert g8._CUT_PLACE.get(_IDX) == expect
