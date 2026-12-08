@@ -1364,7 +1364,9 @@ def test_a_reward_that_fills_its_folder_stops_the_worker(worker_factory, monkeyp
         worker.score(["filler"], ["p"], ["c"], {})
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "POSIX: Windows cannot delete a file open through open()")
+@pytest.mark.skipif(
+    os.name == "nt", reason = "POSIX: Windows cannot delete a file open through open()"
+)
 def test_a_reward_holding_deleted_files_open_stops_the_worker(worker_factory, monkeypatch):
     # Deleted but still open, the bytes take disk while no folder scan sees them.
     monkeypatch.setattr(python_rewards, "REWARD_WORKDIR_BYTES", 1024 * 1024)
