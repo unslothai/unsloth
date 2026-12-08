@@ -6522,12 +6522,14 @@ export const vi = {
       presets: {
         notebook: "Thẻ suy luận + đáp án",
         none: "Không có lời nhắc hệ thống",
+        reasoningTags: "Tag working out + solution",
         custom: "Tùy chỉnh",
       },
       presetHints: {
         notebook: "Yêu cầu viết phần suy luận trong <reasoning> và câu trả lời trong <answer>, các tag mà reward có sẵn sẽ đọc.",
         none: "Không gửi system message, nên các reward dựa trên tag không chấm điểm gì cho đến khi model tự viết ra các tag đó.",
         custom: "Tự viết của riêng bạn. Giữ các tag nó yêu cầu khớp với reward của bạn.",
+        reasoningTags: "Yêu cầu viết phần suy luận giữa các tag <start_working_out> và câu trả lời trong <SOLUTION>, định dạng mà các reward reasoning đọc.",
       },
       systemPrompt: "Lời nhắc hệ thống",
       previewTitle: "Những gì mô hình thấy, hàng 1",
@@ -6538,6 +6540,12 @@ export const vi = {
       tagsOk: "Yêu cầu {tags}, là những gì phần thưởng của bạn đọc.",
       tagsMissing: "Phần thưởng của bạn đọc {tags}, nhưng lời nhắc không yêu cầu chúng.",
       thinkingHint: "Tắt sẽ giúp các mô hình kiểu Qwen3 không tiêu tốn ngân sách câu trả lời vào một khối suy nghĩ ẩn.",
+      reasoningFormat: "Định dạng reasoning",
+      reasoningFormatHint: "Dành cho model nền: chat template của các notebook GRPO, với phần suy luận nằm giữa các tag <start_working_out> và câu trả lời trong <SOLUTION>. Sẽ đổi cả prompt và reward để khớp theo.",
+      warmupSteps: "Số bước làm nóng định dạng",
+      warmupStepsHint: "Một lượt SFT ngắn trên các ví dụ toán đã được định dạng trước khi chạy GRPO, để model đã biết viết các tag từ đầu. 0 sẽ bỏ qua bước này; các notebook dùng khoảng 100.",
+      warmupContext: "Cần độ dài sequence tối đa từ {n} trở lên: các ví dụ làm nóng khá dài.",
+      warmupCompletion: "Khi bật làm nóng, độ dài completion tối đa ít nhất là {n} (một nửa ngữ cảnh), để các câu trả lời dài không bị cắt.",
     },
     charts: {
       reward: "Phần thưởng",

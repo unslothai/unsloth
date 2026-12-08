@@ -6380,6 +6380,7 @@ export const sv = {
       presetHint: "Skickas före varje prompt. Dina belöningar läser taggarna den ber om, så håll dem i takt.",
       presetLabel: "Förinställning för systemprompt",
       presets: {
+        reasoningTags: "Lösningsgång- + lösningstaggar",
         notebook: "Resonemang- + svarstaggar",
         none: "Ingen systemprompt",
         custom: "Anpassad",
@@ -6388,6 +6389,7 @@ export const sv = {
         notebook: "Ber om resonemanget i <reasoning> och svaret i <answer>, taggarna som de medföljande belöningarna läser.",
         none: "Skickar inget systemmeddelande, så taggbelöningar ger inget förrän modellen skriver taggarna själv.",
         custom: "Skriv en egen. Håll taggarna den ber om i takt med dina belöningar.",
+        reasoningTags: "Ber om uträkningen mellan <start_working_out>-taggar och svaret i <SOLUTION>, formatet som resonemangsbelöningarna läser.",
       },
       systemPrompt: "Systemprompt",
       previewTitle: "Vad modellen ser, rad 1",
@@ -6398,6 +6400,12 @@ export const sv = {
       tagsOk: "Ber om {tags}, som dina belöningar läser.",
       tagsMissing: "Dina belöningar läser {tags}, men prompten ber inte om dem.",
       thinkingHint: "Av hindrar modeller i Qwen3-stil från att spendera svarsbudgeten på ett dolt tänkandeblock.",
+      reasoningFormat: "Resonemangsformat",
+      reasoningFormatHint: "För basmodeller: GRPO-notebookarnas chattmall, med uträkningen mellan <start_working_out>-taggar och svaret i <SOLUTION>. Prompten och belöningarna ställs om så att de passar.",
+      warmupSteps: "Uppvärmningssteg för formatet",
+      warmupStepsHint: "Ett kort SFT-pass på formaterade matteexempel före GRPO, så att modellen redan skriver taggarna. 0 hoppar över det; notebookarna använder ungefär 100.",
+      warmupContext: "Kräver en maximal sekvenslängd på {n} eller mer: uppvärmningsexemplen är långa.",
+      warmupCompletion: "Med uppvärmningen på är den maximala completion-längden minst {n} (halva kontexten), så att dess långa svar inte klipps av.",
     },
     charts: {
       reward: "Belöning",

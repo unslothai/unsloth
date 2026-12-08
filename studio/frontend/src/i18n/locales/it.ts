@@ -6208,6 +6208,7 @@ export const it = {
       presetHint: "Inviato prima di ogni prompt. Le tue ricompense leggono i tag che richiede, quindi mantienili allineati.",
       presetLabel: "Preimpostazione del prompt di sistema",
       presets: {
+        reasoningTags: "Tag di ragionamento + soluzione",
         notebook: "Tag ragionamento + risposta",
         none: "Nessun prompt di sistema",
         custom: "Personalizzato",
@@ -6216,6 +6217,7 @@ export const it = {
         notebook: "Chiede il ragionamento in <reasoning> e la risposta in <answer>, i tag letti dalle ricompense incluse.",
         none: "Non invia alcun messaggio di sistema, quindi le ricompense sui tag non assegnano punti finché il modello non scrive i tag da solo.",
         custom: "Scrivi il tuo. Mantieni i tag richiesti allineati alle tue ricompense.",
+        reasoningTags: "Chiede il procedimento tra i tag <start_working_out> e la risposta in <SOLUTION>, il formato letto dalle ricompense di ragionamento.",
       },
       systemPrompt: "Prompt di sistema",
       previewTitle: "Cosa vede il modello, riga 1",
@@ -6226,6 +6228,12 @@ export const it = {
       tagsOk: "Chiede {tags}, che le tue ricompense leggono.",
       tagsMissing: "Le tue ricompense leggono {tags}, ma il prompt non li chiede.",
       thinkingHint: "Disattivato evita che i modelli tipo Qwen3 spendano il budget della risposta in un blocco di ragionamento nascosto.",
+      reasoningFormat: "Formato di ragionamento",
+      reasoningFormatHint: "Per i modelli base: il template di chat dei notebook GRPO, con il ragionamento tra i tag <start_working_out> e la risposta in <SOLUTION>. Prompt e ricompense si adeguano.",
+      warmupSteps: "Passi di riscaldamento del formato",
+      warmupStepsHint: "Breve passata SFT su esempi di matematica formattati prima di GRPO, così il modello scrive già i tag. 0 la salta; i notebook ne usano circa 100.",
+      warmupContext: "Richiede una lunghezza massima di sequenza di almeno {n}: gli esempi di riscaldamento sono lunghi.",
+      warmupCompletion: "Con il riscaldamento attivo, la lunghezza massima di completamento è almeno {n} (metà del contesto), così le sue risposte lunghe non vengono tagliate.",
     },
     charts: {
       reward: "Ricompensa",

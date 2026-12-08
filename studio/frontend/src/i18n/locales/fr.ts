@@ -6227,6 +6227,7 @@ export const fr = {
       presetHint: "Envoyé avant chaque prompt. Vos récompenses lisent les balises qu'il demande, gardez donc les deux alignés.",
       presetLabel: "Préréglage du prompt système",
       presets: {
+        reasoningTags: "Balises de raisonnement + solution",
         notebook: "Balises raisonnement + réponse",
         none: "Aucun prompt système",
         custom: "Personnalisé",
@@ -6235,6 +6236,7 @@ export const fr = {
         notebook: "Demande le raisonnement dans <reasoning> et la réponse dans <answer>, les balises que lisent les récompenses fournies.",
         none: "N'envoie aucun message système : les récompenses de balises ne donnent rien tant que le modèle n'écrit pas les balises lui-même.",
         custom: "Écrivez le vôtre. Gardez les balises demandées en accord avec vos récompenses.",
+        reasoningTags: "Demande le raisonnement entre les balises <start_working_out> et la réponse dans <SOLUTION>, le format que lisent les récompenses de raisonnement.",
       },
       systemPrompt: "Prompt système",
       previewTitle: "Ce que voit le modèle, ligne 1",
@@ -6245,6 +6247,12 @@ export const fr = {
       tagsOk: "Demande {tags}, que vos récompenses lisent.",
       tagsMissing: "Vos récompenses lisent {tags}, mais le prompt ne les demande pas.",
       thinkingHint: "Désactivé, les modèles de type Qwen3 ne dépensent pas le budget de réponse dans un bloc de réflexion caché.",
+      reasoningFormat: "Format de raisonnement",
+      reasoningFormatHint: "Pour les modèles de base : le modèle de chat des notebooks GRPO, avec le raisonnement entre balises <start_working_out> et la réponse dans <SOLUTION>. Le prompt et les récompenses s'adaptent.",
+      warmupSteps: "Étapes d'échauffement du format",
+      warmupStepsHint: "Courte passe SFT sur des exemples de maths formatés avant GRPO, pour que le modèle écrive déjà les balises. 0 la saute ; les notebooks en font environ 100.",
+      warmupContext: "Nécessite une longueur de séquence maximale d'au moins {n} : les exemples d'échauffement sont longs.",
+      warmupCompletion: "Avec l'échauffement activé, la longueur maximale de complétion est d'au moins {n} (la moitié du contexte), pour que ses longues réponses ne soient pas coupées.",
     },
     charts: {
       reward: "Récompense",

@@ -6167,6 +6167,7 @@ export const ptBR = {
       presetHint: "Enviado antes de cada prompt. Suas recompensas leem as tags que ele pede, então mantenha os dois alinhados.",
       presetLabel: "Predefinição do prompt de sistema",
       presets: {
+        reasoningTags: "Tags de raciocínio + solução",
         notebook: "Tags de raciocínio + resposta",
         none: "Sem prompt de sistema",
         custom: "Personalizado",
@@ -6175,6 +6176,7 @@ export const ptBR = {
         notebook: "Pede o raciocínio em <reasoning> e a resposta em <answer>, as tags que as recompensas incluídas leem.",
         none: "Não envia mensagem de sistema, então recompensas de tags não pontuam até o modelo escrever as tags sozinho.",
         custom: "Escreva o seu. Mantenha as tags que ele pede alinhadas às suas recompensas.",
+        reasoningTags: "Pede o raciocínio entre tags <start_working_out> e a resposta em <SOLUTION>, o formato que as recompensas de raciocínio leem.",
       },
       systemPrompt: "Prompt de sistema",
       previewTitle: "O que o modelo vê, linha 1",
@@ -6185,6 +6187,12 @@ export const ptBR = {
       tagsOk: "Pede {tags}, que suas recompensas leem.",
       tagsMissing: "Suas recompensas leem {tags}, mas o prompt não as pede.",
       thinkingHint: "Desligado evita que modelos estilo Qwen3 gastem o orçamento da resposta em um bloco de raciocínio oculto.",
+      reasoningFormat: "Formato de raciocínio",
+      reasoningFormatHint: "Para modelos base: o template de chat dos notebooks de GRPO, com o raciocínio entre tags <start_working_out> e a resposta em <SOLUTION>. O prompt e as recompensas mudam para combinar.",
+      warmupSteps: "Passos de aquecimento de formato",
+      warmupStepsHint: "Uma passada curta de SFT com exemplos de matemática formatados antes do GRPO, para o modelo já escrever as tags. 0 pula; os notebooks usam cerca de 100.",
+      warmupContext: "Precisa de um comprimento máximo de sequência de {n} ou mais: os exemplos de aquecimento são longos.",
+      warmupCompletion: "Com o aquecimento ativo, o comprimento máximo de conclusão é de pelo menos {n} (metade do contexto), para que as respostas longas não sejam cortadas.",
     },
     charts: {
       reward: "Recompensa",

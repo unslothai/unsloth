@@ -89,7 +89,10 @@ export type {
 export { useRewardPreview } from "./hooks/use-reward-preview";
 export type { RewardPreviewRequest } from "./hooks/use-reward-preview";
 export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
-export { effectiveSystemPrompt } from "./lib/rl-system-prompt";
+export {
+  configuredSystemPrompt,
+  effectiveSystemPrompt,
+} from "./lib/rl-system-prompt";
 export { previewCell, useRlWorkspaceStore } from "./stores/rl-workspace-store";
 export { rlChartKeys } from "./lib/rl-chart-keys";
 export {

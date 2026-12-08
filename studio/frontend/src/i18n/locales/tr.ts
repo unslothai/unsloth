@@ -6520,6 +6520,7 @@ export const tr = {
       presetLabel: "Sistem istemi ön ayarı",
       presets: {
         notebook: "Akıl yürütme + yanıt etiketleri",
+        reasoningTags: "Çalışma + çözüm etiketleri",
         none: "Sistem istemi yok",
         custom: "Özel",
       },
@@ -6527,6 +6528,7 @@ export const tr = {
         notebook: "Çalışmayı <reasoning> içinde ve cevabı <answer> içinde ister; bunlar paketlenmiş ödüllerin okuduğu etiketlerdir.",
         none: "Sistem mesajı göndermez, bu yüzden etiket ödülleri model kendi etiketlerini yazana kadar hiçbir şey puanlamaz.",
         custom: "Kendinizinkini yazın. İstediği etiketleri ödüllerinizle uyumlu tutun.",
+        reasoningTags: "Çalışmayı <start_working_out> etiketleri arasında ve cevabı <SOLUTION> içinde ister; akıl yürütme ödüllerinin okuduğu biçim budur.",
       },
       systemPrompt: "Sistem istemi",
       previewTitle: "Modelin gördüğü, 1. satır",
@@ -6537,6 +6539,12 @@ export const tr = {
       tagsOk: "Ödüllerinizin okuduğu {tags} istenir.",
       tagsMissing: "Ödülleriniz {tags} okuyor, ancak istem bunları istemiyor.",
       thinkingHint: "Kapalıyken Qwen3 tarzı modellerin yanıt bütçesini gizli bir düşünme bloğuna harcaması önlenir.",
+      reasoningFormat: "Akıl yürütme biçimi",
+      reasoningFormatHint: "Temel modeller için: GRPO not defterlerinin sohbet şablonu, çalışma <start_working_out> etiketleri arasında, cevap <SOLUTION> içinde. İstemi ve ödülleri buna göre değiştirir.",
+      warmupSteps: "Biçim ısınma adımları",
+      warmupStepsHint: "GRPO'dan önce biçimlendirilmiş matematik örnekleri üzerinde kısa bir SFT geçişi, böylece model etiketleri zaten yazar. 0 bunu atlar; not defterleri yaklaşık 100 kullanır.",
+      warmupContext: "En az {n} maksimum dizi uzunluğu gerekir: ısınma örnekleri uzundur.",
+      warmupCompletion: "Isınma açıkken maksimum tamamlama uzunluğu en az {n} olur (bağlamın yarısı), böylece uzun yanıtları kesilmez.",
     },
     charts: {
       reward: "Ödül",

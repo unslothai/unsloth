@@ -6216,6 +6216,7 @@ export const de = {
       presetHint: "Wird vor jedem Prompt gesendet. Deine Belohnungen lesen die Tags, die er verlangt, also halte beides abgestimmt.",
       presetLabel: "Vorlage für den Systemprompt",
       presets: {
+        reasoningTags: "Lösungsweg- + Lösungs-Tags",
         notebook: "Begründung + Antwort-Tags",
         none: "Kein Systemprompt",
         custom: "Eigener",
@@ -6224,6 +6225,7 @@ export const de = {
         notebook: "Verlangt den Lösungsweg in <reasoning> und die Antwort in <answer>, die Tags, die die mitgelieferten Belohnungen lesen.",
         none: "Sendet keine Systemnachricht, also geben Tag-Belohnungen nichts, bis das Modell die Tags selbst schreibt.",
         custom: "Schreib deinen eigenen. Halte die verlangten Tags mit deinen Belohnungen abgestimmt.",
+        reasoningTags: "Verlangt den Lösungsweg zwischen <start_working_out>-Tags und die Antwort in <SOLUTION>, das Format, das die Reasoning-Belohnungen lesen.",
       },
       systemPrompt: "Systemprompt",
       previewTitle: "Was das Modell sieht, Zeile 1",
@@ -6234,6 +6236,12 @@ export const de = {
       tagsOk: "Fordert {tags} an, was deine Belohnungen lesen.",
       tagsMissing: "Deine Belohnungen lesen {tags}, aber der Prompt fordert sie nicht an.",
       thinkingHint: "Aus verhindert, dass Modelle im Qwen3-Stil das Antwortbudget für einen versteckten Denkblock verbrauchen.",
+      reasoningFormat: "Reasoning-Format",
+      reasoningFormatHint: "Für Basismodelle: die Chat-Vorlage der GRPO-Notebooks, mit dem Lösungsweg zwischen <start_working_out>-Tags und der Antwort in <SOLUTION>. Prompt und Belohnungen werden passend umgestellt.",
+      warmupSteps: "Format-Aufwärmschritte",
+      warmupStepsHint: "Kurzer SFT-Durchlauf mit formatierten Mathe-Beispielen vor GRPO, damit das Modell die Tags schon schreibt. 0 überspringt ihn; die Notebooks nutzen etwa 100.",
+      warmupContext: "Braucht eine maximale Sequenzlänge von {n} oder mehr: die Aufwärmbeispiele sind lang.",
+      warmupCompletion: "Mit Aufwärmen ist die maximale Completion-Länge mindestens {n} (die Hälfte des Kontexts), damit seine langen Antworten nicht abgeschnitten werden.",
     },
     charts: {
       reward: "Belohnung",

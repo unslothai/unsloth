@@ -6547,12 +6547,14 @@ export const cs = {
       presets: {
         notebook: "Tagy uvažování + odpovědi",
         none: "Bez systémového promptu",
+        reasoningTags: "Tagy working out + solution",
         custom: "Vlastní",
       },
       presetHints: {
         notebook: "Vyžádá postup v <reasoning> a odpověď v <answer>, tagy, které čtou přibalené rewards.",
         none: "Neodesílá žádnou systémovou zprávu, takže tag rewards nic neohodnotí, dokud model tagy nenapíše sám.",
         custom: "Napište si vlastní. Udržujte tagy, které vyžaduje, v souladu s vašimi rewards.",
+        reasoningTags: "Vyžádá postup mezi tagy <start_working_out> a odpověď v <SOLUTION>, formát, který čtou reasoning rewards.",
       },
       systemPrompt: "Systémový prompt",
       previewTitle: "Co model vidí, řádek 1",
@@ -6563,6 +6565,12 @@ export const cs = {
       tagsOk: "Žádá o {tags}, které vaše odměny čtou.",
       tagsMissing: "Vaše odměny čtou {tags}, ale prompt o ně nežádá.",
       thinkingHint: "Vypnuto zabrání modelům ve stylu Qwen3 utrácet rozpočet odpovědi na skrytý blok přemýšlení.",
+      reasoningFormat: "Formát reasoning",
+      reasoningFormatHint: "Pro základní modely: chat šablona z GRPO notebooků, s postupem mezi tagy <start_working_out> a odpovědí v <SOLUTION>. Přepne prompt a rewards, aby odpovídaly.",
+      warmupSteps: "Kroky zahřívání formátu",
+      warmupStepsHint: "Krátký SFT průchod na formátovaných matematických příkladech před GRPO, aby model tagy už psal. 0 ho vynechá; notebooky používají asi 100.",
+      warmupContext: "Vyžaduje max. délku sekvence {n} nebo víc: ukázky zahřívání jsou dlouhé.",
+      warmupCompletion: "Se zapnutým zahříváním je max. délka dokončení aspoň {n} (polovina kontextu), aby se jeho dlouhé odpovědi neořízly.",
     },
     charts: {
       reward: "Odměna",

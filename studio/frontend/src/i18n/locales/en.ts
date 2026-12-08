@@ -6183,6 +6183,7 @@ export const en = {
       presetHint: "Sent before every prompt. Your rewards read the tags it asks for, so keep the two in step.",
       presetLabel: "System prompt preset",
       presets: {
+        reasoningTags: "Working out + solution tags",
         notebook: "Reasoning + answer tags",
         none: "No system prompt",
         custom: "Custom",
@@ -6191,6 +6192,7 @@ export const en = {
         notebook: "Asks for working in <reasoning> and the answer in <answer>, the tags the bundled rewards read.",
         none: "Sends no system message, so tag rewards score nothing until the model writes the tags itself.",
         custom: "Write your own. Keep the tags it asks for in step with your rewards.",
+        reasoningTags: "Asks for working out between <start_working_out> tags and the answer in <SOLUTION>, the format the reasoning rewards read.",
       },
       systemPrompt: "System prompt",
       previewTitle: "What the model sees, row 1",
@@ -6201,6 +6203,12 @@ export const en = {
       tagsOk: "Asks for {tags}, which your rewards read.",
       tagsMissing: "Your rewards read {tags}, but the prompt doesn't ask for them.",
       thinkingHint: "Off keeps Qwen3-style models from spending the answer budget on a hidden thinking block.",
+      reasoningFormat: "Reasoning format",
+      reasoningFormatHint: "For base models: the GRPO notebooks' chat template, with working out between <start_working_out> tags and the answer in <SOLUTION>. Switches the prompt and rewards to match.",
+      warmupSteps: "Format warm-up steps",
+      warmupStepsHint: "Short SFT pass on formatted math examples before GRPO, so the model already writes the tags. 0 skips it; the notebooks use about 100.",
+      warmupContext: "Needs a max sequence length of {n} or more: the warm-up examples are long.",
+      warmupCompletion: "With the warm-up on, the max completion length is at least {n} (half the context), so its long answers aren't cut off.",
     },
     charts: {
       reward: "Reward",

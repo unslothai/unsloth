@@ -6523,12 +6523,14 @@ export const id = {
       presets: {
         notebook: "Tag penalaran + jawaban",
         none: "Tanpa prompt sistem",
+        reasoningTags: "Tag working out + solution",
         custom: "Kustom",
       },
       presetHints: {
         notebook: "Meminta proses berpikir ditulis di <reasoning> dan jawaban di <answer>, tag yang dibaca oleh reward bawaan.",
         none: "Tidak mengirim pesan system, sehingga reward berbasis tag tidak memberi skor apa pun sampai model menulis tag itu sendiri.",
         custom: "Tulis sendiri. Jaga agar tag yang dimintanya tetap selaras dengan reward Anda.",
+        reasoningTags: "Meminta proses berpikir ditulis di antara tag <start_working_out> dan jawaban di <SOLUTION>, format yang dibaca oleh reward reasoning.",
       },
       systemPrompt: "Prompt sistem",
       previewTitle: "Apa yang dilihat model, baris 1",
@@ -6539,6 +6541,12 @@ export const id = {
       tagsOk: "Meminta {tags}, yang dibaca oleh reward Anda.",
       tagsMissing: "Reward Anda membaca {tags}, tetapi prompt tidak memintanya.",
       thinkingHint: "Jika nonaktif, model bergaya Qwen3 tidak menghabiskan anggaran jawaban untuk blok thinking tersembunyi.",
+      reasoningFormat: "Format reasoning",
+      reasoningFormatHint: "Untuk model dasar: chat template dari notebook GRPO, dengan proses berpikir di antara tag <start_working_out> dan jawaban di <SOLUTION>. Mengubah prompt dan reward agar sesuai.",
+      warmupSteps: "Langkah pemanasan format",
+      warmupStepsHint: "Tahap SFT singkat pada contoh matematika yang sudah diformat sebelum GRPO, agar model sudah bisa menulis tag tersebut. 0 melewatinya; notebook memakai sekitar 100.",
+      warmupContext: "Membutuhkan panjang sequence maksimum {n} atau lebih: contoh pemanasan ini panjang.",
+      warmupCompletion: "Saat pemanasan aktif, panjang completion maksimum minimal {n} (setengah konteks), agar jawaban panjangnya tidak terpotong.",
     },
     charts: {
       reward: "Reward",

@@ -6109,6 +6109,7 @@ export const ko = {
       presetHint: "모든 프롬프트 앞에 전송됩니다. 보상은 이 프롬프트가 요청하는 태그를 읽으므로 둘을 맞춰 두세요.",
       presetLabel: "시스템 프롬프트 프리셋",
       presets: {
+        reasoningTags: "풀이 + 정답 태그",
         notebook: "추론 + 답변 태그",
         none: "시스템 프롬프트 없음",
         custom: "사용자 지정",
@@ -6117,6 +6118,7 @@ export const ko = {
         notebook: "추론은 <reasoning>, 답은 <answer>에 쓰도록 요청합니다. 기본 제공 보상이 읽는 태그입니다.",
         none: "시스템 메시지를 보내지 않으므로, 모델이 스스로 태그를 쓰기 전까지 태그 보상은 점수를 주지 않습니다.",
         custom: "직접 작성합니다. 요청하는 태그를 보상과 맞춰 두세요.",
+        reasoningTags: "풀이는 <start_working_out> 태그 사이에, 답은 <SOLUTION>에 쓰도록 요청합니다. 추론 보상이 읽는 형식입니다.",
       },
       systemPrompt: "시스템 프롬프트",
       previewTitle: "모델이 보는 내용, 1행",
@@ -6127,6 +6129,12 @@ export const ko = {
       tagsOk: "보상이 읽는 {tags}를 요청합니다.",
       tagsMissing: "보상은 {tags}를 읽지만 프롬프트가 요청하지 않습니다.",
       thinkingHint: "끄면 Qwen3 계열 모델이 숨겨진 생각 블록에 답변 예산을 쓰지 않습니다.",
+      reasoningFormat: "추론 형식",
+      reasoningFormatHint: "베이스 모델용: GRPO 노트북의 채팅 템플릿으로, 풀이는 <start_working_out> 태그 사이에, 답은 <SOLUTION> 안에 씁니다. 프롬프트와 보상도 맞춰 바뀝니다.",
+      warmupSteps: "형식 워밍업 단계",
+      warmupStepsHint: "GRPO 전에 형식을 갖춘 수학 예제로 짧게 SFT를 해서 모델이 처음부터 태그를 쓰게 합니다. 0이면 건너뜁니다. 노트북은 약 100을 씁니다.",
+      warmupContext: "최대 시퀀스 길이가 {n} 이상이어야 합니다. 워밍업 예제가 깁니다.",
+      warmupCompletion: "워밍업이 켜져 있으면 최대 완성 길이가 {n}(컨텍스트의 절반) 이상이 되어 긴 답변이 잘리지 않습니다.",
     },
     charts: {
       reward: "보상",

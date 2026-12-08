@@ -6577,6 +6577,7 @@ export const nl = {
       presetLabel: "Voorinstelling systeemprompt",
       presets: {
         notebook: "Redeneer- en antwoordtags",
+        reasoningTags: "Working-out- + solution-tags",
         none: "Geen systeemprompt",
         custom: "Aangepast",
       },
@@ -6584,6 +6585,7 @@ export const nl = {
         notebook: "Vraagt om de uitwerking in <reasoning> en het antwoord in <answer>, de tags die de meegeleverde rewards lezen.",
         none: "Stuurt geen systeembericht, dus tag-rewards scoren niets totdat het model zelf de tags schrijft.",
         custom: "Schrijf je eigen prompt. Houd de tags die hierom gevraagd worden in lijn met je rewards.",
+        reasoningTags: "Vraagt om de uitwerking tussen <start_working_out>-tags en het antwoord in <SOLUTION>, het formaat dat de reasoning-rewards lezen.",
       },
       systemPrompt: "Systeemprompt",
       previewTitle: "Wat het model ziet, rij 1",
@@ -6594,6 +6596,12 @@ export const nl = {
       tagsOk: "Vraagt om {tags}, die je beloningen lezen.",
       tagsMissing: "Je beloningen lezen {tags}, maar de prompt vraagt er niet om.",
       thinkingHint: "Uit voorkomt dat modellen in Qwen3-stijl het antwoordbudget besteden aan een verborgen denkblok.",
+      reasoningFormat: "Reasoning-formaat",
+      reasoningFormatHint: "Voor basismodellen: de chattemplate van de GRPO-notebooks, met de uitwerking tussen <start_working_out>-tags en het antwoord in <SOLUTION>. Past prompt en rewards hierop aan.",
+      warmupSteps: "Format-warm-up-stappen",
+      warmupStepsHint: "Korte SFT-pass op geformatteerde wiskundevoorbeelden vóór GRPO, zodat het model de tags al schrijft. 0 slaat dit over; de notebooks gebruiken ongeveer 100.",
+      warmupContext: "Vereist een max. sequentielengte van {n} of meer: de warm-up-voorbeelden zijn lang.",
+      warmupCompletion: "Met de warm-up aan is de max. completion-lengte minstens {n} (de helft van de context), zodat de lange antwoorden niet worden afgekapt.",
     },
     charts: {
       reward: "Beloning",

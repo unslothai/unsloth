@@ -6071,6 +6071,7 @@ export const ja = {
       presetHint: "各プロンプトの前に送信されます。報酬はこのプロンプトが求めるタグを読むので、両者を揃えてください。",
       presetLabel: "システムプロンプトのプリセット",
       presets: {
+        reasoningTags: "途中式 + 解答タグ",
         notebook: "推論 + 回答タグ",
         none: "システムプロンプトなし",
         custom: "カスタム",
@@ -6079,6 +6080,7 @@ export const ja = {
         notebook: "推論を <reasoning> に、答えを <answer> に書くよう求めます。同梱の報酬が読むタグです。",
         none: "システムメッセージを送らないため、モデルが自分でタグを書くまでタグの報酬は点を与えません。",
         custom: "自分で書きます。求めるタグを報酬と揃えてください。",
+        reasoningTags: "解き方を <start_working_out> タグの間に、答えを <SOLUTION> に書くよう求めます。推論用の報酬が読む形式です。",
       },
       systemPrompt: "システムプロンプト",
       previewTitle: "モデルに見える内容（1行目）",
@@ -6089,6 +6091,12 @@ export const ja = {
       tagsOk: "報酬が読む {tags} を求めています。",
       tagsMissing: "報酬は {tags} を読みますが、プロンプトで求めていません。",
       thinkingHint: "オフにすると、Qwen3 系のモデルが隠れた思考ブロックに回答の予算を使いません。",
+      reasoningFormat: "推論フォーマット",
+      reasoningFormatHint: "ベースモデル向け: GRPO ノートブックのチャットテンプレート。考え方を <start_working_out> タグで囲み、答えを <SOLUTION> に入れます。プロンプトと報酬もこれに合わせて切り替わります。",
+      warmupSteps: "フォーマットのウォームアップステップ",
+      warmupStepsHint: "GRPO の前に整形済みの数学例で短く SFT を行い、モデルが最初からタグを書けるようにします。0 でスキップ。ノートブックでは約 100。",
+      warmupContext: "最大シーケンス長を {n} 以上にしてください。ウォームアップの例は長めです。",
+      warmupCompletion: "ウォームアップ中は最大補完長が {n}(コンテキストの半分)以上になり、長い回答が途中で切れません。",
     },
     charts: {
       reward: "報酬",
