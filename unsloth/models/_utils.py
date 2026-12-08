@@ -13641,14 +13641,25 @@ def usable_cuda_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-    try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
-    except Exception:
-        fraction = 1.0
+    fraction = _memory_fraction(device)
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def _memory_fraction(device):
+    """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
+    recorded when it was set."""
+    try:
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        if get_fraction is not None:
+            return float(get_fraction(device))
+        from ..kernels.dequant_cache import _fraction
+
+        device = torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+        return _fraction(device.index if device.index is not None else torch.cuda.current_device())
+    except Exception:
+        return 1.0
 
 
 def offload_embedding_if_tight(

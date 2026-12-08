@@ -1087,9 +1087,9 @@ def _gguf_int8_capped_total(device):
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:
         return 0
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
+        from ._utils import _memory_fraction
+        fraction = _memory_fraction(device)
     except Exception:
         fraction = 1.0
     return int(total * min(fraction, 1.0))

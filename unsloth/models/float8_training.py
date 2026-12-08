@@ -745,15 +745,7 @@ def _cuda_free_bytes(index):
     from ._utils import usable_cuda_bytes
 
     # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
-    usable = usable_cuda_bytes(index)
-    if not hasattr(torch.cuda, "get_per_process_memory_fraction"):
-        # torch < 2.6 has no getter: use the fraction recorded when it was set.
-        from ..kernels.dequant_cache import _fraction
-        fraction = _fraction(index)
-        if fraction < 1.0:
-            total = torch.cuda.mem_get_info(index)[1]
-            usable = min(usable, max(0, int(total * fraction) - torch.cuda.memory_allocated(index)))
-    return usable
+    return usable_cuda_bytes(index)
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):
@@ -1953,23 +1945,6 @@ def enable_fp8_lora(
     swapped = _block_swapped_modules(model)
     offload = fp8_kernels.offload_supported()
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
-    if auto and not from_fp8:
-        # Rechecked after PEFT: the load-time check ran before the adapters took their memory. An FP8 checkpoint
-        # keeps converting layer by layer (going 16 bit whole would need far more memory).
-        try:
-            device = _single_cuda_device(model)
-            index = device.index if device.index is not None else torch.cuda.current_device()
-            need = _int8_attach_peak_bytes(model) + _INT8_LORA_AUTO_VRAM_MARGIN
-            short = _cuda_free_bytes(index) < need
-        except Exception:
-            short = False
-        if short:
-            print(
-                "Unsloth: the automatic int8 LoRA base is off: after the adapters, free GPU memory no longer "
-                "covers converting a layer; training stays in 16 bit."
-            )
-            _record_engagement(model, recipe, 0, detail = {"skipped": "free GPU memory"})
-            return []
     offloaded = 0
     for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
