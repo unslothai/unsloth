@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A DFlash sidecar drafts its own default depth when nothing names one: 3 on discrete CUDA (resident or with
-the routed experts spilled to host RAM), 5 on an integrated SoC ("unified"), 3 on every backend not measured
-yet, always clamped to the drafter's trained block size - 1. Before, a DFlash load fell through to the MTP depth
+the routed experts spilled to host RAM), 5 on an integrated CUDA SoC ("unified", RTX Spark), 3 on an AMD APU
+("apu", Strix Halo; _mtp_draft_gpu_backend calls it "unified" too), 3 on every backend not measured yet, always clamped to the drafter's trained block size - 1. Before, a DFlash load fell through to the MTP depth
 rule (2 for Qwen4). A user depth still wins, and MTP loads keep the MTP rule."""
 
 from __future__ import annotations
@@ -46,10 +46,12 @@ def _dflash_flags(
     spilled = False,
     spec_draft_n_max = None,
     block_size = 8,
+    amd_apu = False,
 ):
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
+    monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     drafter = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf", block_size)
     flags = backend._build_speculative_flags(
         speculative_type = "dflash",
@@ -66,27 +68,32 @@ def _dflash_flags(
 
 
 def test_the_measured_depths():
-    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 3, "unified": 5}
+    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 3, "unified": 5, "apu": 3}
     assert lc._DFLASH_DRAFT_N_MAX_SPILLED == 3
     assert lc._DFLASH_DRAFT_N_MAX_FALLBACK == 3
 
 
 @pytest.mark.parametrize(
-    "backend_kind, spilled, expected",
+    "backend_kind, amd_apu, spilled, expected",
     [
-        ("cuda", False, 3),
-        ("cuda", True, 3),
-        ("unified", False, 5),
-        ("rocm", False, 3),
-        ("vulkan", False, 3),
-        ("metal", False, 3),
-        ("sycl", False, 3),
-        ("rocm", True, 3),
+        ("cuda", False, False, 3),
+        ("cuda", False, True, 3),
+        ("unified", False, False, 5),  # RTX Spark / GB10
+        ("unified", True, False, 3),  # AMD APU on ROCm (Strix Halo)
+        ("unified", True, True, 3),
+        ("vulkan", True, False, 3),  # AMD APU on Vulkan: _mtp_draft_gpu_backend says "vulkan"
+        ("rocm", False, False, 3),
+        ("vulkan", False, False, 3),
+        ("metal", False, False, 3),
+        ("sycl", False, False, 3),
+        ("rocm", False, True, 3),
     ],
 )
-def test_the_launch_drafts_the_class_depth(monkeypatch, tmp_path, backend_kind, spilled, expected):
+def test_the_launch_drafts_the_class_depth(
+    monkeypatch, tmp_path, backend_kind, amd_apu, spilled, expected
+):
     backend, flags = _dflash_flags(
-        monkeypatch, tmp_path, backend_kind = backend_kind, spilled = spilled
+        monkeypatch, tmp_path, backend_kind = backend_kind, spilled = spilled, amd_apu = amd_apu
     )
     assert "draft-dflash" in flags
     assert _depth(flags) == expected
@@ -116,12 +123,53 @@ def test_the_block_size_is_read_from_the_header(tmp_path):
     assert lc._dflash_block_size(_dflash_gguf(tmp_path / "dflash-x-Q8_0.gguf", 8)) == 8
 
 
-@pytest.mark.parametrize("backend_kind", ["cuda", "unified", "metal"])
-def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind):
+@pytest.mark.parametrize(
+    "backend_kind, amd_apu",
+    [("cuda", False), ("unified", False), ("unified", True), ("vulkan", True), ("metal", False)],
+)
+def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind, amd_apu):
     _backend, flags = _dflash_flags(
-        monkeypatch, tmp_path, backend_kind = backend_kind, spec_draft_n_max = 7
+        monkeypatch, tmp_path, backend_kind = backend_kind, spec_draft_n_max = 7, amd_apu = amd_apu
     )
     assert _depth(flags) == 7
+
+
+@pytest.mark.parametrize(
+    "kind, amd_apu, expected",
+    [
+        ("unified", True, "apu"),
+        ("unified", False, "unified"),
+        ("rocm", True, "rocm"),
+        ("vulkan", True, "vulkan"),
+    ],
+)
+def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expected):
+    """Only DFlash sees "apu"; _mtp_draft_gpu_backend (and so every MTP rule) still says "unified"."""
+    backend = _flags_backend(monkeypatch)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: kind)
+    monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
+    assert backend._dflash_draft_gpu_backend("/fake/llama-server") == expected
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == kind
+
+
+def test_an_amd_apu_keeps_the_old_qwen4_mtp_depth(monkeypatch):
+    """#22210's deeper new-head depth is for discrete CUDA / ROCm only; an APU ("unified" or "vulkan") keeps 2."""
+    assert "unified" not in lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS
+    assert "vulkan" not in lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS
+    backend = _flags_backend(monkeypatch)
+    backend._nextn_predict_layers = 1
+    monkeypatch.setattr(lc, "_qwen4_mtp_head_updated", lambda path: True)
+    for kind, deeper in (("unified", False), ("vulkan", False), ("rocm", True), ("cuda", True)):
+        monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None, k = kind: k)
+        assert (
+            backend._qwen4_new_mtp_head(
+                ["org/Qwen4-35B-A3B-GGUF"],
+                "/m/Qwen4-35B-A3B-UD-Q4_K_XL.gguf",
+                binary = "/fake/llama-server",
+            )
+            is deeper
+        )
+    assert lc._mtp_default_draft_n_max(True, ["org/Qwen4-35B-A3B-GGUF"], new_head = False) == 2
 
 
 def test_mtp_loads_keep_the_mtp_rule(monkeypatch):
@@ -162,8 +210,11 @@ def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
     assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
 
 
-@pytest.mark.parametrize("backend_kind, expected", [("cuda", 3), ("unified", 5)])
-def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, expected):
+@pytest.mark.parametrize(
+    "backend_kind, amd_apu, expected",
+    [("cuda", False, 3), ("unified", False, 5), ("unified", True, 3)],
+)
+def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, amd_apu, expected):
     """load_model reserves the drafter at the depth the child drafts, not the MTP rule's 2."""
     import _sidecar_fit_helpers as h  # noqa: PLC0415
 
@@ -172,6 +223,7 @@ def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, ex
     backend, gguf = h.cuda_backend(tmp_path, draft_key = "dflash")
     backend._architecture = "qwen4exp"
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
+    monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     priced = []
 
     def estimate(
