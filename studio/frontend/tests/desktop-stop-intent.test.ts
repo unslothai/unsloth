@@ -330,11 +330,19 @@ function takeoverFromSource({
   startStatus = "running",
   confirmed = true,
   blocker = null,
+  confirmGate,
+  ipcError,
+  stopElsewhere = false,
 }: {
   stopError?: Error;
   startStatus?: string;
   confirmed?: boolean;
   blocker?: string | null;
+  // Holds the confirmation open, to click again while the first takeover waits.
+  confirmGate?: Promise<void>;
+  ipcError?: Error;
+  // stopServer returns at once because another stop (the tray's) is in flight.
+  stopElsewhere?: boolean;
 } = {}) {
   const hook = USE_TAURI_BACKEND;
   const start = hook.indexOf("  async function stopAttachedServerAndUpdate()");
@@ -343,15 +351,20 @@ function takeoverFromSource({
   const statusRef = { current: "running" };
   const scope: Record<string, unknown> = {
     stoppingRef: { current: false },
+    takeoverRef: { current: false },
     externalServerPort: 8890,
     importTauriCore: () =>
       Promise.resolve({
-        invoke: (command: string, args?: { port: number }) => {
+        invoke: async (command: string, args?: { port: number }) => {
           calls.push(args ? `${command}:${args.port}` : command);
-          if (command === "confirm_backend_update") {
-            return Promise.resolve(confirmed);
+          if (ipcError) {
+            throw ipcError;
           }
-          return Promise.resolve(blocker);
+          if (command === "confirm_backend_update") {
+            await confirmGate;
+            return confirmed;
+          }
+          return blocker;
         },
       }),
     updateAfterTakeoverRef: { current: false },
@@ -361,7 +374,9 @@ function takeoverFromSource({
       if (stopError) {
         return Promise.reject(stopError);
       }
-      statusRef.current = "stopped";
+      if (!stopElsewhere) {
+        statusRef.current = "stopped";
+      }
       return Promise.resolve();
     },
     startServer: () => {
@@ -375,7 +390,8 @@ function takeoverFromSource({
     .slice(start, end)
     .replace('await import("@tauri-apps/api/core")', "await importTauriCore()")
     .replace("invoke<boolean>(", "invoke(")
-    .replace("invoke<string | null>(", "invoke(");
+    .replace("invoke<string | null>(", "invoke(")
+    .replace("attachedUpdateAllowed(port: number)", "attachedUpdateAllowed(port)");
   const source = `${body}
     return { stopAttachedServerAndUpdate, takeUpdateIntent };`;
   const keys = Object.keys(scope);
@@ -415,6 +431,40 @@ test("a server the update would still be blocked by is found before the attached
     "toast:Could not update",
   ]);
   assert.equal(takeover.takeUpdateIntent(), false);
+});
+
+test("a second click while the first takeover waits does nothing", async () => {
+  let open: () => void = () => undefined;
+  const confirmGate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const takeover = takeoverFromSource({ confirmGate });
+  const first = takeover.stopAttachedServerAndUpdate();
+  await takeover.stopAttachedServerAndUpdate();
+  open();
+  await first;
+  assert.deepEqual(takeover.calls, [
+    "confirm_backend_update",
+    "attached_update_blocker:8890",
+    "stop_server",
+    "start_server",
+  ]);
+});
+
+test("a stop already in flight elsewhere is not taken for ours", async () => {
+  const takeover = takeoverFromSource({ stopElsewhere: true });
+  await takeover.stopAttachedServerAndUpdate();
+  assert.deepEqual(takeover.calls.slice(2), ["stop_server"]);
+  assert.equal(takeover.takeUpdateIntent(), false);
+});
+
+test("a failed check tells the user and stops nothing", async () => {
+  const takeover = takeoverFromSource({ ipcError: new Error("ipc down") });
+  await takeover.stopAttachedServerAndUpdate();
+  assert.deepEqual(takeover.calls, ["confirm_backend_update", "toast:Could not update"]);
+  // A later click is not locked out.
+  await takeover.stopAttachedServerAndUpdate();
+  assert.equal(takeover.calls.filter((call) => call === "confirm_backend_update").length, 2);
 });
 
 test("a refused stop starts nothing and leaves no update intent", async () => {

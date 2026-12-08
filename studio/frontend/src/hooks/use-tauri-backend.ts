@@ -135,6 +135,7 @@ export function useTauriBackend() {
   const stoppingRef = useRef(false);
   // Set by stopAttachedServerAndUpdate; the update layer, remounted on our own server, takes it once.
   const updateAfterTakeoverRef = useRef(false);
+  const takeoverRef = useRef(false);
   const mountedRef = useRef(false);
   const portRef = useRef<number | null>(null);
   const portWakeRef = useRef(createPortWakeSignal());
@@ -500,31 +501,51 @@ export function useTauriBackend() {
   // so a refused stop keeps the app attached and a failed start shows the usual startup error.
   async function stopAttachedServerAndUpdate() {
     const port = externalServerPort;
-    if (stoppingRef.current || port === null) {
+    // Claimed before the first await, so a second click cannot run beside this one.
+    if (takeoverRef.current || stoppingRef.current || port === null) {
       return;
     }
-    const { invoke } = await import("@tauri-apps/api/core");
-    // Both checks the update makes, asked while the attached server and its work are still there.
-    if (!(await invoke<boolean>("confirm_backend_update"))) {
-      return;
-    }
-    const blocker = await invoke<string | null>("attached_update_blocker", { port });
-    if (blocker) {
-      toast.error("Could not update", { description: blocker });
-      return;
-    }
-    updateAfterTakeoverRef.current = true;
+    takeoverRef.current = true;
     try {
-      await stopServer();
+      if (!(await attachedUpdateAllowed(port))) {
+        return;
+      }
+      updateAfterTakeoverRef.current = true;
+      try {
+        await stopServer();
+      } catch (e) {
+        updateAfterTakeoverRef.current = false;
+        toast.error("Could not stop the server", { description: String(e) });
+        return;
+      }
+      // Only our own stop counts: stopServer returns at once if another (the tray's) is in flight.
+      const stopped = statusRef.current === "stopped";
+      if (stopped) {
+        await startServer();
+      }
+      updateAfterTakeoverRef.current = stopped && statusRef.current === "running";
+    } finally {
+      takeoverRef.current = false;
+    }
+  }
+
+  // The update's checks, asked while the attached server and its work are still there. The blocker
+  // also re-checks that the port still serves that server, since the stop sends it the desktop secret.
+  async function attachedUpdateAllowed(port: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!(await invoke<boolean>("confirm_backend_update"))) {
+        return false;
+      }
+      const blocker = await invoke<string | null>("attached_update_blocker", { port });
+      if (!blocker) {
+        return true;
+      }
+      toast.error("Could not update", { description: blocker });
     } catch (e) {
-      updateAfterTakeoverRef.current = false;
-      toast.error("Could not stop the server", { description: String(e) });
-      return;
+      toast.error("Could not update", { description: String(e) });
     }
-    await startServer();
-    if (statusRef.current !== "running") {
-      updateAfterTakeoverRef.current = false;
-    }
+    return false;
   }
 
   function takeUpdateIntent() {
