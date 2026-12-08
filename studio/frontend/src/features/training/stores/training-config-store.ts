@@ -639,15 +639,15 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               modelAdapterLearningRate,
               get().optimizerType,
             );
-            // A switch to an adapter method made before this response used the generic rate: give it the recipe's.
+            // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
             const { trainingMethodProvenance: liveProvenance } = get();
             const lateAdapterLearningRate =
               options?.fillMethodProvenance &&
               restoredAdapterLearningRate !== null &&
               liveProvenance.modelAdapterLearningRate === null &&
               !liveProvenance.learningRateManuallySet &&
-              !isAdapterMethod(requestState.trainingMethod) &&
-              isAdapterMethod(get().trainingMethod) &&
+              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
               get().learningRate === LR_DEFAULT_LORA
                 ? { learningRate: restoredAdapterLearningRate }
                 : {};
