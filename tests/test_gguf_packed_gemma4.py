@@ -778,13 +778,27 @@ def test_tokenizer_retry_fetches_no_other_shards(tmp_path, monkeypatch):
     snapshot = tmp_path / "models--owner--repo" / "snapshots" / "abc"
     snapshot.mkdir(parents = True)
     name = os.path.basename(_write(snapshot / "tiny-E2B-00001-of-00002.gguf", kv, tensors))
+    # Online, so only the scan guard stops a fetch.
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    hub_options = gp._HUB_OPTIONS.set((False, None))
     fetched = []
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: fetched.append(a))
-    tokenizer = load_gguf_tokenizer_if_missing(str(snapshot), name)
-    assert tokenizer is not None and len(tokenizer.get_vocab()) > 1
-    # Another thread's plain read while a load holds the shared reader patch: no model load, no shard scan.
-    import sys
+    try:
+        tokenizer = load_gguf_tokenizer_if_missing(str(snapshot), name)
+        assert tokenizer is not None and len(tokenizer.get_vocab()) > 1
+        # Another thread's plain read while a load holds the shared reader patch: no model load, no shard scan.
+        import sys
 
-    with gp._extra_gguf_config_archs():
-        sys.modules["transformers.integrations.gguf"].read_gguf_metadata(str(snapshot / name))
-    assert fetched == []
+        read = lambda: sys.modules["transformers.integrations.gguf"].read_gguf_metadata(
+            str(snapshot / name)
+        )
+        with gp._extra_gguf_config_archs():
+            read()
+        assert fetched == []
+        # Control: a model load does fetch the missing shard.
+        with gp.gguf_packed_load(), gp._extra_gguf_config_archs():
+            read()
+        assert [a[1] for a in fetched] == ["tiny-E2B-00002-of-00002.gguf"]
+    finally:
+        gp._HUB_OPTIONS.reset(hub_options)

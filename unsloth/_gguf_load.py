@@ -392,14 +392,29 @@ def load_gguf_tokenizer_if_missing(
         except Exception:
             if packed_only:
                 raise
-            raise error from None
+        else:
+            return _drop_tokens_outside_the_gguf(tokenizer)
+        # Bare raise keeps the first error's cause chain (offline detection walks it).
+        raise
     return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _gguf_packed():
+    # The CPU backend imports it without Triton (unsloth.models' __init__ needs Triton).
+    import sys
+
+    cpu_init = sys.modules.get(f"{__package__}._cpu_init")
+    if cpu_init is not None:
+        return cpu_init._gguf_packed_module()
+    from .models import gguf_packed
+
+    return gguf_packed
 
 
 def _packed_config_scope():
     """The packed loader's GGUF config scope, or None on a transformers it cannot use."""
     try:
-        from .models import gguf_packed
+        gguf_packed = _gguf_packed()
         if gguf_packed.gguf_packed_supported() is not None:
             return None
     except Exception:
@@ -409,7 +424,7 @@ def _packed_config_scope():
 
 def _packed_only_arch(error):
     try:
-        from .models import gguf_packed
+        gguf_packed = _gguf_packed()
     except Exception:
         return False
     return gguf_packed.packed_only_gguf_arch(error) is not None
