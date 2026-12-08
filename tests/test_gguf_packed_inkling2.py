@@ -493,6 +493,22 @@ def test_dense_refusal_names_the_minimum_without_the_converters(monkeypatch):
         gp.gguf_packed_retry_kwargs(error, {"gguf_file": "m.gguf", "gguf_packed": False})
 
 
+def test_packed_retry_ignores_the_callers_refusal(monkeypatch):
+    # A load inside the caller's handler for an Inkling 2 refusal fails on its own: no Inkling 2 error, no retry.
+    from unsloth.models import inkling2
+    monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
+    try:
+        raise ValueError("GGUF model with architecture inkling2 is not supported yet.")
+    except ValueError as handled:
+        try:
+            raise OSError("missing-llama.gguf")
+        except OSError as error:
+            assert (
+                gp.gguf_packed_retry_kwargs(error, {"gguf_file": "missing-llama.gguf"}, handled)
+                is None
+            )
+
+
 def test_gguf_wrapper_ignores_the_callers_error(tmp_path):
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")

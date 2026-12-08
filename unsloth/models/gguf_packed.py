@@ -2300,10 +2300,11 @@ _UNREADABLE_GGUF_ARCH = re.compile(
 )
 
 
-def packed_only_gguf_arch(error):
+def packed_only_gguf_arch(error, stop = None):
     archs = None
     seen = set()
-    while error is not None and id(error) not in seen:
+    # `stop`: the error the caller was already handling when the load began; not this load's.
+    while error is not None and error is not stop and id(error) not in seen:
         seen.add(id(error))
         match = _UNREADABLE_GGUF_ARCH.search(str(error))
         if match is not None:
@@ -2339,10 +2340,14 @@ def _packed_config_archs():
     return frozenset()
 
 
-def gguf_packed_retry_kwargs(error, kwargs):
+def gguf_packed_retry_kwargs(
+    error,
+    kwargs,
+    stop = None,
+):
     if getattr(error, "_unsloth_transformers_minimum", False):
         return None  # the installed transformers lacks the model type: a packed load cannot help
-    arch = packed_only_gguf_arch(error)
+    arch = packed_only_gguf_arch(error, stop)
     if arch is None:
         return None
     if arch.startswith("inkling2"):
@@ -2545,7 +2550,7 @@ def gguf_packed_config_scope(fn):
                 except Exception as error:
                     # A saved adapter's base config is probed in here too: name the minimum before any retry.
                     raise_if_transformers_too_old_in_chain(error, handling)
-                    packed = gguf_packed_retry_kwargs(error, kwargs)
+                    packed = gguf_packed_retry_kwargs(error, kwargs, handling)
                     if packed is None:
                         flush_gguf_dense_notes()
                         raise

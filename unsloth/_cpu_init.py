@@ -315,7 +315,7 @@ def _cpu_load(
         _raise_if_transformers_too_old(
             error, handling
         )  # before the packed retry: it cannot help either
-        packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
+        packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs, handling)
         if packed is None:
             raise
     return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
