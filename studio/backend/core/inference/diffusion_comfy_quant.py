@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
-from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled
+from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled, prewarm_triton
 from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
 from .diffusion_init_buffers import is_fp32_init_table
 from .diffusion_single_file_converters import host_ram_budget_scope
@@ -35,6 +35,7 @@ CONVERSION_RECORD_KEY = "unsloth_comfy_conversion"
 # activation-quantizing runtime, where it can (never above the runtime's resident size). ``0`` ignores it.
 FULL_PRECISION_MM_ENV = "UNSLOTH_DIFFUSION_COMFY_FULL_PRECISION_MM"
 FULL_PRECISION_MM_KEY = "full_precision_matrix_mult"
+FULL_PRECISION_ATTR = "_unsloth_full_precision_mm"
 
 INT8_TENSORWISE = "int8_tensorwise"
 # Unpacked, a ConvRot W4A4 layer is an int8_tensorwise ConvRot layer (run with int8 activations, not int4).
@@ -1272,6 +1273,14 @@ def fp8_stored_layers(model: Any) -> int:
         return 0
 
 
+def full_precision_layers(model: Any) -> int:
+    """Count of layers declared full_precision_matrix_mult kept compact (stored / packed, no LoRA)."""
+    try:
+        return int(getattr(model, FULL_PRECISION_ATTR, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pipe_fp8_stored_layers(pipe: Any) -> int:
     """fp8-stored plus packed nvfp4 / mxfp8 / W4A8 / W6A8 Linears of the denoisers: buffers decoded per forward."""
     from .diffusion_grouped_int8 import grouped_packed_layers
@@ -2070,12 +2079,11 @@ def load_comfy_quant_transformer(
             setattr(parent, leaf, layer)
             converted[fqn + ".weight_q"] = layer.weight_q
             converted[fqn + ".weight_scale"] = layer.weight_scale
+        # fp32 row scales, charged once: each charge reads live host memory. Codes stay as read (views).
+        charge_host_ram(4 * sum(int(codes.shape[0]) for codes, _scale in stored.values()))
         for fqn, (codes, scale) in stored.items():
             parent_name, _, leaf = fqn.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
-            charge_host_ram(
-                4 * int(codes.shape[0])
-            )  # the fp32 row scale; the codes stay as read (a view)
             layer = cls(getattr(parent, leaf).to(dtype), TQ_FP8, codes = codes, scale = scale)
             setattr(parent, leaf, layer)
             converted[fqn + ".weight_q"] = layer.weight_q
@@ -2247,6 +2255,12 @@ def load_comfy_quant_transformer(
         attach_own_controller(model)
     model.eval()
     convrot = len(rotated) + sum(1 for v in native.values() if v[2]) + len(grouped_keep)
+    if stored:
+        prewarm_triton(
+            getattr(target, "torch_device", None) or getattr(target, "device", None) or "cpu",
+            dtype,
+            {str(codes.dtype).replace("torch.", "") for codes, _scale in stored.values()},
+        )
     if honored and logger is not None:
         logger.info(
             "diffusion.comfy_quant: %d layer(s) declared full_precision_matrix_mult kept compact, matmul in %s "
@@ -2294,6 +2308,7 @@ def load_comfy_quant_transformer(
             setattr(model, FP8_STORED_ATTR, len(stored))
         if honored:
             info["full_precision_mm"] = honored
+            setattr(model, FULL_PRECISION_ATTR, honored)
         if grouped_keep:
             from .diffusion_grouped_int8 import GROUPED_PACKED_ATTR
             info["grouped_packed"] = len(grouped_keep)

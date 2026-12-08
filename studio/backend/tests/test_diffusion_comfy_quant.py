@@ -1924,3 +1924,58 @@ def test_full_precision_layers_are_priced_at_their_compact_size(tmp_path):
         dict(keep_int8 = False, keep_fp8 = False, fp8_stored = True),
     ):
         assert cq.comfy_resident_mib(marked, **kw) == cq.comfy_resident_mib(path, **kw)
+
+
+def test_stored_layers_read_host_memory_once(tmp_path, monkeypatch):
+    """Each host RAM charge reads live memory (/proc, cgroup): the stored row scales are charged in one call,
+    not one per layer (839 per-layer reads cost 3-25 s on a Qwen-Image load)."""
+    pytest.importorskip("torchao")
+    from core.inference import diffusion_single_file_converters as sfc
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    charges = []
+    real = sfc.charge_host_ram
+
+    def counting(n):
+        if sys._getframe(1).f_code.co_name == "_install_native":
+            charges.append(n)
+        return real(n)
+
+    monkeypatch.setattr(sfc, "charge_host_ram", counting)
+    model = _load_bf16(path, fp8_backend = "torchao")
+    assert model._unsloth_comfy_quant["fp8_stored"] == 10
+    rows = sum(
+        int(m.out_features) for m in model.modules() if type(m).__name__ == "NativeWeightOnlyLinear"
+    )
+    assert charges == [4 * rows]
+
+
+def test_full_precision_layers_are_counted_for_the_lora_refusal(tmp_path, monkeypatch):
+    pytest.importorskip("torchao")
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("qkv",))
+    model = _load_bf16(path, fp8_backend = "torchao")
+    assert cq.full_precision_layers(model) == 6
+    why = d._lora_load_block_reason(SimpleNamespace(transformer = model))
+    assert cq.FULL_PRECISION_MM_ENV in why and "no fp8 GEMM" not in why
+    # stored only because no fp8 GEMM runs here: the storage text stands
+    (tmp_path / "plain").mkdir()
+    plain, _dense, _tensors = _fp8_file(tmp_path / "plain")
+    model = _load_bf16(plain, fp8_backend = None, fp8_storage = True)
+    assert cq.full_precision_layers(model) == 0
+    assert "no fp8 GEMM" in d._lora_load_block_reason(SimpleNamespace(transformer = model))
+
+
+def test_widen_prewarm_only_compiles_for_cuda(monkeypatch):
+    from core.inference import diffusion_fp8_dequant as dq
+
+    assert not dq.prewarm_triton("cpu", torch.bfloat16, {"float8_e4m3fn"})
+    monkeypatch.setenv(dq.FP8_DEQUANT_FUSED_ENV, "0")
+    assert not dq.prewarm_triton("cuda", torch.bfloat16, {"float8_e4m3fn"})
