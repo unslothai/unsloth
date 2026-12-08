@@ -191,8 +191,10 @@ def _nf4_forward(
     # Output dtype of the replaced forward (forced-float32 Gemma 4 returns float32 from a 16-bit table).
     out_dtype = self.__dict__.get("_nf4_out_dtype", self._nf4_dtype)
     scale = getattr(self, "embed_scale", None)
-    if scale is not None:
+    if isinstance(scale, torch.Tensor):
         out = out.to(out_dtype) * scale.to(device = out.device, dtype = out_dtype)
+    elif scale is not None:
+        out = out.to(out_dtype) * scale  # BART-style python float
     elif out.dtype != out_dtype:
         out = out.to(out_dtype)
     return out
@@ -260,8 +262,11 @@ def _nf4_deepcopy(self, memo):
 def _nf4_apply(self, fn, *args, **kwargs):
     # Module casts move the logical dtype; the scales stay fp32 and a forced output dtype is kept.
     new = fn(torch.empty(0, dtype = self._nf4_dtype))
-    out = type(self)._unsloth_nf4_base_class._apply(self, fn, *args, **kwargs)
-    self._buffers["nf4_absmax"] = self._buffers["nf4_absmax"].float()
+    absmax = self._buffers.pop("nf4_absmax")  # a half() cast would round the scales
+    try:
+        out = type(self)._unsloth_nf4_base_class._apply(self, fn, *args, **kwargs)
+    finally:
+        self._buffers["nf4_absmax"] = absmax.to(self.nf4_packed.device)
     if new.is_floating_point() and new.dtype != self._nf4_dtype:
         if self.__dict__.get("_nf4_out_dtype") == self._nf4_dtype:
             object.__setattr__(self, "_nf4_out_dtype", new.dtype)
@@ -425,6 +430,12 @@ def quantize_frozen_embeddings_nf4(
         input_embeddings = model.get_input_embeddings()
     except Exception:
         input_embeddings = None
+    # A table shared by several modules (BART shared / encoder / decoder) would stay resident anyway.
+    owners = {}
+    for module in model.modules():
+        w = module._parameters.get("weight", None) if isinstance(module, nn.Embedding) else None
+        if w is not None:
+            owners[id(w)] = owners.get(id(w), 0) + 1
     saved = 0
     converted = []
     for name, module in model.named_modules():
@@ -442,6 +453,7 @@ def quantize_frozen_embeddings_nf4(
             or weight.shape[1] % NF4_BLOCKSIZE != 0
             or not weight.is_floating_point()
             or weight.numel() * weight.element_size() < _MIN_BYTES
+            or owners.get(id(weight), 0) > 1
             or _shared_with_output(weight, model)
         ):
             continue

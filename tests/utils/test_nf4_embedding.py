@@ -393,3 +393,47 @@ def test_module_casts_follow_the_model(monkeypatch):
     out = model.per_layer(ids)
     assert out.dtype == torch.float16
     assert torch.allclose(out.float(), ref.float(), rtol = 1e-2, atol = 1e-2)
+
+
+class FloatScaledWordEmbedding(nn.Embedding):
+    def __init__(self, n, d, scale):
+        super().__init__(n, d)
+        self.embed_scale = scale
+
+    def forward(self, ids):
+        return super().forward(ids) * self.embed_scale
+
+
+def test_float_embed_scale(monkeypatch):
+    emb = FloatScaledWordEmbedding(512, 128, 8.0).requires_grad_(False)
+    model = nn.Module()
+    model.emb = emb
+    ids = torch.tensor([[1, 2, 3]])
+    ref = emb(ids)
+    assert _convert(model, monkeypatch) > 0 and nf4.is_nf4_embedding(emb)
+    out = emb(ids)
+    assert out.shape == ref.shape and (out - ref).norm() / ref.norm() < 0.12
+
+
+def test_table_shared_by_several_modules_untouched(monkeypatch):
+    model = nn.Module()
+    model.shared = nn.Embedding(512, 128).requires_grad_(False)
+    model.enc = nn.Embedding(512, 128)
+    model.enc.weight = model.shared.weight
+    assert _convert(model, monkeypatch) == 0
+    assert not nf4.is_nf4_embedding(model.shared) and not nf4.is_nf4_embedding(model.enc)
+
+
+def test_half_cast_keeps_fp32_scales(monkeypatch):
+    emb = nn.Embedding(256, 128).requires_grad_(False)
+    with torch.no_grad():
+        emb.weight[0] *= 1e6
+        emb.weight[1] = emb.weight[1] * 1e-3 + 0.1234567
+    model = nn.Module()
+    model.emb = emb
+    _convert(model, monkeypatch)
+    absmax = emb.nf4_absmax.clone()
+    model.half()
+    assert emb.weight.dtype == torch.float16 and emb.nf4_absmax.dtype == torch.float32
+    model.float()
+    assert torch.equal(emb.nf4_absmax, absmax)
