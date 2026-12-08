@@ -64,6 +64,10 @@ def _modules(transformer: Any) -> list:
         attn = getattr(block, "attn", None)
         if attn is not None:
             out.append(attn)
+    from .diffusion_tp2 import shard_attentions
+
+    # TPStack.attn is card 0's first block only: the shards hold every card's attention
+    out.extend(m for m in shard_attentions(transformer) if all(m is not o for o in out))
     return out
 
 
@@ -386,5 +390,10 @@ def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
 
 def demote(pipe: Any) -> None:
     transformer = getattr(pipe, "transformer", None)
-    if transformer is not None and getattr(transformer, "__dict__", {}).get(_ATTR) is not None:
-        set_state(transformer, BG)
+    if transformer is None or getattr(transformer, "__dict__", {}).get(_ATTR) is None:
+        return
+    from .diffusion_tp2 import stages_uncompiled
+
+    if stages_uncompiled(transformer):
+        return  # no compile replaces the fused eager path on eager TP-2 stages
+    set_state(transformer, BG)

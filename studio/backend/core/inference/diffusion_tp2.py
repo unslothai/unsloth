@@ -1372,6 +1372,27 @@ def is_installed(transformer: Any) -> bool:
     return getattr(transformer, TP_ATTR, None) is not None
 
 
+def stages_uncompiled(transformer: Any) -> bool:
+    """A TP denoiser whose per-card stages run eager: its ``compile_repeated_blocks`` was a no-op."""
+    if not is_installed(transformer):
+        return False
+    stack = _stack(transformer)
+    return stack is None or not bool(getattr(stack, "compiled", False))
+
+
+def shard_attentions(transformer: Any) -> list:
+    """Every card's per-block ``attn`` module of a TP denoiser (outside the module tree); empty otherwise."""
+    stack = _stack(transformer) if is_installed(transformer) else None
+    if stack is None:
+        return []
+    return [
+        blk.attn
+        for card in stack.shards()
+        for blk in card
+        if getattr(blk, "attn", None) is not None
+    ]
+
+
 def status(transformer: Any) -> Optional[dict]:
     rec = getattr(transformer, TP_ATTR, None)
     if rec is None:

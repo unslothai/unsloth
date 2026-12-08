@@ -9,12 +9,17 @@ memory mode, one card, a host whose cards cannot hold the shards and ``UNSLOTH_D
 from __future__ import annotations
 
 import dataclasses
+import os
 from types import SimpleNamespace
 
 import pytest
 
-torch = pytest.importorskip("torch")
-q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+if os.environ.get("UNSLOTH_TP2_REQUIRE_REAL_MODEL") == "1":
+    import torch
+    from diffusers.models.transformers import transformer_qwenimage21 as q21
+else:
+    torch = pytest.importorskip("torch")
+    q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
 
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_tp2 as tp2  # noqa: E402
@@ -241,3 +246,61 @@ def test_auto_plan_is_a_real_memory_plan_copy(monkeypatch):
     assert (
         out.layer_split is None and out.secondary_components is None and out.fallback_plan is None
     )
+
+
+CPU2 = [torch.device("cpu"), torch.device("cpu")]
+
+
+def _eager_states(m):
+    from core.inference import diffusion_qwenimage21_eager as q21e
+    return [mod.__dict__.get(q21e._ATTR) for mod in [m, *tp2.shard_attentions(m)]]
+
+
+def test_deferred_profile_demotes_every_shard_only_when_the_stages_compile():
+    from core.inference import diffusion_qwenimage21_eager as q21e
+
+    m = _tiny()
+    q21e.set_state(m, q21e.EAGER)
+    tp2.install(m, CPU2)
+    assert len(tp2.shard_attentions(m)) == 4
+    q21e.demote(SimpleNamespace(transformer = m))
+    assert set(_eager_states(m)) == {
+        q21e.EAGER
+    }  # eager stages: nothing compiled replaces the fused path
+    tp2._stack(m).compiled = True
+    q21e.demote(SimpleNamespace(transformer = m))
+    assert set(_eager_states(m)) == {q21e.BG}
+    q21e.set_state(m, None)
+    assert set(_eager_states(m)) == {None}
+
+
+def test_regional_compile_of_eager_tp_stages_reports_nothing_compiled():
+    from core.inference import diffusion_speed as speed
+
+    m = _tiny()
+    tp2.install(m, CPU2)
+    assert tp2.stages_uncompiled(m)
+    assert speed._compile_repeated_blocks(SimpleNamespace(transformer = m), None) is False
+    assert not tp2.stages_uncompiled(_tiny())
+
+
+def test_background_compile_never_takes_a_tp_denoiser(monkeypatch):
+    from core.inference import diffusion_bg_compile as bg
+    from core.inference import diffusion_cuda_graph as cg
+
+    m, plain = _tiny(), _tiny()
+    tp2.install(m, CPU2)
+    monkeypatch.setattr(bg, "enabled", lambda: True)
+    kw = dict(
+        speed_optims = ("compiled",),
+        default_tier = True,
+        quantized = False,
+        gguf = False,
+        step_cache = False,
+        device = "cuda",
+        backend = "cuda",
+        denoiser_hooked = False,
+    )
+    for module, want in ((m, None), (plain, plain)):
+        monkeypatch.setattr(cg, "_denoiser_modules", lambda pipe, mod = module: [mod])
+        assert bg.select_module(SimpleNamespace(transformer = module), **kw) is want
