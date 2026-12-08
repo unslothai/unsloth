@@ -33,16 +33,14 @@ PAIRED_CLASSES = {
 
 # Own kill switch per class. A single streamed Wan (2.1, 2.2 TI2V-5B) pairs too: its doubled batch picks other GEMM
 # tiles, so a render's latents depended on whether that batch had room (free VRAM, CUDA graphs armed), not the seed.
-# HunyuanVideo-1.5 pairs so each branch keeps its own trimmed prompt length: the doubled batch pads the shorter one
-# with masked zeros, so every block runs masked attention (a dense [2, 1, S, S] mask, no mask-free kernel).
+# HunyuanVideo-1.5 pairs so each branch keeps its own trimmed prompt (the doubled batch pads one: masked attention).
 CLASS_SWITCH = {
     "WanTransformer3DModel": CFG_PAIR_WAN_ENV,
     "HunyuanVideo15Transformer3DModel": CFG_PAIR_HV15_ENV,
 }
 
-# Per-branch block attention flag: (attention submodule, flag attribute, reader of the branch's value). The first
-# branch's value is the one its pre-hook set; the second branch's call skips that hook, so its value is read off its
-# own (already trimmed) inputs and set on each block around the second branch's call only.
+# (attention submodule, flag attribute, reader): the second branch skips the pre-hook that sets the flag, so its value
+# is read off its own trimmed inputs and set on each block around its call only.
 BRANCH_FLAGS = {
     "HunyuanVideo15Transformer3DModel": (
         "attn",

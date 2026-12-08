@@ -172,9 +172,7 @@ def test_streamed_hv15_pairs_bit_identical_to_serial_and_mask_free(masks_seen):
     desc = cb.cfg_batch_status(pipe)
     # step 1 plain (records the template), steps 2-5 paired, per render
     assert desc["paired_steps"] == 8 and desc["hits"] == 8 and desc["batched_steps"] == 0
-    # one block call per paired step instead of two
     assert counts == [2 * (2 + 4)] * len(counts)
-    # every block attention call ran at B=1 with no mask, in both branches
     assert masks_seen and all(b == 1 and free for b, free in masks_seen)
     assert not da._hunyuan_null_mask_state(model), "the flag never latches past a call"
 
@@ -256,7 +254,6 @@ def test_kill_switches_leave_hv15_on_the_doubled_batch(monkeypatch, env, masks_s
     torch.testing.assert_close(got, ref)
     desc = cb.cfg_batch_status(pipe)
     assert desc["paired_steps"] == 0 and desc["batched_steps"] == 4
-    # the doubled call pads the shorter prompt and runs masked attention at B=2
     assert any(b == 2 and not free for b, free in masks_seen)
 
 
