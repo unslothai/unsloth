@@ -25,6 +25,12 @@ cuda = pytest.mark.skipif(
 )
 
 
+def _skip_rocm_fp16(dtype):
+    """ROCm admits bf16 only (``_triton_ok``): fp16 keeps the stock math there."""
+    if dtype == torch.float16 and Q.is_rocm_torch(torch):
+        pytest.skip("fp16 takes the stock math on ROCm")
+
+
 @pytest.fixture(autouse = True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(Q, "_VERDICTS", {})
@@ -210,6 +216,9 @@ def test_a_failed_check_launch_fails_only_that_form(monkeypatch):
         return Q._reference_rope(x, cos, sin)  # stands in for the rope kernel on CPU
 
     monkeypatch.setattr(Q, "_launch", launch)
+    monkeypatch.setattr(
+        Q, "is_rocm_torch", lambda t = None: False
+    )  # the strict (NVIDIA) check on any host
     monkeypatch.setattr(Q, "torch_fused_rms_norm_on_cuda", lambda: True)
     monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: {"stock": 1.0, "rope": 0.5}[form])
     got = Q._check("cpu", torch.bfloat16, 128, 96)
@@ -266,6 +275,7 @@ def _forms(x, w, cos, sin, eps):
 @pytest.mark.parametrize("dim, rot", [(128, 96), (64, 32), (256, 192), (128, 128)])
 @pytest.mark.parametrize("strided", [False, True])
 def test_both_forms_are_bit_identical_to_eager_over_seeds(dtype, dim, rot, strided):
+    _skip_rocm_fp16(dtype)
     for seed in range(8):
         x, w, cos, sin = _inputs(
             "cuda", dtype, seq = 331, heads = 7, dim = dim, rot = rot, strided = strided, seed = seed
@@ -280,6 +290,7 @@ def test_both_forms_are_bit_identical_to_eager_over_seeds(dtype, dim, rot, strid
 @cuda
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_edge_rows(dtype):
+    _skip_rocm_fp16(dtype)
     x, w, cos, sin = _inputs("cuda", dtype, seq = 64, heads = 4)
     x[0, 0] = 0  # all-zero row: rstd = rsqrt(eps)
     x[0, 1, 0] = torch.finfo(dtype).max / 64  # one huge element
@@ -417,6 +428,7 @@ def test_rounding_reaches_the_check_and_the_cache_key(monkeypatch):
 @pytest.mark.parametrize("dim, rot", [(128, 96), (64, 32), (128, 128)])
 @pytest.mark.parametrize("strided", [False, True])
 def test_once_forms_are_bit_identical_to_the_unfused_once_math(dtype, dim, rot, strided):
+    _skip_rocm_fp16(dtype)
     import torch.nn.functional as F
     for seed in range(6):
         x, w, cos, sin = _inputs(

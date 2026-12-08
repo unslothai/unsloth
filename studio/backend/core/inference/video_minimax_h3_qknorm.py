@@ -13,7 +13,7 @@ Rotation rounding: ``eager`` is diffusers' chain (each product and the sum round
 the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
 (``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
 
-ROCm (on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): plain float32 ops with no FMA contraction stand in for the inline PTX
+ROCm (bf16, on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): plain float32 ops with no FMA contraction stand in for the inline PTX
 and libdevice ``*_rn``, and torch's lane order is added out pair by pair. A form there passes when it is bit-exact,
 or when its error to a float64 oracle stays within 1.5x the stock chain's (+1e-3).
 """
@@ -368,6 +368,10 @@ def _triton_ok(x: Any) -> bool:
 
         # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
         if not callable(getattr(triton, "jit", None)):
+            return False
+        # ROCm: bf16 only. gfx1151 fp16 misses the stock chain's double rounding (fp16 conversions fuse into
+        # v_fma_mix*), and H3 runs bf16 there
+        if x.dtype != torch.bfloat16 and is_rocm_torch(torch):
             return False
     except Exception:  # noqa: BLE001
         return False

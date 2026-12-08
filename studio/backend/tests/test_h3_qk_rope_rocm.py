@@ -177,6 +177,17 @@ def test_rocm_runs_the_kernel_by_default(monkeypatch):
     assert Q.rocm_qk_rope_enabled() is True
 
 
+def test_rocm_admits_bf16_only(monkeypatch):
+    """gfx1151 fp16 misses the stock chain's double rounding: fp16 keeps the stock math on ROCm, not on NVIDIA."""
+    pytest.importorskip("triton")
+    fp16 = _fake_x()
+    fp16.dtype = torch.float16
+    _rocm(monkeypatch, True)
+    assert Q._triton_ok(fp16) is False and Q._triton_ok(_fake_x()) is True
+    _rocm(monkeypatch, False)
+    assert Q._triton_ok(fp16) is True
+
+
 @pytest.mark.parametrize("value", ["0", "off", "False", "no"])
 def test_rocm_kill_switch_keeps_the_stock_math(monkeypatch, value):
     pytest.importorskip("triton")
@@ -387,8 +398,10 @@ def test_h3_image_rocm_kill_switch_restores_the_main_route(monkeypatch, native_q
     import test_h3_image_rocm_rdna_strided as rdna_tests
 
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
+    real = Q.rocm_qk_rope_enabled
     base._fake_card(monkeypatch, rdna_tests.T4)
     rdna_tests._fake_rocm_kernels(monkeypatch)
+    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", real)  # the real gate, under the kill switch
     _rocm(monkeypatch, True)
     monkeypatch.setenv(Q.QK_ROPE_ROCM_ENV, "0")
     model = rdna_tests._native_model(native = native_qkv)
