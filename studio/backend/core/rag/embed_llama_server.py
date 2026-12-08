@@ -327,7 +327,12 @@ class LlamaServerBackend:
         return None
 
     @classmethod
-    def _pick_complete_gguf(cls, names, *, repo_id: str | None = None):
+    def _pick_complete_gguf(
+        cls,
+        names,
+        *,
+        repo_id: str | None = None,
+    ):
         """Skips a torn GGUF family, so the loop tries the next repo instead of one it cannot finish."""
         variant = config.EMBED_GGUF_VARIANT
         # EmbeddingGemma 2 can produce non-finite vectors in FP16. Do not change
