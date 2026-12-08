@@ -1861,7 +1861,7 @@ def _cmpl_stream_event_out(event: bytes, include_usage: bool) -> Optional[bytes]
         if not isinstance(obj, dict) or obj.get("usage") is None:
             continue
         # Standalone usage-only chunk (chat-style) -> drop the whole event.
-        if obj.get("choices") == []:
+        if obj.get("choices") == [] and not is_sse_error(obj.get("error")):
             return None
         # Usage on a content/finish chunk (completions-style) -> strip it.
         obj.pop("usage", None)
@@ -45583,7 +45583,7 @@ class _ResponsesStreamTranslator:
         choices = chunk_data.get("choices", [])
         # A Connection can report a mid-stream error beside a non-empty choices array
         # (OpenRouter does), so it is checked before choices there.
-        if not choices or (self.connection and chunk_data.get("error")):
+        if not choices or (self.connection and is_sse_error(chunk_data.get("error"))):
             error_message = _monitor_openai_error_message(chunk_data)
             if error_message:
                 # A 200 SSE error payload is a failed generation: response.failed flags the scope,

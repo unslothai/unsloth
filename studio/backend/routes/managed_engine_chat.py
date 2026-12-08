@@ -788,7 +788,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
             async for line in lines:
                 if not line.startswith("data:"):
                     continue
-                if api._monitor_openai_sse_line(monitor_id, line, engine.context) == "error":
+                if api._openai_sse_status(monitor_id, line, engine.context) == "error":
                     mark_response_failed(scope)
                 out = api._cmpl_stream_event_out(_with_model(line, public).encode(), include_usage)
                 if out is not None:
