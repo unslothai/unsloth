@@ -1027,8 +1027,10 @@ export const cs = {
       "Komprimace vyžaduje model GGUF nebo MLX s podporou nástrojů",
   },
   chatFiles: {
+    search: "Hledat soubory nebo prompty",
+    otherFiles: "Ostatní soubory",
+    preview: "Zobrazit náhled {name}",
     title: "Soubory v tomto chatu",
-    code: "Úryvky kódu",
     showInChat: "Zobrazit v chatu",
     download: "Stáhnout {name}",
     saveFailed: "{name} se nepodařilo uložit.",

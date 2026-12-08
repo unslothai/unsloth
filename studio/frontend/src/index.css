@@ -2828,6 +2828,15 @@ html[data-chat-font] .aui-root {
 		pointer-events: none;
 	}
 
+	/* Keep the Files list under the pointer when its side preview opens or closes. */
+	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
+		@variant sm {
+			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
+			width: var(--chat-files-expanded-width);
+			pointer-events: none;
+		}
+	}
+
 	.dialog-soft-surface {
 		@apply border-0 ring-0 bg-background/98 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-none;
 	}
@@ -4900,7 +4909,8 @@ html[data-chat-font] .aui-root {
 		max-width: calc(100% + 1.25rem * var(--ui-space-scale, 1));
 	}
 
-	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"] {
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > [data-streamdown="code-block"] {
 		margin-left: 0;
 		margin-right: calc(-1.25rem * var(--ui-space-scale, 1));
 	}

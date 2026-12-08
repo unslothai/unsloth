@@ -1022,8 +1022,10 @@ export const fa = {
       "فشرده‌سازی به یک مدل GGUF یا MLX با پشتیبانی از ابزار نیاز دارد",
   },
   chatFiles: {
+    search: "جستجو در نام فایل‌ها یا پرامپت‌ها",
+    otherFiles: "سایر فایل‌ها",
+    preview: "پیش‌نمایش {name}",
     title: "فایل‌های این گفتگو",
-    code: "قطعه‌کدها",
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",

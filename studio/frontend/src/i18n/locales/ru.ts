@@ -930,8 +930,10 @@ export const ru = {
     compactUnsupported: "Для сжатия нужна модель GGUF или MLX с поддержкой инструментов",
   },
   chatFiles: {
+    search: "Поиск по именам файлов или промптам",
+    otherFiles: "Другие файлы",
+    preview: "Предпросмотр {name}",
     title: "Файлы в этом чате",
-    code: "Фрагменты кода",
     showInChat: "Показать в чате",
     download: "Скачать {name}",
     saveFailed: "Не удалось сохранить {name}.",

@@ -931,8 +931,10 @@ export const fr = {
     compactUnsupported: "Le compactage nécessite un modèle GGUF ou MLX prenant en charge les outils",
   },
   chatFiles: {
-    title: "Fichiers de cette discussion",
-    code: "Extraits de code",
+    search: "Rechercher des fichiers ou des messages",
+    otherFiles: "Autres fichiers",
+    preview: "Afficher un aperçu de {name}",
+    title: "Fichiers de la discussion",
     showInChat: "Afficher dans la discussion",
     download: "Télécharger {name}",
     saveFailed: "Impossible d’enregistrer {name}.",

@@ -929,8 +929,10 @@ export const ja = {
     compactUnsupported: "会話の圧縮にはツール対応のGGUFまたはMLXモデルが必要です",
   },
   chatFiles: {
+    search: "ファイル名やプロンプトを検索",
+    otherFiles: "その他のファイル",
+    preview: "{name} をプレビュー",
     title: "このチャットのファイル",
-    code: "コードスニペット",
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",

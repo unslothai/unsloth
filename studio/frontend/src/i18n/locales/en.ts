@@ -933,8 +933,10 @@ export const en = {
     compactUnsupported: "Compaction requires a GGUF or MLX model with tool support",
   },
   chatFiles: {
+    search: "Search filenames or prompts",
+    otherFiles: "Other files",
+    preview: "Preview {name}",
     title: "Files in this chat",
-    code: "Code snippets",
     showInChat: "Show in chat",
     download: "Download {name}",
     saveFailed: "Could not save {name}.",
