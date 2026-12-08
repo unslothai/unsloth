@@ -18,6 +18,7 @@ import {
   withoutVoiceText,
 } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import { useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
+import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
@@ -502,6 +503,12 @@ export const VoiceEngine: FC = () => {
       if (composer.getState().dictation) composer.stopDictation();
     }
   }, [stop, primeAudio]);
+
+  // Chat stays mounted (inert) on other routes: leaving it ends voice so speech can't auto-send there.
+  const chatActive = useChatActive();
+  useEffect(() => {
+    if (!chatActive && voiceModeRef.current !== "off") toggle();
+  }, [chatActive, toggle]);
 
   const threadReset = useCallback(() => {
     if (voiceModeRef.current === "off") return;
