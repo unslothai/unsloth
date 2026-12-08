@@ -23,7 +23,6 @@ export {
   getTrainingMethodLabel,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
-  isTrainingMethodSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
 } from "./lib/training-methods";
@@ -41,6 +40,7 @@ export { drafterEligible } from "./lib/drafter-config";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
+  type DatasetImportOptions,
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
@@ -61,6 +61,7 @@ export type {
   TrainingConfigState,
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
+export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,
@@ -75,17 +76,19 @@ export type {
 export {
   deleteReward,
   exportReward,
-  getRlSamples,
   importReward,
+  importRewardZip,
   listRewards,
-  previewRewards,
 } from "./api/rewards-api";
-export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
 export type {
+  RewardExplanation,
   RewardPreviewResponse,
+  RewardPreviewScore,
   RewardRecord,
-  RlSampleGroup,
 } from "./api/rewards-api";
+export { useRewardPreview } from "./hooks/use-reward-preview";
+export type { RewardPreviewRequest } from "./hooks/use-reward-preview";
+export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
 export {
   configuredSystemPrompt,
   effectiveSystemPrompt,
@@ -96,15 +99,22 @@ export {
   RL_IGNORE,
   RL_REQUIRED_ROLES,
   RL_ROLES,
+  RL_ROLE_ALIASES,
   effectiveTrainingObjective,
+  isRlRole,
   missingRlRoles,
   rlObjectiveSupported,
+  rlStartMissing,
+  streamingBlockersClearChoice,
   resolveRlMapping,
   syncRlMapping,
 } from "./lib/rl-roles";
 export type { RlObjective, RlRole } from "./lib/rl-roles";
 export {
+  RULE_TYPES,
+  canEditReward,
   formatScore,
+  parseRewardWeight,
   readRewardHead,
   ruleTags,
   summarizeRule,

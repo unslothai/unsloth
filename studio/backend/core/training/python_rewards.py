@@ -244,6 +244,10 @@ def _kill_group(proc, job = None) -> None:
 # Reward code is user code: one worker must not fill the disk or memory. No CPU cap, since one
 # worker scores a whole run; the batch timeout bounds a stuck call.
 REWARD_FSIZE_BYTES = 100 * 1024 * 1024
+# RLIMIT_FSIZE caps one file (and Windows has none), so the host also caps the folder as a whole.
+REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
+REWARD_WORKDIR_ENTRIES = 100_000
+_QUOTA_CHECK_SECONDS = 1.0
 REWARD_NOFILE = 4096
 REWARD_NPROC = 10000
 # Resolved before the fork: the settings store cannot be read in the child.
@@ -271,6 +275,88 @@ def _reward_worker_preexec() -> None:
             pass
 
 
+def _disk_bytes(st: os.stat_result) -> int:
+    # Allocated blocks too: fallocate(KEEP_SIZE) takes disk without growing st_size.
+    return max(st.st_size, getattr(st, "st_blocks", 0) * 512)
+
+
+def _worker_pids(pid: int) -> list[int]:
+    pids = [pid]
+    try:
+        import psutil
+        pids += [c.pid for c in psutil.Process(pid).children(recursive = True)]
+    except Exception:  # noqa: BLE001 - the worker alone still counts
+        pass
+    return pids
+
+
+def _unlinked_open_bytes(pid: int) -> int:
+    """Disk the worker tree holds in files it deleted but kept open: no folder scan sees them.
+    Linux reads /proc (always there, and gives allocated blocks); macOS asks its own lsof."""
+    if os.name == "nt":
+        return 0
+    if os.path.isdir("/proc/self/fd"):
+        seen, total = set(), 0
+        for p in _worker_pids(pid):
+            fd_dir = f"/proc/{p}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            for fd in fds:
+                path = os.path.join(fd_dir, fd)
+                try:
+                    if not os.readlink(path).endswith(" (deleted)"):
+                        continue
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) not in seen:
+                    seen.add((st.st_dev, st.st_ino))
+                    total += _disk_bytes(st)
+        return total
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    try:
+        out = subprocess.run(
+            [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid))), "-Fs"],
+            capture_output = True,
+            text = True,
+            timeout = 10,
+            check = False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return sum(int(line[1:]) for line in out.splitlines() if line[:1] == "s" and line[1:].isdigit())
+
+
+def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
+    """Whether the worker holds more than the quota: its folder, counted without following
+    links, plus files it deleted but kept open."""
+    total = _unlinked_open_bytes(pid) if pid is not None else 0
+    if total > REWARD_WORKDIR_BYTES:
+        return True
+    entries = 0
+    stack = [root]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for entry in it:
+                entries += 1
+                try:
+                    if entry.is_dir(follow_symlinks = False):
+                        stack.append(entry.path)
+                    else:
+                        total += _disk_bytes(entry.stat(follow_symlinks = False))
+                except OSError:
+                    continue
+                if total > REWARD_WORKDIR_BYTES or entries > REWARD_WORKDIR_ENTRIES:
+                    return True
+    return False
+
+
 class RewardWorker:
     """One sandboxed process holding every Python reward of a run."""
 
@@ -295,10 +381,14 @@ class RewardWorker:
         self._prepared = None
         self._workdir: Optional[str] = None
         self._closed = threading.Event()
+        self._over_quota = False
 
     def _heartbeat(self) -> None:
         # Without this a crashed trainer would leave the worker polling forever.
         while not self._closed.wait(HEARTBEAT_SECONDS):
+            # A reward's background thread or child can keep writing between batches.
+            if self._check_quota():
+                return
             try:
                 # Rewritten, not touched: touch() would follow a link the reward put there.
                 _worker_io.put(os.path.join(self._workdir, "alive"), {})
@@ -375,11 +465,40 @@ class RewardWorker:
         logger.info("Python reward worker started (%s)", self.isolation)
         return self
 
+    def _check_quota(self) -> bool:
+        """Stops the worker once its folder is over the quota; True if it is."""
+        workdir, proc = self._workdir, self._proc
+        if (
+            not self._over_quota
+            and workdir
+            and _workdir_over_quota(workdir, proc.pid if proc is not None else None)
+        ):
+            self._over_quota = True
+            logger.warning("Python rewards: the reward worker went over its disk quota.")
+            if proc is not None:
+                job, self._job = self._job, None
+                _kill_tree(proc)
+                _kill_group(proc, job)
+        return self._over_quota
+
+    def _quota_error(self) -> PythonRewardError:
+        return PythonRewardError(
+            f"The Python rewards wrote more than {REWARD_WORKDIR_BYTES // (1024 * 1024)} MB "
+            f"(or {REWARD_WORKDIR_ENTRIES} files) to disk, so the reward worker was stopped."
+        )
+
     def _wait_for(self, filename: str, timeout: float) -> dict:
         path = os.path.join(self._workdir, filename)
         deadline = time.monotonic() + timeout
+        next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
         while not os.path.exists(path):
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
+                if self._check_quota():
+                    raise self._quota_error()
             if self._proc.poll() is not None:
+                if self._over_quota:
+                    raise self._quota_error()
                 raise PythonRewardError(
                     f"The reward worker exited (code {self._proc.returncode}). {self.log_tail()}".strip()
                 )
@@ -420,6 +539,8 @@ class RewardWorker:
             },
         }
         with self._lock:
+            if self._over_quota:
+                raise self._quota_error()
             if self._proc is None or self._proc.poll() is not None:
                 raise PythonRewardError("The reward worker is not running.")
             seq = self._seq
@@ -472,9 +593,14 @@ def _without_padding(turns: Any) -> Any:
     # Arrow's None for fields only other rows' messages have; Try it never sees them.
     if not isinstance(turns, list):
         return turns
-    from core.training.rl import _drop_nulls
+    from utils.datasets.chat_templates import _drop_none_values
+
+    # Tool-call arguments stay as given: a null there can be the answer (nullable).
     return [
-        {**_drop_nulls(m), "content": m.get("content")} if isinstance(m, dict) else m for m in turns
+        {**_drop_none_values(m, verbatim = ("arguments",)), "content": m.get("content")}
+        if isinstance(m, dict)
+        else m
+        for m in turns
     ]
 
 

@@ -52,12 +52,18 @@ FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}
 )
-# Shared by several families, so the header alone does not say whether Images can run the file
-# (Z-Image's DiT is a Lumina2 derivative and declares "lumina2").
+# Shared by several families, so the header alone does not decide if Images can run it.
 AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
 # Not architectures: placeholders gguf-connector writes for its diffusion GGUFs.
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
 VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
+
+# Draft heads llama.cpp only builds beside their target model (llama-context.cpp ctx_other), so they never load alone (#20647).
+DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3", "gemma4-assistant"})
+
+
+def is_drafter_only_gguf_architecture(architecture: Optional[str]) -> bool:
+    return bool(architecture) and architecture.strip().lower() in DRAFTER_ONLY_GGUF_ARCHS
 
 
 # ``general.architecture`` of every GGUF audio.cpp writes. Only audiocpp_server reads these (speech,

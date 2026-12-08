@@ -25,7 +25,7 @@ def _shared_setup_1(monkeypatch):
 
 def _shared_setup_2(monkeypatch):
     monkeypatch.setattr(tl, "_disabled", lambda: False)
-    monkeypatch.setattr(tl, "_env_offline", lambda: False)
+    monkeypatch.setattr(tl, "hf_env_offline", lambda: False)
     monkeypatch.setattr(tl, "_config_model_types", lambda tier: {"llama"})
     monkeypatch.setattr(tl, "_hardcoded_model_types", lambda: frozenset())
 
@@ -165,9 +165,8 @@ def _isolated_caches(tmp_path: Path, monkeypatch):
 
 
 def _no_network(monkeypatch, exc = None):
-    """Fail every urlopen and return a counter; tests assert n == 0 to prove no fetch
-    happened (check_upgrade_for_model swallows exceptions, so a raising stub alone
-    cannot prove the negative)."""
+    """Fail every urlopen and count calls; check_upgrade_for_model swallows exceptions, so a raising
+    stub alone cannot prove that no fetch happened."""
     calls = {"n": 0}
 
     def _raise(*args, **kwargs):
@@ -503,9 +502,8 @@ class TestRoutingParity:
         assert calls["n"] == 0
 
     def test_real_installed_mappings_route_without_checker(self, monkeypatch, tmp_path: Path):
-        """Parity over the REAL installed overlays (base + any provisioned sidecar):
-        every shipped model_type resolves statically, so the remote checker never
-        fires and routing is byte-identical with the feature enabled."""
+        """Shipped model_types resolve statically on the real overlays, so the remote checker never
+        fires and routing stays byte-identical with the feature enabled."""
         _no_network(monkeypatch)
         seen = 0
         for tier in ("default", "530", "550", "510"):
@@ -658,6 +656,43 @@ class TestLatestTierRouting:
                 os.environ.pop("PYTHONPATH", None)
             else:
                 os.environ["PYTHONPATH"] = old_pp
+
+    @pytest.mark.parametrize("preset", [None, "YES"])
+    def test_activation_keeps_hub_kernels_off_unless_the_user_set_it(
+        self, tmp_path: Path, monkeypatch, preset
+    ):
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setenv("PYTHONPATH", "")
+        if preset is None:
+            monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        else:
+            monkeypatch.setenv("USE_HUB_KERNELS", preset)
+        activate_transformers_for_subprocess("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == (preset or "NO")
+
+    def test_export_activation_of_latest_keeps_hub_kernels_off(self, tmp_path: Path, monkeypatch):
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_activate_venv", lambda *a, **k: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == "NO"
+
+    def test_other_tiers_leave_hub_kernels_alone(self, monkeypatch):
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "default")
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Llama-3.2-1B")
+        assert "USE_HUB_KERNELS" not in os.environ
 
     def test_activation_raises_when_latest_missing(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(tmp_path / ".venv_t5_latest"))
@@ -818,9 +853,32 @@ class TestInstallLatestTransformers:
         assert result["latest_main_version"] == "5.14.0.dev0"
 
 
+def _canonical(name):
+    return name.lower().replace("_", "-")
+
+
 class TestCompatPlan:
-    def _patch_env(self, monkeypatch, requires, installed):
+    def _patch_env(
+        self,
+        monkeypatch,
+        requires,
+        installed,
+        package_requires = None,
+        installed_requires = None,
+    ):
         monkeypatch.setattr(tl, "_fetch_requires_dist", lambda v: requires)
+        package_requires = package_requires or {}
+        monkeypatch.setattr(
+            tl,
+            "_fetch_package_requires",
+            lambda name, v: package_requires.get(name, []),
+        )
+        installed_requires = installed_requires or {}
+        monkeypatch.setattr(
+            tl,
+            "_installed_requires",
+            lambda name: installed_requires.get(_canonical(name), []),
+        )
 
         def _ver(name):
             from importlib.metadata import PackageNotFoundError
@@ -866,10 +924,175 @@ class TestCompatPlan:
         extras, blockers = tl.compat_plan("5.13.0")
         assert extras == () and blockers == []
 
-    def test_sidecar_provided_hub_out_of_range_blocks(self, monkeypatch):
+    def test_sidecar_provided_hub_with_no_matching_release_blocks(self, monkeypatch):
         self._patch_env(monkeypatch, ["huggingface-hub>=2.1"], {"huggingface-hub": "0.36.2"})
+        monkeypatch.setattr(tl, "_resolve_exact_version", lambda name, spec: None)
         extras, blockers = tl.compat_plan("5.99.0")
         assert blockers == ["huggingface-hub>=2.1"]
+
+    _RELEASES_5_26 = {
+        "huggingface-hub": "2.6.0",
+        "hf-xet": "1.9.0",
+        "tokenizers": "0.23.3",
+        "kernels": "0.19.1",
+        "tomlkit": "0.15.3",
+    }
+    _REQUIRES_5_26 = [
+        "huggingface-hub<3.0,>=2.4.0",
+        "numpy>=1.17",
+        "tokenizers<0.24.0,>=0.23.1",
+        "typer",
+        "safetensors>=0.8.0",
+        "kernels<0.20,>=0.19.1",
+    ]
+    _PACKAGE_REQUIRES_5_26 = {
+        "huggingface-hub": [
+            "click<9.0.0,>=8.4.2",
+            "hf-xet<2.0.0,>=1.8.0",
+            "httpx2<3,>=2.0.0",
+            "pyyaml>=5.1",
+        ],
+        "tokenizers": ["huggingface-hub<3.0,>=0.16.4"],
+        "kernels": ["huggingface-hub>=1.32.0", "pyyaml>=6", "tomlkit>=0.13.3"],
+    }
+    _ENV_5_26 = {
+        "huggingface-hub": "1.33.0",
+        "hf-xet": "1.8.0",
+        "tokenizers": "0.22.2",
+        "safetensors": "0.8.0",
+        "kernels": "0.12.3",
+        "numpy": "2.4.4",
+        "click": "8.5.1",
+        "httpx2": "2.16.0",
+        "pyyaml": "6.0.3",
+    }
+
+    def _patch_5_26(
+        self,
+        monkeypatch,
+        env = None,
+        package_requires = None,
+    ):
+        self._patch_env(
+            monkeypatch,
+            self._REQUIRES_5_26,
+            env or self._ENV_5_26,
+            package_requires or self._PACKAGE_REQUIRES_5_26,
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+
+    def test_newer_hub_and_kernels_are_pinned_into_the_sidecar(self, monkeypatch):
+        self._patch_5_26(monkeypatch)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == []
+        # hf-xet: the base env's 1.8.0 meets hub 2.6's floor, so it is kept over the recipe's 1.4.2.
+        assert set(extras) == {
+            "huggingface-hub==2.6.0",
+            "hf-xet==1.8.0",
+            "tokenizers==0.23.3",
+            "kernels==0.19.1",
+            "tomlkit==0.15.3",
+        }
+        packages = tv._venv_t5_latest_packages("5.26.0", extras)
+        assert "huggingface_hub==1.8.0" not in packages and "hf_xet==1.4.2" not in packages
+        assert all(tv._is_safe_pin_spec(p) for p in packages)
+
+    def test_unmet_dep_of_a_pinned_package_blocks(self, monkeypatch):
+        requires = dict(self._PACKAGE_REQUIRES_5_26)
+        requires["huggingface-hub"] = [*requires["huggingface-hub"], "anyio>=99.0"]
+        self._patch_5_26(monkeypatch, package_requires = requires)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["anyio>=99.0"]
+
+    def test_unreadable_deps_of_a_pinned_package_block_with_retry(self, monkeypatch):
+        self._patch_5_26(monkeypatch)
+        monkeypatch.setattr(
+            tl,
+            "_fetch_package_requires",
+            lambda name, v: None
+            if name == "kernels"
+            else self._PACKAGE_REQUIRES_5_26.get(name, []),
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert len(blockers) == 1 and blockers[0].startswith("kernels<0.20,>=0.19.1 (")
+        assert "retry" in blockers[0]
+        assert not any(p.startswith("kernels==") for p in extras)
+
+    def test_inconsistent_base_hub_pair_pins_hf_xet_on_its_own(self, monkeypatch):
+        self._patch_env(
+            monkeypatch,
+            ["huggingface-hub<3.0,>=2.4.0"],
+            {"huggingface-hub": "2.6.0", "hf-xet": "1.5.0"},
+            installed_requires = {"huggingface-hub": ["hf-xet<2.0.0,>=1.8.0"]},
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == []
+        assert extras == ("huggingface-hub==2.6.0", "hf-xet==1.9.0")
+
+    def test_capped_base_package_is_warned_not_blocked(self, monkeypatch):
+        monkeypatch.setattr(
+            tl,
+            "_installed_distributions",
+            lambda: [
+                ("datasets", ["huggingface-hub<2.0,>=0.24", 'pytest; extra == "tests"']),
+                ("peft", ["huggingface-hub>=0.25"]),
+                ("mflux", ["huggingface-hub<2", "kernels<0.13"]),
+                ("kernels", ["huggingface_hub<2.0"]),
+                ("transformers", ["huggingface-hub<2.0"]),
+            ],
+        )
+        warnings = []
+        monkeypatch.setattr(tl.logger, "warning", lambda msg, *a, **k: warnings.append(msg % a))
+        tl._warn_shadowed_bounds(("huggingface-hub==2.6.0", "kernels==0.19.1", "tiktoken"))
+        assert len(warnings) == 1
+        assert (
+            "datasets declares huggingface-hub<2.0,>=0.24 but gets huggingface-hub==2.6.0"
+            in warnings[0]
+        )
+        assert "mflux declares huggingface-hub<2 " in warnings[0]
+        assert "mflux declares kernels<0.13 but gets kernels==0.19.1" in warnings[0]
+        assert "peft" not in warnings[0] and "transformers declares" not in warnings[0]
+        assert "kernels declares" not in warnings[0]
+        warnings.clear()
+        tl._warn_shadowed_bounds(("tokenizers==0.23.3",))
+        assert warnings == []
+
+    def test_requirement_met_before_a_later_pin_is_rechecked(self, monkeypatch):
+        self._patch_env(
+            monkeypatch,
+            ["tokenizers>=0.23.1", "kernels>=0.19.1"],
+            {"tokenizers": "0.22.2", "kernels": "0.12.3", "huggingface-hub": "1.33.0"},
+            {
+                "tokenizers": ["huggingface-hub<2.0"],
+                "kernels": ["huggingface-hub>=2.4.0"],
+            },
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["huggingface-hub<2.0"]
+
+    def test_release_without_dependencies_reads_as_empty(self, monkeypatch):
+        bodies = {
+            "tomlkit": json.dumps({"info": {"requires_dist": None}}),
+            "transformers": json.dumps({"info": {"requires_dist": None}}),
+        }
+        monkeypatch.setattr(tl, "_fetch_text", lambda url: bodies[url.split("/")[4]])
+        assert tl._fetch_package_requires("tomlkit", "0.15.3") == []
+        assert tl._fetch_requires_dist("5.26.0") is None
+
+    def test_pinned_version_conflicting_with_a_later_requirement_blocks(self, monkeypatch):
+        requires = dict(self._PACKAGE_REQUIRES_5_26)
+        requires["kernels"] = ["huggingface-hub<2.0"]
+        self._patch_5_26(monkeypatch, package_requires = requires)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["huggingface-hub<2.0"]
 
     def test_sidecar_hub_shadowed_by_base_env_pins(self, monkeypatch):
         self._patch_env(
@@ -986,8 +1209,7 @@ def test_install_serialized():
 
 
 def test_install_in_progress_reflects_reservation():
-    """is_install_in_progress mirrors the shared sidecar swap reservation, so a
-    lazy repair (which takes the same reservation) also blocks worker starts."""
+    """is_install_in_progress mirrors the swap reservation; a lazy repair blocks worker starts."""
     from utils.transformers_version import end_sidecar_swap, try_begin_sidecar_swap
 
     assert tl.is_install_in_progress() is False
@@ -1035,8 +1257,7 @@ def test_upgrade_check_ignores_nested_known_types(monkeypatch):
 
 
 def test_upgrade_check_requires_primary_supported(monkeypatch):
-    """Latest supporting only a nested type must not prompt: routing still
-    cannot load the primary, so the install would not fix the model."""
+    """A nested-only type in latest must not prompt: routing still cannot load the primary."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1051,9 +1272,8 @@ def test_upgrade_check_requires_primary_supported(monkeypatch):
 
 
 def test_upgrade_check_requires_every_missing_type(monkeypatch):
-    """Primary supported but a nested backbone missing from latest -> no prompt
-    (CONFIG_MAPPING would still fail on the sub-config); all supported -> signal
-    carries the primary type."""
+    """A missing nested backbone suppresses the prompt, since CONFIG_MAPPING would still fail on the
+    sub-config; all supported gives a signal carrying the primary type."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1113,8 +1333,7 @@ def test_upgrade_check_ignores_inert_nested_types(monkeypatch):
 
 
 def test_install_success_invalidates_capability_caches(monkeypatch):
-    """A successful install must drop tier probes, the latest mapping, and the
-    vision-detection cache so the new sidecar takes effect without a restart."""
+    """Install success drops tier probes, latest mapping, vision-detection cache; no restart."""
     from utils.models import model_config as mc
 
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
@@ -1142,8 +1361,7 @@ def test_install_success_invalidates_capability_caches(monkeypatch):
 
 
 def test_vision_subprocess_unions_sidecar_registry():
-    """The embedded vision-check script must extend the inlined parent sets with
-    the ACTIVE sidecar's registry so sidecar-only architectures classify."""
+    """Vision-check script unions the active sidecar registry so sidecar-only archs classify."""
     from utils.models import model_config as mc
 
     script = mc._VISION_CHECK_SCRIPT
@@ -1197,9 +1415,8 @@ def test_vision_subprocess_unions_sidecar_registry():
 
 
 def test_upgrade_check_mixed_pypi_main_reports_dev_only(monkeypatch):
-    """Primary in the PyPI release but a nested type only on main: no install
-    may be offered (CONFIG_MAPPING would fail on the nested sub-config), so the
-    aggregate must read as main-only."""
+    """Primary type in PyPI but nested type only on main: no install may be offered (CONFIG_MAPPING
+    fails on the nested sub-config), so the aggregate reads main-only."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1218,8 +1435,7 @@ def test_upgrade_check_mixed_pypi_main_reports_dev_only(monkeypatch):
 
 
 def test_install_endpoint_not_mounted_on_v1():
-    """The consented pip-install endpoint is an Unsloth admin action; it must live
-    on studio_router (kept off the OpenAI-compatible /v1 mount), not router."""
+    """Admin pip-install endpoint belongs on studio_router, not OpenAI-compatible /v1 mount."""
     from routes import inference as ri
 
     path = "/install-latest-transformers"
@@ -1246,8 +1462,7 @@ def test_kill_switch_removes_provisioned_latest_from_routing(tmp_path, monkeypat
 
 
 def test_repair_failure_preserves_pin_and_live_dir(tmp_path, monkeypatch):
-    """A failed lazy repair must not delete the incomplete-but-pinned live
-    sidecar: the pin survives so a later attempt can still repair it."""
+    """A failed lazy repair keeps the pinned live sidecar so a later attempt can retry it."""
     venv_dir = tmp_path / ".venv_t5_latest"
     venv_dir.mkdir()
     (venv_dir / tv._LATEST_PIN_MARKER).write_text("5.13.0")
@@ -1339,8 +1554,7 @@ def test_waiter_never_answers_no_upgrade_while_the_refresh_is_still_running(monk
     tl.clear_caches()
     monkeypatch.setattr(tl, "_load_snapshot_file", lambda: None)
     monkeypatch.setattr(tl, "_save_snapshot_file", lambda snapshot: None)
-    # The wait expires long before the refresh finishes: a slow mirror doing exactly
-    # what the socket timeout permits.
+    # In-flight wait expires before a slow refresh ends: a mirror within its socket timeout.
     monkeypatch.setattr(tl, "_INFLIGHT_WAIT_SECONDS", 0.05)
     fetch_started = _threading.Event()
 
@@ -1489,8 +1703,7 @@ def _hardware_module(device):
 
 @pytest.fixture(autouse = True)
 def _transformers_backend_host(monkeypatch):
-    """Pin a transformers-loading device so these tests do not depend on the
-    host: on MLX the upgrade check short-circuits by design."""
+    """Pin device to cuda so tests ignore the host; on MLX the upgrade check short-circuits."""
     monkeypatch.setitem(sys.modules, "utils.hardware", _hardware_module("cuda"))
 
 
@@ -1507,9 +1720,8 @@ def test_transformers_backends_still_get_the_upgrade_offer(device, monkeypatch):
 
 
 def test_mlx_host_is_never_offered_a_transformers_upgrade(monkeypatch):
-    """MLX picks its backend from hardware and never falls back to transformers,
-    so no install can make an architecture loadable there. Same inputs as the
-    transformers-backend test above, which does get an offer."""
+    """MLX chooses its backend from hardware and never falls back to transformers, so no install can
+    make an architecture loadable there."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(tl, "_load_config_json", lambda *a, **k: {"model_type": "muse_glimmer"})
     _shared_setup_1(monkeypatch)
@@ -1665,10 +1877,17 @@ class TestCustomCodeRouting:
 
     def test_upgrade_offered_when_pypi_is_new_enough(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
+        monkeypatch.setattr("utils.transformers_version.TRANSFORMERS_510_VERSION", "5.10.2")
         result = check_upgrade_for_model(_custom_code_model(tmp_path, "5.12.0.dev0"))
         assert result is not None
         assert result["model_type"] == "lfm3_omni" and result["pypi_version"] == "5.13.0"
         assert result["supported_in_pypi"] is True
+
+    def test_no_offer_when_the_513_sidecar_fits(self, tmp_path: Path, monkeypatch):
+        calls = _no_network(monkeypatch)
+        assert check_upgrade_for_model(_custom_code_model(tmp_path, "5.12.0.dev0")) is None
+        assert check_upgrade_for_model(_custom_code_model(tmp_path, "5.15.1")) is None
+        assert calls["n"] == 0
 
     def test_no_offer_when_pypi_too_old(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
@@ -1693,10 +1912,32 @@ class TestCustomCodeRouting:
 
     def test_main_offered_when_pypi_is_behind(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
+        # Highest sidecar below the fake main release, whatever the live pin is.
+        monkeypatch.setattr("utils.transformers_version.TRANSFORMERS_510_VERSION", "5.13.0")
         result = check_upgrade_for_model(_custom_code_model(tmp_path, "5.14.0.dev0"))
         assert result is not None
         assert result["supported_in_pypi"] is False and result["supported_in_main"] is True
         assert result["main_version"] == "5.14.0.dev0"
+
+    def test_nested_saving_version_routes_when_top_level_has_none(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.22.0")
+        d = Path(_custom_code_model(tmp_path, "unused"))
+        cfg = json.loads((d / "config.json").read_text())
+        del cfg["transformers_version"]
+        cfg["lfm"] = {"model_type": "lfm3", "transformers_version": "5.19.0.dev0"}
+        cfg["depthformer"] = {"model_type": "lfm3", "transformers_version": "5.8.0"}
+        (d / "config.json").write_text(json.dumps(cfg))
+        assert get_transformers_tier(str(d)) == "latest"
+
+    def test_no_saving_version_anywhere_is_not_routed(self, tmp_path: Path):
+        d = Path(_custom_code_model(tmp_path, "unused"))
+        cfg = json.loads((d / "config.json").read_text())
+        del cfg["transformers_version"]
+        cfg["encoder"] = {"hidden_size": 8}
+        (d / "config.json").write_text(json.dumps(cfg))
+        assert tv._remote_code_min_version(cfg) is None
 
     def test_hub_name_match_is_raised_to_saving_version(self, monkeypatch):
         cfg = {

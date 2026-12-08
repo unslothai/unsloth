@@ -62,6 +62,9 @@ def _physical_metal(monkeypatch):
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
+    # Commands are built for a Linux host unless a test sets the platform, so a Mac runner gets the same
+    # commands as Linux (Metal drops direct conv and adds --clip-on-cpu).
+    monkeypatch.setattr("sys.platform", "linux")
     # The real probe is cached and reads sysctl; follow the patched platform.machine() instead.
     import platform
 
@@ -72,23 +75,101 @@ def _physical_metal(monkeypatch):
     )
 
 
-def test_metal_keeps_the_text_encoder_off_the_gpu(monkeypatch):
-    # ggml Metal aborts on non-contiguous RMS_NORM with no CPU fallback (exits -6 on macOS).
+@pytest.fixture(autouse = True)
+def _metal_te_unlatched(monkeypatch):
+    monkeypatch.setattr(_sd_cpp_args_module, "_metal_te_cpu_latched", False, raising = False)
+
+
+def test_metal_runs_the_text_encoder_on_the_gpu_by_default(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
-    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert metal_text_encoder_flags() == []
     for other in ("linux", "win32"):
         monkeypatch.setattr("sys.platform", other)
         assert metal_text_encoder_flags() == []
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
     assert metal_text_encoder_flags() == []
+    for off in ("0", "false", "off"):
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", off)
+        assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+
+
+def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr("sys.platform", "linux")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is True
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
+    assert metal_text_encoder_flags() == []
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
+    assert sd_cpp_args.latch_metal_te_on_cpu() is False
+
+
+def test_an_intel_mac_keeps_the_text_encoder_on_the_cpu(monkeypatch):
+    # Metal-mmapped weights stay file-backed only on unified memory: the Metal encoder default is Apple Silicon only.
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert _sd_cpp_args_module.metal_te_on_gpu() is False
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is False
+
+
+def test_an_unrecognised_switch_value_keeps_the_text_encoder_rung(monkeypatch):
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "auto")
+    assert metal_text_encoder_flags() == []
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is True
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
 
 
 def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
     files = SdCppModelFiles(diffusion_model = "/m/x.gguf")
+    server = build_sd_cpp_server_command(
+        binary = "sd-server", files = files, host = "127.0.0.1", port = 1234
+    )
+    cli = build_sd_cpp_command(
+        binary = "sd-cli",
+        files = files,
+        params = SdCppGenParams(prompt = "x"),
+        output_path = "/o/x.png",
+    )
+    video = build_sd_cpp_video_command(
+        binary = "sd-cli",
+        files = SdCppModelFiles(
+            diffusion_model = "/m/h3.gguf",
+            vae = "/m/video.safetensors",
+            llm = "/m/qwen.gguf",
+        ),
+        params = SdCppVideoGenParams(prompt = "x", width = 960, height = 544, num_frames = 124),
+        output_path = "/o/x.webm",
+    )
+    assert server.count("--clip-on-cpu") == 0
+    assert cli.count("--clip-on-cpu") == 0
+    assert video.count("--clip-on-cpu") == 0
+    dual = build_sd_cpp_server_command(
+        binary = "sd-server",
+        files = files,
+        host = "127.0.0.1",
+        port = 1234,
+        offload = offload_flags("model"),
+    )
+    # A low_vram policy that already puts it on the CPU keeps exactly one flag.
+    assert dual.count("--clip-on-cpu") == 1
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
     server = build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234
     )
@@ -119,6 +200,7 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
         offload = offload_flags("model"),
     )
     assert dual.count("--clip-on-cpu") == 1
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU")
     monkeypatch.setattr("sys.platform", "linux")
     assert "--clip-on-cpu" not in build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234
@@ -950,6 +1032,7 @@ def test_minimax_h3_video_command_packs_references_in_reading_order():
     assert [c for c in cmd if c.startswith("--ref")] == [
         "--ref-image",
         "--ref-image",
+        "--ref-image-args",
         "--ref-video",
         "--ref-video",
         "--ref-video-audio",
@@ -1058,8 +1141,24 @@ def _all_builders(binary, extra_args = None):
 @pytest.mark.parametrize(
     "tag, expected",
     [
-        ("master-982-0518b34-uaba3a1c", True),  # the pinned bundle
-        ("master-982-0518b34-ud331c66", True),  # the previous pin
+        ("master-982-0518b34-ub8ee94c", True),
+        ("master-982-0518b34-u22b601f", True),
+        ("master-982-0518b34-ucfeb012", True),
+        ("master-982-0518b34-udcf9aa9", True),
+        ("master-982-0518b34-ue027360", True),
+        ("master-982-0518b34-u0c69df2", True),
+        ("master-982-0518b34-uf22ff38", True),
+        ("master-982-0518b34-u626b0cc", True),
+        ("master-982-0518b34-u9213d05", True),
+        ("master-982-0518b34-ub6ed0ee", True),
+        ("master-982-0518b34-u6bc0f39", True),
+        ("master-982-0518b34-u9455ee1", True),  # an older pin
+        ("master-982-0518b34-u27b9ddc", True),  # an older pin
+        ("master-982-0518b34-u67cba2c", True),  # an older pin
+        ("master-982-0518b34-ueb0e729", True),  # an older pin
+        ("master-982-0518b34-uba6ac30", True),  # an older pin
+        ("master-982-0518b34-uaba3a1c", True),  # an older pin
+        ("master-982-0518b34-ud331c66", True),  # an older pin
         ("master-968-8cd731e-ubdb47d1", True),  # the pin before it
         ("master-951-f89d9b1-uafac7a7", True),  # an older pin
         ("master-907-500ef5f", True),  # the build that merged #2037
@@ -1102,6 +1201,84 @@ def test_mmap_env_override_and_no_duplicate(monkeypatch, tmp_path):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_MMAP")
     for cmd in _all_builders(new, extra_args = ["--mmap"]):
         assert cmd.count("--mmap") == 1
+
+
+# ── CPU mmap (repack-aware builds) ──────────────────────────────────────────
+
+_REPACK_HELP = "  --mmap  whether to memory-map model (CPU: weights the CPU repacks are still loaded and repacked)\n"
+_OLD_HELP = "  --mmap  whether to memory-map model\n"
+
+
+def _cpu_install(
+    tmp_path,
+    monkeypatch,
+    help_text,
+    accelerator = "cpu",
+):
+    import json
+
+    import core.inference.sd_cpp_backend as backend
+
+    root = tmp_path / f"sd-{accelerator}-{abs(hash(help_text)) % 10**6}"
+    (root / "bin").mkdir(parents = True)
+    binary = root / "bin" / "sd-cli"
+    binary.write_text("")
+    (root / ".unsloth-sd-cpp-install.json").write_text(
+        json.dumps({"tag": "master-982-0518b34-ub8ee94c", "accelerator": accelerator})
+    )
+    for fn in (
+        _sd_cpp_args_module._installed_sd_cpp_tag,
+        _sd_cpp_args_module._installed_sd_cpp_accelerator,
+        _sd_cpp_args_module._cpu_mmap_repack_in_help,
+    ):
+        fn.cache_clear()
+    monkeypatch.setattr(backend, "_sd_cpp_probe_output", lambda b, *a, **k: help_text)
+    return str(binary)
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_cpu_mmap_on_repack_aware_cpu_builds_only(monkeypatch, tmp_path, platform):
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_MMAP", raising = False)
+    monkeypatch.setattr("sys.platform", platform)
+    new = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP)
+    for cmd in _all_builders(new):
+        assert cmd.count("--mmap") == 1
+    # The pinned build maps repackable weights and runs them unrepacked: never sent there.
+    old = _cpu_install(tmp_path, monkeypatch, _OLD_HELP)
+    assert all("--mmap" not in cmd for cmd in _all_builders(old))
+    for accel in ("cuda", "vulkan", "rocm"):
+        gpu = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP, accelerator = accel)
+        assert all("--mmap" not in cmd for cmd in _all_builders(gpu))
+
+
+def test_cpu_mmap_follows_an_explicit_backend(monkeypatch, tmp_path):
+    from core.inference.sd_cpp_args import mmap_flags
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_MMAP", raising = False)
+    monkeypatch.setattr("sys.platform", "linux")
+    gpu = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP, accelerator = "vulkan")
+    assert mmap_flags(gpu, None, ["--backend", "cpu"]) == ["--mmap"]
+    cpu = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP)
+    assert mmap_flags(cpu, None, ["--backend", "diffusion=vulkan0"]) == []
+    assert mmap_flags(cpu, ["--mmap"], None) == []
+    assert mmap_flags(None, None, None) == []
+    # an unreadable / unprobeable binary fails closed
+    assert (
+        _cpu_install(tmp_path, monkeypatch, None)
+        and mmap_flags(str(tmp_path / "missing" / "sd-cli")) == []
+    )
+
+
+def test_cpu_mmap_env_override(monkeypatch, tmp_path):
+    from core.inference.sd_cpp_args import mmap_flags
+
+    monkeypatch.setattr("sys.platform", "linux")
+    new = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_MMAP", "0")
+    assert mmap_flags(new) == []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_MMAP", "1")
+    old = _cpu_install(tmp_path, monkeypatch, _OLD_HELP)
+    assert mmap_flags(old) == ["--mmap"]
 
 
 @pytest.mark.parametrize(
@@ -1194,22 +1371,14 @@ def test_gguf_quantized_weight_types_reads_the_tensor_table(tmp_path):
     assert types_of(None) is None
 
     k_quant = write("te_q4k.gguf", [("w", None, gguf.GGMLQuantizationType.Q4_K)])
-    dense = write("vae_f16.gguf", [("w", x.astype(np.float16), None)])
-    all_types = _sd_cpp_args_module.model_files_quantized_weight_types
+    assert types_of(k_quant) == frozenset({"Q4_K"})
 
-    def route(files):
+    def route(path):
         return _sd_cpp_args_module.quant_cublas_env(
-            [(10, 0)], environ = {}, weight_types = all_types(files)
+            [(10, 0)], environ = {}, weight_types = types_of(path)
         )
 
-    with_k_te = SdCppModelFiles(diffusion_model = q8, llm = k_quant)
-    assert all_types(with_k_te) == frozenset({"Q8_0", "Q4_K"})
-    assert route(with_k_te) == {}
-    assert route(SdCppModelFiles(diffusion_model = q8, t5xxl = k_quant, vae = dense)) == {}
-    q8_only = SdCppModelFiles(
-        diffusion_model = q8, llm = q8, vae = dense, clip_l = str(tmp_path / "c.safetensors")
-    )
-    assert all_types(q8_only) == frozenset({"Q8_0"})
-    assert route(q8_only) == {"GGML_CUDA_QUANT_CUBLAS_MIN_BATCH": "1024"}
-    assert all_types(SdCppModelFiles(diffusion_model = q8, llm = str(tmp_path / "x.gguf"))) is None
-    assert all_types(SdCppModelFiles(diffusion_model = str(tmp_path / "m.safetensors"))) is None
+    assert route(q8) == {"GGML_CUDA_QUANT_CUBLAS_MIN_BATCH": "1024"}
+    assert route(mixed) == {}
+    assert route(k_quant) == {}
+    assert route(str(tmp_path / "missing.gguf")) == {}

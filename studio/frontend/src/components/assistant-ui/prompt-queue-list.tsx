@@ -168,11 +168,11 @@ export function PromptQueueList({
     // browsers paint scrollbars outside scroller radii, so this frame owns rounding and clipping.
     <div
       data-queue-frame=""
-      className="relative z-0 mx-3 mb-[calc(-8px*var(--ui-space-scale,1))] overflow-hidden rounded-t-xl border border-border/60 bg-background sm:mx-5 dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
+      className="relative z-0 mx-(--prompt-queue-margin) mb-[calc(-8px*var(--ui-space-scale,1))] overflow-hidden rounded-t-xl border border-border/60 bg-background dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
     >
       <div
         ref={listRef}
-        className="max-h-[28dvh] overflow-y-auto px-1.5 pt-1 pb-3 text-muted-foreground sm:px-2 [&_button]:border-0 [&_button]:shadow-none [&_.aui-button-icon:focus-visible]:bg-accent"
+        className="max-h-[28dvh] overflow-y-auto px-(--prompt-queue-padding) pt-1 pb-3 text-muted-foreground [&_button]:border-0 [&_button]:shadow-none [&_.aui-button-icon:focus-visible]:bg-accent"
         aria-label={t("promptQueue.regionLabel", {
           current: entry.current,
           total: entry.total,
@@ -213,7 +213,7 @@ export function PromptQueueList({
                 )}
               >
                 {isEditing ? (
-                  <div className="group/queue-editor flex flex-wrap items-center justify-end gap-2 px-1 py-2">
+                  <div className="group/queue-editor has-[textarea:focus-visible]:[--queue-hint-visibility:visible] flex flex-wrap items-center justify-end gap-2 px-1 py-2">
                     <div className="w-full overflow-hidden rounded-lg border-0 bg-muted/40 p-3 has-[:focus-visible]:bg-muted dark:bg-card dark:has-[:focus-visible]:bg-accent">
                       <textarea
                         ref={inputRef}
@@ -278,7 +278,7 @@ export function PromptQueueList({
                     </div>
                     <span
                       aria-hidden="true"
-                      className="invisible mr-auto text-xs font-medium text-foreground group-has-[textarea:focus-visible]/queue-editor:visible"
+                      className="mr-auto text-xs font-medium text-foreground [visibility:var(--queue-hint-visibility,hidden)]"
                     >
                       {t("promptQueue.editingHint")}
                     </span>
@@ -313,7 +313,7 @@ export function PromptQueueList({
                         total: items.length,
                       })}
                       aria-describedby={instructionsId}
-                      className="h-7 w-4 shrink-0 touch-none cursor-grab text-muted-foreground/50 hover:bg-transparent hover:text-muted-foreground/50 active:cursor-grabbing pointer-coarse:h-11 pointer-coarse:w-8 dark:hover:bg-transparent"
+                      className="h-7 w-(--prompt-queue-handle-width) shrink-0 touch-none cursor-grab text-muted-foreground/50 hover:bg-transparent hover:text-muted-foreground/50 active:cursor-grabbing pointer-coarse:h-11 dark:hover:bg-transparent"
                       disabled={!canMove}
                       onPointerDown={(event) => onPointerDown(event, item.id)}
                       onPointerMove={onPointerMove}

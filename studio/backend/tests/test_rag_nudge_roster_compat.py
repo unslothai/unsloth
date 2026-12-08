@@ -30,7 +30,6 @@ def _roster(out):
 
 
 def _more(out):
-    """The N in "and N more", or 0."""
     m = re.search(r"and (\d+) more", _roster(out))
     return int(m.group(1)) if m else 0
 
@@ -125,9 +124,7 @@ def _write_legacy_db(
 
 
 def test_roster_reads_a_database_written_before_linked_folders_existed(rag_home, fresh_process):
-    """A1. The predicate names three things this file has never heard of. The
-    rag_available() gate has to migrate it before the query runs, or every install that
-    predates linked folders silently loses the roster."""
+    """Databases from before linked folders need rag_available() to migrate first, or the roster is lost."""
     _write_legacy_db(rag_home)
     _requires_rag()
     out = _nudge({"project_id": "p1"})
@@ -135,8 +132,7 @@ def test_roster_reads_a_database_written_before_linked_folders_existed(rag_home,
 
 
 def test_roster_reads_a_database_missing_only_the_newer_columns(rag_home, fresh_process):
-    """A2/A3/A4. project_id, embedding_model and the archive columns arrive by lazy
-    ALTER. A row inserted before any of them still has to be nameable."""
+    """Lazy ALTER adds project_id, embedding_model and archive; old rows must still be nameable."""
     schema = (
         _ANCIENT_SCHEMA
         + """
@@ -157,7 +153,6 @@ def test_roster_reads_a_database_missing_only_the_newer_columns(rag_home, fresh_
 
 
 def test_roster_is_quiet_on_an_empty_database(rag_home, fresh_process):
-    """A5."""
     _write_legacy_db(rag_home, rows = ())
     assert _roster(_nudge({"project_id": "p1"})) == ""
 
@@ -185,8 +180,7 @@ def test_roster_degrades_rather_than_raising_when_the_gate_lies(rag_home, monkey
 
 
 def test_roster_is_quiet_when_the_vector_extension_is_missing(rag_home, monkeypatch):
-    """A8. No sqlite_vec means no retrieval, so naming documents would promise something
-    search cannot deliver."""
+    """Without sqlite_vec there is no retrieval, so the roster must stay quiet."""
     from storage import rag_db
 
     monkeypatch.setattr(rag_db, "RAG_AVAILABLE", False)
@@ -238,9 +232,7 @@ _HOSTILE = [
 
 @pytest.mark.parametrize("label,filename,forbidden", _HOSTILE, ids = [c[0] for c in _HOSTILE])
 def test_no_control_or_format_character_reaches_the_prompt(rag_conn, label, filename, forbidden):
-    """B1/B2. Quoting is not a boundary for something that renders as nothing. A
-    direction override reorders every character after it, so one file name could rewrite
-    how the rest of the system prompt reads (CVE-2021-42574)."""
+    """Zero-width/bidi characters defeat quoting and can rewrite the prompt (CVE-2021-42574)."""
     _doc(rag_conn, "project_p1", "d1", filename)
     out = _nudge({"project_id": "p1"})
     assert forbidden not in out, f"{label}: {forbidden!r} survived into {out!r}"
@@ -259,8 +251,7 @@ def test_the_whole_prompt_is_free_of_controls_for_any_name(rag_conn):
 
 
 def test_a_direction_override_cannot_be_left_unterminated_by_truncation(rag_conn):
-    """B2. The 120-character cut used to be able to land between an isolate and its pop,
-    which reflows everything after the name."""
+    """Truncation must not leave an isolate unclosed, or the rest of the prompt reflows."""
     from routes import inference
 
     name = "⁦" + "x" * (inference._RAG_ROSTER_MAX_NAME_CHARS + 40) + "⁩.pdf"
@@ -284,9 +275,7 @@ def test_windows_style_separators_survive_normalisation(rag_conn):
 
 
 def test_nfd_and_nfc_spellings_are_both_named(rag_conn):
-    """B4. macOS writes NFD, Linux NFC. The roster does not normalise, so the same file
-    copied between them is two names -- both must appear rather than one shadowing the
-    other or the pair collapsing into a wrong count."""
+    """The roster does not normalise, so NFC and NFD spellings of one file must both be listed."""
     nfc = unicodedata.normalize("NFC", "résumé.pdf")
     nfd = unicodedata.normalize("NFD", "résumé.pdf")
     assert nfc != nfd
@@ -298,8 +287,7 @@ def test_nfd_and_nfc_spellings_are_both_named(rag_conn):
 
 
 def test_a_very_deep_linked_folder_path_cannot_blow_up_the_prompt(rag_conn):
-    """B5. folder_sync stores the relative path with no length cap; _MAX_FOLDER_DEPTH is
-    64, so ~16 kB is reachable. The per-name and whole-list caps are what bound it."""
+    """B5: folder_sync paths are uncapped; _MAX_FOLDER_DEPTH 64 reaches ~16 kB; caps bound it."""
     from routes import inference
 
     _doc(rag_conn, "project_p1", "d1", "/".join(["directory" * 28] * 64) + "/f.pdf")
@@ -309,7 +297,6 @@ def test_a_very_deep_linked_folder_path_cannot_blow_up_the_prompt(rag_conn):
 
 @pytest.mark.parametrize("n", [119, 120, 121, 400])
 def test_name_length_boundaries(rag_conn, n):
-    """B6."""
     from routes import inference
 
     _doc(rag_conn, "project_p1", "d1", "x" * n)
@@ -321,8 +308,7 @@ def test_name_length_boundaries(rag_conn, n):
 
 
 def test_an_astral_character_is_not_split_by_the_cut(rag_conn):
-    """B6. Python slices by code point, so an emoji cannot be halved -- pinned so a
-    future move to bytes cannot silently start emitting lone surrogates."""
+    """Slicing is by code point, so an emoji cannot be split into lone surrogates."""
     from routes import inference
 
     _doc(rag_conn, "project_p1", "d1", "\U0001f600" * (inference._RAG_ROSTER_MAX_NAME_CHARS + 10))
@@ -365,8 +351,7 @@ def test_a_name_python_cannot_encode_never_reaches_the_database(rag_conn):
 
 
 def _rag_db_fds():
-    """Descriptors open on rag.db right now. Counting all of /proc/self/fd would be
-    measuring the event loop and the threadpool, which move on their own."""
+    """Count only rag.db descriptors, since the loop and threadpool churn other fds."""
     out = 0
     for fd in os.listdir("/proc/self/fd"):
         try:
@@ -402,8 +387,7 @@ def test_many_concurrent_reads_leak_no_database_handles(rag_conn):
 
 
 def test_cancellation_is_not_swallowed_as_a_roster_failure(rag_conn, monkeypatch):
-    """C2. A client disconnect must cancel the request, not be logged as a bad database.
-    CancelledError is a BaseException on 3.8+, so the broad handler correctly misses it."""
+    """C2: disconnects cancel, not log as bad DB; CancelledError is a BaseException (3.8+)."""
     from routes import inference
 
     def _cancel(_scope):
@@ -415,8 +399,7 @@ def test_cancellation_is_not_swallowed_as_a_roster_failure(rag_conn, monkeypatch
 
 
 def test_the_failure_warning_latch_clears_after_a_good_read(rag_conn, monkeypatch):
-    """C3. A database busy inside the 5 s timeout clears on its own, so latching the
-    warning forever hid every later cause and leaked out of the test that set it."""
+    """C3: a busy DB clears in its 5 s timeout; latching the warning forever hid later causes."""
     from routes import inference
     from storage import rag_db
 
@@ -440,8 +423,7 @@ def test_the_failure_warning_latch_clears_after_a_good_read(rag_conn, monkeypatc
 
 
 def test_the_read_does_not_run_on_the_event_loop(rag_conn, monkeypatch):
-    """C4. It walks every row of the scope, so on the loop it would stall every other
-    request rather than just this one."""
+    """The read walks every row of the scope, so it must stay off the event loop."""
     from routes import inference
 
     _doc(rag_conn, "project_p1", "d1", "f.pdf")
@@ -477,17 +459,15 @@ def test_roster_strip_table_covers_every_control_and_format_character():
 
 
 def test_the_roster_still_reads_without_deterministic_functions(rag_conn, monkeypatch):
-    """D. deterministic= is refused below SQLite 3.8.3, and CPython decides that at
-    compile time, so on a Python linked against an old library the roster would be gone
-    for the life of the install rather than for one request."""
+    """deterministic= is refused below SQLite 3.8.3, decided at CPython compile time, so the roster
+    must still read without it or be gone for the install life."""
     from storage import rag_db
 
     _doc(rag_conn, "project_p1", "d1", "old-sqlite.pdf")
     real_connect = rag_db.get_metadata_connection
 
     class _OldSqlite:
-        """Everything the real connection does, except it refuses the flag the way a
-        SQLite older than 3.8.3 does."""
+        """Wraps the real connection but refuses the flag the way SQLite older than 3.8.3 does."""
 
         def __init__(self, conn):
             self._conn = conn
@@ -507,8 +487,7 @@ def test_the_roster_still_reads_without_deterministic_functions(rag_conn, monkey
 
 
 def test_the_roster_needs_nothing_newer_than_the_declared_python_floor():
-    """pyproject declares >=3.9. The roster uses PEP 585 builtin generics in its
-    annotations, which are evaluated at def time."""
+    """PEP 585 generics in roster annotations evaluate at def time, so 3.9 is the floor."""
     assert sys.version_info >= (3, 9)
     from routes import inference
 
@@ -579,6 +558,8 @@ def test_count_tokens_prices_the_same_roster_the_completion_sends(rag_conn, monk
         mcp_allowed,
         supports_vision = False,
         checkpoint_fitted = False,
+        engine = None,
+        encoder = None,
     ):
         return TOOLS
 

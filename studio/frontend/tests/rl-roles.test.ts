@@ -41,6 +41,10 @@ test("GSM8K columns auto-map for GRPO", () => {
     answer: "answer",
   });
   assert.deepEqual(missingRlRoles("grpo", ["question", "answer"], {}), []);
+  // A preference set's prompt can be the turns its chosen and rejected conversations share.
+  assert.deepEqual(missingRlRoles("dpo", ["chosen", "rejected"], {}), []);
+  assert.deepEqual(missingRlRoles("orpo", ["chosen", "text"], {}), ["rejected"]);
+  assert.deepEqual(missingRlRoles("grpo", ["text"], {}), ["prompt"]);
 });
 
 test("a GRPO mapping carried over to DPO drops the answer role and reports chosen/rejected", () => {
@@ -54,14 +58,6 @@ test("a GRPO mapping carried over to DPO drops the answer role and reports chose
   ]);
 });
 
-test("DPO and ORPO read the prompt from chosen/rejected when no column holds it", () => {
-  // trl-lib/ultrafeedback_binarized has only chosen, rejected and their scores.
-  const columns = ["chosen", "rejected", "score_chosen", "score_rejected"];
-  assert.deepEqual(missingRlRoles("dpo", columns, {}), []);
-  assert.deepEqual(missingRlRoles("orpo", columns, {}), []);
-  assert.deepEqual(missingRlRoles("grpo", ["answer"], {}), ["prompt"]);
-});
-
 test("explicit roles win over name matching, and a stale column is ignored", () => {
   const mapping = { good: "chosen", bad: "rejected", gone: "prompt" };
   assert.deepEqual(
@@ -71,8 +67,9 @@ test("explicit roles win over name matching, and a stale column is ignored", () 
 });
 
 test("GRPO reward reference columns must come from the dataset", async () => {
-  const { missingRewardColumns } =
-    await import("../src/features/training/lib/rl-roles.ts");
+  const { missingRewardColumns } = await import(
+    "../src/features/training/lib/rl-roles.ts"
+  );
   assert.deepEqual(missingRewardColumns(["answer"], ["question"], {}), [
     "answer",
   ]);

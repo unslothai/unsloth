@@ -18,7 +18,7 @@ test("Try it scores under the run's Python reward isolation", async () => {
   });
   try {
     const reward = [{ name: "py", weight: 1 }];
-    await previewRewards(reward, "x", null, null, null, null, "auto");
+    await previewRewards(reward, "x", null, null, null, false, null, "auto");
     await previewRewards(reward, "x", null);
     assert.equal(bodies[0].python_reward_isolation, "auto");
     assert.equal(bodies[1].python_reward_isolation, "required");

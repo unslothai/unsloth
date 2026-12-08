@@ -156,8 +156,7 @@ def _nothing_installed_and_online(monkeypatch, tmp_path):
     )
     # Every copy of the module (and any child process) uses the test's folder too.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", str(tmp_path / "locks"))
-    # Tests that need an installed distribution say so; the host's own packages and offline
-    # switches must not decide them.
+    # Tests stub the installed version, so host packages and offline switches cannot decide them.
     monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: None)
     for name in ("UV_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(name, raising = False)
@@ -681,6 +680,25 @@ def test_the_default_run_lists_skipped_kernels_and_keeps_its_exit_code(monkeypat
     assert "not installed on this machine: mamba_ssm" in capsys.readouterr().out
 
 
+def test_an_unknown_kernel_name_is_still_refused(monkeypatch, capsys):
+    monkeypatch.setattr(kernel_install, "install_kernel", lambda *a, **k: pytest.fail("installed"))
+    with pytest.raises(SystemExit) as exc:
+        kernel_install.main(["causal_conv1d", "bogus"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'bogus'" in capsys.readouterr().err
+
+
+def test_no_kernel_names_parses_on_every_python(monkeypatch):
+    # Python < 3.12 argparse rejected the empty default of a nargs="*" argument with choices=.
+    seen = []
+    monkeypatch.setattr(kernel_install, "probe_torch_wheel_env", lambda **kwargs: _COLAB)
+    monkeypatch.setattr(
+        kernel_install, "install_kernel", lambda name, env, **k: seen.append(name) or 0
+    )
+    assert kernel_install.main([]) == 0
+    assert seen == list(kernel_install.KERNELS)
+
+
 def test_flash_attn_without_a_wheel_never_probes_the_gpu():
     run = _Runner([])
     assert kernel_install.install_kernel("flash_attn", None, run = run, exists = lambda url: True) == 0
@@ -1021,12 +1039,8 @@ def test_install_wheel_never_falls_back_to_pip_under_uv_offline(monkeypatch):
 
 
 def _process_gone(pid):
-    """True once ``pid`` has exited: no such process, or a zombie waiting to be reaped.
-
-    Reaped by init once killed; a zombie still answers kill(0) briefly, so its /proc state is read too.
-    The process can be reaped between opening /proc/<pid>/stat and reading it, and that read then
-    raises ProcessLookupError (ESRCH) rather than FileNotFoundError: both mean it is gone.
-    """
+    """True once pid exits or is a zombie; a zombie still answers kill(0), so its /proc state is
+    read too; a ProcessLookupError mid-read also means gone."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

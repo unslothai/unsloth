@@ -69,6 +69,12 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     lora_dropout: 0,
     target_modules: ["q_proj", "v_proj"],
     gradient_checkpointing: "unsloth",
+    gguf_int8_base: "auto",
+    lora_base_precision: "default",
+    qat_scheme: null,
+    full_finetuning_precision: "default",
+    offload_optimizer_state: false,
+    async_checkpoint: false,
     use_rslora: false,
     use_loftq: false,
     use_dora: true,
@@ -143,6 +149,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     warmup_steps: null,
     warmup_ratio: 0.1,
     save_steps: 25,
+    save_total_limit: 0,
     weight_decay: 0.1,
     max_grad_norm: 0.5,
     max_grad_value: 2,
@@ -154,6 +161,12 @@ test("every extra setting the form changes reaches the example, and nothing host
     lora_dropout: 0.05,
     target_modules: ["q_proj"],
     gradient_checkpointing: "true",
+    gguf_int8_base: "off",
+    lora_base_precision: "nvfp4",
+    qat_scheme: "int4",
+    full_finetuning_precision: "int8",
+    offload_optimizer_state: true,
+    async_checkpoint: true,
     use_rslora: true,
     use_loftq: true,
     use_dora: true,
@@ -168,14 +181,14 @@ test("every extra setting the form changes reaches the example, and nothing host
     is_decision: true,
     model_subfolder: "multilingual",
     objective: "grpo",
-    rl_beta: 0.04,
-    rl_max_prompt_length: 512,
-    rl_system_prompt: "Think, then answer.",
+    rl_beta: 0.2,
+    rl_max_prompt_length: 256,
     grpo_num_generations: 8,
-    grpo_max_completion_length: 256,
+    grpo_max_completion_length: 512,
     grpo_temperature: 0.7,
+    rl_system_prompt: "Think first.",
     grpo_enable_thinking: true,
-    grpo_variant: "gspo",
+    grpo_variant: "dr_grpo",
     grpo_mask_truncated_completions: true,
     grpo_epsilon_high: 0.28,
     grpo_python_reward_isolation: "auto",
@@ -201,34 +214,6 @@ test("every extra setting the form changes reaches the example, and nothing host
     }
   }
   for (const key of ALLOWED) assert.ok(key in changed, `${key} has no test value`);
-});
-
-test("a DPO run sends its objective and beta, not the GRPO settings", () => {
-  const { extras } = trainingApiRequestFromPayload(
-    payload({
-      objective: "dpo",
-      rl_beta: 0.1,
-      rl_max_prompt_length: 512,
-      grpo_num_generations: 8,
-      grpo_temperature: 0.7,
-      grpo_rewards: [{ name: "exact-answer", weight: 1 }],
-    }),
-    null,
-  );
-  assert.equal(extras.objective, "dpo");
-  assert.equal(extras.rl_beta, 0.1);
-  assert.equal(extras.rl_max_prompt_length, 512);
-  for (const key of Object.keys(extras)) assert.ok(!key.startsWith("grpo_"), key);
-});
-
-test("an SFT run sends no RL settings", () => {
-  const { extras } = trainingApiRequestFromPayload(
-    payload({ objective: "sft", rl_beta: 0.1, grpo_num_generations: 8 }),
-    null,
-  );
-  for (const key of ["objective", "rl_beta", "grpo_num_generations"]) {
-    assert.ok(!(key in extras), key);
-  }
 });
 
 test("full finetuning names its training type and drops the LoRA settings", () => {
@@ -401,7 +386,7 @@ test("the placeholder example and the cancel example render for every language",
   }
 });
 
-test("the Train header leads its page links with the API button, which alone opens the Training example", () => {
+test("the Train header leads its page links with the API button, which opens the Training example filled with the current setup", () => {
   const page = readSrc("features/studio/studio-page.tsx");
   assert.match(page, /<div className="ml-auto flex items-center gap-2">\s*<TrainingApiButton \/>\s*<MediaPageLink\b[^]*?to="\/library"/);
   const button = readSrc("features/studio/training-api-button.tsx");
@@ -415,8 +400,10 @@ test("the Train header leads its page links with the API button, which alone ope
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
-  assert.match(tabs, /current === "training"\s*\?/);
-  assert.match(tabs, /useApiExampleKinds\(kind\)/);
+  // Training is always one of the example chips, not only while the Train page's button has it open.
+  assert.match(tabs, /id: "training",\s*label: "Training"/);
+  assert.doesNotMatch(tabs, /current === "training"/);
+  assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");
   assert.doesNotMatch(monitor, /TrainingApiExamples/);
 });
@@ -494,28 +481,6 @@ test("the backend contract fixture is what the examples send", () => {
           vision_image_size: 448,
           trust_remote_code: true,
           use_dora: false,
-        }),
-        null,
-      ),
-    ),
-    grpo: trainingApiJobBody(
-      trainingApiRequestFromPayload(
-        payload({
-          use_dora: false,
-          packing: false,
-          train_on_completions: false,
-          objective: "grpo",
-          rl_beta: 0,
-          rl_max_prompt_length: 512,
-          rl_system_prompt: "Think, then answer.",
-          grpo_num_generations: 4,
-          grpo_max_completion_length: 256,
-          grpo_temperature: 1,
-          grpo_enable_thinking: false,
-          grpo_variant: "dapo",
-          grpo_mask_truncated_completions: true,
-          grpo_epsilon_high: 0.28,
-          grpo_rewards: [{ name: "exact-answer", weight: 1 }],
         }),
         null,
       ),

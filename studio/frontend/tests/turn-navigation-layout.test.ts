@@ -4,7 +4,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { messageJumpInset } from "../src/components/assistant-ui/message-jump.ts";
 import { readSrc } from "./helpers/kit.ts";
+
+test("file jumps clear the current pane's header fade while ordinary jumps keep the viewport padding", () => {
+  function viewportWithFade(fadeClass: string, fadeBottom: number): HTMLElement {
+    const fade = {
+      matches: (selector: string) => selector.split(/,\s*/).includes(fadeClass),
+      getBoundingClientRect: () => ({ bottom: fadeBottom }),
+    };
+    return {
+      closest: (selector: string) =>
+        selector === "[data-thread-scroll-host]" ? { children: [fade] } : null,
+      getBoundingClientRect: () => ({ top: 100 }),
+    } as unknown as HTMLElement;
+  }
+
+  const view = globalThis as { getComputedStyle?: typeof getComputedStyle };
+  const saved = view.getComputedStyle;
+  view.getComputedStyle = () => ({ paddingTop: "16px" }) as CSSStyleDeclaration;
+  try {
+    const chat = viewportWithFade(".chat-header-fade", 172);
+    assert.equal(messageJumpInset(chat, false), 16);
+    assert.equal(messageJumpInset(chat, true), 72);
+    assert.equal(messageJumpInset(viewportWithFade(".compare-pane-fade", 124), true), 24);
+    assert.equal(messageJumpInset(viewportWithFade(".compare-pane-fade", 108), true), 16);
+    assert.equal(messageJumpInset(viewportWithFade(".unrelated-overlay", 172), true), 16);
+  } finally {
+    if (saved) view.getComputedStyle = saved;
+    else delete view.getComputedStyle;
+  }
+});
 
 test("the turn rail sits in the left gutter and its dashes grow rightwards", () => {
   const source = readSrc("components/assistant-ui/turn-navigation.tsx");
@@ -31,4 +61,12 @@ test("turn navigation is on by default and stays off once turned off", async () 
   const prefs = readSrc("features/chat/stores/chat-preferences-store.ts");
   assert.match(prefs, /showTurnNavigation: true,/);
   assert.match(prefs, /showTurnNavigation: saved\?\.showTurnNavigation !== false,/);
+});
+
+test("Bookmark is offered only once the rail shows, from the rail's own turn minimum", () => {
+  const source = readSrc("components/assistant-ui/turn-navigation.tsx");
+  const item = source.slice(source.indexOf("const BookmarkTurnMenuItemInner"));
+  assert.match(item, /threadTurns\(thread\.messages\)\.openerIds\.length >= MIN_NAVIGATOR_TURNS/);
+  assert.match(item, /if \(!railShown \|\| !turnBookmark\) \{\n\s*return null;/);
+  assert.match(source, /if \(openerIds\.length < MIN_NAVIGATOR_TURNS\) \{\n\s*return null;/);
 });

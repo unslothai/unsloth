@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Raised from the API call itself so every caller is covered. Images/Video pages and the loaded
-// models indicator listen, since they would otherwise miss releases and loads made elsewhere.
+// Raised in the API so every caller notifies; Images, Video and the models indicator listen.
 
 export const MODEL_EJECTED_EVENT = "unsloth:model-ejected";
 export const MODEL_LIFECYCLE_EVENT = "unsloth:model-lifecycle";
 
 export type EjectedModelRuntime = "image" | "video";
 
-/** "tts" shares the chat slot; it is named apart so chat can tell loads it did not start. */
-export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts";
+/** "tts" and "translate" share the chat slot; they are named apart so chat can tell loads it did not start. */
+export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate";
 
 export type ModelLifecycle = {
   runtime: ModelRuntime;
@@ -79,9 +78,8 @@ export function subscribeModelDeleted(
 }
 
 /**
- * Announce a load around `run`, so the indicator shows it for the whole time
- * the toast does. Settles on failure too, or a failed load would leave the row
- * spinning until the next poll disagreed.
+ * Announces a load around run so the indicator lasts as long as the toast; settles on failure too,
+ * or the row would spin until a poll disagreed.
  */
 export async function withModelLoadNotice<T>(
   runtime: ModelRuntime,
@@ -97,12 +95,9 @@ export async function withModelLoadNotice<T>(
 }
 
 /**
- * What a `load-progress` endpoint reports. `null` is terminal once a load has
- * started: all three engines return it only for "nothing loading and nothing
- * loaded", and `begin_load` records its loading state before the POST answers,
- * so a read before the first byte moves says `downloading`. It is what a
- * cancelled or evicted load leaves behind -- the Images page's own poll treats
- * it the same way, and must, "else this loop spins forever".
+ * null is terminal once a load starts: all three engines return it only when nothing is loading or
+ * loaded; begin_load records loading before the POST answers, so an early read says downloading; a
+ * cancelled or evicted load leaves null, which pollers must treat as the end or spin forever.
  */
 export type LoadPhase =
   | "downloading"

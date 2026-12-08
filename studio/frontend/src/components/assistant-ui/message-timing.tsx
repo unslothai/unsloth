@@ -6,6 +6,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { studioAnswerTokens } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { FC } from "react";
@@ -83,12 +84,14 @@ export const MessageTiming: FC<{
     draftN > 0 && typeof draftAccepted === "number" && Number.isFinite(draftAccepted)
       ? `${formatNumber(draftAccepted)} / ${formatNumber(draftN)} (${Math.round((draftAccepted / draftN) * 100)}%)`
       : null;
-  // `??` (not `||`) so an explicit cache_n=0 isn't replaced by a stale
-  // contextUsage.cachedTokens from a prior turn.
+  // `??` not `||`: explicit cache_n=0 must not be replaced by stale contextUsage.cachedTokens.
   const cacheHits =
     st?.cache_n ?? custom?.contextUsage?.cachedTokens ?? 0;
   const cacheWrites = custom?.contextUsage?.cacheWriteTokens ?? 0;
   const isDiffusion = (st as { diffusion?: boolean } | undefined)?.diffusion === true;
+  // Studio-measured provider timings: prompt time is time to first token, network included.
+  const approx =
+    (st as { source?: unknown } | undefined)?.source === "studio" ? "~" : "";
 
   // llama.cpp emits predicted_ms=0 on no-op turns; guard against an Infinity rate.
   const hasPredicted =
@@ -100,12 +103,16 @@ export const MessageTiming: FC<{
       ? st.predicted_per_second
       : undefined;
 
+  // Hidden or summarized reasoning: the speed covers the answer, Tokens the whole reply.
+  const answerTokens = hasPredicted ? studioAnswerTokens(st, timing.tokenCount) : null;
+
   const badgeText = predictedRate != null
     ? `${predictedRate.toFixed(1)} tok/s`
     : formatTimingMs(timing.totalStreamTime);
 
   return (
-    <Tooltip>
+    // Hoverable, so the figures can be selected and copied from the card.
+    <Tooltip disableHoverableContent={false}>
       <TooltipTrigger asChild>
         <button
           type="button"
@@ -122,7 +129,6 @@ export const MessageTiming: FC<{
       <TooltipContent
         side={side}
         sideOffset={8}
-        data-slot="message-timing-popover"
         variant="rich"
         className="[&_span>svg]:hidden!"
       >
@@ -235,6 +241,7 @@ export const MessageTiming: FC<{
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">{t("generationStats.timing.promptEval")}</span>
                   <span className="font-mono tabular-nums">
+                    {approx}
                     {formatTimingMs(st.prompt_ms)}
                   </span>
                 </div>
@@ -262,6 +269,14 @@ export const MessageTiming: FC<{
                   <span className="text-muted-foreground">{t("generationStats.timing.speed")}</span>
                   <span className="font-mono tabular-nums">
                     {predictedRate.toFixed(1)} tok/s
+                  </span>
+                </div>
+              )}
+              {answerTokens != null && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">{t("generationStats.timing.answerTokens")}</span>
+                  <span className="font-mono tabular-nums">
+                    {formatNumber(answerTokens)}
                   </span>
                 </div>
               )}

@@ -37,6 +37,14 @@ export function effectiveTrainingObjective(s: {
     : s.trainingObjective;
 }
 
+/** RL keeps the stored streaming choice for when SFT comes back (the payload drops it); other
+ * streaming blockers clear it. */
+export function streamingBlockersClearChoice(
+  blockers: readonly string[],
+): boolean {
+  return blockers.some((blocker) => blocker !== "rlObjective");
+}
+
 export function isPreferenceObjective(objective: TrainingObjective): boolean {
   return objective === "dpo" || objective === "orpo";
 }
@@ -48,15 +56,24 @@ export const RL_ROLES: Record<RlObjective, readonly RlRole[]> = {
   orpo: ["prompt", "chosen", "rejected", "system"],
   grpo: ["prompt", "answer", "system"],
 };
-// DPO/ORPO prompts may be implicit, as TRL reads them: the turns chosen and rejected share.
+// A preference set's prompt can be the opening turns its chosen and rejected conversations share.
 export const RL_REQUIRED_ROLES: Record<RlObjective, readonly RlRole[]> = {
   dpo: ["chosen", "rejected"],
   orpo: ["chosen", "rejected"],
   grpo: ["prompt"],
 };
-const AUTO_NAMES: Record<RlRole, readonly string[]> = {
+export const RL_ROLE_ALIASES: Record<RlRole, readonly string[]> = {
   prompt: ["prompt", "question", "instruction", "problem", "query", "input"],
-  answer: ["answer", "solution", "final_answer", "target", "label"],
+  answer: [
+    "answer",
+    "solution",
+    "final_answer",
+    "target",
+    "label",
+    "output",
+    "response",
+    "completion",
+  ],
   chosen: ["chosen", "accepted", "preferred"],
   rejected: ["rejected", "dispreferred"],
   system: ["system", "system_prompt"],
@@ -86,9 +103,8 @@ export function resolveRlMapping(
     if (Object.values(out).includes(role)) {
       continue;
     }
-    // Aliases in priority order, as the backend resolves them: an Alpaca `instruction`
-    // beats an earlier `input` column.
-    const column = AUTO_NAMES[role]
+    // Aliases in backend priority order: Alpaca `instruction` beats an earlier `input`.
+    const column = RL_ROLE_ALIASES[role]
       .map((alias) =>
         columns.find(
           (c) =>
@@ -116,8 +132,7 @@ export function missingRlRoles(
   return RL_REQUIRED_ROLES[objective].filter((role) => !mapped.has(role));
 }
 
-/** compare_to columns of the selected GRPO rewards that the dataset cannot supply. The worker
- * renames the answer role's column to "answer"; any other name must be a dataset column. */
+/** GRPO reward compare_to columns the dataset cannot supply ("answer" is the renamed answer role). */
 export function missingRewardColumns(
   compareTo: readonly string[],
   columns: readonly string[],
@@ -131,8 +146,25 @@ export function missingRewardColumns(
   );
 }
 
-/** resolveRlMapping, keeping columns mapped to another objective's roles so switching back
- * restores them; the backend ignores roles the objective does not use. */
+export function isRlRole(name: string): name is RlRole {
+  return Object.hasOwn(RL_ROLE_ALIASES, name);
+}
+
+/** Roles, then GRPO reward compare_to columns, the dataset can't supply; Start stays off for any. */
+export function rlStartMissing(
+  objective: RlObjective,
+  columns: readonly string[],
+  mapping: Record<string, string>,
+  compareTo: readonly string[],
+): string[] {
+  const missing: string[] = missingRlRoles(objective, columns, mapping);
+  if (objective === "grpo" && missing.length === 0) {
+    missing.push(...missingRewardColumns(compareTo, columns, mapping));
+  }
+  return missing;
+}
+
+/** resolveRlMapping, keeping other objectives' roles so switching back restores them. */
 export function syncRlMapping(
   objective: RlObjective,
   columns: readonly string[],

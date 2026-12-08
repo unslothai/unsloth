@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DPO, ORPO and GRPO for Studio training: dataset shaping and trainer construction.
+"""DPO, ORPO and GRPO for Studio: dataset shaping and trainer construction.
 
-GRPO runs without vLLM: Unsloth only switches TRL to vLLM rollouts when the model carries a
-``vllm_engine``, which Studio never loads, so generation goes through TRL's own path.
+No vLLM: Unsloth uses it only when the model has a ``vllm_engine``, which Studio never loads.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ RL_ROLES = {
     "orpo": ("prompt", "chosen", "rejected", "system"),
     "grpo": ("prompt", "answer", "system"),
 }
-# DPO/ORPO prompts may be implicit, as TRL reads them: the turns chosen and rejected share.
 _REQUIRED_ROLES = {
     "dpo": ("chosen", "rejected"),
     "orpo": ("chosen", "rejected"),
@@ -33,7 +31,16 @@ _REQUIRED_ROLES = {
 }
 _AUTO_ROLE_NAMES = {
     "prompt": ("prompt", "question", "instruction", "problem", "query", "input"),
-    "answer": ("answer", "solution", "final_answer", "target", "label"),
+    "answer": (
+        "answer",
+        "solution",
+        "final_answer",
+        "target",
+        "label",
+        "output",
+        "response",
+        "completion",
+    ),
     "chosen": ("chosen", "accepted", "preferred"),
     "rejected": ("rejected", "dispreferred"),
     "system": ("system", "system_prompt"),
@@ -56,8 +63,7 @@ _REWARD_CALL_KEYS = (
 )
 REWARD_ISOLATION_METRIC = "sandbox/python_rewards_os_isolation"
 DEFAULT_BETA = {"dpo": 0.1, "orpo": 0.1, "grpo": 0.0}
-# variant -> (loss_type, importance_sampling_level). dapo is TRL's and Unsloth's default; gspo is
-# sequence-level ratios with the dr_grpo normaliser, as in the Unsloth vision GRPO notebooks.
+# variant -> (loss_type, importance_sampling_level); gspo = sequence-level dr_grpo.
 GRPO_VARIANTS = {
     "dapo": ("dapo", "token"),
     "dr_grpo": ("dr_grpo", "token"),
@@ -80,9 +86,9 @@ _RL_LOG_PREFIXES = (
 
 
 def install_fsdp_import_stub() -> bool:
-    """TRL's GRPOTrainer imports FSDP at module level, which needs ``torch._C._distributed_c10d``.
-    AMD's Windows ROCm torch wheels ship without it, so GRPO cannot even import there. Single-GPU
-    GRPO never wraps the model in FSDP, so a stand-in class is enough. Call before importing unsloth."""
+    """Stub FSDP for torch wheels lacking ``torch._C._distributed_c10d`` (Windows ROCm).
+
+    GRPO never wraps the model in FSDP. Call before importing unsloth."""
     import sys
     import types
 
@@ -112,9 +118,8 @@ def _is_reward_mean(key: Any) -> bool:
 
 
 def rl_log_metrics(logs: dict) -> Optional[dict]:
-    """GRPO/DPO/ORPO log keys (reward, rewards/<fn>/mean, kl, rewards/margins, ...) that the fixed
-    progress fields have no slot for. A reward that scored nothing (TRL logs NaN) stays as None,
-    so its chart series shows the gap instead of disappearing."""
+    """RL log keys the fixed progress fields have no slot for. A reward that scored nothing (TRL
+    logs NaN) stays as None, so its chart series shows the gap instead of disappearing."""
     out = {}
     for key, value in logs.items():
         if not isinstance(key, str) or not key.startswith(_RL_LOG_PREFIXES):
@@ -144,7 +149,6 @@ def rl_unscored_step(logs: dict) -> bool:
     return bool(means) and all(v is None or (isinstance(v, float) and math.isnan(v)) for v in means)
 
 
-# Columns each objective rebuilds; a reward's compare_to column of another name survives.
 _TRL_ROW_COLUMNS = ("tools", "chat_template_kwargs")
 _RL_OUTPUT_COLUMNS = {
     "grpo": frozenset({"prompt", "answer"}),
@@ -158,7 +162,6 @@ def normalize_objective(value: Any) -> str:
     return objective if objective in OBJECTIVES else "sft"
 
 
-# A column the user set to Ignore (frontend RL_IGNORE): never auto-mapped.
 _IGNORE_ROLE = "ignore"
 
 
@@ -197,20 +200,21 @@ def resolve_role_columns(
     return resolved
 
 
-def _content_text(content: Any) -> str:
-    # OpenAI-style text blocks, as utils/datasets/format_conversion.py reads them for SFT.
+# function_call/observation stay for _sharegpt_tool_turns.
+_SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
+
+
+def _content_text(content):
+    """A message's text: text parts of a content list joined by newlines, else the cell as text."""
+    from utils.datasets.cells import cell_text
+
     if isinstance(content, list):
         return "\n".join(
             part["text"]
             for part in content
             if isinstance(part, dict) and part.get("type") == "text" and part.get("text")
         )
-    return str(content)
-
-
-# ShareGPT speakers, as utils/datasets/format_conversion.py maps them for SFT; function_call and
-# observation stay for _sharegpt_tool_turns, which builds real tool calls from them.
-_SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
+    return cell_text(content)
 
 
 def _as_messages(value: Any, role: str) -> list[dict]:
@@ -250,6 +254,15 @@ def prompt_turns(value: Any, system_prompt: Optional[str] = None) -> list[dict]:
     if system_prompt and not any(m["role"] == "system" for m in prompt):
         prompt = [{"role": "system", "content": str(system_prompt)}] + prompt
     return prompt
+
+
+def _has_reply(messages: list[dict]) -> bool:
+    """Some assistant turn says something: text, or a tool call."""
+    return any(
+        m.get("role") == "assistant"
+        and (m.get("tool_calls") or str(m.get("content") or "").strip())
+        for m in messages
+    )
 
 
 def _split_conversation(value: Any) -> tuple[list[dict], list[dict]]:
@@ -317,8 +330,7 @@ def format_rl_dataset(
     num_proc: Optional[int] = None,
     system_prompt: Optional[str] = None,
 ):
-    """Shape a raw dataset into TRL's conversational prompt/chosen/rejected or prompt/answer rows.
-    ``system_prompt`` fills in for rows with no system message of their own."""
+    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one."""
     columns = list(getattr(dataset, "column_names", None) or [])
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
@@ -338,10 +350,8 @@ def format_rl_dataset(
         for c in wanted
         if c in columns and c not in _RL_OUTPUT_COLUMNS[objective] and c not in _REWARD_CALL_KEYS
     ]
-    # Each row's own tool schemas and template kwargs; GRPO prompts are rendered with its tools.
-    row_columns = _TRL_ROW_COLUMNS if objective != "grpo" else ("tools",)
     used = set(roles.values())
-    extra += [c for c in row_columns if c in columns and c not in used and c not in extra]
+    extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
     if objective == "grpo":
         present = set(extra) | {"prompt"} | ({"answer"} if "answer" in roles else set())
         absent = sorted({c for c in keep_columns if c != "*" and c not in present})
@@ -363,9 +373,8 @@ def format_rl_dataset(
             and isinstance(extra_input, str)
             and extra_input.strip()
         ):
-            # Alpaca: the input column holds the instruction's material.
             value = f"{value}\n\n{extra_input}"
-        mapped = _as_messages(value, "user")
+        mapped = _as_messages(value, "user") if "prompt" in roles else []
         system = row.get(roles["system"]) if "system" in roles else None
         system = system or system_prompt
         out: dict[str, Any] = {"prompt": prompt_turns(value, system)}
@@ -375,37 +384,45 @@ def format_rl_dataset(
                 # Kept as None: "" would let an empty <answer></answer> match a missing label.
                 out["answer"] = None if answer is None else str(answer)
         else:
-            chosen = _as_messages(row[roles["chosen"]], "assistant")
-            rejected = _as_messages(row[roles["rejected"]], "assistant")
-            # Like TRL's extract_prompt: the longest shared prefix is the prompt, the rest is each
-            # completion. The prompt column then holds only the conversation's first turn.
+            chosen_cell, rejected_cell = row[roles["chosen"]], row[roles["rejected"]]
+            if "prompt" not in roles:
+                chosen_cell, rejected_cell = _implicit_text_prompt(chosen_cell, rejected_cell)
+            chosen = _as_messages(chosen_cell, "assistant")
+            rejected = _as_messages(rejected_cell, "assistant")
+            for name, branch, cell in (
+                ("chosen", chosen, chosen_cell),
+                ("rejected", rejected, rejected_cell),
+            ):
+                if not _has_reply(branch) or cell is None:
+                    # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
+                    raise ValueError(
+                        f"{objective.upper()} needs a chosen and a rejected reply in every row; "
+                        f"a row has an empty {name} cell."
+                    )
+            from utils.datasets.chat_templates import _drop_none_values
+
             shared = 0
-            # Compared without nulls: Arrow pads each column's tool arguments with the other
-            # calls' keys, so identical context differs between the two columns.
-            while shared < min(len(chosen), len(rejected)) and _strip_nulls(
+            # Ignore nulls: Arrow pads tool arguments with other calls' keys.
+            while shared < min(len(chosen), len(rejected)) and _drop_none_values(
                 chosen[shared]
-            ) == _strip_nulls(rejected[shared]):
+            ) == _drop_none_values(rejected[shared]):
                 shared += 1
             if shared == min(len(chosen), len(rejected)):
-                # One is a prefix of the other: its last turn is its completion (TRL's extract_prompt).
                 shared -= 1
-            # Branches repeating the mapped prompt are full conversations, even when it opens on an
-            # assistant greeting; only other assistant-first lists are completion-only.
-            repeats_prompt = 0 < len(mapped) <= shared and _strip_nulls(
+            # Branches repeating the mapped prompt are full conversations, even if assistant-first.
+            repeats_prompt = 0 < len(mapped) <= shared and _drop_none_values(
                 chosen[: len(mapped)]
-            ) == _strip_nulls(mapped)
+            ) == _drop_none_values(mapped)
             if (
-                "prompt" in roles
-                and not repeats_prompt
+                not repeats_prompt
+                and "prompt" in roles
                 and chosen[0]["role"] == "assistant"
                 and rejected[0]["role"] == "assistant"
             ):
-                # Completion-only lists (the prompt is its own column): every turn is the answer.
                 out["chosen"], out["rejected"] = chosen, rejected
             elif 0 < shared < min(len(chosen), len(rejected)) and any(
                 m["role"] != "assistant" for m in chosen[:shared]
             ):
-                # The mapped prompt's own system message still applies to the branches' context.
                 system = system or next(
                     (m["content"] for m in out["prompt"] if m["role"] == "system"), None
                 )
@@ -414,19 +431,17 @@ def format_rl_dataset(
                     prompt = [{"role": "system", "content": str(system)}] + prompt
                 out["prompt"] = prompt
                 out["chosen"], out["rejected"] = chosen[shared:], rejected[shared:]
-            elif "prompt" not in roles:
-                raise ValueError(
-                    f"{objective.upper()} without a prompt column needs chosen and rejected as "
-                    "conversations that start with the same user turn. Map a Prompt column under "
-                    "Column roles."
-                )
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
+        if not any(m["role"] != "system" for m in out["prompt"]):
+            raise ValueError(
+                f"{objective.upper()} needs a prompt: map a prompt column under Column roles, or use "
+                "chosen and rejected conversations that share their opening turns."
+            )
         for column in extra:
             out[column] = row[column]
         if "chat_template_kwargs" in out and out["chat_template_kwargs"] is None:
-            # A row without its own kwargs reads as None; TRL expands this with **.
             out["chat_template_kwargs"] = {}
         return out
 
@@ -448,12 +463,23 @@ def _has_tool_ended_prompts(dataset) -> bool:
     )
 
 
+def _holds_padding(value: Any) -> bool:
+    # What _without_nulls drops: a None at any depth, except inside tool-call arguments.
+    if value is None:
+        return True
+    if isinstance(value, dict):
+        return any(v is None or (k != "arguments" and _holds_padding(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_holds_padding(v) for v in value)
+    return False
+
+
 def _has_null_fields(dataset) -> bool:
     prompts = (
         dataset["prompt"] if "prompt" in (getattr(dataset, "column_names", None) or []) else []
     )
     return any(
-        isinstance(m, dict) and any(v is None for k, v in m.items() if k != "content")
+        isinstance(m, dict) and any(_holds_padding(v) for k, v in m.items() if k != "content")
         for p in prompts
         if isinstance(p, list)
         for m in p
@@ -482,10 +508,7 @@ def render_grpo_prompts(
     num_proc: Optional[int] = None,
     keep_turns: bool = False,
 ):
-    """Render GRPO prompts to text when TRL's own templating would get them wrong. TRL applies the
-    chat template with no kwargs, so a Qwen3-style template always opens a thinking block; and
-    Arrow gives a message every key another row's message has, as None, which templates such as
-    GPT-OSS's read as set. TRL passes text prompts through untouched."""
+    """Render GRPO prompts to text: TRL templates with no kwargs, and Arrow pads messages with None keys."""
     template = getattr(tokenizer, "chat_template", None) or ""
     thinking = enable_thinking is not None and "enable_thinking" in template
     columns = getattr(dataset, "column_names", None) or []
@@ -495,23 +518,28 @@ def render_grpo_prompts(
     tools = (
         text_only and "tools" in columns and any(_row_tools({"tools": t}) for t in dataset["tools"])
     )
-    drop = ["tools"] if "tools" in columns else []
-    from core.training.rewards import PREFILL_COLUMN, PROMPT_TURNS_COLUMN, TOOLS_COLUMN
+    # TRL's GRPO reads no per-row template kwargs either (enable_thinking set by row).
+    row_kwargs = "chat_template_kwargs" in columns and any(
+        _row_template_kwargs({"chat_template_kwargs": k}) for k in dataset["chat_template_kwargs"]
+    )
+    drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
+    from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
 
     # Python rewards may read the schemas; JSON, as Arrow would pad them.
-    keep_tools = keep_turns and bool(drop)
-    if not (thinking or nulls or tools or _has_tool_ended_prompts(dataset)):
-        if keep_tools:
-            dataset = dataset.map(lambda row: {TOOLS_COLUMN: json.dumps(_row_tools(row))})
-        return (dataset.remove_columns(drop) if drop else dataset), False
-
-    kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
-    # TRL continues an assistant-ended prompt and puts it back in front of the completion before
-    # scoring; a text prompt loses both, so the prefill is kept for the rewards (make_reward_func).
+    keep_tools = keep_turns and "tools" in drop
+    # TRL drops an assistant prefill's continuation, and the rewards need the prefill
+    # (make_reward_func): such prompts are rendered here, and the prefill kept beside them.
     prefills = any(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]
     )
+    if not (
+        thinking or nulls or tools or row_kwargs or prefills or _has_tool_ended_prompts(dataset)
+    ):
+        if keep_tools:
+            dataset = dataset.map(lambda row: {TOOLS_COLUMN: json.dumps(_row_tools(row))})
+        return (dataset.remove_columns(drop) if drop else dataset), False
+    kwargs = {"enable_thinking": bool(enable_thinking)} if thinking else {}
 
     def render(row: dict) -> dict:
         row_tools = _row_tools(row)
@@ -521,7 +549,9 @@ def render_grpo_prompts(
         )
         messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
-        variants = _template_variants(tokenizer, [messages], **tool_kwargs, **kwargs)
+        # The row's own kwargs win over the run's thinking switch, as for preference rows.
+        template_kwargs = {**kwargs, **_row_template_kwargs(row)}
+        variants = _template_variants(tokenizer, [messages], **tool_kwargs, **template_kwargs)
         out = {
             "prompt": _first_rendering(
                 variants,
@@ -531,7 +561,7 @@ def render_grpo_prompts(
                     add_generation_prompt = not prefill,
                     **({"continue_final_message": True} if prefill else {}),
                     **tool_kwargs,
-                    **kwargs,
+                    **template_kwargs,
                 ),
             )
         }
@@ -543,15 +573,6 @@ def render_grpo_prompts(
 
     map_kwargs = {"num_proc": num_proc} if num_proc and num_proc > 1 else {}
     return dataset.map(render, remove_columns = drop, **map_kwargs), True
-
-
-def render_prompts_without_thinking(
-    dataset,
-    tokenizer,
-    enable_thinking: bool,
-    num_proc = None,
-):
-    return render_grpo_prompts(dataset, tokenizer, enable_thinking, num_proc)
 
 
 def reasoning_format_refusal(dataset) -> Optional[str]:
@@ -593,41 +614,26 @@ def reasoning_format_refusal(dataset) -> Optional[str]:
 
 
 def _row_tools(row: dict):
-    # Only structured (Arrow) schemas carry other rows' keys as None; JSON text keeps its own nulls.
-    def decode(value):
-        if not isinstance(value, str):
-            return _drop_nulls(value)
-        try:
-            return json.loads(value)
-        except ValueError:
-            return None
-
-    tools = row.get("tools")
-    if isinstance(tools, list):
-        # A list of serialized schemas, one JSON string per tool, is as common as one string.
-        tools = [tool for tool in map(decode, tools) if tool]
-    else:
-        tools = decode(tools)
-    return tools or None
+    from utils.datasets.chat_templates import _row_tools as sft_row_tools
+    return sft_row_tools(row.get("tools"))
 
 
-def _strip_nulls(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _strip_nulls(v) for k, v in value.items() if v is not None}
-    if isinstance(value, list):
-        return [_strip_nulls(v) for v in value]
-    return value
-
-
-def _drop_nulls(value: Any) -> Any:
-    if isinstance(value, dict):
-        # Tool-call arguments stay as given: a null there can be the answer (required, nullable).
-        return {
-            k: v if k == "arguments" else _drop_nulls(v) for k, v in value.items() if v is not None
-        }
-    if isinstance(value, list):
-        return [_drop_nulls(v) for v in value]
-    return value
+def _implicit_text_prompt(chosen: Any, rejected: Any) -> tuple[Any, Any]:
+    """Split prompt-less text pairs at their shared start, as TRL's extract_prompt does."""
+    if not (isinstance(chosen, str) and isinstance(rejected, str)):
+        return chosen, rejected
+    cut = 0
+    while cut < min(len(chosen), len(rejected)) and chosen[cut] == rejected[cut]:
+        cut += 1
+    if cut and cut < min(len(chosen), len(rejected)) and chosen[cut - 1] == " ":
+        cut -= 1  # the space starts each completion, as TRL leaves it
+    if not chosen[:cut].strip():
+        return chosen, rejected
+    prompt = {"role": "user", "content": chosen[:cut]}
+    return (
+        [prompt, {"role": "assistant", "content": chosen[cut:]}],
+        [prompt, {"role": "assistant", "content": rejected[cut:]}],
+    )
 
 
 def _row_template_kwargs(row: dict) -> dict:
@@ -652,8 +658,7 @@ def _allows_null(schema: Any) -> bool:
 
 
 def _without_padded_arguments(messages: Any, tools: Any) -> Any:
-    """Drop a null argument the called tool's schema does not accept as null: Arrow pads each
-    call's arguments with the keys other calls use. Nullable declared arguments keep their null."""
+    """Drop null arguments the tool schema does not allow (Arrow padding); nullable ones keep theirs."""
     if not isinstance(messages, list) or not isinstance(tools, list):
         return messages
     declared = {}
@@ -681,15 +686,17 @@ def _without_padded_arguments(messages: Any, tools: Any) -> Any:
 
 
 def _without_nulls(value: Any) -> Any:
-    # Arrow gives every message every field another one has, as None; templates would render
-    # those as real values. A message's own null content and its tool-call arguments stay.
     if isinstance(value, list):
         from core.inference.chat_template_helpers import _normalize_tool_call_arguments
+        from utils.datasets.chat_templates import _drop_none_values
 
-        # JSON-string arguments as mappings, as SFT renders them: templates `tojson` a string twice.
+        # JSON-string arguments as mappings: templates `tojson` a string twice.
         return _normalize_tool_call_arguments(
             [
-                {**_drop_nulls(m), "content": m.get("content")} if isinstance(m, dict) else m
+                # Tool-call arguments stay as given: a null there can be the answer (nullable).
+                {**_drop_none_values(m, verbatim = ("arguments",)), "content": m.get("content")}
+                if isinstance(m, dict)
+                else m
                 for m in value
             ]
         )
@@ -722,8 +729,7 @@ def _shows_every_call(tokenizer, messages: list, **kwargs) -> bool:
 
 
 def _template_variants(tokenizer, conversations: list, **kwargs) -> list[Callable]:
-    """Message fixes to try in order, as SFT renders: one call per message when the template
-    shows only the first (gpt-oss), and null content omitted first, kept for templates needing it."""
+    """Message fixes to try in order: one call per message (gpt-oss), then null content omitted, then kept."""
     from utils.datasets.chat_templates import _one_call_per_message
 
     split = not all(_shows_every_call(tokenizer, c, **kwargs) for c in conversations)
@@ -757,8 +763,7 @@ def render_preference_rows(
     tokenizer,
     trl_appends_eos: bool = False,
 ):
-    """Template preference rows here, as TRL would, so each row keeps its own tools and
-    chat_template_kwargs (TRL before 1.x reads neither) and Arrow's null fields never reach it."""
+    """Template preference rows here so each keeps its tools/kwargs (TRL before 1.x reads neither)."""
     columns = getattr(dataset, "column_names", None) or []
     if tokenizer is None or not columns:
         return dataset
@@ -767,7 +772,6 @@ def render_preference_rows(
 
     def messages(value: Any, tools: Any) -> Any:
         value = _without_padded_arguments(_without_nulls(value), tools)
-        # A `thinking` field renders as the template's reasoning, as in SFT.
         return (
             _thinking_as_reasoning_content(tokenizer, value) if isinstance(value, list) else value
         )
@@ -775,8 +779,7 @@ def render_preference_rows(
     eos = getattr(getattr(tokenizer, "tokenizer", tokenizer), "eos_token", None)
 
     def ends_at_eos(completion: str) -> str:
-        # TRL appends EOS to text completions not ending in it (`<|im_end|>\n` would get a second);
-        # DPO before 0.29 appends it unconditionally, so there the template's own one goes.
+        # TRL appends EOS to text not ending in it; DPO before 0.29 always does, so drop the template's.
         trimmed = completion.rstrip()
         if not (eos and trimmed.endswith(eos)):
             return completion
@@ -793,15 +796,13 @@ def render_preference_rows(
         prompt = row.get("prompt")
         if not (isinstance(prompt, list) and prompt):
             return row
-        # Rendered as TRL's apply_chat_template does, but sliced once from the prompt both
-        # branches share: TRL shortens it for rejected after slicing chosen (Qwen3 think block),
-        # refuses a tool-ended prompt and, before 0.21, takes no template kwargs.
+        # Slice once from the shared prompt: TRL shortens it for rejected (Qwen3 think block),
+        # refuses tool-ended prompts and, before 0.21, takes no template kwargs.
         render_kwargs = {"tools": tools, "tokenize": False, **kwargs}
         prefill = prompt[-1].get("role") == "assistant"
         keys = ("chosen", "rejected")
 
         def rendered(fix: Callable) -> tuple[str, dict]:
-            # One fix for the prompt and both branches, so the shared prefix still lines up.
             text = tokenizer.apply_chat_template(
                 fix(prompt),
                 add_generation_prompt = not prefill,
@@ -828,8 +829,7 @@ def render_preference_rows(
 
 
 def drop_long_prompts(dataset, tokenizer, max_prompt_length: int):
-    """TRL 0.28 removed GRPOConfig.max_prompt_length; filter overlong prompts out instead, as TRL
-    advises, so prompt + completion still fits max_seq_length."""
+    """TRL 0.28 removed max_prompt_length: drop overlong prompts so prompt + completion fits."""
     if tokenizer is None or not hasattr(dataset, "filter"):
         return dataset
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -837,7 +837,6 @@ def drop_long_prompts(dataset, tokenizer, max_prompt_length: int):
     def fits(row: dict) -> bool:
         prompt = row["prompt"]
         if not isinstance(prompt, str):
-            # Rendered as TRL will: with the row's own template kwargs and tools.
             tools = _row_tools(row)
             kwargs = _row_template_kwargs(row)
             if tools:
@@ -876,8 +875,7 @@ def _template_takes_system(tokenizer) -> bool:
 
 
 def fold_system_into_user(dataset, keep_turns: bool = False):
-    """For templates that reject a system turn (Gemma 2: "System role not supported"), put the
-    system text at the top of the first user message instead, as the Gemma notebooks do.
+    """Fold the system text into the first user message for templates rejecting it (Gemma 2).
     ``keep_turns``: Python rewards still get the unfolded turns, as Try it gives them."""
 
     def fold(row: dict) -> dict:
@@ -908,14 +906,6 @@ def _trl_older_than(version: str) -> bool:
         return False
 
 
-def _fp16_only_gpu() -> bool:
-    try:
-        import torch
-        return torch.cuda.is_available() and not torch.cuda.is_bf16_supported()
-    except Exception:
-        return False
-
-
 def _config_kwargs(config_cls, config_args: dict) -> dict:
     allowed = {f.name for f in dataclasses.fields(config_cls)}
     ratio = config_args.get("warmup_ratio")
@@ -923,6 +913,17 @@ def _config_kwargs(config_cls, config_args: dict) -> dict:
         # Transformers 5 folds warmup_ratio into warmup_steps: a float below 1 is a ratio.
         config_args = {**config_args, "warmup_steps": float(ratio)}
     return {k: v for k, v in config_args.items() if k in allowed}
+
+
+_UNSLOTH_OPTIMIZERS = frozenset({"adamw_4bit_unsloth", "muon", "muon_8bit"})
+
+
+def _build_config(config_cls, **kwargs):
+    # Unsloth's 4-bit AdamW and Muon are not TRL optimizer names: build them as SFT does.
+    if str(kwargs.get("optim") or "").strip().lower() not in _UNSLOTH_OPTIMIZERS:
+        return config_cls(**kwargs)
+    from unsloth.optimizers.muon import build_training_args
+    return build_training_args(config_cls, **kwargs)
 
 
 def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int, int]:
@@ -988,14 +989,10 @@ def build_rl_trainer(
     config_args: dict,
     settings: dict,
     reward_specs: Optional[list[dict]] = None,
-    sample_sink: Optional[Callable[[dict], None]] = None,
     on_warning: Optional[Callable[[str], None]] = None,
     continues_adapter: bool = False,
 ):
-    """Construct the TRL trainer for a non-SFT objective. Unsloth's PatchFastRL has already
-    swapped these classes for its own on import. ``sample_sink`` receives GRPO sample answers.
-    ``continues_adapter``: the model was loaded from a saved LoRA adapter rather than given a
-    fresh one."""
+    """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes)."""
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
@@ -1010,18 +1007,17 @@ def build_rl_trainer(
         if k not in ("dataset_text_field", "packing", "max_seq_length", "dataset_kwargs")
     }
 
-    # Python rewards read the turns, and sample answers show the question from them.
-    keep_turns = objective == "grpo" and (
-        sample_sink is not None or any(s.get("kind") == "python" for s in reward_specs or [])
+    python_turns = objective == "grpo" and any(
+        s.get("kind") == "python" for s in reward_specs or []
     )
     if (
         tokenizer is not None
         and train_dataset is not None
         and not _template_takes_system(tokenizer)
     ):
-        train_dataset = fold_system_into_user(train_dataset, keep_turns = keep_turns)
+        train_dataset = fold_system_into_user(train_dataset, keep_turns = python_turns)
         if eval_dataset is not None:
-            eval_dataset = fold_system_into_user(eval_dataset, keep_turns = keep_turns)
+            eval_dataset = fold_system_into_user(eval_dataset, keep_turns = python_turns)
 
     if objective in PREFERENCE_OBJECTIVES:
         try:
@@ -1039,12 +1035,12 @@ def build_rl_trainer(
         train_dataset = render_preference_rows(train_dataset, tokenizer, appends_eos)
         if eval_dataset is not None:
             eval_dataset = render_preference_rows(eval_dataset, tokenizer, appends_eos)
-        # TRL 1.x dropped max_prompt_length; _config_kwargs keeps only fields the config has.
         if "max_prompt_length" not in {f.name for f in dataclasses.fields(config_cls)}:
             train_dataset = drop_long_prompts(train_dataset, tokenizer, max_prompt_length)
             if eval_dataset is not None:
                 eval_dataset = drop_long_prompts(eval_dataset, tokenizer, max_prompt_length)
-        args = config_cls(
+        args = _build_config(
+            config_cls,
             **_config_kwargs(
                 config_cls,
                 {
@@ -1063,7 +1059,7 @@ def build_rl_trainer(
         }
         if objective == "dpo":
             kwargs["ref_model"] = None
-            # Every LoRA model has peft_config; only a loaded adapter makes the base a different reference.
+            # Every LoRA run has a peft_config by now; only a loaded adapter changes the reference.
             if continues_adapter and on_warning is not None:
                 on_warning(
                     "DPO's reference here is the base model, not the LoRA adapter this run "
@@ -1072,29 +1068,29 @@ def build_rl_trainer(
     elif objective == "grpo":
         from core.training.python_rewards import RewardWorker, make_python_reward_funcs
         from core.training.rewards import make_reward_func
-        from core.training.rl_samples import record_samples
 
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
         if settings.get("reasoning_format"):
-            refusal = reasoning_format_refusal(train_dataset)
-            if refusal:
-                raise ValueError(refusal)
+            # The eval rows are rendered with the same template, so they lose the same turns.
+            for rows in (train_dataset, eval_dataset):
+                refusal = reasoning_format_refusal(rows) if rows is not None else None
+                if refusal:
+                    raise ValueError(refusal)
         if tokenizer is not None:
             thinking = settings.get("enable_thinking")
             train_dataset, _ = render_grpo_prompts(
-                train_dataset, tokenizer, thinking, keep_turns = keep_turns
+                train_dataset, tokenizer, thinking, keep_turns = python_turns
             )
             if eval_dataset is not None:
                 eval_dataset, _ = render_grpo_prompts(
-                    eval_dataset, tokenizer, thinking, keep_turns = keep_turns
+                    eval_dataset, tokenizer, thinking, keep_turns = python_turns
                 )
         loss_type, sampling_level = GRPO_VARIANTS.get(
             settings.get("variant") or "dapo", GRPO_VARIANTS["dapo"]
         )
         if loss_type == "dapo" and _trl_older_than("0.22"):
-            # TRL before 0.22 passes no num_items_in_batch, which DAPO's normaliser needs;
-            # Unsloth picks BNPO there too.
+            # TRL before 0.22 passes no num_items_in_batch, which DAPO needs; Unsloth picks BNPO there too.
             loss_type = "bnpo"
             if on_warning is not None:
                 on_warning("DAPO needs TRL 0.22 or newer; this run uses BNPO instead.")
@@ -1111,7 +1107,6 @@ def build_rl_trainer(
                 "mask_truncated_completions": bool(settings.get("mask_truncated_completions")),
                 # Empty means the regular clip: Unsloth reads an explicit dapo with None as DAPO's 0.28.
                 "epsilon_high": settings.get("epsilon_high")
-                or settings.get("epsilon")
                 or next(
                     (f.default for f in dataclasses.fields(trl.GRPOConfig) if f.name == "epsilon"),
                     0.2,
@@ -1124,27 +1119,35 @@ def build_rl_trainer(
             eval_dataset = drop_long_prompts(eval_dataset, tokenizer, max_prompt_length)
         num_generations = int(settings.get("num_generations") or 4)
         grpo_base = {**base, "max_prompt_length": max_prompt_length}
-        if _fp16_only_gpu():
-            # Gemma 3 overflows in fp16 sampling on these cards (T4): non-finite logits crash
-            # multinomial with a device-side assert. Drop them before sampling instead.
+        if base.get("fp16"):
+            # Gemma 3 fp16 sampling (T4) gives non-finite logits that crash multinomial: drop them.
             grpo_base["generation_kwargs"] = {
                 **(grpo_base.get("generation_kwargs") or {}),
                 "remove_invalid_values": True,
             }
-        # TRL's batches are global: per-device size x processes (WORLD_SIZE under a launcher).
         try:
             world = max(int(os.environ.get("WORLD_SIZE") or 1), 1)
         except ValueError:
             world = 1
         device_batch = int(grpo_base.get("per_device_train_batch_size") or 1)
-        others = world * int(grpo_base.get("gradient_accumulation_steps") or 1)
-        if (device_batch * others) % num_generations:
-            # Like Unsloth's own GRPO bump: grow the batch until a step holds whole prompt groups,
-            # and leave generation_batch_size / steps_per_generation to TRL's defaults.
-            unit = num_generations // math.gcd(others, num_generations)
-            device_batch = -(-device_batch // unit) * unit
-            grpo_base["per_device_train_batch_size"] = device_batch
-        prompts = device_batch * others // num_generations
+        accumulation = int(grpo_base.get("gradient_accumulation_steps") or 1)
+        if (
+            device_batch * world * accumulation
+        ) % num_generations and device_batch < num_generations:
+            # As Unsloth's GRPOConfig does: a step trains whole prompt groups, as the notebooks do.
+            device_batch = grpo_base["per_device_train_batch_size"] = num_generations
+            if on_warning is not None:
+                on_warning(
+                    f"GRPO trains whole groups of {num_generations} generations per step, so the "
+                    f"batch size was raised to {num_generations}."
+                )
+        batch = device_batch * world
+        per_step = batch * accumulation
+        if per_step % num_generations:
+            # TRL wants a generation batch divisible by both the global batch and num_generations.
+            group = batch * num_generations // math.gcd(batch, num_generations)
+            grpo_base["generation_batch_size"] = -(-per_step // group) * group
+        prompts = grpo_base.get("generation_batch_size", per_step) // num_generations
         try:
             rows = len(train_dataset)
         except TypeError:
@@ -1158,10 +1161,10 @@ def build_rl_trainer(
             )
         eval_batch = grpo_base.get("per_device_eval_batch_size")
         if eval_batch:
-            # TRL evaluates whole prompt groups: global eval batch % num_generations == 0.
             step = num_generations // math.gcd(world, num_generations)
             grpo_base["per_device_eval_batch_size"] = -(-int(eval_batch) // step) * step
-        args = trl.GRPOConfig(
+        args = _build_config(
+            trl.GRPOConfig,
             **_config_kwargs(trl.GRPOConfig, grpo_base),
             **variant_args,
             use_vllm = False,
@@ -1177,20 +1180,13 @@ def build_rl_trainer(
             "args": args,
             "train_dataset": train_dataset,
             "processing_class": tokenizer,
-            "reward_funcs": record_samples(
-                _reward_funcs(
-                    reward_specs,
-                    RewardWorker,
-                    make_python_reward_funcs,
-                    make_reward_func,
-                    mode = "auto"
-                    if settings.get("python_reward_isolation") == "auto"
-                    else "required",
-                    isolation = reward_isolation,
-                ),
+            "reward_funcs": _reward_funcs(
                 reward_specs,
-                sample_sink,
-                args.num_generations,
+                RewardWorker,
+                make_python_reward_funcs,
+                make_reward_func,
+                mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required",
+                isolation = reward_isolation,
             ),
         }
         trainer_cls = trl.GRPOTrainer

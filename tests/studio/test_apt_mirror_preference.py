@@ -7,6 +7,7 @@ stubbed on PATH, so nothing touches the host's apt.
 """
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -100,6 +101,19 @@ def test_the_fastest_mirror_goes_first(tmp_path):
     assert orders == [f"{GLOBAL} {SECURITY} {AZURE}"], proc.stdout
     assert f"{GLOBAL}\tpriority:1" in written
     assert f"{AZURE}\tpriority:3" in written
+
+
+def test_no_early_exit_grep_reads_a_pipe_under_pipefail():
+    """grep -q exiting early SIGPIPEs the writer (141), which pipefail turns into a miss."""
+    source = HELPER.read_text(encoding = "utf-8")
+    assert "pipefail" in source
+    offenders = [
+        f"{number}: {line.strip()}"
+        for number, line in enumerate(source.splitlines(), 1)
+        if not line.lstrip().startswith("#")
+        and re.search(r"\|\s*grep\s+(-[A-Za-z]*q|--quiet)", line)
+    ]
+    assert offenders == [], offenders
 
 
 @needs_codename

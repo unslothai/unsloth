@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  attachedLoraAdapters,
+  loraAdapterChoices,
+  loraAdapterLabel,
+  withLoraAdapter,
+  withoutLoraAdapter,
+} from "../src/features/model-picker/model-config/lora-adapter-args.ts";
+
+import { readSrc } from "./helpers/kit.ts";
+
+const A = "/home/me/exports/run/run-adapter-peft/Qwen3-0.6B-lora-q8_0.gguf";
+const B = "C:\\Users\\me\\exports\\other-lora-f16.gguf";
+
+test("reads every --lora / --lora-scaled entry llama-server takes", () => {
+  const found = attachedLoraAdapters([
+    "--top-k",
+    "20",
+    "--lora",
+    A,
+    "--lora-scaled",
+    `${B}:0.5`,
+    "--lora=x.gguf,y.gguf",
+    "--lora-scaled",
+    "legacy.gguf",
+    "0.25",
+  ]);
+  assert.deepEqual(
+    found.map((a) => [a.path, a.scale]),
+    [
+      [A, null],
+      [B, 0.5],
+      ["x.gguf", null],
+      ["y.gguf", null],
+      ["legacy.gguf", 0.25],
+    ],
+  );
+  assert.deepEqual(attachedLoraAdapters(null), []);
+  assert.deepEqual(attachedLoraAdapters(["--lora", "--top-k", "20"]), []);
+});
+
+test("attaching appends --lora PATH once and keeps the other arguments", () => {
+  const once = withLoraAdapter(["--top-k", "20"], ` ${A} `);
+  assert.deepEqual(once, ["--top-k", "20", "--lora", A]);
+  assert.deepEqual(withLoraAdapter(once, A), once);
+  assert.deepEqual(withLoraAdapter(null, B), ["--lora", B]);
+  assert.deepEqual(withLoraAdapter(null, "  "), []);
+});
+
+test("detaching drops only that adapter and stores null when nothing is left", () => {
+  assert.equal(withoutLoraAdapter(["--lora", A], A), null);
+  assert.deepEqual(
+    withoutLoraAdapter(["--lora", A, "--lora-scaled", `${B}:0.5`], B),
+    ["--lora", A],
+  );
+  assert.deepEqual(
+    withoutLoraAdapter(["--lora", "x.gguf,y.gguf", "--seed", "1"], "x.gguf"),
+    ["--lora", "y.gguf", "--seed", "1"],
+  );
+  assert.deepEqual(withoutLoraAdapter(["--lora=x.gguf,y.gguf"], "y.gguf"), [
+    "--lora=x.gguf",
+  ]);
+  assert.deepEqual(
+    withoutLoraAdapter(["--lora-scaled", "legacy.gguf", "0.25"], "legacy.gguf"),
+    null,
+  );
+});
+
+test("labels and picker choices come from the scan rows that hold an adapter GGUF", () => {
+  assert.equal(loraAdapterLabel(A), "Qwen3-0.6B-lora-q8_0");
+  assert.equal(loraAdapterLabel(B), "other-lora-f16");
+  const choices = loraAdapterChoices([
+    {
+      name: "unsloth_Qwen3-0.6B",
+      baseModel: "unsloth/Qwen3-0.6B",
+      ggufAdapter: A,
+    },
+    { name: "merged", baseModel: "x", ggufAdapter: null },
+    { name: "dupe", ggufAdapter: A },
+  ]);
+  assert.deepEqual(choices, [
+    {
+      path: A,
+      label: "unsloth_Qwen3-0.6B (Qwen3-0.6B-lora-q8_0)",
+      baseModel: "unsloth/Qwen3-0.6B",
+    },
+  ]);
+});
+
+test("the scan's gguf_adapter reaches the chat store", () => {
+  const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
+  assert.match(runtime, /ggufAdapter: lora\.gguf_adapter \?\? null/);
+  assert.match(
+    readSrc("features/chat/types/api.ts"),
+    /gguf_adapter\?: string \| null/,
+  );
+});
+
+test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(page, /function LoraAdapterRow\(/);
+  const row = page.indexOf("<LoraAdapterRow");
+  const toggle = page.indexOf("<AdvancedSettingsToggle", row);
+  assert.ok(
+    row > 0 && toggle > row,
+    "the row renders before the Advanced toggle",
+  );
+  assert.match(
+    page,
+    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    "managed accounts are refused --lora, so only the owner sees the row",
+  );
+  assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
+  assert.match(page, /withoutLoraAdapter\(config\.llamaExtraArgs/);
+});
+
+test("the composer model chip shows an attached adapter", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /attachedLoraAdapters\(loadedLlamaExtraArgs\)/);
+  assert.match(picker, /data-composer-lora-indicator/);
+  assert.equal(picker.split("{loraChip}").length - 1, 1, "the chip renders it");
+});
+
+test("a --lora-scaled comma list is one adapter per entry, and detaching keeps the others", () => {
+  const args = ["--lora-scaled", "/a.gguf:0.5,/b.gguf:0.25"];
+  assert.deepEqual(
+    attachedLoraAdapters(args).map((a) => [a.path, a.scale]),
+    [
+      ["/a.gguf", 0.5],
+      ["/b.gguf", 0.25],
+    ],
+  );
+  assert.deepEqual(withoutLoraAdapter(args, "/a.gguf"), [
+    "--lora-scaled",
+    "/b.gguf:0.25",
+  ]);
+  assert.deepEqual(
+    withoutLoraAdapter(["--lora-scaled=/a.gguf:0.5,/b.gguf:0.25"], "/b.gguf"),
+    ["--lora-scaled=/a.gguf:0.5"],
+  );
+});
+
+test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  const row = page.slice(page.indexOf("function LoraAdapterRow("));
+  assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
+  assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
+  assert.match(row, /hasChoices \? "Other path to LoRA" : "Path to LoRA"/);
+  // The field no longer sits beside the dropdown; it replaces it.
+  assert.match(row, /\{pathMode \? \(/);
+});
