@@ -1237,12 +1237,6 @@ type ReasoningWire = {
   off: "unified" | "none-level";
 };
 
-const LOCAL_SERVER_WIRE: ReasoningWire = {
-  levels: ["low", "medium", "high"],
-  aliases: { minimal: "low", xhigh: "high", max: "high" },
-  off: "unified",
-};
-
 /** `levels: null` forwards the whole scale; `[]` means on/off only. NVIDIA NIM is absent: its per-model
  * schemas share no reasoning field and reject unknown ones, so the backend sends none. */
 const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
@@ -1266,7 +1260,8 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   ollama: { levels: null, off: "unified" },
   // A vLLM older than 0.21 400s on the wider levels; the backend then leaves them to the template default.
   vllm: { levels: null, off: "unified" },
-  llama_cpp: LOCAL_SERVER_WIRE,
+  // The backend fits each level to the template llama-server reports at /props.
+  llama_cpp: { levels: null, off: "unified" },
 };
 
 function projectCatalogEntry(
