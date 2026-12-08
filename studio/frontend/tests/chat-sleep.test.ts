@@ -61,6 +61,21 @@ test("the custom picker offers half hours, and today only those still ahead", ()
   assert.equal(sleepSlotTime(local(2026, 12, 3), 9 * 60), local(2026, 12, 3, 9).getTime());
 });
 
+test("a half hour the clocks skip is offered once", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    // 8 Mar 2026: 2:00 to 3:00 does not happen
+    const day = local(2026, 3, 8);
+    const times = sleepTimeSlots(day, local(2026, 3, 7)).map((slot) => sleepSlotTime(day, slot));
+    assert.equal(new Set(times).size, times.length);
+    assert.equal(times.length, 46);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
 test("asleep is a future time or any event", () => {
   assert.equal(isAsleep({}, 100), false);
   assert.equal(isAsleep({ sleepUntil: 100 }, 100), false);

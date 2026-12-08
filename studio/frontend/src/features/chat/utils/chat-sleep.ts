@@ -87,7 +87,8 @@ export function formatWakeTime(at: number, now: number, locale?: string): string
     date.getFullYear() === today.getFullYear() &&
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate();
-  const time = { hour: "numeric", minute: "2-digit" } as const;
+  // Gregorian in every locale, as the picker's calendar is: Thai or Persian would name another day.
+  const time = { hour: "numeric", minute: "2-digit", calendar: "gregory" } as const;
   if (sameDay) return new Intl.DateTimeFormat(locale, time).format(date);
   if (Math.abs(at - now) < 7 * 24 * HOUR_MS) {
     return new Intl.DateTimeFormat(locale, { weekday: "short", ...time }).format(date);
@@ -102,11 +103,16 @@ export function formatWakeTime(at: number, now: number, locale?: string): string
 export const SLEEP_TIME_STEP_MINUTES = 30;
 
 /** The times of day the custom picker offers on `day`: every half hour, and on today only those
- *  still ahead. Each is minutes after local midnight. */
+ *  still ahead. Each is minutes after local midnight. A half hour the clocks skip lands on one
+ *  already listed (2:30 becomes 3:30), so it is offered once. */
 export function sleepTimeSlots(day: Date, now: Date): number[] {
   const slots: number[] = [];
+  const seen = new Set<number>();
   for (let minutes = 0; minutes < 24 * 60; minutes += SLEEP_TIME_STEP_MINUTES) {
-    if (sleepSlotTime(day, minutes) > now.getTime()) slots.push(minutes);
+    const at = sleepSlotTime(day, minutes);
+    if (at <= now.getTime() || seen.has(at)) continue;
+    seen.add(at);
+    slots.push(minutes);
   }
   return slots;
 }
