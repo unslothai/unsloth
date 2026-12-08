@@ -402,6 +402,9 @@ def test_allowed_commands_match(command):
         "{ git status; }",  # brace group: `{` and `}` match no entry
         "git log << EOF\ngit status\nEOF",  # heredoc: the body/terminator segments do not
         "while git status; do rm -rf /; done",  # loop keywords form unmatched segments
+        # A heredoc body with an unbalanced quote: bash treats it as text and keeps going, but
+        # shlex refuses the unterminated quote outright — segments are None, so this asks.
+        'git log << EOF\n"\nEOF\nwhoami',
         # An escaped quote does not open quoting in bash; if the mask desynced here it would
         # swallow the real `;` and let the rm segment hide under the git head.
         'git status " ; rm -rf /',
