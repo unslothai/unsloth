@@ -831,7 +831,9 @@ _add(
                 "fresh process per run; GEMMs on hipBLASLt torch._int_mm. Radeon AI PRO R9700 (gfx1201): Qwen3-4B "
                 "1.46x bf16 step time (1.136 vs 1.659 s, A/A 0.1%), peak memory 21.8 -> 18.7 GB, eval loss +0.04%; "
                 "Qwen3-1.7B 0.96x (below the ROCm MIN_HIDDEN of 2560, so it stays 16 bit). RX 9060 XT (gfx1200): "
-                "Qwen3-4B 1.04x, Qwen3-1.7B 0.90x. Opt-in only; never picked automatically on AMD",
+                "Qwen3-4B 1.04x, but the int8 arm's lower memory let gradient checkpointing keep 14 of 36 layers "
+                "instead of 9, so no GEMM gain is shown there; Qwen3-1.7B 0.90x. torch._int_mm alone: 1.8-2.0x a bf16 "
+                "GEMM on the R9700, 1.1-1.7x on the 9060 XT. Opt-in only; never picked automatically on AMD",
             ),
             "rocm": Gate(
                 "refused",
