@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""The int8 LoRA base on AMD: RDNA4 (gfx12, which ROCm reports as capability 12.x) runs the torch._int_mm route
+and has its own GPU class; every other AMD GPU keeps the refusal. ROCm is simulated, so this runs on CPU."""
+
+import types
+
+import pytest
+import torch
+
+from unsloth import precision as P
+from unsloth.kernels import int8_lora as i8
+from unsloth.models import float8_training as f8t
+
+
+def _amd(monkeypatch, arch, capability):
+    props = types.SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-", name = "AMD Radeon")
+    monkeypatch.setattr(i8, "_ROCM", True)
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
+    monkeypatch.setattr(i8, "triton", i8.triton or object())
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(i8, "_ARCH", {})
+
+
+def test_rocm_gpu_classes():
+    assert P.gpu_class((12, 0), hip = True) == "rocm_gfx12"
+    assert P.gpu_class((12, 1), hip = True) == "rocm_gfx12"
+    for cc in ((11, 0), (11, 5), (10, 3), (9, 4)):
+        assert P.gpu_class(cc, hip = True) == "rocm"
+    # A CUDA build keeps the NVIDIA classes (torch.version.hip is None here).
+    assert P.gpu_class((12, 0)) == "sm120" and P.gpu_class((12, 0), hip = False) == "sm120"
+
+
+def test_gfx12_gate_falls_back_to_rocm_where_a_recipe_has_none():
+    int8 = P.get_recipe("int8_lora_rotated")
+    assert int8.gate("rocm_gfx12").status == "explicit" and int8.gate("rocm_gfx12").evidence
+    assert int8.gate("rocm").status == "refused"
+    fp8 = P.get_recipe("fp8_lora_tensorwise")
+    assert "rocm_gfx12" not in fp8.gates
+    assert fp8.gate("rocm_gfx12") == fp8.gate("rocm") and fp8.gate("rocm_gfx12").status == "refused"
+    assert int8.gate("sm_unknown").status == "unprobed"
+
+
+@pytest.mark.parametrize("arch, capability", [("gfx1201", (12, 0)), ("gfx1200", (12, 0))])
+def test_rdna4_runs_the_int_mm_route(monkeypatch, arch, capability):
+    _amd(monkeypatch, arch, capability)
+    assert i8.int8_lora_supported(torch.device("cuda", 0)) is None
+    arch_cfg = i8._arch(torch.device("cuda", 0))
+    # Every GEMM on torch._int_mm: never the NVIDIA tile table picked by capability 12.0.
+    assert arch_cfg.cublas and not arch_cfg.prefetch_off
+    assert i8._device_refusal(torch.device("cuda", 0)) is None
+
+
+@pytest.mark.parametrize(
+    "arch, capability",
+    [("gfx1100", (11, 0)), ("gfx1151", (11, 5)), ("gfx1030", (10, 3)), ("gfx942", (9, 4))],
+)
+def test_other_amd_gpus_stay_refused(monkeypatch, arch, capability):
+    _amd(monkeypatch, arch, capability)
+    why = i8.int8_lora_supported(torch.device("cuda", 0))
+    assert why is not None and "gfx12" in why and arch in why
+
+
+def test_rocm_kill_switch(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(i8, "_ROCM_INT8", False)
+    assert "UNSLOTH_INT8_LORA_ROCM=0" in i8.int8_lora_supported(torch.device("cuda", 0))
+
+
+def test_rdna4_resolves_by_explicit_request(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(P, "current_gpu_class", lambda device = None: "rocm_gfx12")
+    assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16) == "int8_lora_rotated"
+    assert f8t.int8_lora_unavailable("rocm_gfx12", device = torch.device("cuda", 0)) is None
+    # fp8 LoRA keeps the ROCm refusal on RDNA4.
+    with pytest.raises(P.PrecisionRefused, match = "rocm_gfx12"):
+        f8t.resolve_fp8_lora("fp8_lora", dtype = torch.bfloat16, gpu = "rocm_gfx12")
+
+
+def test_automatic_int8_never_picks_an_amd_gpu():
+    assert not any(c.startswith("rocm") for c in f8t.INT8_LORA_AUTO_CLASSES)
+
+
+def test_availability_helpers_without_a_gpu(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    for fn in (P.int8_lora_available, P.fp8_lora_available):
+        ok, why = fn()
+        assert ok is False and "no CUDA or ROCm GPU" in why
+
+
+def test_availability_helpers_answer_from_the_loader_checks(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    import unsloth.precision.availability as av
+
+    monkeypatch.setattr(av, "_gpu_class_of", lambda device: "rocm_gfx12")
+    assert P.int8_lora_available() == (True, "")
+    assert P.int8_lora_available(0) == (True, "")
+    ok, why = P.fp8_lora_available("cuda:0")
+    assert ok is False and "rocm_gfx12" in why
+    _amd(monkeypatch, "gfx1100", (11, 0))
+    monkeypatch.setattr(av, "_gpu_class_of", lambda device: "rocm")
+    ok, why = P.int8_lora_available()
+    assert ok is False and "gfx12" in why
+    ok, why = P.int8_lora_available("cuda:3")
+    assert ok is False and "no GPU 3" in why

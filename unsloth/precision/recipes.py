@@ -113,7 +113,12 @@ class Recipe:
     def gate(self, gpu_class: str) -> Gate:
         if self.status == "refused":
             return Gate("refused", self.refusal)
-        return self.gates.get(gpu_class, Gate("unprobed"))
+        gate = self.gates.get(gpu_class)
+        if gate is None and isinstance(gpu_class, str) and gpu_class.startswith("rocm_"):
+            gate = self.gates.get(
+                "rocm"
+            )  # an AMD sub-class without its own gate shares the ROCm one
+        return gate if gate is not None else Gate("unprobed")
 
 
 E4M3 = "e4m3"
@@ -135,7 +140,8 @@ _NO_MX_HW = Gate("refused", "needs block-scaled tensor cores (compute capability
 _HP_FP8 = HPLayerPolicy(output_head = True, embeddings = True, routers = True)
 
 # GPU classes: sm75 (T4), sm80 (A100), sm89 (L4 / RTX 40), sm90 (H100), sm100 (B200 / GB200),
-# sm120 (RTX PRO 6000 / RTX 50), rocm. Evidence strings name the probe that set the gate.
+# sm120 (RTX PRO 6000 / RTX 50), rocm, rocm_gfx12 (AMD RDNA4; falls back to rocm when a recipe has no gate for
+# it). Evidence strings name the probe that set the gate.
 _PROBE_G4 = "probed on an RTX PRO 6000 (sm120), torch 2.13.0, torchao 0.18.0"
 _PROBE_L4 = "probed on an L4 (sm89), torch 2.13.0, torchao 0.18.0"
 _PROBE_B200 = "probed on a B200 (sm100), torch 2.13, torchao 0.18"
@@ -807,9 +813,13 @@ _add(
                 "100 LoRA steps vs bf16 (A/A 0.02-0.05%): +0.02% on the exact base, +0.16% with the int8 "
                 "forward at Qwen3-1.7B (fp8 rowwise: +0.10% / +0.42%)",
             ),
+            "rocm_gfx12": Gate(
+                "explicit",
+                evidence = "GFX12_EVIDENCE_TODO",
+            ),
             "rocm": Gate(
                 "refused",
-                "the int8 kernels are CUDA Triton only; on gfx1151 (Radeon 8060S, ROCm 7.13, Triton 3.6) the best "
+                "on AMD GPUs the int8 base runs on RDNA4 (gfx12) only; on gfx1151 (Radeon 8060S, ROCm 7.13, Triton 3.6) the best "
                 "int8 tiles over Qwen3 4B / 8B layers at 4k / 8k tokens are 0.94x bf16 for the forward and 0.80x "
                 "for the input gradient with the activation quantization (1.08x / 0.84x the GEMMs alone)",
             ),
