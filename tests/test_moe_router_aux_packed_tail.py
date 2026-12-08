@@ -359,10 +359,18 @@ def test_fused_lm_head_loss_gets_the_prefix(restore_globals):
         fn = modeling_mixtral.load_balancing_loss_func
         assert fn._unsloth_packed_mask_original is saved
         batch = _packed(_TAIL)
-        out = model(**batch, output_router_logits = True)
-        model.model(**batch, output_router_logits = True)  # the backbone call the fused head makes
-        got = fn(out.router_logits, _E, _K, None)
-        want = saved(tuple(r[: sum(_LENS)] for r in out.router_logits), _E, _K, None)
+        seen = {}
+
+        def fused_forward(**kwargs):
+            # TRL's fused head replaces the CausalLM forward: backbone, then Mixtral's loss.
+            kwargs.pop("packed_seq_lengths", None)
+            out = model.model(**kwargs)
+            seen["logits"] = out.router_logits
+            return fn(out.router_logits, _E, _K, None)
+
+        model.forward = fused_forward
+        got = model(**batch, output_router_logits = True)
+        want = saved(tuple(r[: sum(_LENS)] for r in seen["logits"]), _E, _K, None)
         torch.testing.assert_close(got, want)
     finally:
         modeling_mixtral.load_balancing_loss_func = saved
@@ -441,6 +449,7 @@ def test_direct_decoder_call_does_not_leak_into_next_forward(restore_globals):
     batch = _packed(_TAIL)
     total = batch["input_ids"].shape[1]
     model.model(**batch, output_router_logits = True)
+    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None  # outside a model forward
     ids = torch.randint(1, 97, (2, total // 2), generator = torch.Generator().manual_seed(7))
     got = model(input_ids = ids, output_router_logits = True)
     want_fn = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
@@ -451,9 +460,17 @@ def test_direct_decoder_call_does_not_leak_into_next_forward(restore_globals):
 
     handle = model.model.layers[0].register_forward_pre_hook(boom)
     with pytest.raises(RuntimeError):
-        model.model(**batch, output_router_logits = True)
+        model(**batch, output_router_logits = True)
     handle.remove()
     assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
+    assert getattr(moe_router_aux._PACKED_ROWS, "depth", 0) == 0
+    try:
+        raise ValueError("handled")
+    except ValueError:
+        # A forward run inside an except block still drops the tail.
+        out = model(**batch, output_router_logits = True)
+    rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+    torch.testing.assert_close(out.aux_loss, want_fn(rows, _E, _K, None))
 
 
 def test_wrapper_delegating_getattr_gets_its_own_hooks(restore_globals):
@@ -480,3 +497,25 @@ def test_wrapper_delegating_getattr_gets_its_own_hooks(restore_globals):
     assert _install(wrapper)
     assert wrapper.__dict__.get("_unsloth_packed_rows_hook")
     assert len(wrapper._forward_pre_hooks) == 1 and len(wrapper._forward_hooks) == 1
+    got = wrapper(**_packed(_TAIL), output_router_logits = True)
+    rows = tuple(r[: sum(_LENS)] for r in got.router_logits)
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    torch.testing.assert_close(got.aux_loss, base(rows, _E, _K, None))
+
+
+def test_whole_model_fullgraph_compile_traces(restore_globals):
+    """Without a host lengths copy the record reads a tensor sum: skipped while compiling, no graph break."""
+    batch = _packed(_TAIL)
+    torch._dynamo.reset()
+    try:
+        torch.compile(_model(), fullgraph = True, backend = "eager")(**batch, output_router_logits = True)
+    except Exception as exc:
+        pytest.skip(
+            f"fullgraph fails without the install on this transformers: {type(exc).__name__}"
+        )
+    model = _model()
+    assert _install(model)
+    torch._dynamo.reset()
+    compiled = torch.compile(model, fullgraph = True, backend = "eager")
+    out = compiled(**batch, output_router_logits = True)
+    assert torch.isfinite(out.aux_loss)

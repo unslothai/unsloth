@@ -15,7 +15,6 @@ from __future__ import annotations
 import functools
 import inspect
 import os
-import sys
 import threading
 
 import torch
@@ -134,15 +133,28 @@ def _cp_active() -> bool:
         return False
 
 
-def _record_packed_rows_outer(inner, module, args, kwargs):
-    # The entry forward starts clean: a direct decoder call that never reached the loss leaves nothing behind.
-    _PACKED_ROWS.value = None
+def _enter_packed_scope(inner, module, args, kwargs):
+    # The model / CausalLM forward (TRL's fused head included) opens the scope the decoder may record in; a
+    # bare decoder call outside it records nothing, so it can never hand a row to another model's loss.
+    depth = getattr(_PACKED_ROWS, "depth", 0)
+    _PACKED_ROWS.depth = depth + 1
+    if depth == 0:
+        _PACKED_ROWS.value = None
     return _record_packed_rows(inner, module, args, kwargs)
 
 
-def _clear_packed_rows_on_error(*_args, **_kwargs):
-    if sys.exc_info()[0] is not None:
+def _exit_packed_scope(*_args, **_kwargs):
+    # always_call: runs when the forward raised too.
+    depth = max(getattr(_PACKED_ROWS, "depth", 0) - 1, 0)
+    _PACKED_ROWS.depth = depth
+    if depth == 0:
         _PACKED_ROWS.value = None
+
+
+def _record_packed_rows_in_scope(inner, module, args, kwargs):
+    if getattr(_PACKED_ROWS, "depth", 0) > 0:
+        return _record_packed_rows(inner, module, args, kwargs)
+    return None
 
 
 def _record_packed_rows(inner, module, args, kwargs):
@@ -155,6 +167,8 @@ def _record_packed_rows(inner, module, args, kwargs):
     _PACKED_ROWS.value = None
     if _cp_active():
         return None  # shards hold global lengths: context parallel's own loss masks the tail
+    if torch.compiler.is_compiling():
+        return None  # whole-model compile: the host branch below would break a fullgraph trace
     wants = kwargs.get("output_router_logits")
     if wants is None:
         config = getattr(inner, "config", None)
@@ -173,11 +187,6 @@ def _record_packed_rows(inner, module, args, kwargs):
     if 0 < real < total:
         _PACKED_ROWS.value = (real, total)
     return None
-
-
-def _clear_packed_rows(*_args, **_kwargs):
-    # Runs even when the forward raised, so a row never leaks into another forward's loss.
-    _PACKED_ROWS.value = None
 
 
 def _packed_mask_load_balancing_loss(original):
@@ -271,26 +280,19 @@ def install_packed_router_aux_mask(model) -> bool:
             _wrap_packed_mask(vars(modeling_mixtral))
         except Exception:
             pass
-        hooks = [
-            (model, _record_packed_rows_outer),
-            (inner, _record_packed_rows),
-            (decoder, _record_packed_rows),
-        ]
-        for module, fn in hooks:
+        for module, fn in ((model, _enter_packed_scope), (inner, _enter_packed_scope)):
             # Own __dict__: PeftModel / torch.compile wrappers delegate getattr to the wrapped model.
             if isinstance(module, torch.nn.Module) and not module.__dict__.get(
                 "_unsloth_packed_rows_hook", False
             ):
                 module.register_forward_pre_hook(functools.partial(fn, inner), with_kwargs = True)
+                module.register_forward_hook(_exit_packed_scope, always_call = True)
                 module._unsloth_packed_rows_hook = True
-        clears = [(model, _clear_packed_rows), (inner, _clear_packed_rows)]
-        clears.append((decoder, _clear_packed_rows_on_error))
-        for module, fn in clears:
-            if isinstance(module, torch.nn.Module) and not module.__dict__.get(
-                "_unsloth_packed_rows_clear_hook", False
-            ):
-                module.register_forward_hook(fn, always_call = True)
-                module._unsloth_packed_rows_clear_hook = True
+        if not decoder.__dict__.get("_unsloth_packed_rows_hook", False):
+            decoder.register_forward_pre_hook(
+                functools.partial(_record_packed_rows_in_scope, inner), with_kwargs = True
+            )
+            decoder._unsloth_packed_rows_hook = True
         return True
     except Exception:
         return False
