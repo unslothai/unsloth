@@ -652,7 +652,7 @@ jobs:
           python tests/studio/playwright_model_config.py
 
       # Reuses the fourth instance and its GGUF; estimate-memory is intercepted in the browser.
-      - name: Estimated Memory Usage row (Playwright)
+      - name: Max Memory Usage row (Playwright)
         if: matrix.shard == 'extra'
         env:
           BASE_URL: http://127.0.0.1:18898

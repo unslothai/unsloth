@@ -978,8 +978,10 @@ export const th = {
     compactUnsupported: "การย่อการสนทนาต้องใช้โมเดล GGUF หรือ MLX ที่รองรับเครื่องมือ",
   },
   chatFiles: {
+    search: "ค้นหาชื่อไฟล์หรือพรอมต์",
+    otherFiles: "ไฟล์อื่น ๆ",
+    preview: "ดูตัวอย่าง {name}",
     title: "ไฟล์ในแชทนี้",
-    code: "ส่วนย่อยของโค้ด",
     showInChat: "แสดงในแชท",
     download: "ดาวน์โหลด {name}",
     saveFailed: "ไม่สามารถบันทึก {name} ได้",
@@ -2457,13 +2459,19 @@ export const th = {
         timeFormatDescription: "แสดงเวลาแบบ 12 ชั่วโมงหรือ 24 ชั่วโมง",
         timeFormatSystem: "ค่าเริ่มต้นของระบบ",
         timeFormat12: "12 ชั่วโมง",
-        timeFormat24: "24 ชั่วโมง",
+        timeFormat24: "เวลาแบบ 24 ชั่วโมง",
+        timeZone: "เขตเวลา",
+        timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
+        time: "เวลา",
+        timeDescription: "รูปแบบนาฬิกาและเขตเวลาสำหรับทุกเวลาที่แสดงใน Unsloth",
+        timeZoneSystem: "ค่าเริ่มต้นของระบบ",
+        timeZoneSearch: "ค้นหาเขตเวลา",
+        timeZoneNoResults: "ไม่มีเขตเวลาที่ตรงกัน",
       },
       notifications: {
         sectionTitle: "การแจ้งเตือน",
-        showLoadedModels: "การ์ดโมเดลที่โหลดอยู่",
-        showLoadedModelsDescription:
-          "การ์ดที่มุมจอแสดงโมเดลทั้งหมดที่โหลดอยู่ เพื่อยกเลิกการโหลดได้ในคลิกเดียว",
+        showLoadedModels: "แสดงการ์ดโมเดลที่โหลดอยู่",
+        showLoadedModelsDescription: "การ์ดเล็กๆ ที่มุมจอแสดงโมเดลในหน่วยความจำ เพื่อยกเลิกการโหลดโมเดลใดก็ได้ในคลิกเดียว",
         updateReminders: "การเตือนให้อัปเดต",
         updateRemindersDescription: "ความถี่ในการเสนอเวอร์ชันใหม่เมื่อพร้อมใช้งาน",
         llamaHint: "โมเดลแชทและ GGUF",
@@ -2492,6 +2500,12 @@ export const th = {
         menuBarIconSaveError: "อัปเดตการตั้งค่าไอคอนแถบเมนูไม่สำเร็จ",
         loadError: "โหลดการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
         saveError: "อัปเดตการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
+      },
+      desktopApp: {
+        sectionTitle: "แอปเดสก์ท็อป",
+      },
+      transfers: {
+        sectionTitle: "ดาวน์โหลดและอัปโหลด",
       },
       power: {
         sectionTitle: "พลังงาน",
@@ -3982,6 +3996,10 @@ export const th = {
         "เข้าถึง Unsloth เครื่องนี้จากอุปกรณ์อื่นของคุณผ่านเครือข่ายภายในหรือ URL สาธารณะชั่วคราว",
     },
     apiKeys: {
+      requestUsage: {
+        label: "รายงานการใช้โทเค็น",
+        description: "ขอจำนวนโทเค็นที่แน่นอนจากเอนด์พอยต์ เพื่อให้แถบบริบทแสดงการใช้งานจริง ปิดหากเอนด์พอยต์ปฏิเสธคำขอ",
+      },
       title: "API",
       description: "เข้าถึง Unsloth ผ่าน API ที่เข้ากันได้กับ OpenAI และ Anthropic",
       readDocs: "อ่านเอกสาร API",
@@ -4982,10 +5000,12 @@ export const th = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ความลึกการดึงล่วงหน้า",
       offloadPanelPinned: "ตรึงไว้",
-      offloadPanelSweepNote:
-        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "การ์ดที่ไม่รู้จัก",
+      offloadPanelSweepNote:
+        "หน้าต่างที่เคลื่อนที่แสดงลำดับการดึงเลเยอร์ โดยแสดงช้าลงเพื่อให้มองเห็นได้ ตัวเลขวัดจากสเต็ปล่าสุด",
+      offloadPanelRunning: "กำลังทำงาน",
+      offloadPanelLayer: "เลเยอร์ {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "แลกการประมวลผลกับหน่วยความจำด้วยการคำนวณค่า Activation ใหม่",
@@ -6377,6 +6397,7 @@ export const th = {
   },
   desktopUpdate: {
     updatingBackend: "กำลังอัปเดตแบ็กเอนด์...",
+    updatingUnslothAndBackend: "กำลังอัปเดต Unsloth และแบ็กเอนด์...",
     downloadingApp: "กำลังดาวน์โหลดการอัปเดตแอป...",
     installing: "กำลังติดตั้งการอัปเดต...",
     failed: "อัปเดตไม่สำเร็จ",

@@ -793,6 +793,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "unsloth/flux-3-image-klein-base-FP8",
             "vae/diffusion_pytorch_model.safetensors",
         ),
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         sd_cpp_sampling_method = "euler",
         # BFL's reference shift; sd.cpp's built-in FLUX.3 default is still 6.93.
@@ -866,6 +867,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # in both FP8 repos and in unsloth/FLUX.2-VAE (sha256 d64f3a68...), taken from this family's own FP8 repo,
         # which prequant_repos keeps loadable. sd.cpp detects its layout itself, so no --vae-format.
         sd_cpp_vae = ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
+        # Byte-identical to the FLUX.2 VAE the Metal direct conv default was measured on (sd_cpp_args.py).
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         # sd.cpp's documented invocation (docs/flux3.md) at BFL's reference shift (sd.cpp's built-in is still 6.93).
         sd_cpp_sampling_method = "euler",

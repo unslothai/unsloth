@@ -7,6 +7,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -141,9 +142,16 @@ def test_compiled_step_splits_without_graph_breaks(name):
             fused_blocks = {id(fused): spec},
         )  # fmt: skip
         step = torch.compile(opt.step, backend = "eager") if compiled else opt.step
-        for g in steps:
-            fused.grad = g.float()
-            step()
+        if compiled:
+            # A break seen only in CI (shared xdist worker): log where it happened, pytest shows it on failure.
+            torch._logging.set_logs(graph_breaks = True)
+        try:
+            for g in steps:
+                fused.grad = g.float()
+                step()
+        finally:
+            if compiled:
+                torch._logging.set_logs()
         out.append(fused.detach().clone())
         if compiled:
             assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
@@ -264,9 +272,7 @@ def test_trainer_kwargs_carry_the_blocks_and_the_opt_out():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs"
-)
+@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "CUDA graphs")
 def test_cuda_graph_step_splits_like_separate_blocks():
     shape, spec = (192, 64), (0, [slice(0, 64), slice(64, 128), slice(128, 192)])
     g = torch.Generator().manual_seed(5)
