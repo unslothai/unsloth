@@ -865,6 +865,84 @@ class TestCachedQuantLoads:
                 )
             )
 
+    def _engram_load_backend(
+        self,
+        monkeypatch,
+        tmp_path,
+        during_preflight = None,
+    ):
+        import threading
+
+        from core.inference.engram_tables import EngramTable
+        from test_llama_cpp_placement import _backend
+
+        backend, _ = _backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
+        snap = tmp_path / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots" / "abc"
+        gguf = _write(snap / "M-UD-IQ1_S.gguf", (tmp_path / "model.gguf").read_bytes())
+        _write(snap / _table_name("Q5_1"), b"x")
+
+        def resolve(
+            repo,
+            variant,
+            token,
+            precision,
+            load_path = None,
+            cancel_event = None,
+        ):
+            if during_preflight is not None:
+                during_preflight(backend)
+            if cancel_event is not None and cancel_event.is_set():
+                raise lc.GgufDownloadCancelled("Cancelled")
+            return lc.EngramSwap(EngramTable(precision, _table_name(precision), 1), None)
+
+        monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
+        monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
+        backend._download_engram_table = _no_download
+        probe = backend.probe_server_capabilities
+        backend.probe_server_capabilities = lambda b: {**probe(b), "supports_ple": True}
+        return backend, gguf, threading
+
+    def test_an_engram_load_after_an_unload_is_not_cancelled_by_it(self, monkeypatch, tmp_path):
+        from test_llama_cpp_placement import _launch
+
+        backend, gguf, _ = self._engram_load_backend(monkeypatch, tmp_path)
+        backend.unload_model()
+        assert backend.load_cancelled()
+        cmd = _launch(backend, gguf, hf_variant = "UD-IQ1_S", engram_precision = "Q5_1")["cmd"]
+        assert cmd[cmd.index("--ple") + 1].endswith(_table_name("Q5_1"))
+        assert not backend.load_cancelled()
+
+    def test_an_unload_during_the_engram_preflight_still_cancels_the_load(
+        self, monkeypatch, tmp_path
+    ):
+        backend, gguf, _ = self._engram_load_backend(
+            monkeypatch, tmp_path, during_preflight = lambda b: b.unload_model()
+        )
+        with pytest.raises(lc.GgufDownloadCancelled):
+            backend.load_model(
+                GgufLoadIntent(
+                    gguf_path = str(gguf),
+                    model_identifier = "m",
+                    hf_variant = "UD-IQ1_S",
+                    engram_precision = "Q5_1",
+                )
+            )
+
+    def test_a_cancelled_load_event_still_cancels_the_engram_preflight(self, monkeypatch, tmp_path):
+        backend, gguf, threading = self._engram_load_backend(monkeypatch, tmp_path)
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(lc.GgufDownloadCancelled):
+            backend.load_model(
+                GgufLoadIntent(
+                    gguf_path = str(gguf),
+                    model_identifier = "m",
+                    hf_variant = "UD-IQ1_S",
+                    engram_precision = "Q5_1",
+                ),
+                load_cancel_event = cancel,
+            )
+
     def test_a_path_load_of_a_table_skipped_quant_needs_its_table(self, monkeypatch, tmp_path):
         from test_llama_cpp_placement import _backend
 

@@ -818,6 +818,16 @@ class _CombinedCancelEvent:
                 return True
 
 
+class _PredicateCancelEvent:
+    __slots__ = ("_predicate",)
+
+    def __init__(self, predicate: Callable[[], bool]):
+        self._predicate = predicate
+
+    def is_set(self) -> bool:
+        return bool(self._predicate())
+
+
 # Not slots=True: vars(intent) must work or every GGUF load breaks.
 @dataclass(frozen = True)
 class GgufLoadIntent:
@@ -29239,6 +29249,12 @@ class LlamaCppBackend:
             if load_cancel_event is not None
             else self._cancel_event
         )
+        # A past unload's flag stays set until spawn; the preflight runs before that, so it heeds only newer unloads.
+        unload_epoch = self._unload_epoch
+        preflight_cancel_event = _PredicateCancelEvent(
+            lambda: self._unload_epoch != unload_epoch
+            or bool(load_cancel_event is not None and load_cancel_event.is_set())
+        )
 
         gguf_path = intent.gguf_path
         mmproj_path = intent.mmproj_path
@@ -29266,7 +29282,7 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
-                    cancel_event = download_cancel_event,
+                    cancel_event = preflight_cancel_event,
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
