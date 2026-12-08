@@ -366,22 +366,33 @@ def marker_problems(processor, probe, instruction, response):
     return problems
 
 
+def _only_specials(text, specials):
+    while text:
+        token = next((s for s in specials if text.startswith(s)), None)
+        if token is None:
+            return False
+        text = text[len(token) :]
+    return True
+
+
 def _role_only(instruction, response, probe):
     """Strip a content tag both markers share: the generation prompt stops at the role token."""
     header = probe["header"] if probe else ""
     if probe and not header:
         # No generation prompt: the role token opens the header the model writes itself.
         header = _leading_special(probe.get("emitted_header") or "", probe["specials"])
+        start = response.find(header) if header else -1
+        if start > 0 and _only_specials(response[:start], probe["specials"]):
+            # Glued markers open with the previous turn's end, which the role-only pair leaves out.
+            response = response[start:]
+            eot = probe.get("eot") or ""
+            if eot and instruction.startswith(eot) and instruction != eot:
+                instruction = instruction[len(eot) :]
     if not header or not response.startswith(header) or response == header:
         return None
     tag = response[len(header) :]
-    specials = probe["specials"]
-    rest = tag
-    while rest:
-        token = next((s for s in specials if rest.startswith(s)), None)
-        if token is None:
-            return None
-        rest = rest[len(token) :]
+    if not _only_specials(tag, probe["specials"]):
+        return None
     if not instruction.endswith(tag) or not instruction[: -len(tag)].strip():
         return None
     return instruction[: -len(tag)], header

@@ -315,7 +315,10 @@ _AUTO_PAIR = ("<|message_user|><|content_text|>", "<|message_model|><|content_te
     ],
     ids = ["reasoning", "tool_call"],
 )
-def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_replies(reply):
+@pytest.mark.parametrize("detected", [_AUTO_PAIR, INKLING_GLUED], ids = ["auto", "glued"])
+def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_replies(
+    reply, detected
+):
     """The text-reply header alone left <|message_model|> masked before reasoning or a tool call."""
     conversation = [{"role": "user", "content": "Plan a trip"}, reply]
     if "tool_calls" in reply:
@@ -324,7 +327,7 @@ def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_repl
             {"role": "assistant", "content": "It is sunny"},
         ]
     tokenizer, ids, labels, prompt, prompt_len, calls, _ = _inkling_gguf_labels(
-        lambda p: _AUTO_PAIR, conversation
+        lambda p: detected, conversation
     )
     assert calls[0] == ROLE_TOKENS
     assert ids[prompt_len] == tokenizer.convert_tokens_to_ids("<|message_model|>")
