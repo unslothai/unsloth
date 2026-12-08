@@ -13,6 +13,11 @@ torch = pytest.importorskip("torch")
 F = torch.nn.functional
 f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+try:  # FLUX.3 ships in diffusers 0.42+; the py3.10 pin (0.41.0) has no transformer_flux3
+    from diffusers.models.transformers import transformer_flux3 as f3
+except ImportError:
+    f3 = None
+needs_f3 = pytest.mark.skipif(f3 is None, reason = "diffusers without FLUX.3")
 
 from core.inference import diffusion_mps_glue as G  # noqa: E402
 from core.inference.diffusion_autoopt import patches as ap  # noqa: E402
@@ -24,6 +29,13 @@ _STOCK = {
     "prepare": q21._qwenimage21_prepare_qkv,
     "q21_block": q21.QwenImage21TransformerBlock.__dict__["forward"],
 }
+if f3 is not None:
+    _STOCK.update(
+        f3_proc = f3.Flux3AttnProcessor.__dict__["__call__"],
+        f3_mode = f3.Flux3ModeTransformerBlock.__dict__["forward"],
+        f3_single = f3.Flux3SingleTransformerBlock.__dict__["forward"],
+        f3_rope = f3.apply_rotary_emb,
+    )
 
 
 def _assert_stock() -> None:
@@ -32,6 +44,11 @@ def _assert_stock() -> None:
     assert f2.Flux2SingleTransformerBlock.__dict__["forward"] is _STOCK["single"]
     assert q21._qwenimage21_prepare_qkv is _STOCK["prepare"]
     assert q21.QwenImage21TransformerBlock.__dict__["forward"] is _STOCK["q21_block"]
+    if f3 is not None:
+        assert f3.Flux3AttnProcessor.__dict__["__call__"] is _STOCK["f3_proc"]
+        assert f3.Flux3ModeTransformerBlock.__dict__["forward"] is _STOCK["f3_mode"]
+        assert f3.Flux3SingleTransformerBlock.__dict__["forward"] is _STOCK["f3_single"]
+        assert f3.apply_rotary_emb is _STOCK["f3_rope"]
 
 
 def _view(t, size, stride):
@@ -88,6 +105,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv(G.MPS_GLUE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PATCH_MPS_GLUE", raising = False)
     monkeypatch.delenv(G.MPS_GLUE_Q21_ENV, raising = False)
+    monkeypatch.delenv(G.MPS_GLUE_FLUX3_ENV, raising = False)
     G.uninstall()
     G.reset_stats()
     saved_lib, saved_failed = list(G._LIB), list(G._FAILED)
@@ -233,7 +251,9 @@ def test_metal_source_instantiates_every_kernel_the_host_calls():
 def test_audited_sources_match_the_installed_diffusers():
     for key in G._FINGERPRINTS:
         family, _, name = key.partition(".")
-        obj = f2 if family == "flux2" else q21
+        obj = {"flux2": f2, "q21": q21, "flux3": f3}[family]
+        if obj is None:
+            continue
         for part in name.split("."):
             obj = obj.__dict__[part] if isinstance(obj, type) else getattr(obj, part)
         assert G.source_digest(obj) in G._FINGERPRINTS[key], key
@@ -817,7 +837,11 @@ def test_installers_import_the_modules_the_pipe_check_names():
     import ast
     import inspect
 
-    for fn, module in ((G._install_flux2, G._FLUX2_MODULE), (G._install_q21, G._Q21_MODULE)):
+    for fn, module in (
+        (G._install_flux2, G._FLUX2_MODULE),
+        (G._install_q21, G._Q21_MODULE),
+        (G._install_flux3, G._FLUX3_MODULE),
+    ):
         imports = [
             f"{node.module}.{alias.name}"
             for node in ast.walk(ast.parse(inspect.getsource(fn)))
@@ -884,3 +908,356 @@ def test_autocast_runs_stock(engaged, monkeypatch):
     )
     _run_q21(_q21_block(torch.float32), _q21_inputs(torch.float32))
     assert engaged.calls == [] and G.STATS["qk_norm_rope"] == 0
+
+
+# ---------------------------------------------------------------------------------------------------- FLUX.3
+
+
+def _flux3_pipe():
+    return _Pipe(type(G._FLUX3_CLASS, (), {"__module__": G._FLUX3_MODULE})())
+
+
+def _flux3_blocks(dtype):
+    """Per-mode + joint block, cast like Flux3Transformer2DModel (q / k norms stay fp32: _keep_in_fp32_modules)."""
+    torch.manual_seed(0)
+    blocks = []
+    for cls in (f3.Flux3ModeTransformerBlock, f3.Flux3SingleTransformerBlock):
+        block = cls(dim = 64, num_attention_heads = 2, attention_head_dim = 32).to(dtype).eval()
+        for norm in (block.attn.norm_q, block.attn.norm_k):
+            norm.float()
+            with torch.no_grad():
+                norm.weight.copy_(1 + 0.2 * torch.randn(32))
+        blocks.append(block)
+    return tuple(blocks)
+
+
+def _flux3_inputs(
+    dtype,
+    batch = 1,
+    txt = 3,
+    img = 5,
+    compact = False,
+):
+    """``compact``: one modulation row per sample (diffusion_cond_blocks' default), else one per token (stock)."""
+    g = torch.Generator().manual_seed(1)
+    hs = torch.randn(batch, img, 64, generator = g).to(dtype)
+    ehs = torch.randn(batch, txt, 64, generator = g).to(dtype)
+    rows_img, rows_txt = (1, 1) if compact else (img, txt)
+    mod_img = (torch.randn(batch, rows_img, 3 * 64, generator = g) * 0.3).to(dtype)
+    mod_txt = (torch.randn(batch, rows_txt, 3 * 64, generator = g) * 0.3).to(dtype)
+    ids = torch.stack(
+        [
+            torch.zeros(txt + img),
+            torch.arange(txt + img).float() % 3,
+            torch.arange(txt + img).float(),
+            torch.zeros(txt + img),
+        ],
+        -1,
+    )
+    pos = f3.Flux3PosEmbed(theta = 2000, axes_dim = [8, 8, 8, 8])
+    return hs, ehs, mod_img, mod_txt, pos(ids[txt:]), pos(ids)
+
+
+def _run_flux3(mode, single, inputs):
+    hs, ehs, mod_img, mod_txt, img_rope, joint_rope = inputs
+    with torch.inference_mode():
+        h = mode(hs, mod_img, img_rope)
+        e, h = single(
+            hidden_states = h,
+            encoder_hidden_states = ehs,
+            temb_mod = mod_img,
+            temb_mod_context = mod_txt,
+            image_rotary_emb = joint_rope,
+        )
+    return h, e
+
+
+@needs_f3
+def test_flux3_installs_on_mps_auto_and_restores(fake_metal):
+    parts = {"adaln": True, "qk_norm_rope": True}
+    assert G.install_for_pipe(_flux3_pipe(), "mps", "off", None, explicit_off = False) == parts
+    assert sorted(G.status()["installed"]) == ["flux3.mode", "flux3.processor", "flux3.single"]
+    # idempotent: a second install keeps the same wrappers, never wraps a wrapper
+    kept = f3.Flux3SingleTransformerBlock.__dict__["forward"]
+    assert G.install_for_pipe(_flux3_pipe(), "mps", "default", None) == parts
+    assert f3.Flux3SingleTransformerBlock.__dict__["forward"] is kept
+    assert kept.__wrapped_original__ is _STOCK["f3_single"]
+    G.uninstall()
+    _assert_stock()
+    G.uninstall()  # idempotent
+    _assert_stock()
+
+
+@needs_f3
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"device": "mps", "speed_mode": "off", "explicit_off": True},
+        {"device": "cuda", "speed_mode": "default", "explicit_off": False},
+        {"device": "cpu", "speed_mode": "default", "explicit_off": False},
+        {"device": None, "speed_mode": "default", "explicit_off": False},
+    ],
+)
+def test_flux3_declines_off_and_non_mps(fake_metal, kwargs):
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    assert G.is_installed()
+    assert G.install_for_pipe(_flux3_pipe(), logger = None, **kwargs) == {}
+    _assert_stock()
+
+
+@needs_f3
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_flux3_kill_switch_keeps_flux2(fake_metal, monkeypatch, value):
+    monkeypatch.setenv(G.MPS_GLUE_FLUX3_ENV, value)
+    assert G.install_for_pipe(_flux3_pipe(), "mps", "default", None) == {}
+    _assert_stock()
+    assert G.install_for_pipe(_flux2_pipe(), "mps", "default", None)["adaln"]
+
+
+@needs_f3
+def test_flux3_switching_family_restores_it(fake_metal):
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
+    assert f3.Flux3AttnProcessor.__dict__["__call__"] is _STOCK["f3_proc"]
+    assert f3.Flux3SingleTransformerBlock.__dict__["forward"] is _STOCK["f3_single"]
+    assert f2.apply_rotary_emb is not _STOCK["rope"]
+
+
+@needs_f3
+def test_flux3_drifted_source_is_kept(fake_metal, monkeypatch):
+    for key in [k for k in G._FINGERPRINTS if k.startswith("flux3.")]:
+        monkeypatch.setitem(G._FINGERPRINTS, key, frozenset({"0000000000000000"}))
+    assert G.install_for_pipe(_flux3_pipe(), "mps", "default", None) == {
+        "adaln": False,
+        "qk_norm_rope": False,
+    }
+    _assert_stock()
+
+
+@needs_f3
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_flux3_cpu_tensors_bit_identical_when_installed(fake_metal, dtype):
+    mode, single = _flux3_blocks(dtype)
+    inputs = _flux3_inputs(dtype)
+    want = _run_flux3(mode, single, inputs)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    got = _run_flux3(mode, single, inputs)
+    for a, b in zip(want, got):
+        assert torch.equal(a, b)
+    assert sum(G.STATS.values()) == 0 and fake_metal.calls == []
+
+
+@needs_f3
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("compact", [False, True])
+def test_flux3_engaged_matches_stock_in_fp32(engaged, batch, compact):
+    mode, single = _flux3_blocks(torch.float32)
+    inputs = _flux3_inputs(torch.float32, batch = batch, compact = compact)
+    want = _run_flux3(mode, single, inputs)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    got = _run_flux3(mode, single, inputs)
+    for a, b in zip(want, got):
+        torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
+    # one LN + modulate in the per-mode block, two in the joint block; q and k per attention
+    assert G.STATS == {"adaln": 3, "rope": 0, "qk_norm_rope": 4, "fallback": 0}
+    assert [c for c in engaged.calls if c[0] == "rope"] == [("rope", 0, 2)] * 4
+
+
+def _ref_glue_bf16(mode, single, inputs):
+    """fp32 CPU reference of the glue contract: every glue site in fp32, one bf16 rounding per kernel output."""
+    import copy
+
+    m32, s32 = (copy.deepcopy(b).float() for b in (mode, single))
+    hs, ehs, mod_img, mod_txt, img_rope, joint_rope = inputs
+    return _run_flux3(
+        m32,
+        s32,
+        (hs.float(), ehs.float(), mod_img.float(), mod_txt.float(), img_rope, joint_rope),
+    )
+
+
+@needs_f3
+@pytest.mark.parametrize("compact", [False, True])
+def test_flux3_engaged_bf16_tracks_fp32_no_worse_than_stock(engaged, compact):
+    mode, single = _flux3_blocks(torch.bfloat16)
+    inputs = _flux3_inputs(torch.bfloat16, batch = 2, txt = 4, img = 9, compact = compact)
+    ref = _ref_glue_bf16(mode, single, inputs)
+    stock = _run_flux3(mode, single, inputs)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    fused = _run_flux3(mode, single, inputs)
+    assert G.STATS["fallback"] == 0 and G.STATS["qk_norm_rope"] == 4
+    for r, s, f in zip(ref, stock, fused):
+        assert f.dtype == torch.bfloat16 and f.shape == r.shape
+        e_stock = float((s.float() - r).abs().mean())
+        e_fused = float((f.float() - r).abs().mean())
+        assert e_fused <= 1.1 * e_stock + 1e-4, (e_stock, e_fused)
+
+
+@needs_f3
+def test_flux3_qk_prologue_is_one_rounding_of_the_fp32_chain(engaged):
+    """bf16 q / k: stock runs norm + RoPE in fp32 and casts once, so the glue must agree to one bf16 ulp."""
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    torch.manual_seed(4)
+    attn = f3.Flux3Attention(query_dim = 64, heads = 2, dim_head = 32).to(torch.bfloat16).eval()
+    for norm in (attn.norm_q, attn.norm_k):
+        norm.float()
+    ids = torch.stack([torch.zeros(6), torch.zeros(6), torch.arange(6).float(), torch.zeros(6)], -1)
+    rope = f3.Flux3PosEmbed(theta = 2000, axes_dim = [8, 8, 8, 8])(ids)
+    x = torch.randn(2, 6, 64).to(torch.bfloat16)
+    seen = {}
+
+    def grab(q, k, v, **kw):
+        seen.setdefault("qk", []).append((q, k))
+        return v
+
+    import unittest.mock as mock
+
+    with mock.patch.object(f3, "dispatch_attention_fn", grab), torch.inference_mode():
+        G.uninstall()
+        attn(x, image_rotary_emb = rope)
+        G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+        attn(x, image_rotary_emb = rope)
+    (qs, ks), (qf, kf) = seen["qk"]
+    for s, f in ((qs, qf), (ks, kf)):
+        assert f.dtype == s.dtype == torch.bfloat16
+        ulp = torch.finfo(torch.bfloat16).eps * s.float().abs().clamp_min(2.0**-6)
+        assert bool(((f.float() - s.float()).abs() <= ulp * 1.01).all())
+    assert G.STATS["qk_norm_rope"] == 2
+
+
+@needs_f3
+def test_flux3_strided_fused_qkv_is_read_in_place(engaged):
+    """Fused projections (``to_qkv``) hand the processor chunk views; the kernel reads them through their strides."""
+    mode, single = _flux3_blocks(torch.float32)
+    attn = mode.attn
+    with torch.no_grad():
+        w = torch.cat([attn.to_q.weight, attn.to_k.weight, attn.to_v.weight])
+    inputs = _flux3_inputs(torch.float32)
+    want = _run_flux3(mode, single, inputs)
+    attn.to_qkv = torch.nn.Linear(64, 192, bias = False)
+    with torch.no_grad():
+        attn.to_qkv.weight.copy_(w)
+    attn.fused_projections = True
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    got = _run_flux3(mode, single, inputs)
+    for a, b in zip(want, got):
+        torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
+    assert G.STATS["qk_norm_rope"] == 4 and G.STATS["fallback"] == 0
+
+
+@needs_f3
+def test_flux3_replaced_rope_or_hooked_norm_runs_stock(engaged, monkeypatch):
+    mode, single = _flux3_blocks(torch.float32)
+    inputs = _flux3_inputs(torch.float32)
+    want = _run_flux3(mode, single, inputs)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    calls = []
+
+    def other_rope(*a, **kw):
+        calls.append(1)
+        return _STOCK["f3_rope"](*a, **kw)
+
+    monkeypatch.setattr(f3, "apply_rotary_emb", other_rope)
+    got = _run_flux3(mode, single, inputs)
+    assert calls and G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 2
+    for a, b in zip(want, got):
+        torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
+    monkeypatch.setattr(f3, "apply_rotary_emb", _STOCK["f3_rope"])
+    G.reset_stats()
+    mode.attn.norm_k.register_forward_hook(lambda m, a, out: out)
+    _run_flux3(mode, single, inputs)
+    # the per-mode attention falls back (q fused, k hooked); the joint one engages
+    assert G.STATS["fallback"] == 1 and G.STATS["qk_norm_rope"] == 3
+
+
+@needs_f3
+def test_flux3_grad_enabled_runs_stock(engaged):
+    mode, single = _flux3_blocks(torch.float32)
+    hs, ehs, mod_img, mod_txt, img_rope, joint_rope = _flux3_inputs(torch.float32)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    with torch.enable_grad():
+        mode(hs, mod_img, img_rope)
+    assert sum(G.STATS.values()) == 0 and engaged.calls == []
+
+
+@needs_f3
+def test_flux3_installs_over_the_span_forward(engaged):
+    """diffusion_cond_blocks installs its span-aware joint forward first (at load); the glue wraps it, runs its own
+    path for plain calls, hands span calls (reference images) to it, and restores it on uninstall."""
+    from core.inference import diffusion_cond_blocks as cb
+
+    cls = f3.Flux3SingleTransformerBlock
+    saved = dict(cb._PATCHED_SINGLE)
+    try:
+        assert cb.patch_single_class(cls) is None
+        span_forward = cls.__dict__["forward"]
+        assert span_forward is cb._flux3_span_single_forward
+        mode, single = _flux3_blocks(torch.float32)
+        inputs = _flux3_inputs(torch.float32, compact = True)
+        want = _run_flux3(mode, single, inputs)
+        hs, ehs, mod_img, mod_txt, _, joint_rope = inputs
+        n_cond = 2
+        cond_mod = torch.randn(1, 1, 192) * 0.3
+        span_len = hs.new_empty((n_cond, 0))
+        with torch.inference_mode():
+            want_span = single(
+                hs,
+                ehs,
+                mod_img,
+                mod_txt,
+                joint_rope,
+                unsloth_cond_mod = cond_mod,
+                unsloth_cond_span = span_len,
+            )
+        assert G.install_for_pipe(_flux3_pipe(), "mps", "default", None)["adaln"]
+        assert cls.__dict__["forward"].__wrapped_original__ is span_forward
+        got = _run_flux3(mode, single, inputs)
+        for a, b in zip(want, got):
+            torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
+        assert G.STATS["adaln"] == 3
+        G.reset_stats()
+        with torch.inference_mode():
+            got_span = single(
+                hs,
+                ehs,
+                mod_img,
+                mod_txt,
+                joint_rope,
+                unsloth_cond_mod = cond_mod,
+                unsloth_cond_span = span_len,
+            )
+        for a, b in zip(want_span, got_span):
+            torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
+        assert G.STATS["adaln"] == 0
+        G.uninstall()
+        assert cls.__dict__["forward"] is span_forward
+    finally:
+        G.uninstall()
+        cb._PATCHED_SINGLE.clear()
+        cb._PATCHED_SINGLE.update(saved)
+        cls.forward = _STOCK["f3_single"]
+
+
+@needs_mps
+@needs_f3
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("compact", [False, True])
+def test_mps_flux3_blocks_track_fp32(dtype, compact):
+    _real_metal()
+    mode, single = _flux3_blocks(torch.float32)
+    inputs = _flux3_inputs(torch.float32, batch = 2, txt = 7, img = 33, compact = compact)
+    ref = _run_flux3(mode, single, inputs)
+    mode, single = _flux3_blocks(dtype)
+    mode, single = mode.to("mps"), single.to("mps")
+    mps_inputs = tuple(
+        tuple(t.to("mps") for t in x) if isinstance(x, tuple) else x.to("mps", dtype)
+        for x in inputs
+    )
+    stock = _run_flux3(mode, single, mps_inputs)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    fused = _run_flux3(mode, single, mps_inputs)
+    assert G.STATS == {"adaln": 3, "rope": 0, "qk_norm_rope": 4, "fallback": 0}
+    for r, s, f in zip(ref, stock, fused):
+        assert f.dtype == dtype and f.device.type == "mps"
+        e_stock, e_fused = _errors(r, s, f)
+        assert e_fused <= max(1.5 * e_stock, 1e-4), (dtype, e_stock, e_fused)
