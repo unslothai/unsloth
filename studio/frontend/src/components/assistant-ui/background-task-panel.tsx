@@ -155,7 +155,7 @@ export function BackgroundTaskPanel({
       </div>
       {lookup.status === "gone" && (
         <p className="mt-1 text-xs text-muted-foreground">
-          Its record is gone: Unsloth Studio restarted, or the task ended long
+          Its record is gone: Unsloth restarted, or the task ended long
           ago. This is the output from when it moved to the background.
         </p>
       )}
