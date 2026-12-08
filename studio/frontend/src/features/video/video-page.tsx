@@ -4712,11 +4712,8 @@ function VideoGenerator({
       >
         <DialogContent className="max-w-lg rounded-3xl">
           <DialogHeader>
-            <DialogTitle>Choose how MiniMax H3 should generate</DialogTitle>
-            <DialogDescription>
-              MiniMax H3 uses a separate denoiser for reference generation. Choose the mode you
-              want to load now. Shared components already on disk are reused.
-            </DialogDescription>
+            <DialogTitle>MiniMax H3 mode</DialogTitle>
+            <DialogDescription>Each mode loads its own model.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <Button
@@ -4726,9 +4723,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("fl2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">Text and frames</span>
+                <span className="font-medium">Text / frames to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from text, with optional first and last frame images.
+                  A prompt, plus optional first and last frames.
                 </span>
               </span>
             </Button>
@@ -4739,9 +4736,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("ref2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">References</span>
+                <span className="font-medium">Reference to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from reference pictures, videos and audio tracks.
+                  Images, videos or audio as references.
                 </span>
               </span>
             </Button>
