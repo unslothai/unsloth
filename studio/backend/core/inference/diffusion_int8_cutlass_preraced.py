@@ -46,9 +46,15 @@ def seed_key(ckey: str, mem_gib: int) -> str:
     return "|".join(fields[:2] + [f"mem_gib={int(mem_gib)}"] + fields[2:])
 
 
+def mem_gib(total_bytes: int) -> int:
+    """A card's memory as the even GiB count it is sold by: CUDA reports 0.4-1 GiB under the label (an RTX 4090's
+    24 GiB reads ~23.6, an L4's ~22.0), so plain rounding would split one model across driver versions."""
+    return int(round(int(total_bytes) / 2**31)) * 2
+
+
 def _mem_gib(index: int) -> int:
     import torch
-    return int(round(torch.cuda.get_device_properties(index).total_memory / 2**30))
+    return mem_gib(torch.cuda.get_device_properties(index).total_memory)
 
 
 def _valid_hit(hit: Any) -> bool:
@@ -250,7 +256,9 @@ def _main(argv: Optional[list] = None) -> int:
 
     ap = argparse.ArgumentParser(description = "Export a card's race cache as pre-raced tables.")
     ap.add_argument("cache", help = "diffusion_int8_cutlass_race.json of a card that ran the race")
-    ap.add_argument("--mem-gib", type = int, required = True)
+    ap.add_argument(
+        "--mem-gib", type = int, required = True, help = "the card's memory, even GiB (``mem_gib``)"
+    )
     ap.add_argument("--out", required = True, help = "directory for the table files")
     ap.add_argument(
         "--source", default = "", help = "free text provenance (where and how it was raced)"

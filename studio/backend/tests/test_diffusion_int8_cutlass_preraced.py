@@ -103,6 +103,25 @@ def test_seed_key_drops_the_per_unit_fields_and_adds_memory():
     assert pre.seed_key(CKEY + "|paired_rows", 24) != key
 
 
+@pytest.mark.parametrize(
+    "mib, gib",
+    [
+        (24217, 24),
+        (23767, 24),
+        (22563, 22),
+        (24576, 24),
+        (16380, 16),
+        (15360, 16),
+        (40536, 40),
+        (81050, 80),
+        (8188, 8),
+    ],
+)
+def test_memory_reads_as_the_even_gib_label(mib, gib):
+    """CUDA reports a little under the label: one card model keeps one key across drivers."""
+    assert pre.mem_gib(mib * 2**20) == gib
+
+
 def test_an_exact_match_serves_the_shipped_winners_from_the_first_image(monkeypatch, card, caplog):
     _ship(card, _doc(pre.seed_key(CKEY, 24)))
     table: dict = {}
