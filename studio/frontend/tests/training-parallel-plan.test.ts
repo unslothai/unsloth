@@ -271,6 +271,28 @@ test("the plan request carries packing, which decides pipeline parallel", () => 
   assert.match(key, /s\.packing/);
 });
 
+test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const fields = hook.slice(
+    hook.indexOf("const PLAN_FIELDS"),
+    hook.indexOf("] as const"),
+  );
+  assert.match(fields, /"model_format"/);
+  assert.match(fields, /"model_local_path"/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.modelFormat/);
+  assert.match(key, /s\.modelLocalPath/);
+});
+
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {
   const all = [0, 1, 2, 3];
   const without2 = toggleGpuSelection(null, 2, all);
@@ -357,4 +379,38 @@ test("a refused choice shows only the refusal, not the mode it resolved to", () 
     line,
     /\{!plan\.error && \(\s*<div className="flex flex-wrap items-center gap-2">/,
   );
+});
+
+test("Auto offload becomes Off beside a layout that cannot block swap, a typed count is kept", async () => {
+  const { offloadForLayout } = await import("../src/features/training/lib/parallel-plan.ts");
+  for (const fields of [
+    { parallel_mode: "fsdp2" as const },
+    { parallel_mode: "tp" as const },
+    { parallel_mode: "pp" as const },
+    { parallel_mode: "cp" as const },
+    { parallel_mode: "ep" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,tp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp=1,cp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=true" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,tp_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,ep_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp_shard=2" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), 0, JSON.stringify(fields));
+    assert.equal(offloadForLayout(8, fields), 8, JSON.stringify(fields));
+  }
+  for (const fields of [
+    {},
+    { parallel_mode: "auto" as const },
+    { parallel_mode: "single" as const },
+    { parallel_mode: "layer_split" as const },
+    { parallel_mode: "ddp" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=0" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=off,tp_size=1" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
+  }
 });

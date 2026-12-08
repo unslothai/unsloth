@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
 
@@ -53,6 +54,8 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
+  gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -66,7 +69,7 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
@@ -146,6 +149,7 @@ export interface ValidateModelResponse {
   is_lora?: boolean;
   is_vision?: boolean;
   requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
   /** gpu-layers ceiling is this + 1, since llama.cpp counts the output layer. */
@@ -233,7 +237,7 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
   is_npu?: boolean;
@@ -281,6 +285,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -340,6 +345,8 @@ export interface LoadModelResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -362,7 +369,7 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
   /** What the resident NPU load asked FastFlowLM for; null is its default. */
@@ -417,6 +424,8 @@ export interface InferenceStatusResponse {
   serving_quants?: (string | null)[];
   resident_mib?: number | null;
   resident_on_gpu?: boolean | null;
+  /** A Vulkan llama.cpp's buffers, MiB by Vulkan ordinal. */
+  resident_vulkan_mib?: Record<string, number> | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
   multi_model_mode?: "off" | "fit" | "always";
   inference?: {
@@ -437,6 +446,7 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;
@@ -504,6 +514,8 @@ export interface InferenceStatusResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -549,6 +561,7 @@ export interface ApiMonitorEntry {
   context_length?: number | null;
   context_usage?: number | null;
   prompt_tokens?: number | null;
+  cached_prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   error?: string | null;
@@ -807,7 +820,6 @@ export interface OpenAIChatChunk {
     summary_failed?: boolean;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
-    boundary_tool_answer?: boolean;
     // discard a replayed boundary when its trim used more headroom than the current request
     boundary_headroom_ratio?: number;
     // the latest tool-loop message may be a tool result rather than a user message

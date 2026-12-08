@@ -27,6 +27,7 @@ export interface ProjectRecord {
   workingFolderStatus?: "ok" | "missing" | "replaced" | null;
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
+  sandboxWorkingFolder?: boolean;
   archived: boolean;
   createdAt: number;
   updatedAt: number;

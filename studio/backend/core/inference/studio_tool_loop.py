@@ -1660,7 +1660,7 @@ async def _stream_with_studio_tools(
         last_timings = None
         # Per turn: ids restart each turn, so a later call_0 is a new card.
         mcp_stamped_ids: set[str] = set()
-        healer = StreamToolCallHealer(heal_names, tools) if heal_names else None
+        healer = None
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
 
@@ -1719,6 +1719,16 @@ async def _stream_with_studio_tools(
                 if not isinstance(choice, dict):
                     yield line
                     continue
+                if heal_names and healer is None and choices:
+                    healer = StreamToolCallHealer(
+                        heal_names,
+                        tools,
+                        native = getattr(transport, "native_tool_format", None),
+                        skip_leading_think = True,
+                        prefilled_thought_closers = getattr(
+                            transport, "prefilled_thought_closers", ()
+                        ),
+                    )
 
                 delta = choice.get("delta")
                 delta = delta if isinstance(delta, dict) else {}
@@ -1726,6 +1736,8 @@ async def _stream_with_studio_tools(
                 reasoning = delta.get("reasoning_content")
                 if reasoning is None:
                     reasoning = delta.get("reasoning")
+                if healer is not None and isinstance(reasoning, str):
+                    healer.separate_reasoning_seen()
                 if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
                     turn.reasoning.append(reasoning)
                 content = delta.get("content")

@@ -307,6 +307,48 @@ _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
+_FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_weight_only_tokens", quant = True
+)
+
+
+def apply_fp8_weight_only(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str] = None,
+    *,
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Dequantise the family's fp8 weight-only Linears to dense bf16 (hosted and runtime builds stay bitwise equal)."""
+    if scheme != TQ_FP8:
+        return ()
+    tokens = _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS.get(str(family or "").strip().lower(), ())
+    if not tokens:
+        return ()
+    import torch
+
+    done = []
+    for fqn, module in transformer.named_modules():
+        weight = getattr(module, "weight", None)
+        if (
+            not isinstance(module, torch.nn.Linear)
+            or type(weight).__name__ != "Float8Tensor"
+            or not any(token in fqn for token in tokens)
+        ):
+            continue
+        with torch.no_grad():
+            dense = weight.dequantize().contiguous()
+        module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        done.append(fqn)
+    if done and logger is not None:
+        logger.info(
+            "diffusion.transformer_quant: %d fp8 linears weight-only on %s (%s)",
+            len(done),
+            family,
+            ", ".join(done),
+        )
+    return tuple(done)
+
 
 # Int8 PER-FAMILY row PADDING (``FamilyProfile.int8_pad_tokens``), the alternative to excluding a small-M Linear.
 # ``_int_mm``'s floor is a GEMM shape constraint, not a numerical one: padding the activation up to 32 rows, running
@@ -535,6 +577,9 @@ def guard_contiguous_activations(module: Any, *, logger: Any = None) -> int:
         return 0
     hooked = 0
     for _name, sub in named():
+        if callable(getattr(type(sub), "dequantized_weight", None)):
+            # Packed / stored Linears rebuild ``weight`` on each read (not MX / NVFP4); reading it decodes the layer.
+            continue
         weight = getattr(sub, "weight", None)
         if type(weight).__name__ not in _CONTIGUOUS_INPUT_WEIGHTS or getattr(
             sub, "_unsloth_contig_hook", False
@@ -561,8 +606,10 @@ def apply_zero_row_guard(
     logger: Any = None,
 ) -> tuple[str, ...]:
     """Guard zero-row-reachable quantized Linears; call AFTER quantization (else the first t2v render crashes). Every
-    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights."""
+    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights and the
+    family's fp8 weight-only Linears."""
     guard_contiguous_activations(transformer, logger = logger)
+    apply_fp8_weight_only(transformer, scheme, family, logger = logger)
     tokens = zero_row_tokens_for_scheme(scheme, family)
     if not tokens:
         return ()
@@ -691,6 +738,23 @@ _FAMILY_AUTO_BF16_WHEN_RESIDENT: dict[str, str] = _profile_table(
 
 def auto_bf16_when_resident_reason(family: Optional[str]) -> Optional[str]:
     return _FAMILY_AUTO_BF16_WHEN_RESIDENT.get(str(family or "").strip().lower())
+
+
+def auto_bf16_when_resident_cap_reason(
+    family: Optional[str], capability: Optional[tuple[int, int]]
+) -> Optional[str]:
+    if capability is None:
+        return None
+    return _CAP_AUTO_BF16_WHEN_RESIDENT.get((str(family or "").strip().lower(), tuple(capability)))
+
+
+# Measured on B200 (sm_100); qwen-image-2.1 is deliberately absent because int8 wins there.
+_SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this GPU (sm_100)"
+_CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
+    ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
+    ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+    ("ltx-2.5", (10, 0)): _SM100_INT8_SLOWER,
+}
 
 
 # Hosted-checkpoint auto order: int8 from Turing up (``torch._int_mm`` has no capability gate), then fp8, then bf16.
@@ -1723,6 +1787,48 @@ def rdna_explicit_int8_reason(target: Any, family: Optional[str]) -> Optional[st
     if not _rdna_compile_tier_proven(target):
         return None
     return "an explicit int8 request on RDNA is measured compiled"
+
+
+RDNA_EAGER_W8A8_REASON = "eager int8 W8A8 on the RDNA Triton kernels measured faster than eager weight-only int8 on gfx1151 Windows"
+
+
+def _rdna_triton_w8a8_ready(target: Any) -> bool:
+    """Whether the RDNA W8A8 Triton kernels (rotate + act quant, int8 GEMM) passed their eager probe on ``target``'s
+    card. Pure Triton: no Inductor, no compile probe. Kill switch UNSLOTH_NATIVE_INT8_RDNA_TRITON=0. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_native_w8a8_rdna as rdna
+
+        ordinal = getattr(target, "ordinal", None)
+        device = torch.device("cuda", int(ordinal)) if isinstance(ordinal, int) else None
+        return bool(rdna.prepare(device))
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the weight-only build
+        return False
+
+
+def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Why an explicit int8 request that takes no compiled RDNA tier (``rdna_explicit_int8_reason`` None: a failed or
+    switched-off compile probe, ``speed_mode`` eager, no Inductor) may read the family's hosted int8 ConvRot DiT
+    (``rocm_image_hosted_int8_reason``) and run it W8A8 on the eager RDNA Triton kernels, else None. Never a W8A8
+    quantise at load: without the hosted file the load keeps its weight-only build. Only families whose AUTO or
+    explicit table measured W8A8, on the measured archs, off Linux (measured on Windows; Linux keeps its tiers). Kill
+    switches UNSLOTH_NATIVE_INT8_ACT=0, UNSLOTH_NATIVE_INT8_RDNA_TRITON=0, UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0."""
+    if _sys.platform.startswith("linux"):
+        return None
+    name = str(family or "").strip().lower()
+    if name not in _FAMILY_RDNA_EXPLICIT_W8A8 and name not in _FAMILY_RDNA_AUTO_W8A8:
+        return None
+    if not _rocm_cuda(target) or not native_quant_host(target) or int8_act_disabled():
+        return None
+    if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
+        return None
+    if not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    # last: the only gate that touches the card (a one-off kernel probe, cached per card)
+    if not _rdna_triton_w8a8_ready(target):
+        return None
+    return RDNA_EAGER_W8A8_REASON
 
 
 # "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.

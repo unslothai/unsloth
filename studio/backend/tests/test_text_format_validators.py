@@ -3,6 +3,7 @@
 
 from core.data_recipe.text_format_validators import (
     JSON_VALIDATION_FN_MARKER,
+    _build_text_format_validation_function,
     MARKDOWN_VALIDATION_FN_MARKER,
     _validate_json_text,
     _validate_markdown_text,
@@ -105,3 +106,40 @@ def test_missing_values_fail_both_checks():
     for kind, expected in (("markdown", [False, False, False, True]), ("json", [False] * 4)):
         result = _build_text_format_validation_function(kind)(df)
         assert result["is_valid"].tolist() == expected, kind
+
+
+def test_json_validator_accepts_numpy_arrays_and_tuples_without_isna_crash():
+    import numpy as np
+    import pandas as pd
+
+    validator = _build_text_format_validation_function("json")
+    df = pd.DataFrame({"value": [np.array([1, 2, 3]), np.array([]), (1, 2)]})
+
+    result = validator(df)
+
+    assert result["is_valid"].tolist() == [True, True, True]
+
+
+def test_json_validator_rejects_nan_inside_numpy_array_without_raising():
+    import numpy as np
+    import pandas as pd
+
+    validator = _build_text_format_validation_function("json")
+    df = pd.DataFrame({"value": [np.array([1.0, float("nan")])]})
+
+    result = validator(df)
+
+    assert result["is_valid"].tolist() == [False]
+    assert result["error_message"].iloc[0]
+
+
+def test_json_validator_checks_every_target_column():
+    import pandas as pd
+
+    validator = _build_text_format_validation_function("json")
+    df = pd.DataFrame({"a": ['{"ok": 1}', '{"ok": 2}'], "b": ['{"ok": 3}', "{bad"]})
+
+    result = validator(df)
+
+    assert result["is_valid"].tolist() == [True, False]
+    assert "b" in result["error_message"].iloc[1]

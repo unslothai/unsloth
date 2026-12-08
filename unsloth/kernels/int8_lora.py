@@ -66,6 +66,8 @@ INT8_LORA_STATS = {
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
+    "dgrad_int_mm": 0,
+    "dgrad_int_mm_chunked": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -100,12 +102,23 @@ def _one_pass_block(n) -> Optional[int]:
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
 # sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
+# sm_75 int8 input gradient (torch._int_mm + a register Walsh-Hadamard un-rotation); 0 = 16-bit GEMM on the weight.
+_SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 
 
 def _triton_version():
     import re
-    m = re.match(r"(\d+)\.(\d+)", getattr(triton, "__version__", "") if triton is not None else "")
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    m = re.match(
+        r"(\d+)\.(\d+)(?:\.(\d+))?",
+        getattr(triton, "__version__", "") if triton is not None else "",
+    )
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+
+def _blackwell_triton_floor(capability):
+    """Oldest Triton building tl.dot for sm_10x+: 3.2 aborts the process (past any try / except) on sm_100 / sm_120,
+    3.3.0 (torch 2.7.0's pin) fails the MLIR pipeline on sm_110 / sm_12x."""
+    return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
 _TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
@@ -218,9 +231,9 @@ def int8_lora_supported(device) -> Optional[str]:
         return None
     if capability < (8, 0):
         return "needs int8 tensor cores (compute capability 7.5+)"
-    if capability[0] >= 10 and _triton_version() < (3, 3):
-        # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120.
-        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton 3.3+)"
+    if capability[0] >= 10 and _triton_version() < _blackwell_triton_floor(capability):
+        floor = ".".join(map(str, _blackwell_triton_floor(capability)))
+        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton {floor}+)"
     return None
 
 
@@ -535,6 +548,50 @@ if triton is not None:
             o_ptr + row * K + offs, (q * tl.load(s_ptr + row)).to(o_ptr.dtype.element_ty), mask = mask
         )
 
+    @triton.jit
+    def _fwht_rows(
+        y,
+        BLOCK_M: tl.constexpr,  # rows of y
+        G: tl.constexpr,  # the Hadamard block
+        LOG_G: tl.constexpr,  # log2(G) butterfly stages
+    ):
+        # y [BLOCK_M, G] fp32 -> y @ H (Sylvester +-1, unnormalised). Each stage adds / subtracts the pairs that
+        # differ in the lowest index bit and moves that bit to the top, so after LOG_G stages the order is back.
+        for _ in tl.static_range(LOG_G):
+            a, b = tl.split(tl.reshape(y, (BLOCK_M, G // 2, 2)))
+            y = tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 2, 1)), (BLOCK_M, G))
+        return y
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_unrotate_epilogue_kernel(
+        acc_ptr,
+        as_ptr,
+        d_ptr,
+        c_ptr,
+        M,
+        K,
+        stride_d,
+        HAS_D: tl.constexpr,  # add d (the running input gradient)
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        G: tl.constexpr,  # the Hadamard block, fixed 128
+        LOG_G: tl.constexpr,  # log2(G) butterfly stages
+        BLOCK_M: tl.constexpr,  # rows per program
+    ):
+        # c[m, kblock] = (as[m] * acc[m, kblock]) @ H / sqrt(G) (+ d), acc = int32 product of the int8 codes
+        offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_k = tl.program_id(1).to(tl.int64) * G + tl.arange(0, G)
+        mask = offs_m[:, None] < M
+        acc = tl.load(acc_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask, other = 0)
+        y = acc.to(tl.float32) * tl.load(as_ptr + offs_m, mask = offs_m < M, other = 0.0)[:, None]
+        z = _fwht_rows(y, BLOCK_M, G, LOG_G) * INV_SQRT_G
+        if HAS_D:
+            z += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        tl.store(
+            c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
 
 def _device_ctx(t):
     return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
@@ -646,15 +703,24 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
     return q, s
 
 
+def _int_mm(a, b):
+    """torch._int_mm(a, b); cuBLAS int8 needs more than 16 rows, so fewer are padded to 17."""
+    M = a.shape[0]
+    if M > 16:
+        return torch._int_mm(a, b)
+    padded = a.new_zeros((17, a.shape[1]))
+    padded[:M] = a
+    return torch._int_mm(padded, b)[:M]
+
+
+# int8 codes are in [-127, 127]: 127^2 * 2^17 < 2^31, so no int32 GEMM sum over at most 2^17 terms overflows.
+_INT32_SAFE_REDUCE = 1 << 17
+
+
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
-    if M > 16:
-        acc = torch._int_mm(xq, wq.t())
-    else:  # cuBLAS int8 needs more than 16 rows: pad to 17
-        padded = xq.new_zeros((17, K))
-        padded[:M] = xq
-        acc = torch._int_mm(padded, wq.t())[:M]
+    acc = _int_mm(xq, wq.t())
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
@@ -670,6 +736,90 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
             xq.device.index,
             num_warps = 4,
         )
+    return out
+
+
+_UNROT_BLOCK_M = 16
+# sm_75 dgrad chunk (int8 dY codes + int32 product): <= 256 MB and <= free / 4; free memory read only above 32 MB.
+_DGRAD_ACC_BYTES = 1 << 28
+_DGRAD_FREE_SHARE = 4
+_DGRAD_QUERY_BYTES = 1 << 25
+
+
+def _dgrad_chunk_rows(
+    M,
+    N,
+    K,
+    free_bytes = None,
+):
+    bm = _UNROT_BLOCK_M
+    budget = _DGRAD_ACC_BYTES
+    if free_bytes is not None:
+        budget = min(budget, max(0, free_bytes) // _DGRAD_FREE_SHARE)
+    return max(bm, budget // (N + 4 * K) // bm * bm)
+
+
+def _free_device_bytes(device):
+    """Driver free memory plus what this process's caching allocator holds unused, within its memory fraction."""
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    usable = free + torch.cuda.memory_reserved(device) - allocated
+    # Studio caps the allocator via set_per_process_memory_fraction; torch without the getter stays uncapped.
+    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    try:
+        fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+    except Exception:
+        fraction = 1.0
+    if fraction < 1.0:
+        usable = min(usable, int(total * fraction) - allocated)
+    return usable
+
+
+def _dgrad_cublas(dy, wq, ws, wqt, delta):
+    """sm_75 int8 input gradient: dy [M, N] @ W (+ delta) with W = (wq * ws) @ H.T / sqrt(G) per 128 block."""
+    M, N = dy.shape
+    K = wq.shape[1]
+    # T4 cuBLASLt rejects the int8 NN layout: B must be column-major, so wq.T (cached, else copied here).
+    if wqt is None:
+        wqt = _fp8.fp8_transpose(wq)
+    out = torch.empty((M, K), device = dy.device, dtype = dy.dtype)
+    if delta is not None and delta.stride(-1) != 1:
+        delta = delta.contiguous()
+    d = delta if delta is not None else out
+    bm = _UNROT_BLOCK_M
+    rows = _dgrad_chunk_rows(M, N, K)
+    if (
+        min(M, rows) * (N + 4 * K) > _DGRAD_QUERY_BYTES
+        and not _compiling()
+        and not torch.cuda.is_current_stream_capturing()
+    ):
+        # no driver query while traced or captured: those keep the 256 MB cap
+        rows = _dgrad_chunk_rows(M, N, K, _free_device_bytes(dy.device))
+    if rows < M:
+        _count("dgrad_int_mm_chunked")
+    # dY scales are per row, so chunked codes equal the whole-tensor codes.
+    for m0 in range(0, M, rows):
+        m1 = min(M, m0 + rows)
+        dyq, dys = quantize_rows_scaled(dy[m0:m1], ws)
+        acc = _int_mm(dyq, wqt.t())
+        del dyq
+        with _device_ctx(dy):
+            _launch(
+                _int8_unrotate_epilogue_kernel,
+                ((m1 - m0 + bm - 1) // bm, K // GROUP),
+                (acc, dys, d[m0:m1], out[m0:m1], m1 - m0, K, d.stride(0)),
+                4,
+                {
+                    "HAS_D": delta is not None,
+                    "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
+                    "G": GROUP,
+                    "LOG_G": GROUP.bit_length() - 1,
+                    "BLOCK_M": bm,
+                },
+                dy.device.index,
+                num_warps = 4,
+            )
+        del acc
     return out
 
 
@@ -838,7 +988,10 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        # sm_75: no int8 dgrad (no fast un-rotation); 16-bit GEMM on the dequantized weight.
+        if _SM75_INT8_DGRAD:
+            _count("dgrad_int_mm")
+            return _dgrad_cublas(dy, wq, ws, wqt, delta)
+        # UNSLOTH_INT8_LORA_SM75_DGRAD=0: 16-bit GEMM on the dequantized weight.
         w = dequantize_weight(wq, ws, dy.dtype)
         return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
@@ -941,11 +1094,13 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return out
 
     def _int8_dgrad(self, dY, W):
-        """Int8 dgrad, except on sm_75 with a usable resident 16-bit master (exact and free)."""
+        """Int8 dgrad, except on sm_75 with its int8 dgrad off and a usable resident 16-bit master."""
         if not self._use_fp8(dY):
             return False
-        return not _arch(dY.device).cublas or (
-            W is None or self.offloaded or W.device != self.device
+        return (
+            not _arch(dY.device).cublas
+            or _SM75_INT8_DGRAD
+            or (W is None or self.offloaded or W.device != self.device)
         )
 
     def _use_fp8(self, X):
@@ -1085,6 +1240,10 @@ def eligible_base(module) -> Optional[str]:
     if module.out_features < GROUP:
         # Gated DeltaNet in_proj_a / in_proj_b (16 outputs) feed exponentials; an int8 tile would be mostly padding.
         return f"out_features {module.out_features} is below {GROUP}"
+    wide = max(module.in_features, module.out_features)
+    if wide > _INT32_SAFE_REDUCE:
+        # Forward reduces over in_features, dgrad over out_features, both in one int32 accumulator.
+        return f"{wide} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
     return None
 
 
@@ -1094,6 +1253,9 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
+        why = eligible_base(module)
+        if why is not None:
+            raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
         state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)

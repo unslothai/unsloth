@@ -301,6 +301,9 @@ jobs:
             --ignore=tests/test_media_auto_switch.py \
             --ignore=tests/test_pr5624_regressions.py \
             --ignore=tests/test_web_tools_overlap.py \
+            --ignore=tests/test_diffusion_int8_cutlass_quick_race.py \
+            --ignore=tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
+            --ignore=tests/test_diffusion_int8_cutlass_priced_race.py \
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that cannot share a worker
@@ -322,16 +325,31 @@ jobs:
             tests/test_profile_stats.py \
             tests/test_media_auto_switch.py \
             tests/test_pr5624_regressions.py \
-            tests/test_web_tools_overlap.py
+            tests/test_web_tools_overlap.py \
+            tests/test_diffusion_int8_cutlass_quick_race.py \
+            tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
+            tests/test_diffusion_int8_cutlass_priced_race.py
 
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
         # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
+        # The drafter and progress-callback tests need this step's unsloth_zoo and trl pin too.
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
         working-directory: studio/backend
         run: |
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
-          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py
+          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
+            tests/test_drafter_effective_labels.py \
+            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
+
+      - name: Studio vs Core parity on tiny models
+        # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        run: |
+          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          pip install 'bitsandbytes>=0.45' "$torchao_spec"
+          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
         if: matrix.scope == 'floor-spot-check'
@@ -401,20 +419,38 @@ jobs:
               --ignore=tests/kaggle
               --ignore=tests/security
               --ignore-glob=tests/test_[dimsu]*.py
+              --ignore-glob=tests/test_cpu*.py
+              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
+              --ignore-glob=tests/test_ge*.py
+              --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_to*.py
+              --ignore-glob=tests/test_w*.py
+              --ignore-glob=tests/test_y*.py
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
-          # rest-2 takes diffusion, kaggle, security and top-level test_d/i/m/s/u files as the
-          # catch-all neared its cap; no gloo or fsdp2 file starts with d, i, m, s or u, so the glob
-          # cannot take a file another shard names (tests/test_ci_repo_cpu_shards.py checks it).
-          - shard: rest-2
+          # Split from rest at its 2100 s cap.
+          - shard: rest-3
             selection: >-
               tests/diffusion
               tests/kaggle
-              tests/security
-              tests/test_[dimsu]*.py
+              tests/test_cpu*.py
+              tests/test_gc_skip_auto_dist_c*.py
+              tests/test_ge*.py
+              tests/test_gra*.py
+              tests/test_m[!u]*.py
+              tests/test_to*.py
+              tests/test_w*.py
+              tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
+          # Gloo files starting with d, i, m, s or u run here or in rest-3, not in distributed-cpu-ci.yml;
+          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
+          - shard: rest-2
+            selection: >-
+              tests/security
+              tests/test_[disu]*.py
+              tests/test_mu*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

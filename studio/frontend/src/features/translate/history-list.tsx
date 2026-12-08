@@ -26,7 +26,7 @@ import {
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -73,6 +73,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
   const locale = useLocale();
   // formatWhen reads the 12h/24h setting; subscribe so a Settings change still reaches the rows.
   useTimeFormat();
+  const zone = useTimeZone();
   const history = useTranslateStore((state) => state.history);
   const restore = useTranslateStore((state) => state.restore);
   const removeHistory = useTranslateStore((state) => state.removeHistory);
@@ -104,6 +105,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
     }
   };
   // Ordered by time either way, so entries of one date bucket are already adjacent.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: zone moves the date buckets.
   const groups = useMemo(() => {
     const now = Date.now();
     const out: {
@@ -119,7 +121,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
       else out.push({ key, bucket, items: [entry] });
     }
     return out;
-  }, [shown]);
+  }, [shown, zone]);
   const groupLabel = (bucket: DateBucket) =>
     bucket.kind === "older"
       ? new Date(bucket.year, bucket.month).toLocaleDateString(locale, {
@@ -128,14 +130,17 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
         })
       : t(BUCKET_LABELS[bucket.kind]);
   const formatWhen = (at: number, bucket: DateBucket["kind"]) =>
-    new Date(at).toLocaleString(
-      locale,
-      bucket === "today" || bucket === "yesterday"
-        ? withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale)
-        : bucket === "week"
-          ? { weekday: "long" }
-          : { month: "short", day: "numeric" },
-    );
+    bucket === "today" || bucket === "yesterday"
+      ? new Date(at).toLocaleString(
+          locale,
+          withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale),
+        )
+      : displayDay(at).toLocaleDateString(
+          locale,
+          bucket === "week"
+            ? { weekday: "long" }
+            : { month: "short", day: "numeric" },
+        );
 
   return (
     <section
