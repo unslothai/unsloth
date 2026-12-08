@@ -2887,7 +2887,6 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             gguf_files = whole
         if gguf_files:
             from hub.utils.gguf import prefer_standard_gguf
-
             best = prefer_standard_gguf(gguf_files[0].name, (f.name for f in gguf_files))
             return str(_local_gguf_load_path(p / best))
 
