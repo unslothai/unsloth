@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { modelErrorParts } from "@/lib/model-error-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import {
@@ -864,24 +869,29 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
   if (isGuardrailInstallRefusal(text)) {
     // Owner only: the install writes into Studio's own environment.
-    toast.error(COSMOS_GUARDRAIL_TITLE, {
+    trackLoadFailureToast(toast.error(COSMOS_GUARDRAIL_TITLE, {
       description: text,
       action: isAccountOwner()
         ? { label: "Install guardrail", onClick: () => void installCosmosGuardrail() }
         : undefined,
-    });
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
-  modelErrorToast(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 const COSMOS_GUARDRAIL_TITLE = "The Cosmos safety checker needs cosmos-guardrail";
@@ -2995,6 +3005,7 @@ function VideoGenerator({
         setStatusIfNewest(ticket, loaded);
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();

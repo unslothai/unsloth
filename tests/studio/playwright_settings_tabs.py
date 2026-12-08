@@ -34,6 +34,7 @@ TABS = [
     "connections",
     "library",
     "knowledge",
+    "import-export",
     "data",
     "api-keys",
     "remote-lan",

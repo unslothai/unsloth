@@ -199,9 +199,11 @@ from .diffusion_flux3 import (
     FLUX3_COMPONENTS,
     FLUX3_COMPONENT_FOLDERS,
     FLUX3_INDEX,
+    close_reference_scope as close_flux3_reference_scope,
     flux3_storage_dtype,
     is_flux3_family,
     load_flux3_pipeline,
+    open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from .diffusion_small_host import (
@@ -6887,8 +6889,6 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        cancel = cancel_event if cancel_event is not None else self._cancel_event
-
         def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
@@ -6903,7 +6903,8 @@ class DiffusionBackend:
         def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
             from core.inference.diffusion_download_pool import download_workers, run_downloads
 
-            # The picked encoders and VAE download together, like the base repo's files.
+            # Read here, not at plan time: a plan (download = False) must not touch the backend's cancel state.
+            cancel = cancel_event if cancel_event is not None else self._cancel_event
             return run_downloads(
                 [functools.partial(_resolve_hub, ref) for ref in refs],
                 cancel = cancel,
@@ -12923,6 +12924,10 @@ class DiffusionBackend:
                                     ),
                                     fp8_widen_chosen = self._fp8_widen_for(
                                         single_file_path, target, loras
+                                    ),
+                                    # a LoRA needs dense Linears: full-precision layers keep their runtime then
+                                    full_precision_storage = comfy_fp8_storage(
+                                        target, lora = _has_active_lora(loras)
                                     ),
                                 )
                                 comfy_compile = comfy_torchao_quantized(transformer)
@@ -19233,6 +19238,7 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
                 decode_restores: list = []
+                flux3_reference_scope = open_flux3_reference_scope()
                 try:
                     previewer = _start_previewer()
                     pending = list(chunks)
@@ -19514,6 +19520,8 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - bookkeeping must not mask the render's own error
                         pass
                     raise
+                finally:
+                    close_flux3_reference_scope(flux3_reference_scope)
                 if previewer is not None:
                     previewer.finish()
                 # A denoiser whose text length follows the prompt records no new prompt length after this render.
@@ -20835,8 +20843,17 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             "UNSLOTH_DIFFUSION_COMFY_MXFP8=0, or name the LoRA in the API load request (Unsloth then dequantizes "
             "those layers)."
         )
+    from .diffusion_comfy_quant import FULL_PRECISION_MM_ENV, full_precision_layers
     from .diffusion_grouped_int8 import GROUPED_PACKED_ENV, grouped_packed_layers
     from .diffusion_packed_block import PACKED_BLOCK_ENV, packed_block_layers
+
+    if full_precision_layers(getattr(pipe, "transformer", None)):
+        return (
+            "LoRA is not available on this load: the file declares full-precision matmuls for its quantized "
+            "layers and they are kept compact and widened per layer, which cannot carry adapters. Unset "
+            f"{FULL_PRECISION_MM_ENV}, or name the LoRA in the API load request (Unsloth then keeps those layers "
+            "on the quantized runtime)."
+        )
 
     if grouped_packed_layers(getattr(pipe, "transformer", None)):
         return (

@@ -8911,7 +8911,6 @@ class VideoBackend:
         # Read back per card, as it is recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)
         torch_accelerator = _install_accelerator_for(target.backend)
-        # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
         requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
         # Rung back to the replaced ROCm build, skipped when the Windows ROCm skip policy or a recorded
         # ROCm failure on this card says so.
@@ -16469,7 +16468,7 @@ class VideoBackend:
                         fps = key_fps,
                         steps = key_steps,
                         guidance = key_guidance,
-                        guidance_2 = guidance_2,
+                        guidance_2 = video_batch.batch_guidance_2(state.family, guidance_2),
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
                         first_frame = first_pil is not None,

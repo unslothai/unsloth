@@ -16,10 +16,15 @@ test("the compact face is the ring, unless there is no window to fill", () => {
 
 test("the bar hands every input to the state, batching flags included", () => {
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(
-    bar,
-    /\(\{ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2\.5, ringFirst = false, fitContent = false, breakdown = null, onOpen, \.\.\.input \}\) => \{\s*const t = useT\(\);\s*const pin = useClickPin\(pinOnClick\);\s*const state = deriveContextUsageBar\(input\);/,
-  );
+  assert.match(bar, /\.\.\.input\s*\n\}\) => \{/);
+  assert.match(bar, /const state = deriveContextUsageBar\(input\);/);
+});
+
+test("the chat header opens an interactive report in the selected thread runtime", () => {
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  assert.match(bar, /<PopoverContent[\s\S]*?\{renderPanel\(usage\)\}/);
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /<ChatRuntimeProvider[\s\S]*?createPortal\(\s*<LiveContextUsageBar[\s\S]*?<ContextPanel/);
 });
 
 test("the header shrinks the context bar before the model name", () => {

@@ -425,8 +425,9 @@ def stream_installer(
     job: Optional[dict] = None,
     job_lock: Optional[threading.Lock] = None,
     set_progress: Optional[Callable[[float], None]] = None,
+    reasons: Optional[list[str]] = None,
 ) -> bool:
-    """Run the installer, streaming its progress lines into job["progress"] (or through set_progress when given, e.g. a chained-phase progress window). Raises RuntimeError on timeout or a nonzero exit (with an output tail). Returns whether it said llama.cpp will run on the CPU, which it exits 0 on (#17663)."""
+    """Run the installer, streaming its progress lines into job["progress"] (or through set_progress when given, e.g. a chained-phase progress window). Raises RuntimeError on timeout or a nonzero exit (with an output tail). Returns whether it said llama.cpp will run on the CPU, which it exits 0 on (#17663). *reasons*, when given, receives the reason a successful run logged (an installer that kept the existing install exits 0 with one)."""
     if set_progress is None:
         assert job is not None and job_lock is not None
 
@@ -528,6 +529,10 @@ def stream_installer(
                 returncode, tail_lines, verdict_lines, hint_lines, env = env
             ),
         )
+    if reasons is not None:
+        reason = _installer_verdict(verdict_lines)
+        if reason:
+            reasons.append(reason)
     return runs_on_cpu
 
 

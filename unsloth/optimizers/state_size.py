@@ -160,6 +160,7 @@ def state_bytes_fn(
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
     rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
+    kwargs_built = options is not None
     options = options or {}
     layout = bnb_layout(name) if name not in _TORCHAO else None
     if layout is not None:
@@ -202,13 +203,14 @@ def state_bytes_fn(
         # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
         adamw_ids = _muon_adamw_ids(model, options)
-        eight_bit = bool(
-            options.get(
-                "momentum_8bit",
-                _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False),
-            )
+        muon = _sibling("muon")
+        explicit = options.get(
+            "momentum_8bit", _parsed_optim_args(muon, args).get("momentum_8bit", None)
         )
-        floor = _sibling("muon")._muon_8bit_min_numel() if eight_bit else 0
+        if explicit is None and kwargs_built:
+            explicit = False  # kwargs-built optimizer without the flag: class default
+        eight_bit = muon.resolve_momentum_8bit(args, model, explicit)
+        floor = muon._muon_8bit_min_numel() if eight_bit else 0
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:

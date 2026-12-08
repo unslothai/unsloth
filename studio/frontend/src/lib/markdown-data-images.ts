@@ -155,8 +155,15 @@ function literalTagPipeline(
 export function withLiteralUnknownTags(
   allowedTags: Record<string, string[]> = {},
   beforeHarden: Pluggable[] = [],
+  // Model cards inline icons as `data:image/svg+xml`; harden still only honors `data:image/*` on img.
+  { dataImages = false }: { dataImages?: boolean } = {},
 ): Pluggable[] {
-  return literalTagPipeline(allowedTags, [], beforeHarden, true);
+  return literalTagPipeline(
+    allowedTags,
+    dataImages ? ["data"] : [],
+    beforeHarden,
+    true,
+  );
 }
 
 export function withDataImageSupport(

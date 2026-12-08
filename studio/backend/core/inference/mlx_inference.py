@@ -3734,6 +3734,14 @@ def _usable_template(value):
     return isinstance(value, str) and value.strip() != ""
 
 
+def _python_renderer_flags(tokenizer) -> dict:
+    from core.inference.chat_template_helpers import renderer_reasoning_flags, renderer_tool_flags
+    return {
+        "renderer_reasoning": renderer_reasoning_flags(tokenizer),
+        "renderer_tools": renderer_tool_flags(tokenizer),
+    }
+
+
 def _native_template_source(tokenizer, processor):
     """The render target's template, so the editor's model default is the one generation really uses."""
     for target in _template_render_targets(tokenizer, processor):
@@ -7881,6 +7889,8 @@ class MLXInferenceBackend:
         # Captured before install so the shipped template is kept, from the render target, not the nested tokenizer, which would overwrite the processor template
         native_source = _native_template_source(self._tokenizer, self._processor)
         native_template = getattr(native_source, "chat_template", None)
+        # Also before install: probed afterwards, an override on a template-less tokenizer reads as its renderer.
+        renderer_flags = None if native_template else _python_renderer_flags(self._tokenizer)
         native_marks_audio = bool(
             chat_template_override
             and is_audio_input_type(_audio_type)
@@ -7995,7 +8005,7 @@ class MLXInferenceBackend:
             "cache_ram": self._prompt_cache_mib,
         }
         # Capture chat_template_info for the worker IPC reply and route capability classification.
-        self._populate_chat_template_info(model_name, native_template)
+        self._populate_chat_template_info(model_name, native_template, renderer_flags)
 
         # The worker owns fixed base weights until unload; adapter requests stay scoped.
         if not is_lora:
@@ -8176,6 +8186,7 @@ class MLXInferenceBackend:
         self,
         model_name: str,
         native_template = _TEMPLATE_NOT_CAPTURED,
+        renderer_flags = None,
     ) -> None:
         """Records the shipped template, not an override, since capability classification reads this one."""
         entry = self.models.get(model_name)
@@ -8195,8 +8206,9 @@ class MLXInferenceBackend:
             "processor_template": None,
             "renders_image": False,
             "accepts_multiple_images": False,
-            # Reasoning flags probed from a renderer with no template text.
+            # Reasoning and tool flags probed from a renderer with no template text.
             "renderer_reasoning": None,
+            "renderer_tools": None,
         }
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
@@ -8241,8 +8253,9 @@ class MLXInferenceBackend:
                         special[attr] = val
                 info["special_tokens"] = special
             elif tok is not None:
-                from core.inference.chat_template_helpers import renderer_reasoning_flags
-                info["renderer_reasoning"] = renderer_reasoning_flags(tok)
+                info.update(
+                    _python_renderer_flags(tok) if renderer_flags is None else renderer_flags
+                )
         except Exception as exc:
             logger.warning("MLX chat_template_info capture failed: %s", exc)
         entry["chat_template_info"] = info
