@@ -281,6 +281,19 @@ def test_an_ordinary_model_keeps_packing():
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 
+@pytest.mark.parametrize("per_document", [None, False, True])
+def test_a_model_that_splits_packed_rows_per_document_keeps_packing(per_document):
+    # DeepSeek-V4.1 carries row-blind modules but runs each packed document in its own row.
+    model = _Model(_blind_module("DeepseekV41Compressor"), model_type = "deepseek_v41")
+    if per_document is not None:
+        model._unsloth_packed_rows_per_document = per_document
+    _helper()(_trainer(), model)
+    if per_document is True:
+        assert not any(flag in model.__dict__ for flag in FLAGS)
+    else:
+        assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+
+
 def test_the_generated_trainer_defines_and_calls_the_check():
     src = SOURCE_PATH.read_text(encoding = "utf-8")
     assert f'RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource({HELPER}))' in src

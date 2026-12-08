@@ -2441,7 +2441,11 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         )
 
         config = getattr(unwrapped, "config", None)
-        blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
+        blocker = None
+        # A model that runs each packed document in its own row (DeepSeek-V4.1) is isolated despite row-blind
+        # modules; the leak probe below still checks it.
+        if getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is not True:
+            blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
         mixers = _iter_stateful_mixers(unwrapped) if blocker is None else ()
         wrapped = getattr(unwrapped, "_unsloth_varlen_forward_wrapped", False)
         packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
