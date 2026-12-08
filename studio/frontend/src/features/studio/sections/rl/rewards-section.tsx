@@ -347,11 +347,12 @@ export function RewardsSection(): ReactElement {
     }
     try {
       // The raw row and the run's role mapping: the backend builds each reward's inputs with
-      // training's own row conversion. An edited answer replaces the row's answer cell.
+      // training's own row conversion. An edited answer replaces the row's answer cell; with no
+      // row, the reference shown is what every reward compares against.
       const res = await previewRewards(
         rewards,
         completion,
-        referenceEdit,
+        previewRow ? referenceEdit : reference || null,
         previewRow,
         mapping,
       );
@@ -367,7 +368,7 @@ export function RewardsSection(): ReactElement {
     }
     // selectedRules stands in for the library entries, which change without the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rewards, completion, referenceEdit, previewRow, mapping, selectedRules]);
+  }, [rewards, completion, referenceEdit, reference, previewRow, mapping, selectedRules]);
 
   useEffect(() => {
     const timer = window.setTimeout(runPreview, 350);

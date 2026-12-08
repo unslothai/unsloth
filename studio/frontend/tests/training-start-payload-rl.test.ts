@@ -179,3 +179,15 @@ test("the drafter is sent for SFT only: its phase reads tokenized SFT rows", () 
     assert.equal(payload.drafter, undefined, trainingObjective);
   }
 });
+
+test("a text-diffusion model trains SFT even with GRPO selected", () => {
+  const payload = buildTrainingStartPayload(
+    { ...BASE, selectedModel: "GSAI-ML/LLaDA-8B-Instruct", trainingObjective: "grpo" },
+    null,
+  );
+  assert.equal(payload.objective, "sft");
+  assert.equal(
+    buildTrainingStartPayload({ ...BASE, trainingObjective: "grpo" }, null).objective,
+    "grpo",
+  );
+});

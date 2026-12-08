@@ -371,3 +371,19 @@ test("on a Mac a duplicated GRPO run loads its other settings for SFT", async ()
     usePlatformStore.setState({ deviceType: null });
   }
 });
+
+test("a duplicated SFT run replaces a GRPO draft's objective", async () => {
+  store.setState({ trainingObjective: "grpo", rlRoleMapping: { q: "prompt" } });
+  setAuthFetchHandler(() => modelResponse());
+  store.getState().restoreRunConfig({
+    model_name: "org/model",
+    hf_dataset: "org/data",
+    training_type: "LoRA/QLoRA",
+    learning_rate: "0.0002",
+  });
+  await settle();
+  const state = store.getState();
+  assert.equal(state.trainingObjective, "sft");
+  assert.deepEqual(state.rlRoleMapping, {});
+  assert.equal(buildTrainingStartPayload(state, null).objective, "sft");
+});
