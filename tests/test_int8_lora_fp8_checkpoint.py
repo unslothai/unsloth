@@ -281,12 +281,24 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert keep(
         "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = loader_utils.UNSLOTH_DEVICE_MAP
     )
-    # The capability is read on the GPU the model loads to, not the current device.
+    # The capability is read on the GPU the model loads to (cuda:0 is current here).
     monkeypatch.setattr(
-        torch.cuda, "get_device_capability", lambda index = None: (12, 0) if index == 0 else (8, 6)
+        torch.cuda,
+        "get_device_capability",
+        lambda index = None: (12, 0) if index in (0, None) else (8, 6),
     )
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
+    # An sm_80 current GPU with an sm_90 target: transformers would refuse the FP8 checkpoint on the current one.
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda index = None: (9, 0) if index == 1 else (8, 0)
+    )
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_capability",
+        lambda index = None: (12, 0) if index in (0, None) else (8, 6),
+    )
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = "cuda:1")
     # Without a host master the FP8 base is not converted (it would be rebuilt from FP8): load the 16-bit copy.
     from unsloth.kernels import fp8_lora

@@ -2710,6 +2710,9 @@ def _keep_fp8_checkpoint_for_int8(
         # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
         if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
             return False
+        # transformers 4.x validates the FP8 checkpoint against the current GPU, not the mapped one.
+        if tuple(torch.cuda.get_device_capability()) < (8, 9):
+            return False
         from transformers import AutoConfig
 
         config = AutoConfig.from_pretrained(
