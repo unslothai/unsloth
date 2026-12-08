@@ -92,7 +92,7 @@ def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
 ) -> Optional[tuple[str, bool]]:
     """(log line, warn) from Core's counters in the already imported kernel module; never imports torch or Unsloth.
-    Core counts only eagerly run GEMMs, so no share is claimed; compiled: a run where none counted still reports."""
+    Core counts only eagerly run GEMMs, so no share is claimed; compiled: warn when no base GEMM was counted."""
     if stats is None:
         import sys
 
