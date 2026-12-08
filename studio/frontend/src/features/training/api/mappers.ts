@@ -121,6 +121,16 @@ export function lowPrecisionSupported(
   );
 }
 
+/** Core's refusal text for a LoRA precision choice on this GPU, or null when it runs or is not reported yet. */
+export function loraPrecisionRefusal(
+  system: Pick<SystemInfoResponse, "lora_precision_support"> | null | undefined,
+  choice: "fp8_lora" | "gguf_int8_base",
+): string | null {
+  const entry = system?.lora_precision_support?.[choice];
+  if (!entry || entry.supported) return null;
+  return entry.reason || "Not available on this GPU.";
+}
+
 /** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
 export function int8FullFinetuningSupported(
   config: Parameters<typeof lowPrecisionSupported>[0] &

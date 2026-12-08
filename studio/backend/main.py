@@ -3218,6 +3218,23 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
+def _lora_precision_support() -> Optional[dict]:
+    """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
+    there is nothing to gate."""
+    try:
+        from utils.hardware import hardware
+
+        if not hardware.DETECTION_COMPLETE.is_set():
+            return None
+        if hardware.DEVICE != hardware.DeviceType.CUDA:
+            return {}
+        from core.training.low_precision import lora_precision_support
+
+        return lora_precision_support()
+    except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return {}
+
+
 def _int8_full_finetuning() -> bool:
     """Whether Full Finetuning may offer full_finetuning_precision 'int8'. Torch-free: an NVIDIA (not ROCm)
     backend, every card compute capability 8.0+, and a Core that ships the int8 training kernels."""
@@ -3444,6 +3461,7 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
+        "lora_precision_support": _lora_precision_support(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }
