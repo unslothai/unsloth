@@ -6607,6 +6607,7 @@ export const en = {
     mustDiffer: "New password must be different from your current password.",
     pleaseWait: "Please wait...",
     continueAsOwner: "Continue as owner",
+    signingInToHub: "Signing in to {name}",
     signInWithUsername: "Sign in with your username and password.",
     bootstrapping: "Auth is still bootstrapping the default admin account.",
     signInToChange:
