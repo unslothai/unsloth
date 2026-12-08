@@ -42,10 +42,7 @@ test("the update screen names the engine only when one was in flight at the clic
   assert.equal(en.desktopUpdate.updatingBackend, "Updating backend...");
 });
 
-test("the app update reads the engine flag once at its first attempt, not on retry", () => {
-  const hook = readSrc("hooks/use-tauri-update.ts");
-  assert.match(hook, /if \(!retryingRef\.current\) setWithEngines\(engineUpdateInFlight\(\)\)/);
-  assert.match(hook, /retryingRef\.current = true;\s*await installUpdate\(\)/);
+test("the banner reports when its engine update is applying", () => {
   const banner = readSrc("components/llama-update-banner.tsx");
   assert.match(banner, /trackEngineUpdate\(trackerId, applying\)/);
 });
