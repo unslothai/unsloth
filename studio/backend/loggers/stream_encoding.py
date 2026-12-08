@@ -31,7 +31,8 @@ def make_std_streams_encoding_safe() -> None:
         encoding = getattr(stream, "encoding", None)
         if (
             not encoding
-            or getattr(stream, "errors", None) != "strict"
+            # surrogateescape (C locale without coercion) only covers lone surrogates: still raises on "→".
+            or getattr(stream, "errors", None) not in ("strict", "surrogateescape")
             or _is_utf(str(encoding))
             or not hasattr(stream, "reconfigure")
         ):

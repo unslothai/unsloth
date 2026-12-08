@@ -371,7 +371,13 @@ class _CurrentStdoutLogger:
             except UnicodeEncodeError:
                 # A stream that kept the strict handler (no reconfigure) on a non-UTF console: escape, do not raise.
                 from .stream_encoding import encodable
-                stream.write(encodable(message, stream) + "\n")
+
+                safe = encodable(message, stream)
+                if (
+                    safe == message
+                ):  # a wrapper reporting a wider encoding than what failed underneath
+                    safe = message.encode("ascii", "backslashreplace").decode("ascii")
+                stream.write(safe + "\n")
             stream.flush()
 
     log = debug = info = warn = warning = msg

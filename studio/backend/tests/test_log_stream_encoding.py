@@ -128,3 +128,27 @@ def test_a_load_failure_is_stamped_even_when_its_log_line_cannot_print(monkeypat
         repo_id = "org/model", gguf_filename = None, hf_token = None, _load_token = backend._load_token
     )
     assert "gone" in (backend.load_progress().get("error") or "")
+
+
+def test_a_c_locale_surrogateescape_stdout_is_made_safe(monkeypatch):
+    """C locale without UTF-8 coercion: ascii + surrogateescape still raises on ordinary non-ASCII text."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(
+        raw, encoding = "ascii", errors = "surrogateescape", newline = "\n", write_through = True
+    )
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    make_std_streams_encoding_safe()
+    assert stream.errors == "backslashreplace"
+    structlog.PrintLogger(file = stream).msg(TEXT)
+    assert "\\u2192" in raw.getvalue().decode("ascii")
+
+
+def test_a_wrapper_reporting_utf8_over_a_narrow_stream_still_escapes(monkeypatch):
+    """A tee whose ``encoding`` says utf-8 while what it writes to is cp1252: the retry falls back to ASCII."""
+    stream = _NoReconfigure()
+    stream.encoding = "utf-8"
+    stream.write = lambda s, _out = stream.out: (s.encode("cp1252"), _out.append(s))
+    monkeypatch.setattr(sys, "stdout", stream)
+    _CurrentStdoutLogger().info(TEXT)
+    assert "\\u2192" in "".join(stream.out)

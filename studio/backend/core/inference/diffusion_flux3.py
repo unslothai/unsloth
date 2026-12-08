@@ -1486,11 +1486,6 @@ def load_flux3_pipeline(
     ``transformer`` / ``text_encoder`` let a quantised or pre-cast build hand in a component;
     the rest load from the repo's own subfolders. ``local_files_only`` keeps a load that was
     cleared as fully local from reaching the Hub (see diffusion_krea2.load_krea2_pipeline)."""
-    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
-    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
-
-    _guard_tokenizer_hub_probe()
-
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     if not flux3_available():
@@ -1499,6 +1494,11 @@ def load_flux3_pipeline(
         raise RuntimeError("FLUX.3 needs a diffusers build with the FLUX.3 modular blocks.")
     import diffusers
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
 
     token = hf_token or None
     common: dict[str, Any] = {"local_files_only": local_files_only, "cache_dir": _live_cache_dir()}

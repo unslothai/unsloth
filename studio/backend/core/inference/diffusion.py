@@ -10859,11 +10859,6 @@ class DiffusionBackend:
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
     ) -> dict[str, Any]:
-        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
-        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
-
-        _guard_tokenizer_hub_probe()
-
         with self._load_cancel_lock:
             if _load_token is None:
                 _load_token = self._load_token
@@ -10953,6 +10948,11 @@ class DiffusionBackend:
             logger.debug("dynamo pre-import skipped: %r", exc)
 
         import diffusers
+
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
 
         # diffusers hard-codes _tqdm_active = True and ignores env vars; silence it so it cannot corrupt logs.
         from loggers.config import quiet_third_party_progress_bars

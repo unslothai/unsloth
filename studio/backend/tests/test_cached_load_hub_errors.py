@@ -90,6 +90,10 @@ def test_hub_unanswered_classification():
     assert not reach.hub_unanswered(_http_error(401))
     assert not reach.hub_unanswered(_http_error(404))
     assert not reach.hub_unanswered(ValueError("bad json"))
+    httpx = pytest.importorskip("httpx")
+    assert reach.hub_unanswered(httpx.ReadError("reset"))
+    assert reach.hub_unanswered(httpx.RemoteProtocolError("closed early"))
+    assert not reach.hub_unanswered(httpx.ProxyError("proxy"))
 
 
 # --- transformers' Mistral regex probe -----------------------------------------------------------------------------

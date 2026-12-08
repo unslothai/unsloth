@@ -11809,11 +11809,6 @@ class VideoBackend:
         _te_bf16_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
-        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
-        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
-
-        _guard_tokenizer_hub_probe()
-
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
 
         if not isinstance(int8_attention, Int8Policy):
@@ -11888,6 +11883,11 @@ class VideoBackend:
 
         import diffusers
         import torch
+
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
 
         # diffusers hard-codes _tqdm_active=True, honours no env var; setup_logging cannot silence its bar.
         try:

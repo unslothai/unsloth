@@ -55,6 +55,14 @@ def hub_unanswered(exc: BaseException) -> bool:
     if connection_failed(exc):
         return True
     try:
+        import httpx
+
+        # A connection dropped mid-request (reset, TLS read / write, early close): no answer either. Not ProxyError.
+        if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+            return True
+    except ImportError:
+        pass
+    try:
         from huggingface_hub.errors import OfflineModeIsEnabled
         if isinstance(exc, OfflineModeIsEnabled):
             return True
