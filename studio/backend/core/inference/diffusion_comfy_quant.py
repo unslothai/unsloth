@@ -1087,11 +1087,13 @@ def _apply_key_map(
     dense_dtype: Optional[dict] = None,
     full_precision: Optional[set] = None,
     full_precision_sources: Any = (),
+    lazy_rows: Optional[dict] = None,
 ) -> dict:
     """``state`` (file keys) renamed and row-split by ``key_map``; kept layers become ``(codes, scale, group, format)``.
     A packed W4A8 / W6A8 source (``grouped_src``, by index into ``kept``) also lands in ``grouped_conv`` row-split
     the same way; ``full_precision`` collects the new names of the sources indexed in ``full_precision_sources``. Row selections are views where they are one contiguous run, so no layer is copied except a
-    reordered one."""
+    reordered one. A source whose codes are still undecoded (meta) lands in ``lazy_rows`` as
+    ``[(source index, first row, n rows)]`` under its new name."""
     import torch
 
     sources = {
@@ -1115,8 +1117,8 @@ def _apply_key_map(
             return parts[0]
         from .diffusion_single_file_converters import charge_host_ram
 
-        # a reordered selection (H3's [gate; value] fc1) is a full copy of the rows it joins
-        charge_host_ram(_nbytes(parts))
+        # a reordered selection (H3's [gate; value] fc1) is a full copy of the rows it joins (meta rows: none yet)
+        charge_host_ram(_nbytes(p for p in parts if not p.is_meta))
         return torch.cat(parts)
 
     converted: dict = {}
@@ -1131,6 +1133,10 @@ def _apply_key_map(
                 raise ValueError(f"{key}: row selection {rows} outside its {rows_total} rows")
             converted[new_key] = take(value, rows)
             index = index_of.get(key)
+            if lazy_rows is not None and isinstance(value, tuple) and value[0].is_meta:
+                lazy_rows[new_key] = [
+                    (index, int(r), int(n)) for r, n in (rows or [(0, rows_total)])
+                ]
             if full_precision is not None and index in full_precision_sources:
                 full_precision.add(new_key)
             if dense_dtype is not None and source_dtype and source_dtype.get(index) is not None:
@@ -1713,6 +1719,43 @@ def load_comfy_quant_transformer(
     # source index -> (packed codes, fp8 step bytes, codebook) of a W4A8 / W6A8 source a packed keep can hold
     grouped_src: dict = {}
     source_dtype: dict = {}  # source index -> the dtype ``keep_dtype`` names for its file key, if any
+    # converted weight name -> [(source index, first row, n rows)] of a kept-packed source not decoded (meta codes)
+    lazy_rows: dict = {}
+    lazy_src: dict = {}  # source index -> (layer, packed codes, fp8 step bytes, codebook) while a lazy name needs it
+    lazy_refs: dict = {}  # source index -> lazy names still holding rows of it
+
+    def _decode_lazy(index: int, first: int, n: int) -> Any:
+        from .diffusion_grouped_int8 import decode_host_bytes, decode_int8_torch
+
+        layer, qdata, steps, codebook = lazy_src[index]
+        charge_host_ram(decode_host_bytes(n, int(steps.shape[1]) * layer.group_size))
+        # row-wise decode: these rows are exactly the same rows of the whole layer's int8 grid
+        return decode_int8_torch(
+            qdata[first : first + n],
+            steps[first : first + n],
+            codebook,
+            layer.group_size,
+            layer.packed_bits,
+        )
+
+    def _release_lazy(name: str) -> Optional[list]:
+        segments = lazy_rows.pop(name, None)
+        for index in {i for i, _r, _n in segments or ()}:
+            lazy_refs[index] -= 1
+            if not lazy_refs[index]:
+                del lazy_refs[index], lazy_src[index]
+        return segments
+
+    def _lazy_codes(name: str) -> Any:
+        """The int8 grid of a converted weight whose packed rows did not stay packed, decoded now."""
+        segments = lazy_rows[name]
+        parts = [_decode_lazy(i, r, n) for i, r, n in segments]
+        _release_lazy(name)
+        if len(parts) == 1:
+            return parts[0]
+        charge_host_ram(_nbytes(parts))
+        return torch.cat(parts)
+
     dequantized = 0
     for layer in scan.layers.values():
         codes = state.pop(layer.name + ".weight")
@@ -1726,12 +1769,22 @@ def load_comfy_quant_transformer(
             if codebook is not None:
                 codebook = codebook.to(torch.float32)
             packed_parts = (codes, s_rel.view(torch.uint8), codebook)
-            from .diffusion_grouped_int8 import decode_host_bytes
-
-            charge_host_ram(
-                decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
-            )
-            codes = decode_int8_torch(codes, s_rel, codebook, layer.group_size, layer.packed_bits)
+            if grouped_packed:
+                # Kept packed: the int8 grid is only a shape until a layer turns out not to stay packed
+                # (``_lazy_codes``), so a meta tensor stands in and nothing is decoded here.
+                codes = torch.empty(
+                    (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
+                    dtype = torch.int8,
+                    device = "meta",
+                )
+            else:
+                from .diffusion_grouped_int8 import decode_host_bytes
+                charge_host_ram(
+                    decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
+                )
+                codes = decode_int8_torch(
+                    codes, s_rel, codebook, layer.group_size, layer.packed_bits
+                )
         elif layer.unit_scale:
             scale = torch.ones(1, dtype = torch.float32)
         else:
@@ -1765,6 +1818,7 @@ def load_comfy_quant_transformer(
         ) and not (extra is not None and key_map is not None):
             if packed_parts is not None and grouped_packed:
                 grouped_src[len(sources)] = packed_parts
+                lazy_src[len(sources)] = (layer, *packed_parts)
             if keep_dtype is not None:
                 # a quantized layer the family keeps at full precision (H3's fp32 heads) widens to that dtype
                 source_dtype[len(sources)] = keep_dtype(layer.name + ".weight")
@@ -1859,12 +1913,24 @@ def load_comfy_quant_transformer(
                 out[name] = _BlockWeight(fmt, blocks)
                 continue
             parts = [sources[i][1][r : r + n] for i, r, n in segments]
+            if any(p.is_meta for p in parts):
+                if all(p.is_meta for p in parts):
+                    lazy_rows[name] = [(i, r, n) for i, r, n in segments]
+                else:
+                    # rows of undecoded and decoded layers in one weight: decode the undecoded rows now
+                    parts = [
+                        _decode_lazy(i, r, n) if p.is_meta else p
+                        for p, (i, r, n) in zip(parts, segments)
+                    ]
             scale_parts = [
                 sources[i][2].reshape(-1, 1).expand(sources[i][1].shape[0], 1)[r : r + n]
                 for i, r, n in segments
             ]
-            # A split or rename is a row slice (no copy); a reorder copies the kept codes.
-            charge_host_ram((_nbytes(parts) if len(parts) > 1 else 0) + _nbytes(scale_parts))
+            # A split or rename is a row slice (no copy); a reorder copies the kept codes (meta rows: none yet).
+            charge_host_ram(
+                (_nbytes(p for p in parts if not p.is_meta) if len(parts) > 1 else 0)
+                + _nbytes(scale_parts)
+            )
             codes = parts[0] if len(parts) == 1 else torch.cat(parts)
             scale = torch.cat(scale_parts)
             if name in wanted and tuple(wanted[name].shape) != tuple(codes.shape):
@@ -1900,6 +1966,7 @@ def load_comfy_quant_transformer(
             dense_dtype,
             full_precision,
             {i for i, (layer, *_rest) in enumerate(sources) if _full_precision(layer)},
+            lazy_rows,
         )
         for name, value in converted.items():
             if isinstance(value, tuple) and name in wanted:
@@ -1919,8 +1986,18 @@ def load_comfy_quant_transformer(
             charge_host_ram(8 * sum(int(codes.numel()) for _layer, codes, *_rest in sources))
             grouped_conv.clear()
             full_precision.clear()
+            lazy_rows.clear()
             converted = _convert_tagged(None)
     del state
+    # Converted weights now hold what they need of the sources (views); dropping the lists lets each source's codes
+    # go as its layer is built, and keeps only the packed sources an undecoded weight may still decode from.
+    for segments in lazy_rows.values():
+        for index in {i for i, _r, _n in segments}:
+            lazy_refs[index] = lazy_refs.get(index, 0) + 1
+    for index in [i for i in lazy_src if i not in lazy_refs]:
+        del lazy_src[index]
+    sources.clear()
+    grouped_src.clear()
     if fp16_keep:
         for key, value in list(converted.items()):
             if torch.is_tensor(value) and value.is_floating_point():
@@ -2028,8 +2105,13 @@ def load_comfy_quant_transformer(
                 bias = bias.to(dtype)
             grouped_keep[fqn] = (qdata, s_rel, scale, codebook, bits, group_size, group, bias)
             del converted[name]
+            _release_lazy(name)
             built[scheme] += 1
             continue
+        if codes.is_meta:
+            # its packed rows did not stay packed (a layer the int8 filter skips, rows one packed weight cannot
+            # hold): the int8 grid the decode-at-load route would have held, decoded only now
+            codes = _lazy_codes(name)
         if keep:
             if backend == "native":
                 native[fqn] = (codes, scale, group, scheme)
