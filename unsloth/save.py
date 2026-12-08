@@ -8450,11 +8450,7 @@ def unsloth_generic_save(
         _merge_stack = ExitStack()
         if not in_place:
             from unsloth.models.qat_expert_stacks import release_export_caches
-            from unsloth.models.nf4_embedding import nf4_weights_hidden
-
             _merge_stack.callback(release_export_caches)  # on success and on failure
-            # Frozen NF4 tables never differ on purpose: keep the checkpoint rows, not NF4-rounded ones.
-            _merge_stack.enter_context(nf4_weights_hidden(model))
         try:
             _gguf_resolver = (
                 None

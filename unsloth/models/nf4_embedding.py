@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Opt-in (UNSLOTH_NF4_EMBEDDING=1) NF4 storage for frozen, untied token tables under 4-bit LoRA.
-Lookups dequantize only the gathered rows; value reads of `weight` see the dequantized table, and
-assigning a new weight restores a plain 16-bit embedding."""
+"""Opt-in (UNSLOTH_NF4_EMBEDDING=1) NF4 storage for frozen, untied extra token tables (Gemma
+per-layer tables; never the vocab input table) under 4-bit LoRA. Lookups dequantize only the gathered
+rows; value reads of `weight` see the dequantized table; writes restore a plain 16-bit embedding."""
 
-import contextlib
 import copy
-import json
 import os
 import weakref
 import torch
@@ -19,7 +17,6 @@ __all__ = [
     "quantize_frozen_embeddings_nf4",
     "dequantize_nf4_embeddings",
     "is_nf4_embedding",
-    "nf4_weights_hidden",
 ]
 
 NF4_BLOCKSIZE = 64
@@ -174,7 +171,12 @@ class _NF4EmbeddingWeight(torch.Tensor):
         return f"NF4EmbeddingWeight(shape={tuple(self.shape)}, dtype={self.dtype}, device={self.device})"
 
 
-def _nf4_forward(self, input):
+def _nf4_forward(
+    self,
+    input = None,
+    input_ids = None,
+):
+    input = input_ids if input is None else input
     ids = input.reshape(-1).to(self.nf4_packed.device)
     packed = self.nf4_packed.index_select(0, ids)
     absmax = self.nf4_absmax.index_select(0, ids)
@@ -193,8 +195,6 @@ def _nf4_forward(self, input):
 def _nf4_weight_get(self):
     if "weight" in self._parameters:
         return self._parameters["weight"]
-    if self.__dict__.get("_nf4_hidden"):
-        return None
     return _NF4EmbeddingWeight(self)
 
 
@@ -367,37 +367,6 @@ def _shared_with_output(weight, model):
     return False
 
 
-def _config_ties(model):
-    config = getattr(model, "config", None)
-    text = config.get_text_config() if hasattr(config, "get_text_config") else config
-    return bool(
-        getattr(text, "tie_word_embeddings", False) or getattr(config, "tie_word_embeddings", False)
-    )
-
-
-def _input_table_matches_checkpoint(model, embeddings):
-    """Merged exports read a frozen NF4 table back from the checkpoint, so tables with rows the
-    checkpoint lacks (resized, or seeded by add_new_tokens) stay 16-bit."""
-    if any(getattr(m, "_need_to_train_embeddings", False) for m in model.modules()):
-        return False
-    weight = getattr(embeddings, "weight", None)
-    path = getattr(getattr(model, "config", None), "_name_or_path", None)
-    if weight is None or not path:
-        return False
-    try:
-        if os.path.isdir(path):
-            config_file = os.path.join(path, "config.json")
-        else:
-            from huggingface_hub import try_to_load_from_cache
-            config_file = try_to_load_from_cache(path, "config.json")
-        with open(config_file, "r", encoding = "utf-8") as f:
-            config = json.load(f)
-    except Exception:
-        return False
-    vocab = config.get("vocab_size", config.get("text_config", {}).get("vocab_size"))
-    return vocab == weight.shape[0]
-
-
 def quantize_frozen_embeddings_nf4(
     model,
     force = None,
@@ -416,11 +385,12 @@ def quantize_frozen_embeddings_nf4(
             or getattr(model, "vllm_engine", None) is not None
         ):
             return 0  # vLLM reads the 16-bit table directly
+    # The vocab table stays 16-bit: tokenizer fixes, pad zeroing and resizes edit it, and merged
+    # exports read its live rows. Extra tables (Gemma per-layer) are only ever read from disk.
     try:
         input_embeddings = model.get_input_embeddings()
     except Exception:
         input_embeddings = None
-    input_table_ok = force or _input_table_matches_checkpoint(model, input_embeddings)
     saved = 0
     converted = []
     for name, module in model.named_modules():
@@ -449,13 +419,15 @@ def quantize_frozen_embeddings_nf4(
             or name.endswith(".base_layer")
         ):
             continue
-        if module is input_embeddings and (not input_table_ok or _config_ties(model)):
+        if module is input_embeddings:
             continue
         try:
             before, after = _quantize_module(module)
         except torch.OutOfMemoryError:
             # Ranks must agree on the layout; a single process keeps the table 16-bit instead.
-            if torch.distributed.is_available() and torch.distributed.is_initialized():
+            if int(os.environ.get("WORLD_SIZE", "1")) > 1 or (
+                torch.distributed.is_available() and torch.distributed.is_initialized()
+            ):
                 raise
             continue
         saved += before - after
@@ -477,16 +449,3 @@ def quantize_frozen_embeddings_nf4(
                 f"{round(saved / 2**30, 2)} GB of VRAM."
             )
     return saved
-
-
-@contextlib.contextmanager
-def nf4_weights_hidden(model):
-    """NF4 tables report `weight = None` inside, so a merged export reads them from the checkpoint."""
-    modules = [m for m in model.modules() if is_nf4_embedding(m)]
-    for module in modules:
-        object.__setattr__(module, "_nf4_hidden", True)
-    try:
-        yield
-    finally:
-        for module in modules:
-            module.__dict__.pop("_nf4_hidden", None)
