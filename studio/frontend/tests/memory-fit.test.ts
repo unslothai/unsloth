@@ -770,6 +770,6 @@ test("a nearly empty card that the model fills says so, not that VRAM is in use"
   assert.equal(result.gpuPressured, true);
   assert.equal(
     result.advisory?.text,
-    "Needs nearly all of this GPU's memory. Auto will pick a shorter context to fit.",
+    "Will auto resize to fit.",
   );
 });

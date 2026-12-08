@@ -501,7 +501,7 @@ export function resolveMemoryAdvisory(
       return {
         tone: "muted",
         text: hasContextFloor(estimate)
-          ? "Needs nearly all of this GPU's memory. Auto will pick a shorter context to fit."
+          ? "Will auto resize to fit."
           : "Needs nearly all of this GPU's memory.",
       };
     }
