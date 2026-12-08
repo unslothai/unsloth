@@ -52,6 +52,117 @@ select_cuda_jit_tools() {
 }
 select_cuda_jit_tools || true
 
+# The CUDA 12.8 base ships a forward-compat libcuda (/usr/local/cuda-12.8/compat, driver 570). When the host driver is
+# older (535, 550, ...) the NVIDIA Container Toolkit loads it instead of the host's: bind-mounted into the library dir
+# (libnvidia-container's default cuda-compat-mode=mount) or put first in the loader cache (ldconfig mode). Forward
+# compat only works on data center GPUs: on GeForce and most RTX cards every CUDA call then fails with error 804, so
+# torch and llama.cpp see no GPU. CUDA 12 minor version compatibility already runs this image's 12.8 stack on the host's
+# own CUDA 12 driver, so when the compat libcuda fails and the host's works, load the host's.
+# UNSLOTH_CUDA_COMPAT: auto (default), 1 keeps the compat libcuda as is, 0 always uses the host driver.
+select_cuda_driver() {
+    local mode="${UNSLOTH_CUDA_COMPAT:-auto}" rm_ver="" first="" probe f conf shim
+    local host_lib="" host_ver="" host_rc="" compat_ver="" compat_rc=""
+    case "${mode}" in
+        1|on|true|yes) return 0 ;;
+        0|off|false|no) mode=off ;;
+        *) mode=auto ;;
+    esac
+    case "${CUDA_VISIBLE_DEVICES-unset}" in
+        ""|-1) return 0 ;;
+    esac
+    command -v nvidia-smi >/dev/null 2>&1 || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    # The kernel module's version names the host's libcuda (libcuda.so.<version>); any other libcuda is a compat copy.
+    rm_ver="$( { nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null || true; } | sed -n 1p | tr -d '[:space:]')"
+    if [[ ! "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        rm_ver="$(sed -n 's/.*Kernel Module[^0-9]*\([0-9][0-9.]*[0-9]\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -n 1 || true)"
+    fi
+    [[ "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 0
+    # cheap gate: the loader's first libcuda.so.1 already is the host's (every driver new enough) -> nothing to probe
+    first="$( { ldconfig -p 2>/dev/null || true; } | awk '/^[[:space:]]*libcuda\.so\.1 /{print $NF; exit}')"
+    [[ -n "${first}" ]] || return 0
+    [[ "$(readlink -f "${first}" 2>/dev/null || true)" == */libcuda.so."${rm_ver}" ]] && return 0
+    probe="$(python3 -I -S - "${rm_ver}" "${NVIDIA_CTK_LIBCUDA_DIR:-}" <<'PY' 2>/dev/null || true
+import os, re, subprocess, sys
+
+def probe(lib):
+    """(driver CUDA version, cuInit rc, file loaded) for one libcuda, in a child so a failed init cannot poison the next"""
+    code = ("import ctypes, os, sys; l = ctypes.CDLL(sys.argv[1]); v = ctypes.c_int(); l.cuDriverGetVersion(ctypes.byref(v)); "
+            "rc = l.cuInit(0); f = [x.split()[-1] for x in open('/proc/self/maps') if 'libcuda.so' in x]; "
+            "print(v.value, rc, os.path.realpath(f[0]) if f else '-')")
+    try:
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, lib], capture_output = True, text = True, timeout = 60)
+        ver, rc, path = out.stdout.split()
+        return int(ver), int(rc), path
+    except Exception:
+        return None
+
+rm_ver, hint = sys.argv[1], sys.argv[2]
+want = "libcuda.so." + rm_ver
+d = probe("libcuda.so.1")
+if not d or os.path.basename(d[2]) == want:
+    sys.exit(0)
+try:
+    cache = subprocess.run(["ldconfig", "-p"], capture_output = True, text = True, timeout = 30).stdout
+except Exception:
+    cache = ""
+dirs = [hint] if hint else []
+dirs += [os.path.dirname(m.group(2)) for m in re.finditer(r"^\s*libcuda\.so\.1 \(([^)]*)\) => (\S+)$", cache, re.M) if "64" in m.group(1)]
+dirs += ["/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib"]
+host = next((os.path.join(x, want) for x in dirs if os.path.isfile(os.path.join(x, want))), None)
+h = probe(host) if host else None
+if not h:
+    sys.exit(0)
+print("compat_ver=%d compat_rc=%d host_lib=%s host_ver=%d host_rc=%d" % (d[0], d[1], host, h[0], h[1]))
+PY
+)"
+    [[ -n "${probe}" ]] || return 0
+    for f in ${probe}; do
+        case "${f}" in
+            host_lib=*) host_lib="${f#*=}" ;;
+            compat_ver=*) compat_ver="${f#*=}" ;;
+            compat_rc=*) compat_rc="${f#*=}" ;;
+            host_ver=*) host_ver="${f#*=}" ;;
+            host_rc=*) host_rc="${f#*=}" ;;
+        esac
+    done
+    local host_cuda="$((host_ver / 1000)).$(((host_ver % 1000) / 10))" compat_cuda="$((compat_ver / 1000)).$(((compat_ver % 1000) / 10))"
+    if [[ "${mode}" == "auto" ]]; then
+        if [[ "${compat_rc}" == "0" ]]; then
+            echo "Unsloth: host driver ${rm_ver} supports CUDA ${host_cuda}; using the image's CUDA ${compat_cuda} forward-compat driver (this GPU supports it)." >&2
+            return 0
+        fi
+        # host_ver >= 12000: a pre-12 driver cannot run this image's CUDA 12 stack either way
+        [[ "${host_rc}" == "0" && "${host_ver}" -ge 12000 ]] || return 0
+    fi
+    # A directory holding only the host libcuda, searched first: LD_LIBRARY_PATH for everything started from here, and,
+    # as root, the loader cache too (the compat dir dropped), so `docker exec` shells get it as well.
+    if [[ -w /etc/ld.so.conf.d ]] && command -v ldconfig >/dev/null 2>&1; then
+        shim=/usr/local/lib/unsloth-host-libcuda
+    else
+        shim="${TMPDIR:-/tmp}/unsloth-host-libcuda"
+    fi
+    mkdir -p "${shim}" && ln -sf "${host_lib}" "${shim}/libcuda.so.1" && ln -sf "${host_lib}" "${shim}/libcuda.so" || return 0
+    if [[ "${shim}" == /usr/local/lib/unsloth-host-libcuda ]]; then
+        for conf in /etc/ld.so.conf.d/*.conf; do
+            [[ -f "${conf}" ]] && grep -qE '^/.*/compat/?$' "${conf}" || continue
+            sed -i -E 's@^(/.*/compat/?)$@# disabled by unsloth-entrypoint (UNSLOTH_CUDA_COMPAT): \1@' "${conf}"
+        done
+        printf '%s\n' "${shim}" > /etc/ld.so.conf.d/000-unsloth-host-libcuda.conf
+        ldconfig || true
+    fi
+    export LD_LIBRARY_PATH="${shim}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    if [[ "${mode}" == "off" ]]; then
+        echo "Unsloth: UNSLOTH_CUDA_COMPAT=0, using the host driver ${rm_ver} (CUDA ${host_cuda}) instead of the image's CUDA ${compat_cuda} forward-compat driver." >&2
+    else
+        echo "Unsloth: host driver ${rm_ver} supports CUDA ${host_cuda}, older than this image's CUDA ${compat_cuda}. The image's forward-compat driver failed on this GPU (CUDA error ${compat_rc}; it only works on data center GPUs), so using the host driver: CUDA 12 minor version compatibility runs the image's CUDA ${compat_cuda} stack on it. Set UNSLOTH_CUDA_COMPAT=1 to keep the forward-compat driver." >&2
+    fi
+    if [[ "${host_ver}" -lt 12040 ]]; then
+        echo "WARNING: host driver supports CUDA ${host_cuda}; the bundled llama.cpp needs CUDA 12.4 (driver 550) or newer, so GGUF inference and Unsloth Studio chat fail on the GPU until the driver is upgraded. Training works." >&2
+    fi
+}
+select_cuda_driver || true
+
 # Hand root:root downloads in a host-owned HF cache mount back to its owner, keeping group root rwX for Studio's
 # capability-less uid 0 tool sandbox; that sandbox writes this cache, hence fd-relative no-follow updates only.
 hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
@@ -266,7 +377,7 @@ if not torch.cuda.is_available():
     print("ERROR: torch.cuda.is_available() is False despite nvidia-smi working.")
     print()
     print("This image bakes in CUDA 12.8, so the host driver MUST be:")
-    print("  >= 570.26   (toolkit floor for cu128, applies to every GPU)")
+    print("  >= 550.54   (CUDA 12.4; runs the CUDA 12.8 stack through minor version compatibility)")
     print()
     print("Two GPUs need an even newer driver because their launch driver was")
     print("released after cu128's:")

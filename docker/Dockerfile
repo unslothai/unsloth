@@ -423,6 +423,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # SASS coverage as the builder (10.3 omitted; cu12.8 can't emit it).
     TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX"
 
+# The base's NVIDIA_REQUIRE_CUDA ("cuda>=12.8" or a data center brand on 470/535/550/560/565) makes the toolkit's
+# `--gpus` hook refuse to create the container on a GeForce / RTX host with a driver older than 570 ("requirement
+# error: unsatisfied condition: cuda>=12.8"). CUDA 12 minor version compatibility runs this image's 12.8 torch on any
+# CUDA 12 driver, and select_cuda_driver in entrypoint.sh drops the 12.8 forward-compat libcuda where the GPU rejects
+# it. The floor is 12.4 (R550), not 12.0: the llama.cpp prebuilt's compressed fatbins fail to load below it (#12842,
+# studio/prebuilt_core.py). The base's 470 and 535 data center clauses stay (forward compat there); 550+ meet cuda>=12.4.
+ENV NVIDIA_REQUIRE_CUDA="cuda>=12.4 brand=unknown,driver>=470,driver<471 brand=grid,driver>=470,driver<471 brand=tesla,driver>=470,driver<471 brand=nvidia,driver>=470,driver<471 brand=quadro,driver>=470,driver<471 brand=quadrortx,driver>=470,driver<471 brand=nvidiartx,driver>=470,driver<471 brand=vapps,driver>=470,driver<471 brand=vpc,driver>=470,driver<471 brand=vcs,driver>=470,driver<471 brand=vws,driver>=470,driver<471 brand=cloudgaming,driver>=470,driver<471 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536"
+
 # System packages needed by the notebooks:
 #   zstd    Ollama installer (`curl ollama.com/install.sh | sh`) extracts a zstd tarball
 #   ffmpeg  torchcodec dlopens system FFmpeg libs (not bundled in the wheel)
