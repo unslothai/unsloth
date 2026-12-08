@@ -319,3 +319,10 @@ def test_auto_says_why_muon_skips_expert_parallel(optim):
         assert plan["mode"] != "ep" and said, plan
     else:
         assert plan["mode"] == "ep" and not said, plan
+
+
+def test_muon_note_only_when_adamw_would_get_expert_parallel():
+    model = _moe(20.0, shard = 11.0, ep_blocker = "experts cannot be sharded for this family")
+    plan = pp.plan({"parallel_mode": "auto", "optim": "muon"}, _host(), model)
+    assert plan["mode"] != "ep", plan
+    assert not any("Expert parallel is off" in note for note in plan.get("notes") or []), plan
