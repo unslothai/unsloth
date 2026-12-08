@@ -430,3 +430,20 @@ def test_strict_engage_lets_an_automatic_pick_convert_nothing(monkeypatch):
     # A requested recipe that converts nothing still fails under strict engagement.
     with pytest.raises(P.EngagementError):
         f8t.enable_fp8_lora(torch.nn.Sequential(), f8t.INT8_LORA_RECIPE, allow_cpu = True)
+
+
+def test_auto_rechecks_free_vram_after_the_adapters(monkeypatch, capsys):
+    # The load-time check ran before PEFT allocated the adapters: conversion must still fit afterwards.
+    from unsloth.kernels import fp8_lora as FL
+
+    monkeypatch.setattr(FL, "offload_supported", lambda: True)
+    monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: torch.device("cuda", 0))
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda index: 1 << 20, raising = False)
+    model = _lora(False)
+    model.base_model.model._unsloth_int8_lora_auto = True
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
+    assert "no longer covers" in capsys.readouterr().out
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda index: 1 << 40, raising = False)
+    model = _lora(False)
+    model.base_model.model._unsloth_int8_lora_auto = True
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True)

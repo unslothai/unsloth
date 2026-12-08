@@ -415,15 +415,21 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
 def test_auto_classes(monkeypatch, capability, name, ok):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: name)
-    qwen3 = types.SimpleNamespace(config = types.SimpleNamespace(model_type = "qwen3"))
+    qwen3 = types.SimpleNamespace(
+        config = types.SimpleNamespace(model_type = "qwen3", hidden_size = 4096)
+    )
     assert gp._gguf_int8_auto_class_ok("cuda:0", qwen3) is ok
 
 
-@pytest.mark.parametrize("model_type, ok", [("qwen3", True), ("gemma4", False), (None, False)])
-def test_auto_on_a100_only_for_measured_families(monkeypatch, model_type, ok):
+@pytest.mark.parametrize(
+    "model_type, hidden, ok",
+    [("qwen3", 4096, True), ("qwen3", 1024, False), ("gemma4", 4096, False), (None, 4096, False)],
+)
+def test_auto_on_a100_only_for_measured_families(monkeypatch, model_type, hidden, ok):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SXM4-80GB")
-    model = types.SimpleNamespace(config = types.SimpleNamespace(model_type = model_type))
+    config = types.SimpleNamespace(model_type = model_type, hidden_size = hidden)
+    model = types.SimpleNamespace(config = config)
     assert gp._gguf_int8_auto_class_ok("cuda:0", model) is ok
     # sm_89 stays any family, as measured before.
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))

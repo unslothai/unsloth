@@ -1061,11 +1061,12 @@ def _gguf_int8_auto_class_ok(device, model = None):
 
         index = torch.device(device).index or 0
         if any_card == "datacenter":
-            from .float8_training import INT8_LORA_AUTO_DATACENTER_FAMILIES, _int8_auto_family
-            family = _int8_auto_family(getattr(model, "config", None))
+            from .float8_training import int8_lora_auto_datacenter_refusal
+
+            # The measured card's dense-model cutoffs (family, hidden size, MoE).
             return (
                 _datacenter_entry(index, capability) is not None
-                and family in INT8_LORA_AUTO_DATACENTER_FAMILIES
+                and int8_lora_auto_datacenter_refusal(getattr(model, "config", None), index) is None
             )
         return bool(_is_geforce(index))
     except Exception:
