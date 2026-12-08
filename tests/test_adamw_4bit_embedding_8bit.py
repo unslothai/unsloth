@@ -314,3 +314,19 @@ def test_parallel_planner_prices_8bit_embedding_state():
     args.optim_args = "unsloth_adamw_4bit=1,embedding_bits=4"
     assert P._adamw_4bit_embedding_bytes(args, model, "adamw_4bit_unsloth") == {}
     assert P._adamw_4bit_embedding_bytes(args, model, "adamw_8bit") == {}
+
+
+def test_load_keeps_the_live_group_state_bits():
+    torch.manual_seed(4)
+    p = torch.nn.Parameter(torch.randn(64, 256))
+    opt = A.AdamW4bit([{"params": [p]}], lr = 1e-3)
+    p.grad = torch.randn_like(p)
+    opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    opt8 = A.AdamW4bit([{"params": [q], "optim_bits": 8}], lr = 1e-3)
+    opt8.load_state_dict(copy.deepcopy(opt.state_dict()))
+    assert opt8.param_groups[0]["optim_bits"] == 8 and "state1" in opt8.state[q]
+
+
+def test_bitsandbytes_32bit_state_names_are_not_read_as_8bit():
+    assert A._saved_bits({"state1": torch.zeros(4), "state2": torch.zeros(4)}) is None

@@ -138,7 +138,9 @@ def _store_8bit(st, key, x, e0, e1, code):
 
 
 def _saved_bits(st):
-    return 4 if "m_codes" in st else 8 if "state1" in st else None
+    if "m_codes" in st:
+        return 4
+    return 8 if "state1" in st and "absmax1" in st and "qmap1" in st else None
 
 
 def _step_8bit_torch(
@@ -665,8 +667,9 @@ class AdamW4bit(torch.optim.Optimizer):
             and _triton_dtype_ok(p)
             and base == 0
         ):
-            from ..kernels.adam8bit_blockwise import MultiTensorPlan, bump_versions
             try:
+                from ..kernels.adam8bit_blockwise import MultiTensorPlan, bump_versions
+
                 # Built per step (one or two embeddings): a cached plan would pin state offload's staged views.
                 plan = MultiTensorPlan([p], [{**st, "step": int(st["step"]) - 1}], [0], True)
                 plan.set_grads([g])
@@ -963,11 +966,17 @@ class AdamW4bit(torch.optim.Optimizer):
         held = {n: self.__dict__[n] for n in names if n in self.__dict__}
         for n in held:
             setattr(self, n, type(held[n])())
+        # torch copies the saved group options over the live ones: the live state precision (optim_bits) stays.
+        live_bits = [group.get("optim_bits") for group in self.param_groups]
         try:
             super().load_state_dict(light)
         finally:
             for n, hooks in held.items():
                 setattr(self, n, hooks)
+        for group, value in zip(self.param_groups, live_bits):
+            group.pop("optim_bits", None)
+            if value is not None:
+                group["optim_bits"] = value
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
         slots = self._slots()
         count = max(len(self.__dict__.get("_param_order", {})), len(slots))
