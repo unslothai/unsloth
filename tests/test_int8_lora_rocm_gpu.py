@@ -15,7 +15,9 @@ import torch
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.version.hip is None,
+        # AMD SDK wheels (2.9.0+rocmsdk...) leave torch.version.hip unset; the version tag still names ROCm.
+        not torch.cuda.is_available()
+        or (torch.version.hip is None and "rocm" not in str(torch.__version__).lower()),
         reason = "needs an AMD GPU on ROCm torch",
     ),
 ]

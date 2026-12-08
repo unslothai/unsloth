@@ -58,8 +58,13 @@ def fp8_lora_available(device = None) -> Tuple[bool, str]:
     if dev is None:
         return False, why
     try:
+        import contextlib
+        import io
         from ..models.float8_training import resolve_fp8_lora
-        resolve_fp8_lora("fp8_lora", gpu = _gpu_class_of(dev))
+
+        # A question, not a load: drop the resolver's "running it as requested" note.
+        with contextlib.redirect_stdout(io.StringIO()):
+            resolve_fp8_lora("fp8_lora", gpu = _gpu_class_of(dev))
     except ValueError as exc:  # PrecisionRefused is a ValueError
         return False, str(exc)
     except Exception as exc:

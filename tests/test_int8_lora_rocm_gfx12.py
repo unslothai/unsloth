@@ -202,6 +202,11 @@ def test_torchrun_automatic_map_resolves_on_the_local_rank(monkeypatch):
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("LOCAL_RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")
+    from unsloth.models import loader_utils as _lu
+
+    monkeypatch.setattr(
+        _lu, "_visible_device_count", lambda: 2
+    )  # a 1-GPU host would wrap rank 1 to 0
     from unsloth.models import loader_utils
 
     assert f8t._target_cuda_index(loader_utils.DEFAULT_DEVICE_MAP) == 1
@@ -229,3 +234,23 @@ def test_int8_lora_keyword_counts_as_an_explicit_request(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert f8t.int8_lora_auto_expected(device = 0) is False
     assert f8t.int8_lora_auto_expected(device = 0, explicit = True) is True
+
+
+def test_explicit_keyword_is_not_cancelled_by_the_auto_opt_out(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "0")
+    monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert f8t.int8_lora_auto_expected(device = 0) is False
+    assert f8t.int8_lora_auto_expected(device = 0, explicit = True) is True
+
+
+def test_fp8_availability_query_prints_nothing(monkeypatch, capsys):
+    import unsloth.precision.availability as av
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(av, "_gpu_class_of", lambda device: "sm100")
+    P.fp8_lora_available()
+    assert capsys.readouterr().out == ""

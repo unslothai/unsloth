@@ -855,7 +855,7 @@ def int8_lora_auto_expected(
     explicit: float8_training = 'int8_lora' was passed, read like UNSLOTH_LORA_BASE_INT8=1."""
     import os
     try:
-        if int8_lora_disabled():
+        if not explicit and int8_lora_disabled():
             return False
         if full_finetuning or qat_scheme is not None or fast_inference:
             return False
