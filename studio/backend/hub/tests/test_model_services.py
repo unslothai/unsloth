@@ -7937,6 +7937,90 @@ def test_metadata_file_without_a_hash_still_counts_toward_a_cached_copy(
         assert result["progress"] == 1.0, result
 
 
+@pytest.mark.parametrize("layout", ["copy", "symlink"])
+def test_hashless_file_in_an_older_snapshot_is_not_the_target_revisions(
+    monkeypatch, tmp_path, layout
+):
+    """A file with no hash to check is credited only in the snapshot refs/main names, at its declared size."""
+    entry = tmp_path / "models--Org--Model-GGUF"
+    blobs = entry / "blobs"
+    old = entry / "snapshots" / ("a" * 40)
+    new = entry / "snapshots" / ("b" * 40)
+    for snap in (old, new):
+        (snap / "Q4_K_M").mkdir(parents = True)
+    blobs.mkdir()
+    (blobs / "weighthash").write_bytes(b"x" * 1000)
+    for snap in (old, new):
+        os.symlink("../../../blobs/weighthash", snap / "Q4_K_M" / "m-Q4_K_M.gguf")
+    # Only the older snapshot holds the companion, and not at the target's size.
+    if layout == "copy":
+        (old / "mmproj-F16.gguf").write_bytes(b"y" * 440)
+    else:
+        (blobs / ("e" * 40)).write_bytes(b"y" * 440)
+        os.symlink("../../blobs/" + "e" * 40, old / "mmproj-F16.gguf")
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("b" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    files = (
+        download_manifest.ExpectedFile("Q4_K_M/m-Q4_K_M.gguf", 1000, "weighthash"),
+        download_manifest.ExpectedFile("mmproj-F16.gguf", 400, None),
+    )
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        registry = _running_registry(1000),
+        metadata_resolver = lambda *_a: (1400, frozenset({"weighthash"})),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path or path.startswith("mmproj"),
+        expected_files_resolver = lambda *_a: files,
+    )
+
+    assert result["downloaded_bytes"] == 0, result
+    assert result["expected_bytes"] == 400, result
+
+
+def test_mlx_progress_keeps_counting_only_this_revisions_blobs(monkeypatch, tmp_path):
+    """MLX progress has no name matcher, so it never read snapshot files by path: a cached tokenizer that links to an older blob stays uncounted."""
+    entry = tmp_path / "models--Org--Model-MLX"
+    blobs = entry / "blobs"
+    snap = entry / "snapshots" / ("a" * 40)
+    snap.mkdir(parents = True)
+    blobs.mkdir()
+    (blobs / "weightsha").write_bytes(b"x" * 1000)
+    (blobs / "oldblobid").write_bytes(b"t" * 400)
+    os.symlink("../../blobs/weightsha", snap / "model.safetensors")
+    os.symlink("../../blobs/oldblobid", snap / "tokenizer.json")
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    files = (
+        download_manifest.ExpectedFile("model.safetensors", 1000, "weightsha"),
+        # Not LFS: the resolver puts its blob id in the hashes, not here.
+        download_manifest.ExpectedFile("tokenizer.json", 400, None),
+    )
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-MLX",
+        job_key = "Org/Model-MLX::@mlx",
+        expected_bytes = 0,
+        hf_token = None,
+        registry = _running_registry(0),
+        metadata_resolver = lambda *_a: (1400, frozenset({"weightsha", "newblobid"})),
+        variant = "@mlx",
+        expected_files_resolver = lambda *_a: files,
+    )
+
+    assert result["downloaded_bytes"] == 1000, result
+    assert result["expected_bytes"] == 1400, result
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import os
 import stat as stat_module
 import threading
@@ -121,6 +120,39 @@ def _variant_bytes_on_disk(
     if variant_file_matcher is None:
         return 0
     return _materialized_bytes(snapshot_dir, variant_file_matcher)
+
+
+def _metadata_verified_bytes(
+    files: "Sequence[download_manifest.ExpectedFile]",
+    snapshot_dir: Path,
+    expected_hashes: "frozenset[str]",
+    active_partial_hashes: "frozenset[str]" = frozenset(),
+) -> int:
+    """Bytes of the target revision's files in ``snapshot_dir``, crediting each file only on evidence it is that revision's. A symlink names its blob, so it counts when the blob is one of the revision's and never when a hashed file links elsewhere. A copied file, or a hashless file whose link names no expected blob, has nothing to compare: it counts only in a snapshot refs/main still names, and a hashless one only at its declared size."""
+    total = 0
+    current: Optional[bool] = None
+    for expected in files:
+        if not download_manifest.expected_path_is_safe(expected.path):
+            continue
+        if expected.sha256 and expected.sha256 in active_partial_hashes:
+            # The live partial is counted from blobs/; a previous generation's file here is not.
+            continue
+        path = snapshot_dir / expected.path
+        try:
+            if path.is_symlink():
+                if os.path.basename(os.readlink(path)) in expected_hashes:
+                    total += path.stat().st_size
+                    continue
+                if expected.sha256:
+                    continue
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if current is None:
+            current = not _snapshot_is_stale_copy(snapshot_dir, None)
+        if current and (expected.sha256 or size == expected.size):
+            total += size
+    return total
 
 
 def _walk_files(root: Path) -> "tuple[list[Path], bool]":
@@ -508,24 +540,22 @@ def compute_snapshot_progress(
         if variant is not None:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
             manifest = entry_manifest.get()
-            # Without a manifest (a new job before its worker writes one, or a cache Studio never manifested), the metadata names the target revision's files and hashes. refs/main moves only once the new revision is verified, so during an update it still names the old snapshot, and the name matcher counts any cached companion: either way the old revision's files read as the whole download.
-            identity_manifest = manifest
-            if manifest is None and expected_hashes:
-                files = tuple(metadata_files.get())
-                hashed = tuple(f for f in files if f.sha256)
-                if hashed:
-                    # Every path counts toward bytes; only hashed paths can date a snapshot, since a hashless file links to a git blob id no expected hash names.
-                    manifest = download_manifest.Manifest(
-                        repo_type = repo_type,
-                        repo_id = repo_id,
-                        variant = variant,
-                        started_at = "",
-                        expected_files = files,
-                    )
-                    identity_manifest = dataclasses.replace(manifest, expected_files = hashed)
+            # Without a manifest (a new job before its worker writes one, or a cache Studio never manifested) the fallback counts files by name and dates snapshots by refs/main, which names the old revision until an update is verified: the old revision's files then read as the whole download. The metadata names this revision's files, so credit those whose identity the cache shows instead.
+            metadata_expected = (
+                tuple(metadata_files.get())
+                if manifest is None and expected_hashes and variant_file_matcher is not None
+                else ()
+            )
             on_disk = max(
                 (
-                    _variant_bytes_on_disk(
+                    _metadata_verified_bytes(
+                        metadata_expected,
+                        snap,
+                        expected_hashes,
+                        frozenset(partial_bytes),
+                    )
+                    if metadata_expected
+                    else _variant_bytes_on_disk(
                         manifest,
                         snap,
                         variant_file_matcher,
@@ -535,8 +565,10 @@ def compute_snapshot_progress(
                     # A rejected manifest means an old pick: its same-named snapshot files are not ours.
                     if manifest_matches_download(raw_manifest.get(), metadata)
                     and (
-                        not expected_hashes
-                        or _snapshot_resolves_to(identity_manifest, snap, expected_hashes)
+                        # The metadata reading checks each file's identity itself.
+                        metadata_expected
+                        or not expected_hashes
+                        or _snapshot_resolves_to(manifest, snap, expected_hashes)
                     )
                 ),
                 default = 0,
