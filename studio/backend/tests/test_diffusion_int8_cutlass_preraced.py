@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Pre-raced CUTLASS INT8 verdicts shipped per card model and build (CPU, fakes only).
+
+A fresh install raced nothing yet, so its first renders ran the Triton kernel until the deferred race had run (an RTX
+3090 FLUX.3 Klein first session paid ~4% end to end). An exactly matching shipped table now seeds the card's race
+cache; a mismatch, a local verdict, a stored veto and the kill switch keep today's behaviour."""
+
+from __future__ import annotations
+
+import json
+import logging
+import pathlib
+import sys
+
+import pytest
+
+from core.inference import diffusion_int8_cutlass_defer as defer
+from core.inference import diffusion_int8_cutlass_preraced as pre
+from core.inference import diffusion_int8_gemm as g8
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from test_diffusion_int8_cutlass_defer import (  # noqa: F401 - the shared fixture resets the race state
+    _call,
+    _clean,
+    _env,
+    _key,
+    _rec,
+    _wait_state,
+)  # noqa: E402
+
+torch = pytest.importorskip("torch")
+
+CKEY = (
+    "NVIDIA GeForce RTX 3090|8.6|power_w=350|driver=580.95.05|2.9.1+cu128|12.8|3.5.1|||sustained=True|paired=True"
+    "|cutlass=auto|quick=True|fill_ties=True|today=(64, 128)+()+fix=1|abc123"
+)
+SKEY = repr(g8._cut_key(64, 32, torch.float32, torch.bfloat16, False))
+SKEY2 = repr(g8._cut_key(96, 32, torch.float32, torch.bfloat16, False))
+SEED_HIT = {"512": None, "4224": 8, "16384": 2}
+
+
+def _doc(
+    key,
+    race = None,
+    rows = None,
+):
+    race = race if race is not None else {SKEY: dict(SEED_HIT)}
+    return {
+        "format": 1,
+        "key": key,
+        "card": {"name": "NVIDIA GeForce RTX 3090"},
+        "race": race,
+        "rows": rows if rows is not None else {s: [4224] for s in race},
+    }
+
+
+@pytest.fixture
+def card(monkeypatch, tmp_path):
+    """A 24 GiB card whose race cache key is ``CKEY``, and a shipped-table dir under ``tmp_path``."""
+    monkeypatch.delenv(pre.PRERACED_ENV, raising = False)
+    monkeypatch.setattr(pre, "_DIR", tmp_path)
+    monkeypatch.setattr(pre, "_mem_gib", lambda index: 24)
+    pre.tables.cache_clear()
+    yield tmp_path
+    pre.tables.cache_clear()
+
+
+def _ship(path, *docs):
+    for i, doc in enumerate(docs):
+        (path / f"t{i}.json").write_text(json.dumps(doc), encoding = "utf-8")
+    pre.tables.cache_clear()
+
+
+def _image_load(
+    index,
+    recs,
+    logger = None,
+):
+    g8._CUT_TRITON_ON[index] = True
+    with defer.allow():
+        return g8._plan_or_defer(index, recs, True, False, logger)
+
+
+def _load(
+    monkeypatch,
+    table,
+    stored = (1, 2, 8),
+):
+    raced = _env(monkeypatch, table, stored = stored)
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: CKEY)
+    return raced
+
+
+def test_seed_key_drops_the_per_unit_fields_and_adds_memory():
+    key = pre.seed_key(CKEY, 24)
+    assert key.startswith("NVIDIA GeForce RTX 3090|8.6|mem_gib=24|2.9.1+cu128|12.8|3.5.1|")
+    assert "power_w=" not in key and "driver=" not in key and key.endswith("|abc123")
+    # every other field of the race cache key stays: another build or switch is another key
+    assert pre.seed_key(CKEY.replace("2.9.1", "2.9.0"), 24) != key
+    assert pre.seed_key(CKEY.replace("quick=True", "quick=False"), 24) != key
+    assert pre.seed_key(CKEY + "|paired_rows", 24) != key
+
+
+def test_an_exact_match_serves_the_shipped_winners_from_the_first_image(monkeypatch, card, caplog):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    with caplog.at_level(logging.INFO):
+        plan = _image_load(0, [_rec()], logger = logging.getLogger("t"))
+    # nothing races and nothing defers: the first render already runs the 4224-row winner
+    assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: 2}
+    assert defer.status()["state"] == "none" and not g8._CUT_DEFER_KEYS
+    assert g8._cutlass_tile(0, *_call(4176)) == 8
+    assert table[CKEY] == {SKEY: SEED_HIT} and table[CKEY + "|rows"] == {SKEY: [4224]}
+    assert table[pre.provenance_key(CKEY)]["race"] == {SKEY: SEED_HIT}
+    assert "pre-raced" in caplog.text
+
+
+def test_a_shipped_table_also_spares_a_load_time_race(monkeypatch, card):
+    """Loads that race at load (opt-out, video, sm75) read the seeded entry the same way."""
+    monkeypatch.setenv(defer.DEFER_ENV, "0")
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    raced = _load(monkeypatch, {})
+    plan = _image_load(0, [_rec()])
+    assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: 2}
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["memory", "torch", "race_code", "capability", "malformed", "two_files_claim_it"],
+)
+def test_a_mismatch_races_as_before(monkeypatch, card, other):
+    key = pre.seed_key(CKEY, 24)
+    docs = {
+        "memory": [_doc(pre.seed_key(CKEY, 12))],
+        "torch": [_doc(key.replace("2.9.1+cu128", "2.9.0+cu128"))],
+        "race_code": [_doc(key.replace("abc123", "abc124"))],
+        "capability": [_doc(key.replace("|8.6|", "|8.9|"))],
+        "malformed": [dict(_doc(key), race = {SKEY: {"512": "fast"}})],
+        "two_files_claim_it": [_doc(key), _doc(key, race = {SKEY: {"512": None, "4224": 1}})],
+    }[other]
+    _ship(card, *docs)
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    plan = _image_load(0, [_rec()])
+    # base behaviour: the shape runs the Triton kernel and its race is deferred past the first image
+    assert raced == [] and plan == {} and defer.status()["state"] == "pending"
+    assert CKEY not in table
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    _wait_state("done")
+    assert raced == [(64, 512, False), (64, 4224, False)]
+
+
+def test_a_local_verdict_wins_over_the_shipped_one(monkeypatch, card):
+    """A shape this card has an entry for keeps it (complete or partial); only shapes it lacks are seeded."""
+    local = {"512": None, "4224": 1, "16384": 2}
+    _ship(card, _doc(pre.seed_key(CKEY, 24), race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
+    table = {CKEY: {SKEY: dict(local)}, CKEY + "|rows": {SKEY: [4224]}}
+    raced = _load(monkeypatch, table)
+    plan = _image_load(0, [_rec(), _rec(96, 32)])
+    assert raced == []
+    assert plan[_key()] == {512: None, 4224: 1, 16384: 2}  # the card's own race
+    assert plan[_key(96, 32)] == {512: None, 4224: 8, 16384: 2}  # the shipped one
+    assert table[CKEY][SKEY] == local
+    assert list(table[pre.provenance_key(CKEY)]["race"]) == [SKEY2]
+
+
+def test_a_partial_local_entry_is_never_filled_from_the_table(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table = {CKEY: {SKEY: {"512": None}}}
+    _load(monkeypatch, table)
+    plan = _image_load(0, [_rec()])
+    assert plan == {} and defer.status()["state"] == "pending"
+    assert table[CKEY][SKEY] == {"512": None}
+
+
+@pytest.mark.parametrize("how", ["step", "render"])
+def test_a_stored_veto_still_sends_the_shipped_tiles_back(monkeypatch, card, how):
+    """A stored sustained whole-step veto, or a render-check veto of this load's placement, wins over the seeded
+    winners."""
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    veto = {"keep": False, "shapes": [SKEY], "tiles": [[SKEY, 4224, 8]]}
+    sig = "sig"
+    if how == "render":
+        veto.update(render_s = [2.8, 2.9], rc = g8._render_digest(), place = "streaming")
+        sig = g8._render_sig(sig, "streaming")
+    table = {f"{CKEY}|step={g8._step_digest()}": {"sigs": {sig: veto}}}
+    raced = _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    if how == "render":
+        g8.note_placement("streaming", indices = [0])  # diffusion.py, before the first image
+    assert raced == [] and g8._CUT_STEP[0]["how"] == "stored"
+    assert g8._cutlass_tile(0, *_call(4176)) is None  # back on the Triton kernel at 4224 rows
+    # the table never writes the step / render-check verdicts
+    assert table[f"{CKEY}|step={g8._step_digest()}"] == {"sigs": {sig: veto}}
+
+
+def test_the_kill_switch_races_and_drops_unchanged_seeds(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24), race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    assert set(table[CKEY]) == {SKEY, SKEY2}
+    # the card later re-raced one seeded shape: that entry is its own now
+    table[CKEY][SKEY2] = {"512": None, "4224": 1, "16384": None}
+    g8._CUT_PRERACED.clear()
+    g8._CUT_PLAN.clear()
+    g8._CUT_DONE.clear()
+    defer._reset_for_tests()
+    monkeypatch.setenv(pre.PRERACED_ENV, "0")
+    plan = _image_load(0, [_rec()])
+    assert plan == {} and defer.status()["state"] == "pending"
+    assert table[CKEY] == {SKEY2: {"512": None, "4224": 1, "16384": None}}
+    assert SKEY not in table[CKEY + "|rows"] and pre.provenance_key(CKEY) not in table
+
+
+def test_export_ships_raced_points_only(monkeypatch):
+    table = {
+        CKEY: {SKEY: {"512": None, "4224": 8, "4608": 8, "16384": "unseen"}, SKEY2: dict(SEED_HIT)},
+        CKEY + "|rows": {SKEY: [4224, 4608], SKEY2: [4224]},
+        CKEY + "|inherited": {SKEY: {"4608": 4224}},
+        pre.provenance_key(CKEY): {"race": {SKEY2: dict(SEED_HIT)}, "rows": {}},
+        f"{CKEY}|step=x": {"sigs": {}},
+        "clock|x": {"stable": True},
+    }
+    (doc,) = pre.export(table, 24, {"note": "t"})
+    assert doc["key"] == pre.seed_key(CKEY, 24)
+    assert doc["card"] == {
+        "name": "NVIDIA GeForce RTX 3090",
+        "capability": "8.6",
+        "mem_gib": 24,
+        "power_w": "350",
+        "driver": "580.95.05",
+    }
+    # a lent bucket and a shape the card was seeded with (never raced here) stay out
+    assert doc["race"] == {SKEY: {"512": None, "4224": 8, "16384": "unseen"}}
+    assert doc["rows"] == {SKEY: [4224, 4608]}
+    assert pre._valid(doc)
+
+
+def test_shipped_tables_load_and_are_packaged():
+    pre.tables.cache_clear()
+    files = sorted(pre._DIR.glob("*.json"))
+    for path in files:
+        doc = json.loads(path.read_text(encoding = "utf-8"))
+        assert pre._valid(doc), path.name
+        assert doc["key"].split("|")[2] == f"mem_gib={doc['card']['mem_gib']}", path.name
+    assert len(pre.tables()) == len(files)
+    root = pathlib.Path(pre.__file__).resolve().parents[4]
+    assert (
+        '"backend/core/inference/int8_cutlass_preraced/*.json"'
+        in (root / "pyproject.toml").read_text()
+    )
+
+
+def test_the_seed_module_stays_out_of_the_race_key():
+    """Adding the table must not re-race every card that upgrades: the race digest covers none of it."""
+    names = {n for ns in g8._RACE_SOURCES.values() for n in ns}
+    assert "_plan_or_defer" not in names and "seed" not in names
+    assert "diffusion_int8_cutlass_preraced" not in g8._RACE_SOURCES
