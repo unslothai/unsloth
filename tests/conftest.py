@@ -95,13 +95,9 @@ def pytest_runtest_teardown(item, nextitem):
         or os.path.realpath(after) == _REPO_TESTS_INIT
     ):
         return result
-    added = [p for p in sys.path if p not in before]
+    # Restore rather than fail: Studio's own helpers put studio/backend on sys.path by design (a test calling
+    # them has nothing to undo), and once restored nothing leaks to the next test.
     sys.path[:] = [p for p in sys.path if p in before]
-    pytest.fail(
-        f"test left {added} on sys.path, which shadows the repo's tests package for spawned children; "
-        "restore it (monkeypatch.setattr(sys, 'path', list(sys.path)) before the call that adds it)",
-        pytrace = False,
-    )
 
 
 @pytest.fixture(autouse = True)
