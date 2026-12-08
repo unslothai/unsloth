@@ -497,7 +497,7 @@ def _hidden_state_route(model):
         # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
         # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
         modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
-        vocab_route = _vocab_parallel_route(model)
+        vocab_route = _vocab_parallel_route(model) if "tensor parallel" in modes else None
         if vocab_route is not None:
             return vocab_route
         if modes and modes != ["expert parallel"]:
