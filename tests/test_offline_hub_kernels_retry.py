@@ -5,6 +5,7 @@
 the kernels package raised and the whole load failed (Inkling 2 / Qwen4 GGUF runs on transformers 5.27)."""
 
 import ast
+import contextlib
 import contextvars
 import functools
 import re
@@ -19,6 +20,7 @@ _NAMES = {
     "_OFFLINE_KERNEL_MISS",
     "_KERNEL_TRUST_FAILURE",
     "_DEFAULT_HUB_KERNELS",
+    "_kernels_cache_only",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
     "_patch_from_pretrained_offline_kernels",
@@ -62,6 +64,7 @@ def _fake_pretrained_model(error):
             mode = None,
             device_map = None,
         ):
+            self.offline_seen = sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE
             if use_kernels:
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
@@ -86,6 +89,8 @@ def patched(monkeypatch):
     def install(error):
         cls = _fake_pretrained_model(error)
         monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = cls))
+        hub = types.SimpleNamespace(constants = types.SimpleNamespace(HF_HUB_OFFLINE = False))
+        monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
         tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
         nodes = [
             n
@@ -97,7 +102,13 @@ def patched(monkeypatch):
             )
         ]
         assert len(nodes) == len(_NAMES)
-        ns = {"sys": sys, "re": re, "contextvars": contextvars, "functools": functools}
+        ns = {
+            "sys": sys,
+            "contextlib": contextlib,
+            "re": re,
+            "contextvars": contextvars,
+            "functools": functools,
+        }
         exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
         ns["_patch_from_pretrained_offline_kernels"]()
         return cls
@@ -172,6 +183,13 @@ def test_invalid_token_on_the_publisher_lookup(patched, capsys):
     assert "Load once online" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("local", [True, False])
+def test_local_files_only_resolves_kernels_from_the_cache_only(patched, local):
+    model = patched(None).from_pretrained("repo", local_files_only = local)
+    assert model.offline_seen is local
+    assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
+
+
 def test_explicit_none_is_the_default(patched):
     assert patched(ValueError(_MISS)).from_pretrained("repo", use_kernels = None).resets == 1
 
@@ -188,7 +206,9 @@ def test_chained_miss_is_found_and_named(patched, capsys):
     assert "mamba-ssm" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("kwargs", [{"use_kernels": True}, {"kernel_config": object()}])
+@pytest.mark.parametrize(
+    "kwargs", [{"use_kernels": True}, {"kernel_config": object()}, {"kernels_mode": 1}]
+)
 def test_explicit_kernel_request_is_not_overridden(patched, kwargs):
     with pytest.raises(ValueError, match = "offline mode"):
         patched(ValueError(_MISS)).from_pretrained("repo", **kwargs)

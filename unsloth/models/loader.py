@@ -1289,8 +1289,26 @@ _KERNEL_TRUST_FAILURE = re.compile(
     # A stale or invalid HF_TOKEN refused by the publisher lookup.
     r"|authentication failed while checking the publisher of kernel repository"
 )
-# True inside a from_pretrained whose caller left use_kernels (None = default) and kernel_config unset.
+# Inside a from_pretrained whose caller left use_kernels (None = default), kernel_config and kernels_mode unset:
+# "local" for a local_files_only load, else "hub". False elsewhere.
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
+
+
+@contextlib.contextmanager
+def _kernels_cache_only():
+    """kernels picks its cache-only resolver from huggingface_hub's HF_HUB_OFFLINE alone, not a load's
+    local_files_only; a local_files_only load must not reach the Hub for its kernels either."""
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        yield
+        return
+    previous = constants.HF_HUB_OFFLINE
+    constants.HF_HUB_OFFLINE = True
+    try:
+        yield
+    finally:
+        constants.HF_HUB_OFFLINE = previous
 
 
 def _offline_kernel_miss(error, stop = None):
@@ -1309,9 +1327,10 @@ def _offline_kernel_miss(error, stop = None):
 def _set_use_kernels_or_skip(original, model, args, kwargs):
     """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
-    An explicit use_kernels or kernel_config is the caller's and is never overridden."""
+    An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
     use_kernels = args[0] if args else kwargs.get("use_kernels")
-    if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
+    scope = _DEFAULT_HUB_KERNELS.get()
+    if not (use_kernels and scope):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
@@ -1325,7 +1344,8 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
-        return original(model, *args, **kwargs)
+        with _kernels_cache_only() if scope == "local" else contextlib.nullcontext():
+            return original(model, *args, **kwargs)
     except Exception as error:
         miss = _offline_kernel_miss(error, stop = handling)
         if miss is None:
@@ -1364,7 +1384,11 @@ def _patch_from_pretrained_offline_kernels():
 
     @functools.wraps(original)
     def wrapped(cls, *args, **kwargs):
-        default = kwargs.get("use_kernels") is None and kwargs.get("kernel_config") is None
+        default = all(
+            kwargs.get(k) is None for k in ("use_kernels", "kernel_config", "kernels_mode")
+        )
+        if default:
+            default = "local" if kwargs.get("local_files_only") else "hub"
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
             return original(cls, *args, **kwargs)
