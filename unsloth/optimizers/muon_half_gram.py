@@ -233,6 +233,7 @@ def gram_newton_schulz_sym(
                 B = sym_gram(R, R, alpha = c, beta = b)
             if step + 1 < steps:
                 T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
+                del R  # one square buffer fewer at the peak
                 R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
                 del T
             if Q is None:
