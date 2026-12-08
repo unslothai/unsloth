@@ -99,7 +99,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, contextvars, functools, re, sys, threading
+import os, contextlib, contextvars, functools, re, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -1295,33 +1295,47 @@ _KERNEL_TRUST_FAILURE = re.compile(
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
-_CACHE_ONLY_LOCK = threading.Lock()
-# [loads inside _kernels_cache_only, HF_HUB_OFFLINE before the first of them]
-_CACHE_ONLY_STATE = [0, None]
+_LOCAL_ONLY_KERNELS = contextvars.ContextVar("unsloth_local_only_kernels", default = False)
+
+
+class _CacheOnlyHubConstants:
+    """huggingface_hub.constants as the kernels package reads it: HF_HUB_OFFLINE is also on inside a
+    local_files_only load, in that load's context only. Every other read and write goes to the real module."""
+
+    def __init__(self, real):
+        object.__setattr__(self, "_real", real)
+
+    def __getattr__(self, name):
+        value = getattr(self._real, name)
+        if name == "HF_HUB_OFFLINE" and _LOCAL_ONLY_KERNELS.get():
+            return True
+        return value
+
+    def __setattr__(self, name, value):
+        setattr(self._real, name, value)
 
 
 @contextlib.contextmanager
 def _kernels_cache_only():
     """kernels picks its cache-only resolver from huggingface_hub's HF_HUB_OFFLINE alone, not a load's
-    local_files_only; a local_files_only load must not reach the Hub for its kernels either. Counted, so
-    overlapping loads restore the flag only when the last one leaves."""
+    local_files_only; a local_files_only load must not reach the Hub for its kernels either. Scoped to this
+    context: other threads and Hub requests keep the process' own setting."""
     try:
+        import kernels  # noqa: F401
         from huggingface_hub import constants
     except ImportError:
         yield
         return
-    with _CACHE_ONLY_LOCK:
-        if _CACHE_ONLY_STATE[0] == 0:
-            _CACHE_ONLY_STATE[1] = constants.HF_HUB_OFFLINE
-            constants.HF_HUB_OFFLINE = True
-        _CACHE_ONLY_STATE[0] += 1
+    for name, module in list(sys.modules.items()):
+        if (name == "kernels" or name.startswith("kernels.")) and getattr(
+            module, "constants", None
+        ) is constants:
+            module.constants = _CacheOnlyHubConstants(constants)
+    token = _LOCAL_ONLY_KERNELS.set(True)
     try:
         yield
     finally:
-        with _CACHE_ONLY_LOCK:
-            _CACHE_ONLY_STATE[0] -= 1
-            if _CACHE_ONLY_STATE[0] == 0:
-                constants.HF_HUB_OFFLINE = _CACHE_ONLY_STATE[1]
+        _LOCAL_ONLY_KERNELS.reset(token)
 
 
 def _offline_kernel_miss(error, stop = None):

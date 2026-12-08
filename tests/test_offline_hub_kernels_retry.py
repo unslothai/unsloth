@@ -22,8 +22,8 @@ _NAMES = {
     "_KERNEL_TRUST_FAILURE",
     "_DEFAULT_HUB_KERNELS",
     "_kernels_cache_only",
-    "_CACHE_ONLY_LOCK",
-    "_CACHE_ONLY_STATE",
+    "_LOCAL_ONLY_KERNELS",
+    "_CacheOnlyHubConstants",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
     "_patch_from_pretrained_offline_kernels",
@@ -67,7 +67,7 @@ def _fake_pretrained_model(error):
             mode = None,
             device_map = None,
         ):
-            self.offline_seen = sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE
+            self.offline_seen = sys.modules["kernels._internals.load"].constants.HF_HUB_OFFLINE
             if use_kernels:
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
@@ -94,11 +94,15 @@ def patched(monkeypatch):
         monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = cls))
         hub = types.SimpleNamespace(constants = types.SimpleNamespace(HF_HUB_OFFLINE = False))
         monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+        # kernels reads the flag through its own module global `constants`.
+        monkeypatch.setitem(sys.modules, "kernels", types.SimpleNamespace(constants = hub.constants))
+        load = types.SimpleNamespace(constants = hub.constants)
+        monkeypatch.setitem(sys.modules, "kernels._internals.load", load)
         tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
         nodes = [
             n
             for n in tree.body
-            if (isinstance(n, ast.FunctionDef) and n.name in _NAMES)
+            if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in _NAMES)
             or (
                 isinstance(n, ast.Assign)
                 and any(getattr(t, "id", None) in _NAMES for t in n.targets)
@@ -106,7 +110,6 @@ def patched(monkeypatch):
         ]
         assert len(nodes) == len(_NAMES)
         ns = {
-            "threading": threading,
             "sys": sys,
             "contextlib": contextlib,
             "re": re,
@@ -194,16 +197,19 @@ def test_local_files_only_resolves_kernels_from_the_cache_only(patched, local):
     assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
 
 
-def test_overlapping_local_loads_restore_the_flag_last(patched):
+def test_cache_only_is_scoped_to_the_load_context(patched):
     cache_only = patched(None)().set_use_kernels.__globals__["_kernels_cache_only"]
-    constants = sys.modules["huggingface_hub"].constants
-    first, second = cache_only(), cache_only()
-    first.__enter__()
-    second.__enter__()
-    first.__exit__(None, None, None)
-    assert constants.HF_HUB_OFFLINE is True
-    second.__exit__(None, None, None)
-    assert constants.HF_HUB_OFFLINE is False
+    load = sys.modules["kernels._internals.load"]
+    seen = {}
+    with cache_only():
+        seen["inside"] = load.constants.HF_HUB_OFFLINE
+        # Another thread (a fresh context) keeps the process' setting.
+        worker = threading.Thread(target = lambda: seen.update(other = load.constants.HF_HUB_OFFLINE))
+        worker.start()
+        worker.join()
+    seen["after"] = load.constants.HF_HUB_OFFLINE
+    assert seen == {"inside": True, "other": False, "after": False}
+    assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
 
 
 def test_uncached_named_revision(patched):
