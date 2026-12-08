@@ -114,7 +114,8 @@ def fp8_lora_gemm_summary(
     line = (
         f"FP8 LoRA base GEMMs: fp8 forward {fwd}, backward {dgrad}; "
         f"16-bit fallbacks forward {fwd_16}, backward {dgrad_16} "
-        "(eagerly run GEMMs only: compiled code and CUDA graph replays are partly uncounted)"
+        "(counted GEMMs only: compiled code, CUDA graph replays and fused kernels reading the weight "
+        "directly are partly uncounted)"
     )
     return line, fallback > 0 or fp8 == 0
 

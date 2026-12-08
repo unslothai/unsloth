@@ -194,6 +194,11 @@ def test_linear_fallback_counts_its_input_gradient_once():
     with torch.no_grad():
         lin(x)
     assert FL.FP8_LORA_STATS["fwd_16bit"] == 1 and FL.FP8_LORA_STATS["dgrad_16bit"] == 0
+    # A grad only for the bias skips the input-gradient GEMM.
+    lin.bias = torch.nn.Parameter(torch.zeros(64, dtype = torch.bfloat16))
+    FL.reset_fp8_lora_stats()
+    torch.autograd.grad(lin(x).float().sum(), lin.bias)
+    assert FL.FP8_LORA_STATS["dgrad_16bit"] == 0, FL.FP8_LORA_STATS
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):

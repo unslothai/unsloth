@@ -1006,12 +1006,15 @@ def _fp8_base_forward(self, x):
                 state.restore(self)
             else:
                 weight = state._dense(weight)
+        counting = not _compiling()
+        if counting and x.requires_grad and torch.is_grad_enabled():
+            # autograd runs the input gradient outside these counters: a hook on this edge fires only when that
+            # GEMM runs (not for a bias-only grad, not on a discarded checkpoint recompute)
+            x = x.view_as(x)
+            x.register_hook(_count_dgrad_16bit)
         out = torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
-        if not _compiling():
+        if counting:
             FP8_LORA_STATS["fwd_16bit"] += 1
-            # autograd runs the input gradient outside these counters; a recomputed output never fires it
-            if x.requires_grad and out.requires_grad:
-                out.register_hook(_count_dgrad_16bit)
         return out
     state.refresh(weight)
     # Tensorwise: one scale serves both GEMMs (Dynamo rejects the same tensor passed twice to apply).

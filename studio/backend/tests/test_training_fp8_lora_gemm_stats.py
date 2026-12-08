@@ -31,7 +31,7 @@ def test_summary_counts_fp8_and_fallbacks():
     assert warn is True
     assert "forward 6, backward 2" in line
     assert "forward 1, backward 1" in line
-    assert "%" not in line and "eagerly run GEMMs only" in line
+    assert "%" not in line and "counted GEMMs only" in line
 
 
 def test_summary_all_fp8_has_no_fallback():
