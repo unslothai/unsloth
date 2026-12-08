@@ -2353,7 +2353,7 @@ export const ja = {
       },
       notifications: {
         sectionTitle: "通知",
-        showLoadedModels: "読み込み済みモデルを表示",
+        showLoadedModels: "読み込み済みモデルのカードを表示",
         showLoadedModelsDescription: "メモリ上のモデルを一覧する小さなカードを隅に表示し、ワンクリックで取り出せるようにします。",
         updateReminders: "更新のお知らせ",
         updateRemindersDescription: "新しいバージョンの準備ができたときに案内する頻度です。",

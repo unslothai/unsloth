@@ -2360,7 +2360,7 @@ export const ko = {
       },
       notifications: {
         sectionTitle: "알림",
-        showLoadedModels: "로드된 모델 표시",
+        showLoadedModels: "로드된 모델 카드 표시",
         showLoadedModelsDescription: "메모리에 있는 모델을 보여주는 작은 카드를 모서리에 띄워 한 번의 클릭으로 언로드할 수 있습니다.",
         updateReminders: "업데이트 알림",
         updateRemindersDescription: "새 버전이 준비되면 얼마나 자주 안내할지 정합니다.",

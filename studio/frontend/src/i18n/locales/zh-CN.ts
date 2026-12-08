@@ -2343,7 +2343,7 @@ export const zhCN = {
       },
       notifications: {
         sectionTitle: "通知",
-        showLoadedModels: "显示已加载的模型",
+        showLoadedModels: "显示已加载模型卡片",
         showLoadedModelsDescription: "在角落显示一张小卡片，列出内存中的模型，一键即可卸载任意一个。",
         updateReminders: "更新提醒",
         updateRemindersDescription: "新版本就绪时多久提醒一次。",

@@ -2592,7 +2592,7 @@ export const uk = {
       },
       notifications: {
         sectionTitle: "Сповіщення",
-        showLoadedModels: "Показувати завантажені моделі",
+        showLoadedModels: "Показувати картку завантажених моделей",
         showLoadedModelsDescription: "Невелика картка в кутку зі списком моделей у пам’яті, щоб вивантажити будь-яку одним клацанням.",
         updateReminders: "Нагадування про оновлення",
         updateRemindersDescription:

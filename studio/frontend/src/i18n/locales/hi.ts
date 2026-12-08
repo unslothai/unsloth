@@ -2380,7 +2380,7 @@ export const hi = {
       },
       notifications: {
         sectionTitle: "सूचनाएं",
-        showLoadedModels: "लोड किए गए मॉडल दिखाएँ",
+        showLoadedModels: "लोड किए गए मॉडल का कार्ड दिखाएँ",
         showLoadedModelsDescription: "कोने में एक छोटा कार्ड जो मेमोरी में मौजूद मॉडल दिखाता है, ताकि आप किसी को भी एक क्लिक में अनलोड कर सकें।",
         updateReminders: "अपडेट रिमाइंडर",
         updateRemindersDescription: "नया संस्करण तैयार होने पर उसे कितनी बार पेश करना है।",

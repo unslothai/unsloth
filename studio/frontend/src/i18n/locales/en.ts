@@ -2410,7 +2410,7 @@ export const en = {
       },
       notifications: {
         sectionTitle: "Notifications",
-        showLoadedModels: "Show loaded models",
+        showLoadedModels: "Show loaded models card",
         showLoadedModelsDescription: "A small corner card listing the models in memory, with one-click unload.",
         updateReminders: "Update reminders",
         updateRemindersDescription: "How often to offer a new version when one is ready.",

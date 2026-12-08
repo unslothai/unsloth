@@ -2576,7 +2576,7 @@ export const vi = {
       },
       notifications: {
         sectionTitle: "Thông báo",
-        showLoadedModels: "Hiện các mô hình đã tải",
+        showLoadedModels: "Hiện thẻ mô hình đã tải",
         showLoadedModelsDescription: "Một thẻ nhỏ ở góc liệt kê các mô hình trong bộ nhớ để bạn gỡ bất kỳ mô hình nào chỉ với một cú nhấp.",
         updateReminders: "Lời nhắc cập nhật",
         updateRemindersDescription: "Tần suất đề xuất phiên bản mới khi đã có.",

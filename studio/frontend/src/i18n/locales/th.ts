@@ -2468,7 +2468,7 @@ export const th = {
       },
       notifications: {
         sectionTitle: "การแจ้งเตือน",
-        showLoadedModels: "แสดงโมเดลที่โหลดอยู่",
+        showLoadedModels: "แสดงการ์ดโมเดลที่โหลดอยู่",
         showLoadedModelsDescription: "การ์ดเล็กๆ ที่มุมจอแสดงโมเดลในหน่วยความจำ เพื่อยกเลิกการโหลดโมเดลใดก็ได้ในคลิกเดียว",
         updateReminders: "การเตือนให้อัปเดต",
         updateRemindersDescription: "ความถี่ในการเสนอเวอร์ชันใหม่เมื่อพร้อมใช้งาน",

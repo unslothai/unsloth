@@ -2586,7 +2586,7 @@ export const cs = {
       },
       notifications: {
         sectionTitle: "Oznámení",
-        showLoadedModels: "Zobrazit načtené modely",
+        showLoadedModels: "Zobrazit kartu načtených modelů",
         showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:

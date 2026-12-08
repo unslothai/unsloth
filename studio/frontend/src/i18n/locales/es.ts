@@ -2397,7 +2397,7 @@ export const es = {
       },
       notifications: {
         sectionTitle: "Notificaciones",
-        showLoadedModels: "Mostrar modelos cargados",
+        showLoadedModels: "Mostrar tarjeta de modelos cargados",
         showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription: "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",

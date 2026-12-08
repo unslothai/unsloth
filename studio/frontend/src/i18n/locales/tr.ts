@@ -2567,7 +2567,7 @@ export const tr = {
       },
       notifications: {
         sectionTitle: "Bildirimler",
-        showLoadedModels: "Yüklü modelleri göster",
+        showLoadedModels: "Yüklü modeller kartını göster",
         showLoadedModelsDescription: "Köşedeki küçük bir kart bellekteki modelleri listeler; herhangi birini tek tıkla kaldırabilirsiniz.",
         updateReminders: "Güncelleme anımsatıcıları",
         updateRemindersDescription:

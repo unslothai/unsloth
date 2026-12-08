@@ -2509,7 +2509,7 @@ export const sv = {
       },
       notifications: {
         sectionTitle: "Aviseringar",
-        showLoadedModels: "Visa inlästa modeller",
+        showLoadedModels: "Visa kort med inlästa modeller",
         showLoadedModelsDescription: "Ett litet kort i hörnet listar modellerna i minnet, så att du kan ta bort vilken som helst med ett klick.",
         updateReminders: "Uppdateringspåminnelser",
         updateRemindersDescription: "Hur ofta en ny version erbjuds när den är klar.",

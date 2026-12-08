@@ -2386,7 +2386,7 @@ export const ptBR = {
       },
       notifications: {
         sectionTitle: "Notificações",
-        showLoadedModels: "Mostrar modelos carregados",
+        showLoadedModels: "Mostrar cartão de modelos carregados",
         showLoadedModelsDescription: "Um pequeno cartão no canto lista os modelos na memória, para descarregar qualquer um com um clique.",
         updateReminders: "Lembretes de atualização",
         updateRemindersDescription: "Com que frequência oferecer uma versão nova quando estiver pronta.",

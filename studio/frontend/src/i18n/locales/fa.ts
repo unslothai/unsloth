@@ -2558,7 +2558,7 @@ export const fa = {
       },
       notifications: {
         sectionTitle: "اعلان‌ها",
-        showLoadedModels: "نمایش مدل‌های بارگذاری‌شده",
+        showLoadedModels: "نمایش کارت مدل‌های بارگذاری‌شده",
         showLoadedModelsDescription: "یک کارت کوچک در گوشه که مدل‌های موجود در حافظه را نشان می‌دهد تا هر کدام را با یک کلیک تخلیه کنید.",
         updateReminders: "یادآوری‌های به‌روزرسانی",
         updateRemindersDescription:

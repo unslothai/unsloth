@@ -2384,7 +2384,7 @@ export const ru = {
       },
       notifications: {
         sectionTitle: "Уведомления",
-        showLoadedModels: "Показывать загруженные модели",
+        showLoadedModels: "Показывать карточку загруженных моделей",
         showLoadedModelsDescription: "Небольшая карточка в углу со списком моделей в памяти, чтобы выгрузить любую одним щелчком.",
         updateReminders: "Напоминания об обновлениях",
         updateRemindersDescription: "Как часто предлагать новую версию, когда она готова.",

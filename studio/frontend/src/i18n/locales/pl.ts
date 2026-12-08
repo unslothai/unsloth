@@ -2599,7 +2599,7 @@ export const pl = {
       },
       notifications: {
         sectionTitle: "Powiadomienia",
-        showLoadedModels: "Pokaż załadowane modele",
+        showLoadedModels: "Pokaż kartę załadowanych modeli",
         showLoadedModelsDescription: "Mała karta w rogu z listą modeli w pamięci, aby zwolnić dowolny z nich jednym kliknięciem.",
         updateReminders: "Przypomnienia o aktualizacjach",
         updateRemindersDescription:

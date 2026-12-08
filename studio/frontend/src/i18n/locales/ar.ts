@@ -2377,7 +2377,7 @@ export const ar = {
       },
       notifications: {
         sectionTitle: "الإشعارات",
-        showLoadedModels: "إظهار النماذج المحمّلة",
+        showLoadedModels: "إظهار بطاقة النماذج المحمّلة",
         showLoadedModelsDescription: "إبقاء بطاقة صغيرة في الزاوية تعرض النماذج الموجودة في الذاكرة، لتتمكن من إلغاء تحميل أي منها بنقرة واحدة.",
         updateReminders: "تذكيرات التحديث",
         updateRemindersDescription: "عدد مرات عرض إصدار جديد عندما يكون جاهزًا.",

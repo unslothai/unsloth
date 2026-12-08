@@ -2440,7 +2440,7 @@ export const he = {
       },
       notifications: {
         sectionTitle: "התראות",
-        showLoadedModels: "הצגת מודלים טעונים",
+        showLoadedModels: "הצגת כרטיס מודלים טעונים",
         showLoadedModelsDescription: "כרטיס קטן בפינה שמציג את המודלים בזיכרון, כדי לפרוק כל אחד מהם בלחיצה אחת.",
         updateReminders: "תזכורות עדכון",
         updateRemindersDescription: "באיזו תדירות להציע גרסה חדשה כשהיא מוכנה.",

@@ -2606,7 +2606,7 @@ export const nl = {
       },
       notifications: {
         sectionTitle: "Meldingen",
-        showLoadedModels: "Geladen modellen tonen",
+        showLoadedModels: "Kaart met geladen modellen tonen",
         showLoadedModelsDescription: "Een klein kaartje in de hoek met de modellen in het geheugen, zodat je er elk met één klik kunt ontladen.",
         updateReminders: "Updateherinneringen",
         updateRemindersDescription:

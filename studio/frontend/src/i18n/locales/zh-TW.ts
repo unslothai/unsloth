@@ -2444,7 +2444,7 @@ export const zhTW = {
       },
       notifications: {
         sectionTitle: "通知",
-        showLoadedModels: "顯示已載入的模型",
+        showLoadedModels: "顯示已載入模型卡片",
         showLoadedModelsDescription: "在角落顯示一張小卡片，列出記憶體中的模型，一鍵即可卸載任一個。",
         updateReminders: "更新提醒",
         updateRemindersDescription: "有新版本可用時提醒的頻率。",

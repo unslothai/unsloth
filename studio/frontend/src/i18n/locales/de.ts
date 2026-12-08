@@ -2403,7 +2403,7 @@ export const de = {
       },
       notifications: {
         sectionTitle: "Benachrichtigungen",
-        showLoadedModels: "Geladene Modelle anzeigen",
+        showLoadedModels: "Karte mit geladenen Modellen anzeigen",
         showLoadedModelsDescription: "Eine kleine Karte in der Ecke listet die Modelle im Speicher auf, damit du jedes mit einem Klick entladen kannst.",
         updateReminders: "Update-Erinnerungen",
         updateRemindersDescription: "Wie oft eine neue Version angeboten wird, sobald sie bereit ist.",

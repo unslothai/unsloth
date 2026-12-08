@@ -2571,7 +2571,7 @@ export const id = {
       },
       notifications: {
         sectionTitle: "Notifikasi",
-        showLoadedModels: "Tampilkan model yang dimuat",
+        showLoadedModels: "Tampilkan kartu model yang dimuat",
         showLoadedModelsDescription: "Kartu kecil di sudut yang menampilkan model di memori, agar Anda bisa membongkar salah satunya dengan sekali klik.",
         updateReminders: "Pengingat pembaruan",
         updateRemindersDescription:
