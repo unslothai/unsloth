@@ -63,6 +63,8 @@ from unsloth.utils.packing import (
     hybrid_packing_opt_in_device,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
+    per_document_packing_blocker,
+    splits_rows_per_document,
 )
 from unsloth.utils.token_budget import install_token_budget
 from unsloth_zoo.training_utils import (
@@ -2238,7 +2240,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         processor_text_only = is_processor and _processor_text_only(
             processing_class, data_collator, train_dataset, eval_dataset, model_config
         )
-        is_auto_processor_vlm = is_vlm and processing_class is None
+        # The native DeepSeek-V4.1 port is text only although its composite config reads as a VLM.
+        is_auto_processor_vlm = (
+            is_vlm
+            and processing_class is None
+            and not (
+                model is not None and not isinstance(model, str) and splits_rows_per_document(model)
+            )
+        )
         is_vision_dataset = (
             data_collator is None
             and not is_processor
@@ -2350,6 +2359,25 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 requested_padding_free = False
             blocked = True
+        if (
+            boundary_blocker is None
+            and not blocked
+            and splits_rows_per_document(model, model_types)
+        ):
+            per_document_blocker = per_document_packing_blocker(config_arg)
+            if per_document_blocker is not None:
+                if _should_pack(config_arg):
+                    logger.warning(
+                        f"Unsloth: packing=True ignored ({per_document_blocker}); padding-free batching stays on."
+                    )
+                    setattr(config_arg, "packing", False)
+                    requested_pack = False
+                default_packing_off = True
+            # Without packing the eval collator emits no position resets, which the model splits documents on.
+            if (per_document_blocker is not None or not _should_pack(config_arg)) and getattr(
+                config_arg, "eval_packing", None
+            ):
+                setattr(config_arg, "eval_packing", False)
         if blocked:
             if hasattr(config_arg, "packing"):
                 setattr(config_arg, "packing", False)

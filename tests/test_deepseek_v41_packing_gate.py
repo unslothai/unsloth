@@ -116,7 +116,12 @@ class _StubTrainer:
         self.args = args
 
 
-def _sft(monkeypatch, model, **overrides):
+def _sft(
+    monkeypatch,
+    model,
+    processing_class = SimpleNamespace(pad_token_id = 0),
+    **overrides,
+):
     args = SimpleNamespace(packing = False, padding_free = None, max_length = 64, eval_packing = None)
     for key, value in overrides.items():
         setattr(args, key, value)
@@ -125,7 +130,7 @@ def _sft(monkeypatch, model, **overrides):
     module = SimpleNamespace(SFTTrainer = type("SFTTrainer", (_StubTrainer,), {}))
     trainer_module._patch_sft_trainer_auto_packing(module)
     # The composite V4.1 config reads as a VLM; a text tokenizer keeps the processor gates out of the way.
-    module.SFTTrainer(model = model, args = args, processing_class = SimpleNamespace(pad_token_id = 0))
+    module.SFTTrainer(model = model, args = args, processing_class = processing_class)
     return args
 
 
@@ -208,6 +213,46 @@ def test_sft_keeps_padding_free_and_packing_on_for_the_native_port(monkeypatch, 
     args = _sft(monkeypatch, model, padding_free = True)
     assert args.padding_free is True
     args = _sft(monkeypatch, model, packing = True)
+    assert args.packing is True
+
+
+@needs_native
+def test_multi_gpu_sft_keeps_padding_free_but_not_dataset_packing(monkeypatch):
+    # Ranks relayout a whole batch in one forward: packed rows of many short documents would pad past memory.
+    monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: True)
+    model = _tiny_native()
+    args = _sft(monkeypatch, model, packing = True)
+    assert args.packing is False
+    assert args.padding_free is not False
+    args = _sft(monkeypatch, model, padding_free = True)
+    assert args.padding_free is True
+    monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: False)
+    assert _sft(monkeypatch, model, packing = True).packing is True
+
+
+@needs_native
+def test_packing_needs_a_packer_that_keeps_document_lengths(monkeypatch):
+    # The model splits documents on the position_ids resets the packer's document lengths produce.
+    model = _tiny_native()
+    args = _sft(monkeypatch, model, packing = True, packing_strategy = "wrapped")
+    assert args.packing is False
+    assert _sft(monkeypatch, model, packing = True, packing_strategy = "bfd").packing is True
+    monkeypatch.setattr(packing, "_packer_keeps_document_lengths", lambda strategy: False)
+    assert _sft(monkeypatch, model, packing = True).packing is False
+
+
+@needs_native
+def test_eval_packing_follows_train_packing(monkeypatch):
+    # Without packing the eval collator emits no position resets: eval rows would read as one document.
+    model = _tiny_native()
+    assert _sft(monkeypatch, model, eval_packing = True).eval_packing is False
+    assert _sft(monkeypatch, model, packing = True, eval_packing = True).eval_packing is True
+
+
+@needs_native
+def test_auto_processor_keeps_the_text_only_native_port_packable(monkeypatch):
+    model = _tiny_native()
+    args = _sft(monkeypatch, model, processing_class = None, packing = True)
     assert args.packing is True
 
 

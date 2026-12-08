@@ -599,6 +599,48 @@ def _ranks_run_collectives() -> bool:
         return True
 
 
+def splits_rows_per_document(model, model_types = ()) -> bool:
+    """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
+    if callable(getattr(model, "modules", None)) and not isinstance(model, str):
+        return packs_rows_per_document(model)
+    return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
+        _native_deepseek_v41_loads()
+    )
+
+
+@lru_cache(maxsize = None)
+def _packer_keeps_document_lengths(strategy) -> bool:
+    # Behaviour, not version: legacy TRL packers and the "wrapped" strategy drop document lengths.
+    try:
+        from datasets import Dataset
+        from trl.data_utils import pack_dataset
+
+        rows = Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5, 6]]})
+        if strategy is None:
+            packed = pack_dataset(rows, 8)
+        else:
+            packed = pack_dataset(rows, 8, strategy = strategy)
+        return any(name in packed.column_names for name in ("seq_lengths", "position_ids"))
+    except Exception:
+        return False
+
+
+def per_document_packing_blocker(config) -> Optional[str]:
+    """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
+    packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
+    document of a batch goes into one relayout forward, so packed rows of short documents would pad past memory.
+    Padding-free batches stay bounded (the documents of one device batch)."""
+    try:
+        world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
+    except ValueError:
+        world = 1
+    if world > 1 or _ranks_run_collectives():
+        return "multi-GPU training relayouts every packed document in one forward"
+    if not _packer_keeps_document_lengths(getattr(config, "packing_strategy", None)):
+        return "the dataset packer keeps no document lengths"
+    return None
+
+
 def relayout_groups(lengths, budget):
     """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
     max(budget, RELAYOUT_MIN_ROWS * its longest) tokens, kept in input order inside a group (routing replay and the
@@ -2580,4 +2622,6 @@ __all__ = [
     "packing_boundary_blocker",
     "packs_rows_per_document",
     "relayout_groups",
+    "per_document_packing_blocker",
+    "splits_rows_per_document",
 ]
