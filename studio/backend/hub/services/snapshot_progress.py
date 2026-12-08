@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import stat as stat_module
 import threading
@@ -508,9 +509,12 @@ def compute_snapshot_progress(
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
             manifest = entry_manifest.get()
             # Without a manifest (a new job before its worker writes one, or a cache Studio never manifested), the metadata names the target revision's files and hashes. refs/main moves only once the new revision is verified, so during an update it still names the old snapshot, and the name matcher counts any cached companion: either way the old revision's files read as the whole download.
+            identity_manifest = manifest
             if manifest is None and expected_hashes:
-                files = tuple(f for f in metadata_files.get() if f.sha256)
-                if files:
+                files = tuple(metadata_files.get())
+                hashed = tuple(f for f in files if f.sha256)
+                if hashed:
+                    # Every path counts toward bytes; only hashed paths can date a snapshot, since a hashless file links to a git blob id no expected hash names.
                     manifest = download_manifest.Manifest(
                         repo_type = repo_type,
                         repo_id = repo_id,
@@ -518,6 +522,7 @@ def compute_snapshot_progress(
                         started_at = "",
                         expected_files = files,
                     )
+                    identity_manifest = dataclasses.replace(manifest, expected_files = hashed)
             on_disk = max(
                 (
                     _variant_bytes_on_disk(
@@ -531,7 +536,7 @@ def compute_snapshot_progress(
                     if manifest_matches_download(raw_manifest.get(), metadata)
                     and (
                         not expected_hashes
-                        or _snapshot_resolves_to(manifest, snap, expected_hashes)
+                        or _snapshot_resolves_to(identity_manifest, snap, expected_hashes)
                     )
                 ),
                 default = 0,

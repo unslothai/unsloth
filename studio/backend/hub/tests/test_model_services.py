@@ -7890,6 +7890,53 @@ def test_update_before_its_manifest_does_not_count_the_old_revision(
     assert result["target_present"] is True, result
 
 
+@pytest.mark.parametrize("layout", ["copy", "symlink"])
+def test_metadata_file_without_a_hash_still_counts_toward_a_cached_copy(
+    monkeypatch, tmp_path, layout
+):
+    """Hashes date the revision; a file the metadata gives no hash for still has a path and size to count, and no hash to reject its snapshot with."""
+    entry = tmp_path / "models--Org--Model-GGUF"
+    snap = entry / "snapshots" / ("a" * 40)
+    (snap / "Q4_K_M").mkdir(parents = True)
+    for path, blob, data in (
+        ("Q4_K_M/m-Q4_K_M.gguf", "quanthash", b"x" * 1000),
+        # A non-LFS file links to its git blob id, which no expected hash names.
+        ("mmproj-F16.gguf", "f" * 40, b"y" * 400),
+    ):
+        if layout == "copy":
+            (snap / path).write_bytes(data)
+            continue
+        (entry / "blobs").mkdir(exist_ok = True)
+        (entry / "blobs" / blob).write_bytes(data)
+        os.symlink(os.path.relpath(entry / "blobs" / blob, (snap / path).parent), snap / path)
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    files = (
+        download_manifest.ExpectedFile("Q4_K_M/m-Q4_K_M.gguf", 1000, "quanthash"),
+        download_manifest.ExpectedFile("mmproj-F16.gguf", 400, None),
+    )
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        registry = _idle_registry(),
+        metadata_resolver = lambda *_a: (1400, frozenset({"quanthash"})),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path or path.startswith("mmproj"),
+        expected_files_resolver = lambda *_a: files,
+    )
+
+    assert result["downloaded_bytes"] == 1400, result
+    if layout == "copy":
+        assert result["complete_on_disk"] is True, result
+        assert result["progress"] == 1.0, result
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory
