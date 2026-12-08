@@ -1899,6 +1899,9 @@ _CUT_PLACE: dict = {}
 # "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
 # noted it) keeps it; an unload (``cancel_deferred_race``) clears it
 _NOTED_PLACE: dict = {}
+# "owner" -> the defer owner of the load that noted ``_NOTED_PLACE``: that load's own cancel (a failed or cancelled
+# load, no unload) forgets it too
+_NOTED_OWNER: dict = {}
 # index -> the defer owner (one per armed load / render, ``defer.current_owner``) whose swap last reset the card: a
 # swap under another owner (or none) is a new load's first, so a failed load's leftovers never count as this load's
 _CUT_LOAD_OWNER: dict = {}
@@ -2248,12 +2251,14 @@ def note_placement(
     another placement do not (``_verdict_holds``). Returns the plan entries moved."""
     moved = 0
     place = (str(placement).strip() or None) if placement is not None else None
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
     _NOTED_PLACE["place"] = place
+    _NOTED_OWNER["owner"] = owner
     if indices is None:
         # cards this load (its defer owner) swapped and runs an image step session on: never one an earlier or a
         # failed load left
-        from . import diffusion_int8_cutlass_defer as defer
-        owner = defer.current_owner()
         indices = [
             i for i in _CUT_STEP_SESSION if owner is not None and _CUT_LOAD_OWNER.get(i) == owner
         ]
@@ -3095,7 +3100,12 @@ def cancel_deferred_race(owner: Any = None) -> None:
     if owner is None:
         _CUT_DEFER_KEYS.clear()
         _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
         return
+    if _NOTED_OWNER.get("owner", None) == owner:
+        # the load that noted the placement failed or was cancelled: the next load notes its own
+        _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
 

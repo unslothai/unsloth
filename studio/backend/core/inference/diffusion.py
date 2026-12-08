@@ -3301,9 +3301,23 @@ def note_int8_placement(
                 if policy in (OFFLOAD_GROUP, OFFLOAD_STREAMING)
                 else None
             )
+        if _int8_layer_split(pipe):
+            # per-block graphs and cross-card copies every step: its renders are no verdict on a one-card load
+            residency = "layer_split"
         gemm.note_placement(f"{place}:{residency}" if place and residency else place, logger)
     except Exception:  # noqa: BLE001 - the race verdicts stand
         pass
+
+
+def _int8_layer_split(pipe: Any) -> bool:
+    try:
+        from .diffusion_layer_split import is_layer_split
+        return any(
+            is_layer_split(getattr(pipe, name, None))
+            for name in ("transformer", "transformer_2", "unconditional_transformer", "unet")
+        )
+    except Exception:  # noqa: BLE001 - unreadable: the policy alone names the placement
+        return False
 
 
 def _cancel_int8_defer_of_this_load() -> None:
