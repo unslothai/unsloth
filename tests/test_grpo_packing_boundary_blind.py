@@ -317,3 +317,12 @@ def test_a_checked_per_document_model_is_rechecked_once_it_stops_declaring_it():
     model.__dict__["_unsloth_seq_packing_grad_ok"] = True
     _helper()(_trainer(), model)
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is True
+
+
+def test_installed_routing_replay_vetoes_per_document_packing():
+    # The hooks outlive their env var: the installed marker alone keeps packing off.
+    model = _Model(_blind_module("DeepseekV41Compressor"), model_type = "deepseek_v41")
+    model._unsloth_packed_rows_per_document = True
+    model._unsloth_routing_replay_installed = True
+    _helper()(_trainer(), model)
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False

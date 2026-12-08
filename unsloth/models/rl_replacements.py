@@ -2431,7 +2431,10 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     """Check packed document isolation once per model, including a separate reference policy."""
     try:
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
-        per_document = getattr(unwrapped, "_unsloth_packed_rows_per_document", False) is True
+        # Installed routing replay hooks stay active even if their env var is unset later: no per-document trust.
+        per_document = getattr(
+            unwrapped, "_unsloth_packed_rows_per_document", False
+        ) is True and not getattr(unwrapped, "_unsloth_routing_replay_installed", False)
         checked = getattr(unwrapped, "_unsloth_packing_boundary_checked", False)
         # A pass that trusted per-document rows is redone once the model stops declaring them (routing replay on).
         if checked and not (checked == "per_document" and not per_document):
