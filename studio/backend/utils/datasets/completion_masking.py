@@ -92,23 +92,15 @@ def _split_columns(dataset):
     return columns or ()
 
 
-def _map_labels(
-    trainer,
-    mask,
-    skip = (),
-):
+def _map_labels(trainer, mask):
     for name in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, name, None)
-        if name not in skip and "labels" in _split_columns(dataset):
+        if "labels" in _split_columns(dataset):
             setattr(trainer, name, dataset.map(mask, batched = True))
     return trainer
 
 
-def _train_role_headers(
-    trainer,
-    header_ids,
-    skip = (),
-):
+def _train_role_headers(trainer, header_ids, names):
     """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
     width, first = len(header_ids), header_ids[0]
 
@@ -132,7 +124,9 @@ def _train_role_headers(
             all_labels.append(labels)
         return {"labels": all_labels}
 
-    return _map_labels(trainer, mask, skip)
+    for name in names:
+        setattr(trainer, name, getattr(trainer, name).map(mask, batched = True))
+    return trainer
 
 
 def _leading_special(text, specials):
@@ -527,27 +521,37 @@ def apply_completion_masking(
 
     def apply(instruction, response, message):
         notify("info", message)
+        header_ids = _emitted_header_ids(probe, inner, response)
+        if type(trainer).__name__ == "MLXTrainer":
+            header_ids = None
         # Labels a split brought with it stay as given: only completion masking may have hidden the header.
-        labelled = {
-            name
-            for name in ("train_dataset", "eval_dataset")
-            if "labels" in _split_columns(getattr(trainer, name, None))
-        }
+        labelled = (
+            {
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if "labels" in _split_columns(getattr(trainer, name, None))
+            }
+            if header_ids
+            else set()
+        )
         masked = train_fn(
             trainer,
             instruction_part = instruction,
             response_part = response,
             **kwargs,
         )
-        header_ids = _emitted_header_ids(probe, inner, response)
         # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
-        targets = [
-            name
-            for name in ("train_dataset", "eval_dataset")
-            if name not in labelled and "labels" in _split_columns(getattr(masked, name, None))
-        ]
-        if header_ids and targets and type(masked).__name__ != "MLXTrainer":
-            masked = _train_role_headers(masked, header_ids, labelled)
+        targets = (
+            [
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if name not in labelled and "labels" in _split_columns(getattr(masked, name, None))
+            ]
+            if header_ids
+            else []
+        )
+        if targets:
+            masked = _train_role_headers(masked, header_ids, targets)
             notify(
                 "info",
                 f"The chat template adds no generation prompt, so the reply header "
