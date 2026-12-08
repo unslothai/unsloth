@@ -966,10 +966,12 @@ def build_rl_trainer(
     config_args: dict,
     settings: dict,
     reward_specs: Optional[list[dict]] = None,
+    sample_sink: Optional[Callable[[dict], None]] = None,
     on_warning: Optional[Callable[[str], None]] = None,
     continues_adapter: bool = False,
 ):
-    """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes)."""
+    """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes).
+    ``sample_sink`` receives GRPO sample answers."""
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
@@ -984,17 +986,18 @@ def build_rl_trainer(
         if k not in ("dataset_text_field", "packing", "max_seq_length", "dataset_kwargs")
     }
 
-    python_turns = objective == "grpo" and any(
-        s.get("kind") == "python" for s in reward_specs or []
+    # Python rewards read the turns, and sample answers show the question from them.
+    keep_turns = objective == "grpo" and (
+        sample_sink is not None or any(s.get("kind") == "python" for s in reward_specs or [])
     )
     if (
         tokenizer is not None
         and train_dataset is not None
         and not _template_takes_system(tokenizer)
     ):
-        train_dataset = fold_system_into_user(train_dataset, keep_turns = python_turns)
+        train_dataset = fold_system_into_user(train_dataset, keep_turns = keep_turns)
         if eval_dataset is not None:
-            eval_dataset = fold_system_into_user(eval_dataset, keep_turns = python_turns)
+            eval_dataset = fold_system_into_user(eval_dataset, keep_turns = keep_turns)
 
     if objective in PREFERENCE_OBJECTIVES:
         try:
@@ -1045,6 +1048,7 @@ def build_rl_trainer(
     elif objective == "grpo":
         from core.training.python_rewards import RewardWorker, make_python_reward_funcs
         from core.training.rewards import make_reward_func
+        from core.training.rl_samples import record_samples
 
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
@@ -1055,11 +1059,11 @@ def build_rl_trainer(
         if tokenizer is not None:
             thinking = settings.get("enable_thinking")
             train_dataset, _ = render_grpo_prompts(
-                train_dataset, tokenizer, thinking, keep_turns = python_turns
+                train_dataset, tokenizer, thinking, keep_turns = keep_turns
             )
             if eval_dataset is not None:
                 eval_dataset, _ = render_grpo_prompts(
-                    eval_dataset, tokenizer, thinking, keep_turns = python_turns
+                    eval_dataset, tokenizer, thinking, keep_turns = keep_turns
                 )
         loss_type, sampling_level = GRPO_VARIANTS.get(
             settings.get("variant") or "dapo", GRPO_VARIANTS["dapo"]
@@ -1155,13 +1159,20 @@ def build_rl_trainer(
             "args": args,
             "train_dataset": train_dataset,
             "processing_class": tokenizer,
-            "reward_funcs": _reward_funcs(
+            "reward_funcs": record_samples(
+                _reward_funcs(
+                    reward_specs,
+                    RewardWorker,
+                    make_python_reward_funcs,
+                    make_reward_func,
+                    mode = "auto"
+                    if settings.get("python_reward_isolation") == "auto"
+                    else "required",
+                    isolation = reward_isolation,
+                ),
                 reward_specs,
-                RewardWorker,
-                make_python_reward_funcs,
-                make_reward_func,
-                mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required",
-                isolation = reward_isolation,
+                sample_sink,
+                args.num_generations,
             ),
         }
         trainer_cls = trl.GRPOTrainer

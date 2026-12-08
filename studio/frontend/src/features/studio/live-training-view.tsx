@@ -20,6 +20,12 @@ import {
 } from "./sections/run-config-override";
 import { TrainingStartOverlay } from "./training-start-overlay";
 
+const RlSamplesCard = lazy(() =>
+  import("./sections/charts/rl-samples").then((module) => ({
+    default: module.RlSamplesCard,
+  })),
+);
+
 const RlChartsGrid = lazy(() =>
   import("./sections/charts/rl-charts").then((module) => ({
     default: module.RlChartsGrid,
@@ -218,6 +224,17 @@ export function LiveTrainingView(): ReactElement {
             <RlChartsGrid history={runtime.rlMetricHistory} />
           </Suspense>
         ) : null}
+        {/* From the run's saved config, so the card's loading and waiting states show before the
+            first reward log; GRPO logs "reward" once it has one. DPO/ORPO send no samples. */}
+        {(runConfigOverride?.objective === "grpo" ||
+          runtime.rlMetricHistory.some((p) => "reward" in p.values)) && (
+          <Suspense fallback={null}>
+            <RlSamplesCard
+              jobId={runtime.jobId}
+              isTraining={viewData.isTrainingRunning}
+            />
+          </Suspense>
+        )}
       </div>
       {showOverlay ? (
         <TrainingStartOverlay

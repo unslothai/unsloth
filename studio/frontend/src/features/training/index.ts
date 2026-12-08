@@ -76,6 +76,7 @@ export type {
 export {
   deleteReward,
   exportReward,
+  getRlSamples,
   importReward,
   importRewardZip,
   listRewards,
@@ -89,6 +90,7 @@ export type {
 export { useRewardPreview } from "./hooks/use-reward-preview";
 export type { RewardPreviewRequest } from "./hooks/use-reward-preview";
 export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
+export type { RlSampleGroup } from "./api/rewards-api";
 export {
   configuredSystemPrompt,
   effectiveSystemPrompt,
