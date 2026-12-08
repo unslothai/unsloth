@@ -485,6 +485,10 @@ from .diffusion_te_prequant import (
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
 )
+from .diffusion_te_preload import (
+    bind_family as te_preload_bind_family,
+    scoped_load as te_preload_scoped_load,
+)
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -10801,6 +10805,7 @@ class DiffusionBackend:
     @scoped_local_files_only
     @_with_supplied_components
     @vram_budget_scope("image", load = True)
+    @te_preload_scoped_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -10866,6 +10871,8 @@ class DiffusionBackend:
             family_override = family_override,
             model_kind = model_kind,
         )
+        # Text encoders this load builds skip their dead tail from here on (diffusion_te_preload).
+        te_preload_bind_family(getattr(fam, "name", None))
         _refuse_lora_without_loader(fam, loras)
         _refuse_escaping_component_weights(repo_id, base_repo)
         install_single_file_fp32_buffers(logger)
