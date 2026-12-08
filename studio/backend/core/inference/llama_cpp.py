@@ -13470,6 +13470,29 @@ class LlamaCppBackend:
         launch = getattr(self, "_launch_ple", None)
         return launch[1] if launch and model_path and launch[0] == model_path else None
 
+    def _qwen4_draft_placement_resident(
+        self,
+        extra_args: Optional[Iterable[str]],
+        env: Mapping[str, str],
+        gpu_memory_mode: Optional[str] = None,
+        gpu_layers: Optional[int] = None,
+        n_cpu_moe: Optional[int] = None,
+    ) -> bool:
+        """No placement that keeps main's depth (_build_speculative_flags' spilled): the target, a layer range,
+        routed experts or the drafter on CPU. Fit verdicts are handled where the fit runs."""
+        manual = gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0
+        argv = [
+            *(["--gpu-layers", str(gpu_layers)] if manual else []),
+            *(["--n-cpu-moe", str(n_cpu_moe)] if manual and n_cpu_moe else []),
+            *(extra_args or []),
+        ]
+        return not (
+            _args_keep_target_on_cpu(argv, env)
+            or _args_put_experts_on_cpu(argv, env)
+            or _extra_args_draft_offloaded_to_cpu(argv, env = env)
+            or self._partially_offloads_layers(argv, env, fit_implies_partial = False)
+        )
+
     def _qwen4_new_mtp_head(
         self,
         model_names: Iterable[Optional[str]],
@@ -30690,24 +30713,8 @@ class LlamaCppBackend:
                             self._clear_device_placement_env(_depth_env)
                         _mtp_new_head = (
                             _mtp_effective not in ("dspark", "dflash")
-                            and not (gpu_memory_mode == "manual" and gpu_layers == 0)
-                            and not _args_keep_target_on_cpu(_depth_extras, _depth_env)
-                            and not _extra_args_draft_offloaded_to_cpu(
-                                _depth_extras, env = _depth_env
-                            )
-                            # The launch's spilled guards (fit verdicts are handled at the spill branches).
-                            and not _args_put_experts_on_cpu(_depth_extras, _depth_env)
-                            and not self._partially_offloads_layers(
-                                [
-                                    *(
-                                        ["--gpu-layers", str(gpu_layers)]
-                                        if gpu_memory_mode == "manual" and gpu_layers >= 0
-                                        else []
-                                    ),
-                                    *(_depth_extras or []),
-                                ],
-                                _depth_env,
-                                fit_implies_partial = False,
+                            and self._qwen4_draft_placement_resident(
+                                _depth_extras, _depth_env, gpu_memory_mode, gpu_layers, n_cpu_moe
                             )
                         ) and self._qwen4_new_mtp_head(
                             (model_identifier, hf_repo, self._gguf_path),

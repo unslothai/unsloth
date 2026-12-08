@@ -1062,3 +1062,32 @@ def test_experts_on_cpu_price_the_depth_they_launch(tmp_path, monkeypatch, extra
     depth, charged = _launched_and_priced(tmp_path / "e", Q4, extra_args = extras)
     assert depth == QWEN4_N
     assert charged == _priced_at(tmp_path, Q4, QWEN4_N) != _priced_at(tmp_path, Q4, NEW_N)
+
+
+@pytest.mark.parametrize(
+    "extras,mode,layers,moe,expected",
+    [
+        ([], None, None, None, True),
+        ([], "manual", 999, None, True),
+        ([], "manual", 20, None, False),
+        ([], "manual", 0, None, False),
+        ([], "manual", 999, 4, False),
+        (["--n-cpu-moe", "4"], None, None, None, False),
+        (["-ngl", "20"], None, None, None, False),
+        (["-ngld", "0"], None, None, None, False),
+        (["--gpu-layers", "20"], "manual", 999, None, False),
+    ],
+)
+def test_the_placement_that_drafts_deeper(monkeypatch, extras, mode, layers, moe, expected):
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS", raising = False)
+    monkeypatch.setattr(lc.LlamaCppBackend, "n_layers", property(lambda self: 40))
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    assert backend._qwen4_draft_placement_resident(extras, {}, mode, layers, moe) is expected
+
+
+def test_the_estimate_env_drops_what_manual_and_a_pin_own(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "0")
+    monkeypatch.setenv("LLAMA_ARG_DEVICE", "none")
+    assert "LLAMA_ARG_N_GPU_LAYERS" in ri._estimate_placement_env(None, False)
+    assert "LLAMA_ARG_N_GPU_LAYERS" not in ri._estimate_placement_env("manual", False)
+    assert "LLAMA_ARG_DEVICE" not in ri._estimate_placement_env(None, True)
