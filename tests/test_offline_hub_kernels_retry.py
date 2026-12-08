@@ -66,6 +66,7 @@ def _fake_pretrained_model(error):
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
                 self.norm._old_forward = "kernel"
+                self._kernels_device = "cuda"
                 if error is not None:
                     raise error
 
@@ -109,6 +110,7 @@ def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
     model = cls.from_pretrained("repo", local_files_only = True)
     assert model.resets == 1 and not model._use_kernels
     assert (model.norm.forward, model.norm._old_forward) == ("hook", "custom")
+    assert "_kernels_device" not in vars(model)
     out = capsys.readouterr().out
     assert "'kernels-community/mamba-ssm' is not available" in out
     assert "Load once online" in out
@@ -159,6 +161,15 @@ def test_latest_version_mode_with_nothing_cached(patched):
         "the local cache. UNSTABLE_KERNELS_ALL_LATEST requires a numbered version."
     )
     assert patched(error).from_pretrained("repo").resets == 1
+
+
+def test_invalid_token_on_the_publisher_lookup(patched, capsys):
+    error = ValueError(
+        "401 Client Error\nHugging Face Hub authentication failed while checking the publisher of kernel repository "
+        "'kernels-community/rotary'. Your token may be invalid or expired."
+    )
+    assert patched(error).from_pretrained("repo").resets == 1
+    assert "Load once online" not in capsys.readouterr().out
 
 
 def test_explicit_none_is_the_default(patched):

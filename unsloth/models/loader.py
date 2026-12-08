@@ -1286,6 +1286,8 @@ _OFFLINE_KERNEL_MISS = re.compile(
 )
 _KERNEL_TRUST_FAILURE = re.compile(
     r"Kernel repository '[^']+' could not verify publisher trust status"
+    # A stale or invalid HF_TOKEN refused by the publisher lookup.
+    r"|authentication failed while checking the publisher of kernel repository"
 )
 # True inside a from_pretrained whose caller left use_kernels (None = default) and kernel_config unset.
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
@@ -1320,6 +1322,8 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         for name in ("forward", "_old_forward")
         if name in m.__dict__
     ]
+    # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
+    kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
         return original(model, *args, **kwargs)
     except Exception as error:
@@ -1333,6 +1337,10 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     model.reset_kernels()
     for module, name, forward in forwards:
         setattr(module, name, forward)
+    if kernels_device is forwards:
+        model.__dict__.pop("_kernels_device", None)
+    else:
+        model._kernels_device = kernels_device
     print(
         f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
         + ("Load once online, or pass" if offline else "Pass")
