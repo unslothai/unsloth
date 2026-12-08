@@ -18,6 +18,7 @@ tensors, torch.compile traces, CUDA graph captures / cudagraph tree warmups, wei
 fake / functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the cache off."""
 
 import collections
+import functools
 import os
 import weakref
 
@@ -62,11 +63,13 @@ def nvfp4_amax_cache_stats():
     return dict(_STATS, entries = len(_CACHE))
 
 
+@torch.compiler.disable  # a traced hook would guard on the cache and recompile a compiled step every step
 def _on_optimizer_step_pre(optimizer, args, kwargs):
     _STEPPING[0] += 1
     clear_nvfp4_amax_cache()
 
 
+@torch.compiler.disable
 def _on_optimizer_step(optimizer, args, kwargs):
     # Reset, not decrement: a step that raised never ran its post hook and must not keep the cache off.
     _STEPPING[0] = 0
@@ -81,21 +84,26 @@ def _on_graph_replay(*args, **kwargs):
 def _install_hook():
     if _HOOK:
         return True
+    handles = []
     try:
         from torch.optim.optimizer import (
             register_optimizer_step_post_hook,
             register_optimizer_step_pre_hook,
         )
 
-        _HOOK.append(register_optimizer_step_pre_hook(_on_optimizer_step_pre))
-        _HOOK.append(register_optimizer_step_post_hook(_on_optimizer_step))
-        replay = getattr(torch.cuda.graphs, "register_graph_replay_start_hook", None)
+        handles.append(register_optimizer_step_pre_hook(_on_optimizer_step_pre))
+        handles.append(register_optimizer_step_post_hook(_on_optimizer_step))
+        graphs = getattr(torch.cuda, "graphs", None)
+        replay = getattr(graphs, "register_graph_replay_start_hook", None)
         if replay is not None:
-            _HOOK.append(replay(_on_graph_replay))
-        return True
+            handles.append(replay(_on_graph_replay))
     except Exception:
-        # No global optimizer hook: caching could outlive a weight update, so never cache.
+        # Not every invalidation hook installed: caching could outlive a weight update, so never cache.
+        for handle in handles:
+            handle.remove()
         return False
+    _HOOK.extend(handles)
+    return True
 
 
 def _cacheable_root(w):
@@ -106,6 +114,9 @@ def _cacheable_root(w):
     if type(root) is not torch.nn.Parameter or not root.requires_grad:
         return None
     if w.is_inference() or root.is_inference():
+        return None
+    # In-backward optimizers (post-accumulate-grad hooks) update weights outside optimizer.step().
+    if getattr(root, "_post_accumulate_grad_hooks", None):
         return None
     return root
 
@@ -121,9 +132,18 @@ class _Token:
         return (collections.OrderedDict, ())
 
 
-def _evict(ref):
-    for key in [k for k, v in _CACHE.items() if v[0] is ref]:
-        del _CACHE[key]
+def _evict(key, ref):
+    entry = _CACHE.get(key)
+    if entry is not None and entry[0] is ref:
+        _CACHE.pop(key, None)
+
+
+def _storage_ref(w):
+    try:
+        from torch.multiprocessing.reductions import StorageWeakRef
+        return StorageWeakRef(w.untyped_storage())
+    except Exception:
+        return None
 
 
 def _token_ref(root):
@@ -145,6 +165,10 @@ def _on_graph_stream(w):
 
 def _declined(w):
     if torch.compiler.is_compiling() or torch.jit.is_tracing():
+        return True
+    if (
+        torch.is_inference_mode_enabled()
+    ):  # an inference-tensor amax cannot be saved for backward later
         return True
     stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack is not None and stack() != 0:
@@ -180,14 +204,20 @@ def cached_weight_amax(w, amax_fn):
     version = w._version
     token = _token_ref(root)
     entry = _CACHE.get(key)
-    if entry is not None and entry[0]() is token and entry[1] == version:
+    if (
+        entry is not None
+        and entry[0]() is token
+        and entry[1] == version
+        and not entry[3].expired()  # p.data = ... freed the old storage: its address may be reused
+    ):
         _STATS["hits"] += 1
         return entry[2]
     _STATS["misses"] += 1
     amax = amax_fn(w)
-    if amax.requires_grad:  # a graph would be kept alive and reused across steps
+    storage = _storage_ref(w)
+    if amax.requires_grad or storage is None:  # a graph would be kept alive and reused across steps
         return amax
     # One entry per weight view: a newer version replaces the old one.
-    # The token dies with the parameter: its callback drops the entries, so no amax outlives its weight.
-    _CACHE[key] = (weakref.ref(token, _evict), version, amax)
+    # The token dies with the parameter: its callback drops the entry, so no amax outlives its weight.
+    _CACHE[key] = (weakref.ref(token, functools.partial(_evict, key)), version, amax, storage)
     return amax

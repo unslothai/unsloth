@@ -354,3 +354,25 @@ def test_graph_replay_clears_cache():
     stale = cache.cached_weight_amax(p, amax).clone()
     graph.replay()
     assert torch.equal(cache.cached_weight_amax(p, amax), stale * 2)
+
+
+@torch.no_grad()
+def test_storage_replacement_and_in_backward_optimizers():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.zeros(E, 16, 32))
+    for i in range(1, 6):  # p.data = ...: version resets, the freed address can come back
+        p.data = torch.full((E, 16, 32), float(i))
+        assert torch.equal(cache.cached_weight_amax(p, amax), torch.full((E, 1, 1), float(i)))
+    q = torch.nn.Parameter(torch.randn(E, 16, 32))
+    q.register_post_accumulate_grad_hook(lambda t: None)
+    assert cache.cached_weight_amax(q, amax) is not cache.cached_weight_amax(q, amax)
+
+
+def test_not_cached_under_inference_mode():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    with torch.inference_mode():
+        cache.cached_weight_amax(p, amax)
+    assert cache.nvfp4_amax_cache_stats()["entries"] == 0
+    with torch.no_grad():
+        assert not cache.cached_weight_amax(p, amax).is_inference()
