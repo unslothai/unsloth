@@ -413,7 +413,10 @@ def install(logger: Any = None) -> bool:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001 - no CUDA, or diffusers without Qwen-Image 2.1
         return False
-    with _LOCK:
+    from . import diffusion_qwenimage21_fused as q21f
+
+    # Same lock order as uninstall: the fused helper cannot install between the read and the swap.
+    with _LOCK, q21f._LOCK:
         current = getattr(mod, "_qwenimage21_prepare_qkv", None)
         if getattr(current, "__unsloth_q21_eager__", False):
             return True
