@@ -5131,6 +5131,12 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# Qwen3.8-Flash-Next (qwen4exp, not Qwen4) under this drafter-free resident expert share drops its separate MTP
+# drafter in Auto: verify batches route to more experts, so the expert cache fetches more per emitted token over
+# PCIe than the drafts save. b13069, expert cache, MTP depth 2 vs off at d0: UD-Q4_K_XL on an RTX 4090 (share 0.24)
+# 34 vs 41 tok/s, on an RTX 5090 (0.35) 38 vs 61; UD-IQ4_XS on the 5090 (0.45) 54 vs 84. Depth 1 lost too. 0.5 sits
+# above the highest losing share; shares between it and a full fit are unmeasured.
+_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
@@ -32407,6 +32413,34 @@ class LlamaCppBackend:
                                     "with the drafter's VRAM taken), and with that many in "
                                     "system RAM decoding is faster without a drafter. Select "
                                     "DSpark in Settings to force it.",
+                                    int(_spill_shares[0] * 100),
+                                    int(_spill_shares[1] * 100),
+                                )
+                        # Qwen3.8-Flash-Next's separate MTP drafter, Auto only (a chosen MTP is kept).
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "auto"
+                            and mtp_draft_path
+                            and self.n_moe_layers > 0
+                            and getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+                            and not self._is_qwen4_model(model_path)
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if (
+                                _spill_shares is not None
+                                and _spill_shares[0] < _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned MTP off for this load. "
+                                    "The GPU holds about %d%% of the model's MoE experts (%d%% "
+                                    "with the drafter's VRAM taken), and each drafted token "
+                                    "fetches more of the rest from system RAM than it saves. "
+                                    "Select MTP in Settings to force it.",
                                     int(_spill_shares[0] * 100),
                                     int(_spill_shares[1] * 100),
                                 )

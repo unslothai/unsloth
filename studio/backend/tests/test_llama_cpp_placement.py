@@ -8303,3 +8303,86 @@ def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
 
     assert (cmd[cmd.index("--spec-type") + 1] == "draft-dspark") is keeps
     assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
+
+
+# Qwen3.8-Flash-Next with routed experts spilled: Auto drops its separate MTP drafter under the resident-share floor.
+def _flashnext_spill(tmp_path, card_mib):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = card_mib, architecture = "qwen4exp", loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+    return backend, gguf, drafter
+
+
+def _launch_flashnext(backend, gguf, drafter, **kwargs):
+    kwargs.setdefault("model_identifier", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    return _launch_auto_8k(backend, gguf, mtp_draft_path = str(drafter), **kwargs)
+
+
+def test_auto_drops_the_mtp_drafter_of_a_deeply_spilled_flash_next(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-mtp" not in cmd
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_a_resident_share_over_the_floor_keeps_the_drafter(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp_module, "_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE", 0.05)
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_mtp_on_a_spilled_flash_next_is_kept(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter, speculative_type = "mtp")["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_flash_next_that_fits_keeps_its_drafter(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 24 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "architecture, model_identifier",
+    [
+        ("qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("deepseek4", "unsloth/Qwen3.8-Flash-Next-GGUF"),
+    ],
+)
+def test_the_drop_is_limited_to_flash_next(tmp_path, architecture, model_identifier):
+    """Qwen4 shares qwen4exp and keeps its own spilled-MTP rules; other MoEs were not measured."""
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = architecture, loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+
+    cmd = _launch_flashnext(backend, gguf, drafter, model_identifier = model_identifier)["cmd"]
+
+    assert backend.spec_fallback_reason != "drafter_moe_spill"
+    assert "--model-draft" in cmd
