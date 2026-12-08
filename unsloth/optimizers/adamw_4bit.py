@@ -45,6 +45,7 @@ BLOCK_8BIT = (
     256  # elements per absmax of the 8-bit (embedding) state, as kernels/adam8bit_blockwise.py
 )
 _EMBEDDING_BITS = (4, 8, 32)
+_CHUNK_8BIT = BLOCK_8BIT * 4096
 _MAPS_8BIT = {}
 
 
@@ -120,6 +121,17 @@ def _quantize_8bit(x, code):
     return q[:n].to(torch.uint8), absmax
 
 
+def _chunks_8bit(n):
+    """Element ranges aligned to the 256 blocks: the torch path's scratch stays bounded on large embeddings."""
+    return [(e0, min(n, e0 + _CHUNK_8BIT)) for e0 in range(0, n, _CHUNK_8BIT)]
+
+
+def _store_8bit(st, key, x, e0, e1, code):
+    codes, absmax = _quantize_8bit(x, code)
+    st["state" + key].view(-1)[e0:e1].copy_(codes)
+    st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
+
+
 def _step_8bit_torch(
     p,
     g,
@@ -133,30 +145,28 @@ def _step_8bit_torch(
     seed,
     base = 0,
 ):
-    """8-bit blockwise state step: dequantize, AdamW (as _step_32bit_torch), requantize."""
+    """8-bit blockwise state step, as the Triton kernel: non-finite gradient elements reset their moments."""
     code1, code2 = st["qmap1"].float(), st["qmap2"].float()
-    n = p.numel()
-    m = _dequantize_8bit(st["state1"], st["absmax1"], code1)
-    v = _dequantize_8bit(st["state2"], st["absmax2"], code2)
-    gg = g.reshape(-1).float()
-    finite = torch.isfinite(gg)  # the kernel skips non-finite gradient elements
-    gg = torch.where(finite, gg, torch.zeros_like(gg))
-    m = torch.where(finite, m * b1 + gg * (1.0 - b1), m)
-    v = torch.where(finite, v * b2 + gg * gg * (1.0 - b2), v)
     work = p if p.is_contiguous() else p.contiguous()
-    pf = work.view(-1)
-    x = pf.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
-    x = torch.where(finite, x, pf.float())
-    idx = torch.arange(base, base + n, dtype = torch.int64, device = p.device)
-    _round_to(pf, x, idx, seed)
+    pf, gf = work.view(-1), g.reshape(-1)
+    s1, s2 = st["state1"].view(-1), st["state2"].view(-1)
+    for e0, e1 in _chunks_8bit(p.numel()):
+        b0, b1_ = e0 // BLOCK_8BIT, -(e1 // -BLOCK_8BIT)
+        m = _dequantize_8bit(s1[e0:e1], st["absmax1"][b0:b1_], code1)
+        v = _dequantize_8bit(s2[e0:e1], st["absmax2"][b0:b1_], code2)
+        gg = gf[e0:e1].float()
+        finite = torch.isfinite(gg)
+        gg = torch.where(finite, gg, torch.zeros_like(gg))
+        m = torch.where(finite, m * b1 + gg * (1.0 - b1), torch.zeros_like(m))
+        v = torch.where(finite, v * b2 + gg * gg * (1.0 - b2), torch.zeros_like(v))
+        chunk = pf[e0:e1]
+        x = chunk.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
+        idx = torch.arange(base + e0, base + e1, dtype = torch.int64, device = p.device)
+        _round_to(chunk, x, idx, seed)
+        _store_8bit(st, "1", m, e0, e1, code1)
+        _store_8bit(st, "2", v, e0, e1, code2)
     if work is not p:
         p.copy_(work)
-    q1, a1 = _quantize_8bit(m, code1)
-    q2, a2 = _quantize_8bit(v, code2)
-    st["state1"].view(-1).copy_(q1)
-    st["absmax1"].copy_(a1)
-    st["state2"].view(-1).copy_(q2)
-    st["absmax2"].copy_(a2)
 
 
 def _table():
@@ -529,6 +539,9 @@ class AdamW4bit(torch.optim.Optimizer):
         self.kernel_8bit_calls = 0  # 8-bit state (embedding) kernel launches (engagement count)
         self._plans_8bit = {}
         self.native_cpu_calls = 0  # engagement count
+        self._numels_8bit = (
+            frozenset()
+        )  # weights (by full element count) with 8-bit state, set by FromTrainer
 
     def _bits(
         self,
@@ -541,6 +554,8 @@ class AdamW4bit(torch.optim.Optimizer):
         if bits in (8, 32):
             return bits
         full = p.numel() if full_numel is None else full_numel
+        if full in self.__dict__.get("_numels_8bit", ()):
+            return 8
         return 4 if full >= self.min_4bit_numel and p.numel() % BLOCK == 0 else 32
 
     def _quantized(
@@ -891,10 +906,10 @@ class AdamW4bit(torch.optim.Optimizer):
             self._init_state(local, st, group, p.numel())
             st.pop("step")
             for key, value in (("1", m), ("2", v)):
-                if local.numel():
-                    codes, absmax = _quantize_8bit(value.to(local.device), st["qmap" + key])
-                    st["state" + key].view(-1).copy_(codes)
-                    st["absmax" + key].copy_(absmax)
+                value = value.reshape(-1)
+                for e0, e1 in _chunks_8bit(local.numel()):
+                    chunk = value[e0:e1].to(local.device, torch.float32)
+                    _store_8bit(st, key, chunk, e0, e1, st["qmap" + key].float())
             return st
         if bits == 32:
             return {
@@ -923,11 +938,21 @@ class AdamW4bit(torch.optim.Optimizer):
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
         id_set = set(ids)
         saved, dense = {}, {}
+        to_8bit = {
+            i: (p, group)
+            for i, (p, group) in zip(ids, self._slots())
+            if self._bits(_local(p), group, p.numel()) == 8
+        }
         light = dict(state_dict)
         light["state"] = {}
         for key, st in state_dict["state"].items():
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
+                light["state"][key] = {k: v for k, v in st.items() if k == "step"}
+            elif key in id_set and isinstance(st, dict) and "m_codes" in st and key in to_8bit:
+                # Saved before embeddings moved to 8-bit state: requantize, as from float32 moments.
+                p, group = to_8bit[key]
+                dense[key] = _dequantize_4bit(st, _local(p).numel(), self._table, group["eps"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif key in id_set and isinstance(st, dict):
                 saved[key] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
@@ -1046,58 +1071,22 @@ class AdamW4bitFromTrainer(AdamW4bit):
         params = list(params)
         bits = resolve_embedding_bits(embedding_32bit, embedding_bits)
         self.embedding_bits = bits
-        # Per input group: [(output group, position)] of each weight, to load checkpoints saved before the split.
-        self._unsplit = None
-        if bits != 4 and self._embedding_numels and all(isinstance(g, dict) for g in params):
-            kept, moved, places = [], [], []
+        # 8-bit embedding state is routed per weight, so the Trainer's groups (and checkpoints, schedulers) keep
+        # their layout; embedding_32bit keeps its own group as before.
+        if bits == 32 and self._embedding_numels:
+            moved = []
             for group in params:
-                keep, emb, slots = [], [], []
-                for p in group["params"]:
-                    side = emb if p.numel() in self._embedding_numels else keep
-                    slots.append((side is emb, len(side)))
-                    side.append(p)
-                if keep:
-                    kept.append({**group, "params": keep})
+                if not isinstance(group, dict):
+                    continue
+                keep = [p for p in group["params"] if p.numel() not in self._embedding_numels]
+                emb = [p for p in group["params"] if p.numel() in self._embedding_numels]
                 if emb:
+                    group["params"] = keep
                     moved.append({**group, "params": emb, "optim_bits": bits})
-                places.append(
-                    [(len(moved) - 1 if e else len(kept) - 1, e, pos) for e, pos in slots]
-                )
-            if moved:
-                self._unsplit = [
-                    [(len(kept) + j if e else j, pos) for j, e, pos in group] for group in places
-                ]
-                params = kept + moved
+            params = [g for g in params if not isinstance(g, dict) or g["params"]] + moved
         super().__init__(params, **kwargs)
-
-    def load_state_dict(self, state_dict):
-        saved = state_dict.get("param_groups", [])
-        unsplit = self.__dict__.get("_unsplit")
-        if (
-            unsplit
-            and not any("optim_bits" in g for g in saved)
-            and [len(g["params"]) for g in saved] == [len(u) for u in unsplit]
-        ):
-            state_dict = self._split_saved(state_dict, unsplit)
-        return super().load_state_dict(state_dict)
-
-    def _split_saved(self, state_dict, unsplit):
-        """A checkpoint saved with 4-bit embedding state (one group per Trainer group): split it like __init__."""
-        groups = [None] * len(self.param_groups)
-        state = dict(state_dict["state"])
-        for saved, places in zip(state_dict["param_groups"], unsplit):
-            for i, (j, pos) in zip(saved["params"], places):
-                if groups[j] is None:
-                    groups[j] = {**saved, "params": [None] * len(self.param_groups[j]["params"])}
-                    if "optim_bits" in self.param_groups[j]:
-                        groups[j]["optim_bits"] = self.param_groups[j]["optim_bits"]
-                groups[j]["params"][pos] = i
-                st = state.get(i)
-                if "optim_bits" in groups[j] and isinstance(st, dict) and "m_codes" in st:
-                    p = self.param_groups[j]["params"][pos]
-                    m, v = _dequantize_4bit(st, _local(p).numel(), self._table, saved["eps"])
-                    state[i] = {"step": st["step"], "exp_avg": m, "exp_avg_sq": v}
-        return {**state_dict, "state": state, "param_groups": groups}
+        if bits == 8:
+            self._numels_8bit = frozenset(self._embedding_numels)
 
 
 def _patch_trainer_get_optimizer_cls_and_kwargs():

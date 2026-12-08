@@ -81,11 +81,13 @@ def test_embedding_bits_routing(monkeypatch, kwargs, env, bits):
     assert opt.embedding_bits == bits
     emb.grad, lin.grad = torch.randn_like(emb), torch.randn_like(lin)
     opt.step()
-    if bits == 4:
-        assert len(opt.param_groups) == 1 and "m_codes" in opt.state[emb]
+    if bits == 32:
+        assert opt.param_groups[1]["optim_bits"] == 32 and opt.param_groups[1]["params"][0] is emb
+        assert "exp_avg" in opt.state[emb]
     else:
-        assert opt.param_groups[1]["optim_bits"] == bits and opt.param_groups[1]["params"][0] is emb
-        assert ("state1" if bits == 8 else "exp_avg") in opt.state[emb]
+        # 4 and 8 keep the Trainer's group layout: checkpoints and schedulers move between them.
+        assert len(opt.param_groups) == 1
+        assert ("state1" if bits == 8 else "m_codes") in opt.state[emb]
     assert "m_codes" in opt.state[lin]
 
 
@@ -128,16 +130,41 @@ def test_8bit_torch_path_tracks_fp64_adamw(dtype):
     assert _update_err(p, ref, p0) < (0.03 if dtype is torch.float32 else 0.15)
 
 
-def test_8bit_skips_non_finite_gradients():
+def test_8bit_non_finite_gradients_reset_the_element_like_the_kernel():
     p = torch.nn.Parameter(torch.randn(64, 256))
     opt = _make(p, (p.numel(),))
     opt._use_triton = False
+    p.grad = torch.randn_like(p)
+    opt.step()
     g = torch.randn_like(p)
     g[3, 7] = float("nan")
     before = p.detach().clone()
     p.grad = g
     opt.step()
-    assert torch.isfinite(p).all() and p[3, 7] == before[3, 7]
+    st = opt.state[p]
+    m = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float()).view(p.shape)
+    v = A._dequantize_8bit(st["state2"], st["absmax2"], st["qmap2"].float()).view(p.shape)
+    assert torch.isfinite(p).all() and m[3, 7] == 0 and v[3, 7] == 0
+    assert p[3, 7] == before[3, 7] * (1 - 1e-3 * 0.01)  # decay only, as the kernel writes it
+
+
+def test_8bit_torch_path_chunks_large_weights(monkeypatch):
+    torch.manual_seed(2)
+    p0 = torch.randn(40, 300)
+    grads = [torch.randn(40, 300) for _ in range(3)]
+    out = []
+    for chunk in (256, 1 << 20):
+        monkeypatch.setattr(A, "_CHUNK_8BIT", chunk)
+        p = torch.nn.Parameter(p0.clone())
+        opt = _make(p, (p.numel(),))
+        opt._use_triton = False
+        for g in grads:
+            p.grad = g.clone()
+            opt.step()
+        out.append(
+            (p.detach().clone(), opt.state[p]["state1"].clone(), opt.state[p]["absmax2"].clone())
+        )
+    assert all(torch.equal(a, b) for a, b in zip(*out))
 
 
 def test_8bit_state_dict_round_trip_is_bitwise():
@@ -217,7 +244,7 @@ def test_8bit_triton_resume_continues_bitwise():
 
 
 def test_resume_checkpoint_saved_with_4bit_embedding_state():
-    """A checkpoint from before the split (embedding_bits=4, Trainer groups) loads into the default layout."""
+    """A checkpoint with 4-bit embedding state loads into the default; the embedding moves to 8-bit state."""
 
     def build(bits):
         torch.manual_seed(0)
@@ -243,13 +270,7 @@ def test_resume_checkpoint_saved_with_4bit_embedding_state():
 
     new, qs = build(8)
     new.load_state_dict(copy.deepcopy(old.state_dict()))
-    assert [
-        (len(g["params"]), g.get("optim_bits"), g["weight_decay"]) for g in new.param_groups
-    ] == [
-        (1, None, 0.01),
-        (1, None, 0.0),
-        (1, 8, 0.01),
-    ]
+    assert [len(g["params"]) for g in new.param_groups] == [2, 1]
     st = new.state[qs[0]]
     assert "state1" in st and float(st["step"]) == 1
     m_new = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float())
