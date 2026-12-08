@@ -162,6 +162,16 @@ def test_prewarm_spreads_over_threads_and_survives_failing_launches(monkeypatch)
     assert len(names) == 2
 
 
+def test_a_single_job_still_runs(monkeypatch):
+    # An sm_89 card loading a non-ConvRot family warms just the arch tile: that lone job must compile ahead too.
+    _fake_card(monkeypatch)
+    calls = []
+    monkeypatch.setattr(cq, "probe_warm_jobs", lambda index, rotq = True, producer = False: [])
+    assert cq.prewarm_probe_kernels(0, extra = (lambda: calls.append(1),)) == 1
+    assert calls == [1]
+    assert cq.prewarm_probe_kernels(0, extra = ()) == 0
+
+
 def test_kill_switch_and_capture_run_nothing(monkeypatch):
     _fake_card(monkeypatch)
     calls = []
