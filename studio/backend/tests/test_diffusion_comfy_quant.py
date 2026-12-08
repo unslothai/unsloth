@@ -1803,3 +1803,130 @@ def test_int8_storage_stays_off_under_a_lora(monkeypatch):
         cq.comfy_int8_backend(_target("cuda", torch.bfloat16), "z-image", offload = True, lora = True)
         == "native"
     )
+
+
+# ------------------------------------------------------------------------------------- fp8 unit-scale route
+_ROWWISE_REFUSAL = "Rowwise scaling is not currently supported on your device"
+
+
+def _record_unit_scale_installs(monkeypatch) -> list:
+    import core.inference.diffusion_fp8_unit_scale as us
+
+    calls = []
+    monkeypatch.setattr(
+        us, "install", lambda logger = None, *, fast_accum = None: calls.append(fast_accum) or True
+    )
+    return calls
+
+
+@pytest.mark.parametrize("fast_accum, want", [(None, True), (True, True), (False, False)])
+def test_single_file_fp8_on_torchao_installs_the_unit_scale_route(
+    tmp_path, monkeypatch, fast_accum, want
+):
+    """A single-file fp8 load builds its Float8Tensor weights itself, never through _make_quant_config: the loader
+    installs the unit-scale route, at the fast accumulate the weights were built with."""
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    calls = _record_unit_scale_installs(monkeypatch)
+    path, _dense, _tensors = _fp8_file(tmp_path)
+    model = _load_bf16(path, fp8_backend = "torchao", fast_accum = fast_accum)
+    assert model._unsloth_comfy_quant["fp8"] == 10
+    assert calls == [want]
+
+
+@pytest.mark.parametrize("fp8_backend", [None, "native"])
+def test_single_file_fp8_off_torchao_does_not_install_the_unit_scale_route(
+    tmp_path, monkeypatch, fp8_backend
+):
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    calls = _record_unit_scale_installs(monkeypatch)
+    path, _dense, _tensors = _fp8_file(tmp_path)
+    _load_bf16(path, fp8_backend = fp8_backend, fp8_storage = False)
+    _load_bf16(path, fp8_backend = None, fp8_storage = True)
+    assert calls == []
+
+
+def test_single_file_fp8_runs_on_a_card_without_the_row_wise_fp8_gemm(tmp_path, monkeypatch):
+    """Windows wheels have no row-wise fp8 _scaled_mm: torchao's own dispatcher raises at the first step. The loader
+    installs the route that replaces it (stubbed here by the tensorwise reference) before the model is returned."""
+    pytest.importorskip("torchao")
+    from torchao.quantization.quantize_.workflows.float8 import float8_tensor as f8t
+
+    import core.inference.diffusion_fp8_unit_scale as us
+
+    def refuses_rowwise(a_data, a_scale, b_data, b_scale, output_dtype, **kwargs):
+        raise RuntimeError(_ROWWISE_REFUSAL)
+
+    def unit_scale(
+        a_data,
+        a_scale,
+        b_data,
+        b_scale,
+        output_dtype,
+        *,
+        bias = None,
+        **kwargs,
+    ):
+        out = (a_data.float() * a_scale.float()) @ (b_data.float() * b_scale.float().reshape(1, -1))
+        return (out if bias is None else out + bias.float()).to(output_dtype)
+
+    def install(logger = None, *, fast_accum = None):
+        monkeypatch.setattr(f8t, "addmm_float8_unwrapped_inference", unit_scale)
+        return True
+
+    monkeypatch.setattr(f8t, "addmm_float8_unwrapped_inference", refuses_rowwise)
+    monkeypatch.setattr(us, "install", install)
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, dense, _tensors = _fp8_file(tmp_path)
+    model = _load_bf16(path, fp8_backend = "torchao")
+    linear = model.blocks[0].to_out
+    assert type(linear.weight).__name__ == "Float8Tensor"
+    x = torch.randn(4, DIM, dtype = torch.bfloat16)
+    want = torch.nn.functional.linear(
+        x.float(), dense.blocks[0].to_out.weight, dense.blocks[0].to_out.bias
+    )
+    assert _cos(linear(x), want) > 0.999
+
+
+def test_hosted_int8_comfy_file_does_not_install_the_fp8_route(comfy_file, monkeypatch, tmp_path):
+    """An int8 file has no fp8 layer: no fp8 probes, and the compile cache tag stays the runtime int8 entry's."""
+    pytest.importorskip("torchao")
+    import core.inference.diffusion_prequant as pq
+
+    calls = _record_unit_scale_installs(monkeypatch)
+    path, _dense, _tensors = comfy_file
+    monkeypatch.setenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
+    model = pq.load_prequantized_transformer(
+        _Tiny,
+        "base/repo",
+        pq.PrequantSource(kind = "path", location = path),
+        device = "cpu",
+        dtype = torch.float32,
+        scheme = "int8",
+        family = "z-image",
+    )
+    assert model is not None, pq.last_prequant_failure()
+    assert model._unsloth_runtime_quant == "int8"
+    assert calls == []
+
+
+def test_hosted_fp8_comfy_file_installs_the_fp8_route_once(tmp_path, monkeypatch):
+    pytest.importorskip("torchao")
+    import core.inference.diffusion_prequant as pq
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    calls = _record_unit_scale_installs(monkeypatch)
+    path, _dense, _tensors = _fp8_file(tmp_path)
+    monkeypatch.setenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
+    model = pq.load_prequantized_transformer(
+        _Tiny,
+        "base/repo",
+        pq.PrequantSource(kind = "path", location = path),
+        device = "cpu",
+        dtype = torch.bfloat16,
+        scheme = "fp8",
+        family = "z-image",
+    )
+    assert model is not None, pq.last_prequant_failure()
+    assert model._unsloth_runtime_quant == "fp8"
+    assert calls == [True]
