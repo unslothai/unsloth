@@ -308,7 +308,6 @@ def _swap_in_fp8_tables(model, names) -> int:
     for name in names:
         for v in _variants(name, renames):
             wanted[v] = name
-    found = set()
     swapped = 0
     for mod_name, module in list(model.named_modules()):
         hit = wanted.get(mod_name)
@@ -316,7 +315,6 @@ def _swap_in_fp8_tables(model, names) -> int:
             hit = next((n for v, n in wanted.items() if mod_name.endswith("." + v)), None)
         if hit is None:
             continue
-        found.add(hit)
         # FP8Embedding: already swapped. UnslothFrozenTableEmbedding: unsloth_zoo streams the table off the GPU
         # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself.
         if type(module).__name__ in ("FP8Embedding", "UnslothFrozenTableEmbedding"):
