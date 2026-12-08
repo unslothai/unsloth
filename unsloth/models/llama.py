@@ -1907,6 +1907,15 @@ def LlamaModel_fast_forward(
         if output_attentions:
             all_self_attns += (layer_outputs[1],)
 
+    # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
+    _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
+    _final_norm_weight = getattr(_final_norm, "weight", None)
+    if (
+        isinstance(_final_norm_weight, torch.Tensor)
+        and _final_norm_weight.device != hidden_states.device
+        and _final_norm_weight.device.type != "meta"
+    ):
+        hidden_states = hidden_states.to(_final_norm_weight.device)
     # The inference norms write in place, which breaks a later backward (#895).
     if use_cache and not hidden_states.requires_grad:
         if IS_FALCON_H1:
