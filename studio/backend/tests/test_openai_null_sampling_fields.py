@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A JSON null for a field OpenAI's chat schema marks nullable is the same request as leaving it out.
-
-OpenAI's SDK sends ``"temperature": null`` when a caller passes ``temperature=None``, so a wrapper
-doing ``temperature=cfg.get("temperature")`` must reach the model's own sampling, not a 422.
-"""
+"""A JSON null in a field OpenAI's chat schema marks nullable parses like the field left out."""
 
 import pytest
 from fastapi import FastAPI
@@ -23,14 +19,12 @@ from .llama_backend_double import FakeLlamaCppBackend
 NULL_IS_OMITTED = ("stream", "temperature", "top_p", "presence_penalty", "frequency_penalty")
 MESSAGES = [{"role": "user", "content": "Why is the sky blue?"}]
 OMITTED = ChatCompletionRequest.model_validate({"messages": MESSAGES})
-# "messages", plus what the model's own validators assign on every request.
 ALWAYS_SET = OMITTED.model_fields_set
 
 
 def _same_request(left: ChatCompletionRequest, right: ChatCompletionRequest) -> None:
     assert left.model_dump() == right.model_dump()
     assert left.model_fields_set == right.model_fields_set
-    # The durable-run sanitizer and the provider proxy forward only what the client set.
     assert left.model_dump(exclude_unset = True) == right.model_dump(exclude_unset = True)
     assert inference_route._client_sampling(left) == inference_route._client_sampling(right)
 
@@ -80,9 +74,6 @@ def test_schema_description_names_every_null_tolerant_field():
         assert f"`{field}`" in description
 
 
-# -- validation is not weakened ----------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "field, value",
     [
@@ -123,9 +114,6 @@ def test_a_bad_value_is_still_rejected(field, value):
     assert excinfo.value.errors()[0]["loc"] == (field,)
 
 
-# -- a request without those nulls parses as before --------------------------------------------
-
-
 @pytest.mark.parametrize(
     "extra",
     [
@@ -136,7 +124,6 @@ def test_a_bad_value_is_still_rejected(field, value):
         {"max_tokens": None, "stop": None, "seed": None, "n": None, "logprobs": None},
         {"tools": None, "tool_choice": None, "response_format": None, "stream_options": None},
         {"use_adapter": None, "enable_thinking": None, "bypass_permissions": None},
-        # Undeclared fields ride in model_extra, null or not.
         {"metadata": None, "user": "u", "store": None},
     ],
 )
@@ -164,8 +151,6 @@ def test_a_null_token_cap_does_not_hide_its_sibling(extra, expected):
     assert inference_route._effective_max_tokens(parsed) == expected
     assert inference_route._effective_openai_max_tokens(parsed) == expected
 
-
-# -- through the route -------------------------------------------------------------------------
 
 SAMPLING_KWARGS = (
     "temperature",
@@ -230,13 +215,11 @@ def test_route_answers_nulls_as_it_answers_an_omitted_field(chat):
 
     assert omitted_response.status_code == 200
     assert null_response.status_code == 200, null_response.text
-    # stream: null is the default, one JSON completion rather than SSE.
     assert null_response.headers["content-type"].startswith("application/json")
     assert null_response.json()["object"] == "chat.completion"
     assert null_response.json()["choices"][0]["message"]["content"] == "answer"
     assert len(null_sampling) == 1
     assert null_sampling == omitted_sampling
-    # The model's recommended sampling, which a field the client "sent" would have displaced.
     assert null_sampling[0]["temperature"] == 0.33
     assert null_sampling[0]["top_p"] == 0.44
     assert null_sampling[0]["presence_penalty"] == 0.55

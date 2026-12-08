@@ -3175,7 +3175,6 @@ class SandboxAttachment(BaseModel):
     name: str = Field(..., max_length = 1024)
 
 
-# OpenAI's schema lets these be null and its SDK sends null for an explicit None; null counts as omitted.
 _CHAT_NULL_IS_OMITTED_FIELDS = frozenset(
     {"stream", "temperature", "top_p", "presence_penalty", "frequency_penalty"}
 )
