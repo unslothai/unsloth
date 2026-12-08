@@ -1278,10 +1278,12 @@ _patch_from_pretrained_rope_fix()
 
 
 # transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
-# package, which resolves each Hub kernel's version on the Hub. With local_files_only (Studio's GGUF runs) or
-# HF_HUB_OFFLINE and that kernel not cached, the load dies after the weights are in. The model runs without it.
+# package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# offline (local_files_only, Studio's GGUF runs, or HF_HUB_OFFLINE) with the kernel not cached, or online when the
+# publisher trust lookup cannot complete (rate limited, unauthenticated). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
     r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
+    r"|Kernel repository '[^']+' could not verify publisher trust status"
 )
 
 
@@ -1296,8 +1298,9 @@ def _offline_kernel_miss(error):
 
 
 def _from_pretrained_without_offline_kernels(original, cls, args, kwargs):
-    """original(cls, *args, **kwargs); an offline Hub kernel miss under the default use_kernels retries the load
-    once with use_kernels = False. An explicit use_kernels is the caller's and is never overridden."""
+    """original(cls, *args, **kwargs); a Hub kernel that cannot be resolved (offline miss, trust lookup failure)
+    under the default use_kernels retries the load once with use_kernels = False. An explicit use_kernels is the
+    caller's and is never overridden."""
     try:
         return original(cls, *args, **kwargs)
     except Exception as error:

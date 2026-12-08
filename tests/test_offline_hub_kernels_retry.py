@@ -60,6 +60,18 @@ def test_offline_kernel_miss_retries_without_kernels():
     ]
 
 
+def test_trust_lookup_failure_retries_without_kernels():
+    # Seen online on Windows (transformers 5.27) when the Hub refused unauthenticated requests.
+    trust = (
+        "Kernel repository 'kernels-community/activation' could not verify publisher trust status. Set "
+        "trust_remote_code=True or add the repository ID to the trust_remote_code allowlist to allow loading "
+        "kernels from untrusted sources."
+    )
+    load = _Loads(ValueError(trust))
+    assert _helpers()(load, object, (), {}) == "model"
+    assert load.calls == [{}, {"use_kernels": False}]
+
+
 def test_chained_miss_is_found():
     try:
         try:
