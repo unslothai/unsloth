@@ -372,7 +372,7 @@ def _auto(
 
 
 def test_auto_only_on_a_measured_gpu_class(monkeypatch, fake):
-    _auto(monkeypatch, (8, 0), 1 << 40)
+    _auto(monkeypatch, (9, 0), 1 << 40)
     base = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
     assert fake.calls == [] and type(base.mxfp4_quant_state()) is gp.GgufPackedState
@@ -404,7 +404,9 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
         ((8, 9), True, True),
         ((8, 6), True, True),
         ((8, 6), False, False),
-        ((8, 0), True, False),
+        ((8, 0), True, True),
+        ((8, 0), False, True),
+        ((9, 0), False, False),
         ((12, 0), True, False),
         ((7, 5), True, False),
     ],

@@ -2686,7 +2686,12 @@ def _keep_fp8_checkpoint_for_int8(
     if block is None or block.lower() != lower:
         return False
     try:
-        from .float8_training import INT8_LORA_RECIPE, int8_lora_auto_expected
+        from .float8_training import (
+            INT8_LORA_RECIPE,
+            int8_lora_auto_datacenter_refusal,
+            int8_lora_auto_expected,
+            int8_lora_requested,
+        )
 
         # Another float8_training recipe takes no FP8Linear base.
         if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
@@ -2726,6 +2731,13 @@ def _keep_fp8_checkpoint_for_int8(
     hidden = getattr(text, "hidden_size", None)
     # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
     if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+        return False
+    # Data-center cards also skip small and mixture-of-experts models after the load: keep the 16-bit checkpoint.
+    if (
+        fp8_lora is None
+        and not int8_lora_requested()
+        and int8_lora_auto_datacenter_refusal(config, index) is not None
+    ):
         return False
     stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
     if isinstance(stored, str):

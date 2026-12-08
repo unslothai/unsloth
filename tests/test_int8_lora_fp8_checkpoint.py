@@ -155,7 +155,10 @@ def test_load_expectation_follows_the_auto_gates(geforce, monkeypatch):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "0")
     assert not f8t.int8_lora_auto_expected()
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
+    # Measured data-center cards are expected (model-size / MoE cutoffs are checked on the config).
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
+    assert f8t.int8_lora_auto_expected()
+    geforce.update(name = "NVIDIA RTX A6000", cap = (8, 6))
     assert not f8t.int8_lora_auto_expected()
     # An explicit request runs on any card the int8 kernels support.
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
@@ -376,3 +379,34 @@ def test_lora_init_is_not_rounded_through_the_fp8_base():
     lora_a = model.a.lora_A["default"].weight
     assert lora_a.dtype == torch.float32
     assert lora_a.unique().numel() > 1000
+
+
+def test_mapper_swap_follows_the_datacenter_cutoffs(fp8_repo, monkeypatch):
+    keep = loader_utils._keep_fp8_checkpoint_for_int8
+    state = {"name": "NVIDIA L4", "experts": None}
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
+    import transformers
+
+    monkeypatch.setattr(
+        transformers.AutoConfig,
+        "from_pretrained",
+        lambda *a, **k: types.SimpleNamespace(
+            quantization_config = fp8_repo["quant"],
+            hidden_size = fp8_repo["hidden"],
+            torch_dtype = "bfloat16",
+            num_experts = state["experts"],
+        ),
+    )
+    fp8_repo["cap"] = (8, 9)
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+    # A mixture of experts stays 16 bit after the load on a data-center card: keep its 16-bit checkpoint.
+    state["experts"] = 128
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+    # An explicit int8 request is not an automatic pick.
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+    monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
+    # The GeForce rule is unchanged.
+    state["name"] = "NVIDIA GeForce RTX 4090"
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")

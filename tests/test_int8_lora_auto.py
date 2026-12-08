@@ -77,10 +77,9 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
     "change, said",
     [
         (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
-        # Same capabilities as the measured GeForce cards, but datacenter / workstation parts.
-        (dict(name = "NVIDIA L4", cap = (8, 9)), "GeForce"),
+        # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
-        (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "sm_80"),
+        (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
@@ -307,3 +306,80 @@ def test_attach_peak_counts_codes_and_the_fp32_chunk():
     )
     # 16 MiB of codes + 4096 x 4096 x 16 bytes of fp32 chunk temporaries
     assert f8t._int8_attach_peak_bytes(model) == (16 << 20) + (256 << 20)
+
+
+def _moe_model(hidden = 4096):
+    model = _model(hidden = hidden)
+    model.config = types.SimpleNamespace(hidden_size = hidden, num_experts = 128)
+    return model
+
+
+@pytest.mark.parametrize(
+    "name, cap, hidden",
+    [
+        ("NVIDIA A100-SXM4-40GB", (8, 0), 4096),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), 2560),
+        ("NVIDIA L4", (8, 9), 2048),
+        ("NVIDIA L4", (8, 9), 4096),
+    ],
+)
+def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, hidden):
+    geforce.update(name = name, cap = cap)
+    assert f8t.int8_lora_auto_reason(_model(hidden = hidden)) is None
+    assert f8t.int8_lora_from_env(_model(hidden = hidden)) == "int8_lora_rotated"
+    out = capsys.readouterr().out
+    assert name in out and "UNSLOTH_LORA_BASE_INT8=0" in out
+    assert f8t.int8_lora_auto_expected(device = 0)
+
+
+@pytest.mark.parametrize(
+    "name, cap, model, said",
+    [
+        # Under the A100 cutoff (Qwen3-1.7B: hidden 2048) the int8 base was not measured faster.
+        ("NVIDIA A100-SXM4-40GB", (8, 0), _model(hidden = 2048), "below 2560"),
+        ("NVIDIA A100-SXM4-40GB", (8, 0), _moe_model(), "mixture-of-experts"),
+        ("NVIDIA L4", (8, 9), _moe_model(), "mixture-of-experts"),
+    ],
+)
+def test_datacenter_skips_small_and_moe_models(geforce, capsys, name, cap, model, said):
+    geforce.update(name = name, cap = cap)
+    assert said in f8t.int8_lora_auto_reason(model)
+    assert f8t.int8_lora_from_env(model) is None
+    assert capsys.readouterr().out == ""
+
+
+def test_geforce_keeps_its_rule_for_moe_and_small_models(geforce):
+    # The data-center cutoffs do not change the measured GeForce rule.
+    geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
+    assert f8t.int8_lora_auto_reason(_moe_model()) is None
+    assert f8t.int8_lora_auto_reason(_model(hidden = 2048)) is None
+    assert f8t.int8_lora_auto_datacenter_refusal(_moe_model().config, 0) is None
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", "no"])
+def test_datacenter_kill_switch(geforce, value, monkeypatch):
+    geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", value)
+    assert f8t.int8_lora_auto_reason(_model()) == "UNSLOTH_LORA_BASE_INT8=0"
+    assert f8t.int8_lora_from_env(_model()) is None
+    assert not f8t.int8_lora_auto_expected(device = 0)
+
+
+def test_datacenter_explicit_request_still_runs_on_moe(geforce, monkeypatch, capsys):
+    # UNSLOTH_LORA_BASE_INT8=1 is an explicit request: the automatic cutoffs do not apply.
+    geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda: "sm80")
+    assert f8t.int8_lora_from_env(_moe_model()) == "int8_lora_rotated"
+
+
+def test_datacenter_capabilities_are_measured_in_the_registry():
+    from unsloth.precision.hardware import gpu_class
+    for cap, (card, min_hidden) in f8t.INT8_LORA_AUTO_DATACENTER.items():
+        assert gpu_class(cap) in f8t.INT8_LORA_AUTO_CLASSES
+        gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
+        assert gate.status == "explicit" and card in gate.evidence
+        assert (
+            min_hidden
+            >= __import__("unsloth.kernels.int8_lora", fromlist = ["MIN_HIDDEN"]).MIN_HIDDEN
+        )
