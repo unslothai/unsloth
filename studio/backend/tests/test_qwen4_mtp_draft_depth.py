@@ -978,9 +978,10 @@ def test_a_target_kept_on_cpu(argv, env, expected):
 
 def test_a_cpu_drafter_keeps_two_with_the_new_head(tmp_path, monkeypatch):
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     depth, charged = _launched_and_priced(tmp_path / "d", Q4, extra_args = ["-ngld", "0"])
     assert depth == QWEN4_N
-    assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
+    assert charged == _priced_at(tmp_path, Q4, QWEN4_N) != _priced_at(tmp_path, Q4, NEW_N)
 
 
 def test_manual_mode_prices_the_depth_it_launches_over_an_inherited_ngl(
@@ -1013,8 +1014,8 @@ def test_manual_mode_prices_the_depth_it_launches_over_an_inherited_ngl(
 
 def test_gpu_ids_price_the_depth_they_launch_over_a_stale_device(tmp_path, monkeypatch):
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
-    depth, charged = _launched_and_priced(
-        tmp_path / "g", Q4, gpu_ids = [0], extra_args = ["--device", "none"]
-    )
+    monkeypatch.setenv("LLAMA_ARG_DEVICE", "none")
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+    depth, charged = _launched_and_priced(tmp_path / "g", Q4, gpu_ids = [0])
     assert depth == NEW_N
-    assert charged == _priced_at(tmp_path, Q4, NEW_N)
+    assert charged == _priced_at(tmp_path, Q4, NEW_N) != _priced_at(tmp_path, Q4, QWEN4_N)
