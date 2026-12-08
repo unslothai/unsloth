@@ -634,13 +634,26 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
 
             // Fill a copied CPT run's missing history, but preserve values captured by
             // any method transition the user made while this request was pending.
+            const restoredAdapterLearningRate = recipeAdapterRateForOptimizer(
+              modelDefaultsPatch.optimizerType,
+              modelAdapterLearningRate,
+              get().optimizerType,
+            );
+            // A switch to an adapter method made before this response used the generic rate: give it the recipe's.
+            const { trainingMethodProvenance: liveProvenance } = get();
+            const lateAdapterLearningRate =
+              options?.fillMethodProvenance &&
+              restoredAdapterLearningRate !== null &&
+              liveProvenance.modelAdapterLearningRate === null &&
+              !liveProvenance.learningRateManuallySet &&
+              !isAdapterMethod(requestState.trainingMethod) &&
+              isAdapterMethod(get().trainingMethod) &&
+              get().learningRate === LR_DEFAULT_LORA
+                ? { learningRate: restoredAdapterLearningRate }
+                : {};
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
-                  modelAdapterLearningRate: recipeAdapterRateForOptimizer(
-                    modelDefaultsPatch.optimizerType,
-                    modelAdapterLearningRate,
-                    get().optimizerType,
-                  ),
+                  modelAdapterLearningRate: restoredAdapterLearningRate,
                   ...(requestState.trainingMethod === "cpt" &&
                   _trainingMethodEditGeneration === trainingMethodEditGeneration
                     ? cptProvenanceRefresh
@@ -689,6 +702,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...cptOverrides,
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
+              ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
               ...(restoreStreaming
                 ? {
