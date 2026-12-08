@@ -1140,8 +1140,7 @@ def parse_tool_calls_from_text(
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
 
-    # Running (closers - openers) of parameter tags with suffix maxima: a value open at pos can still
-    # close later only if the balance after pos rises above its level at pos.
+    # A value open at pos can still close only if the closers-minus-openers balance later exceeds its level at pos.
     param_events: list = []
     param_balance: list = []
     param_suffix_max: list = []
@@ -1211,8 +1210,7 @@ def parse_tool_calls_from_text(
         outer = [pm for pm in param_starts if not body_inside(pm.start())]
         if len(outer) < len(param_starts):
             outer_at = {pm.start() for pm in outer}
-            # Value index -> its inner opener count and whether one starts a line; each newline search
-            # stops at the previous opener, so the pass stays linear.
+            # Each newline search stops at the previous opener, keeping the pass linear.
             inner_count = [0] * len(outer)
             line_start = [False] * len(outer)
             vidx = -1
