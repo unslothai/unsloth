@@ -254,7 +254,8 @@ export function ModelAutoSwitchSection({
   const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
     null,
   );
-  const [draftIdleSeconds, setDraftIdleSeconds] = useState("0");
+  const [idleEdit, setIdleEdit] = useState<string | null>(null);
+  const draftIdleSeconds = idleEdit ?? String(settings?.autoUnloadIdleSeconds ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -264,7 +265,6 @@ export function ModelAutoSwitchSection({
       .then((loaded) => {
         if (cancelled) return;
         setSettings(loaded);
-        setDraftIdleSeconds(String(loaded.autoUnloadIdleSeconds));
         setError(null);
       })
       .catch((loadError) => {
@@ -300,7 +300,7 @@ export function ModelAutoSwitchSection({
       setSettings(saved);
       window.dispatchEvent(new Event(AUTO_SWITCH_UPDATED_EVENT));
       if (syncDraft) {
-        setDraftIdleSeconds(String(saved.autoUnloadIdleSeconds));
+        setIdleEdit(null);
       }
     } catch (saveError) {
       setError(
@@ -435,7 +435,10 @@ export function ModelAutoSwitchSection({
                 "settings.general.modelAutoSwitch.idleSecondsAriaLabel",
               )}
               disabled={idleDisabled}
-              onChange={(event) => setDraftIdleSeconds(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setIdleEdit(value === String(settings?.autoUnloadIdleSeconds) ? null : value);
+              }}
               onKeyDown={saveOnEnter(handleSaveIdle, idleDisabled)}
               className="h-control w-24"
             />

@@ -8,7 +8,6 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import {
-  type MultiModelMode,
   enableSwitchingForMultiModel,
   keepsModelsLoaded,
   loadMultiModelMode,
@@ -42,8 +41,8 @@ function readPanelOpen(): boolean {
  */
 export function MultiModelPanel(): ReactElement | null {
   const isOwner = useIsAccountOwner();
-  // Null until read: the store defaults to off, so showing it first would flash for users who have it on.
-  const [mode, setMode] = useState<MultiModelMode | null>(null);
+  const on = useChatRuntimeStore((state) => state.keepModelsLoaded);
+  const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(readPanelOpen);
@@ -53,10 +52,10 @@ export function MultiModelPanel(): ReactElement | null {
     loadMultiModelMode(READ_FAILED).then(
       (loaded) => {
         if (cancelled) return;
-        setMode(loaded);
         useChatRuntimeStore
           .getState()
           .setKeepModelsLoaded(keepsModelsLoaded(loaded));
+        setReady(true);
       },
       () => undefined,
     );
@@ -65,8 +64,7 @@ export function MultiModelPanel(): ReactElement | null {
     };
   }, []);
 
-  if (mode === null) return null;
-  const on = keepsModelsLoaded(mode);
+  if (!ready) return null;
 
   if (!isOwner) {
     return on ? null : (
@@ -95,7 +93,6 @@ export function MultiModelPanel(): ReactElement | null {
         next ? "fit" : "off",
         SAVE_FAILED,
       );
-      setMode(saved);
       useChatRuntimeStore
         .getState()
         .setKeepModelsLoaded(keepsModelsLoaded(saved));

@@ -6,6 +6,8 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
+import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
+
 const MULTI = readSrc("features/settings/api/multi-model.ts");
 const MEMORY = readSrc("features/settings/components/model-memory-section.tsx");
 const SWITCH = readSrc("features/settings/components/model-auto-switch-section.tsx");
@@ -44,4 +46,56 @@ test("the API screens show settings rows compactly and Cloudflare without Start 
   assert.match(remote, /if \(inline\) \{/);
   // Remote & LAN keeps it: only the API screens pass false.
   assert.doesNotMatch(readSrc("features/settings/tabs/remote-lan-tab.tsx"), /inline/);
+});
+
+test("the mounted monitor reflects a mode change made in Settings", async () => {
+  const state = {
+    keepModelsLoaded: false,
+    setKeepModelsLoaded(on: boolean) { this.keepModelsLoaded = on; },
+  };
+  const slots: unknown[] = [];
+  let cursor = 0;
+  let mounted = false;
+  const module = loadWithStubs<{ MultiModelPanel(): StubElement }>(
+    new URL("../src/features/api-monitor/components/multi-model-panel.tsx", import.meta.url),
+    {
+      react: {
+        useEffect(effect: () => void) { if (!mounted) effect(); },
+        useState(initial: unknown) {
+          const i = cursor++;
+          if (!mounted) slots[i] = typeof initial === "function" ? initial() : initial;
+          return [slots[i], (value: unknown) => { slots[i] = value; }];
+        },
+      },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/ui/switch": { Switch: "switch" },
+      "@/features/auth": { useIsAccountOwner: () => true },
+      "@/features/chat": {
+        useChatRuntimeStore: Object.assign(
+          (select: (value: typeof state) => boolean) => select(state),
+          { getState: () => state },
+        ),
+      },
+      "@/features/settings/api/multi-model": {
+        loadMultiModelMode: async () => "off",
+        keepsModelsLoaded: (mode: string) => mode !== "off",
+      },
+      "@/features/settings/components/model-auto-switch-section": {},
+      "@/features/settings/components/settings-row": { CompactRowsContext: { Provider: "provider" } },
+      "@/lib/utils": { cn: () => "" },
+      "lucide-react": {},
+    },
+  );
+  module.MultiModelPanel();
+  mounted = true;
+  await new Promise((resolve) => setImmediate(resolve));
+  function switchChecked() {
+    cursor = 0;
+    const div = module.MultiModelPanel().props.children as StubElement;
+    const [row] = div.props.children as StubElement[];
+    return (row.props.children as StubElement).props.checked;
+  }
+  assert.equal(switchChecked(), false);
+  state.setKeepModelsLoaded(true);
+  assert.equal(switchChecked(), true);
 });
