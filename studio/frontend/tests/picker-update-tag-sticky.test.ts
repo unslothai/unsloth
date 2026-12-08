@@ -16,8 +16,11 @@ const src = readFileSync(
 );
 
 test("Hub-found updates are remembered per row and reapplied to the disk read", () => {
-  assert.match(src, /const knownUpdates = useRef\(new Map<string, Set<string>>\(\)\)/);
+  assert.match(src, /knownUpdates\.current \?\?= readKnownUpdates\(\)/);
   assert.match(src, /knownUpdates\.current\.set\(key, updated\)/);
-  assert.match(src, /const known = knownUpdates\.current\.get\(key\)/);
-  assert.match(src, /knownUpdates\.current\.clear\(\);\s*\}, \[inventory\.cachedGguf\]\)/);
+  assert.match(src, /const known = knownUpdates\.current\?\.get\(key\)/);
+  // Kept for a day in storage, and a Hub read the picker already makes is the only thing that replaces it.
+  assert.match(src, /KNOWN_UPDATES_TTL_MS = 24 \* 60 \* 60 \* 1000/);
+  assert.match(src, /forgetKnownUpdate\(knownUpdates\.current, repoId, variant\.quant\)/);
+  assert.doesNotMatch(src, /knownUpdates\.current\.clear\(\)/);
 });

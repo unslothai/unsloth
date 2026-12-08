@@ -335,6 +335,72 @@ function writeExpanded(expanded: boolean): void {
   }
 }
 
+const KNOWN_UPDATES_KEY = "unsloth_composer_picker_known_updates";
+const KNOWN_UPDATES_TTL_MS = 24 * 60 * 60 * 1000;
+const KNOWN_UPDATES_MAX = 100;
+// When the Hub last answered for each row, so a write never renews another row's day.
+const knownUpdatesAt = new Map<string, number>();
+
+function readKnownUpdates(): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  try {
+    const raw = JSON.parse(localStorage.getItem(KNOWN_UPDATES_KEY) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return out;
+    }
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(raw)) {
+      const { quants, at } = (entry ?? {}) as { quants?: unknown; at?: unknown };
+      if (
+        Array.isArray(quants) &&
+        typeof at === "number" &&
+        now - at < KNOWN_UPDATES_TTL_MS
+      ) {
+        knownUpdatesAt.set(key, at);
+        out.set(
+          key,
+          new Set(quants.filter((q): q is string => typeof q === "string")),
+        );
+      }
+    }
+  } catch {
+    // Unreadable or blocked storage: no remembered updates.
+  }
+  return out;
+}
+
+function writeKnownUpdates(map: ReadonlyMap<string, Set<string>>): void {
+  try {
+    const entries = [...map]
+      .slice(-KNOWN_UPDATES_MAX)
+      .map(([key, quants]) => [
+        key,
+        { quants: [...quants], at: knownUpdatesAt.get(key) ?? Date.now() },
+      ]);
+    localStorage.setItem(
+      KNOWN_UPDATES_KEY,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
+  } catch {
+    // Storage blocked.
+  }
+}
+
+function forgetKnownUpdate(
+  map: Map<string, Set<string>> | null,
+  repoId: string,
+  quant: string,
+): void {
+  const known = map?.get(`gguf:${repoId}`);
+  if (!map || !known?.delete(quant.toLowerCase())) {
+    return;
+  }
+  if (known.size === 0) {
+    map.delete(`gguf:${repoId}`);
+  }
+  writeKnownUpdates(map);
+}
+
 const QUANTS_OPEN_KEY = "unsloth_composer_picker_quants_open";
 const QUANTS_OPEN_MAX = 200;
 
@@ -2511,13 +2577,11 @@ export function ComposerModelPicker({
     [open, inventory.cachedGguf, loraModels],
   );
   const quantsReadAt = useRef(new Map<string, object>());
-  // Quants the Hub said have an update, by row. The disk read below redoes the list on every open and has no
-  // such flag, so without this the "Update" tag vanished once the picker closed; a changed cache clears it.
-  const knownUpdates = useRef(new Map<string, Set<string>>());
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new inventory is the trigger, not an input.
-  useEffect(() => {
-    knownUpdates.current.clear();
-  }, [inventory.cachedGguf]);
+  // Quants the Hub said have an update, by row, kept in storage for a day. The disk read below redoes the list on
+  // every open and has no such flag, so without this the "Update" tag vanished once the picker closed. A newer
+  // Hub read of the row replaces it, and starting the update drops it. Nothing here asks the Hub again.
+  const knownUpdates = useRef<Map<string, Set<string>> | null>(null);
+  knownUpdates.current ??= readKnownUpdates();
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -2567,7 +2631,7 @@ export function ComposerModelPicker({
         const next = new Map(prev);
         for (const [key, list] of found) {
           if (list) {
-            const known = knownUpdates.current.get(key);
+            const known = knownUpdates.current?.get(key);
             next.set(
               key,
               known
@@ -3548,10 +3612,19 @@ export function ComposerModelPicker({
             .filter((v) => v.update_available)
             .map((v) => v.quant.toLowerCase()),
         );
-        if (updated.size === 0) {
+        const had = knownUpdates.current?.has(key) === true;
+        if (updated.size === 0 && !had) {
           return;
         }
-        knownUpdates.current.set(key, updated);
+        if (knownUpdates.current) {
+          if (updated.size > 0) {
+            knownUpdates.current.set(key, updated);
+            knownUpdatesAt.set(key, Date.now());
+          } else {
+            knownUpdates.current.delete(key);
+          }
+          writeKnownUpdates(knownUpdates.current);
+        }
         setDeviceQuants((prev) => {
           const onDisk = prev.get(key);
           if (!onDisk) {
@@ -3560,11 +3633,11 @@ export function ComposerModelPicker({
           const next = new Map(prev);
           next.set(
             key,
-            onDisk.map((v) =>
-              updated.has(v.quant.toLowerCase())
-                ? { ...v, update_available: true }
-                : v,
-            ),
+            onDisk.map((v) => ({
+              ...v,
+              // A fresh read is the whole answer: a quant it no longer lists loses an old tag.
+              update_available: updated.has(v.quant.toLowerCase()),
+            })),
           );
           return next;
         });
@@ -4252,6 +4325,7 @@ export function ComposerModelPicker({
       variant: variant.quant,
       expectedBytes: quantBytes(variant),
     });
+    forgetKnownUpdate(knownUpdates.current, repoId, variant.quant);
     if (outcome === "conflict") {
       setUpdateConflictKey(jobKeyOf("model", repoId, variant.quant));
     } else if (outcome === "busy") {
