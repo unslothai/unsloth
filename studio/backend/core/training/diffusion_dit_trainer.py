@@ -5313,7 +5313,8 @@ def _train_dit(
     if fast_lora_layers:
         stats = {**fast_lora_stats(), **fp16_stats}
         if fast_lora_lowp:
-            stats["fast_lora_lowp_layers"] = dict(fast_lora_lowp)
+            stats["fast_lora_lowp_layers"] = sum(fast_lora_lowp.values())
+            stats["fast_lora_lowp_by_kind"] = dict(fast_lora_lowp)
         if dequant_cache is not None:
             stats["dequant"] = dequant_cache.stats()
             set_vram_request_handler(None)

@@ -27,6 +27,23 @@ from core.training.diffusion_frozen_fp8 import FrozenFp8Linear, convert_frozen_f
 from core.training.diffusion_frozen_int8 import FrozenInt8Linear, convert_frozen_int8  # noqa: E402
 
 BF16 = torch.bfloat16
+
+
+def _cpu_scaled_mm_ok() -> bool:
+    try:
+        a = torch.zeros(16, 16).to(torch.float8_e4m3fn)
+        one = torch.ones((), dtype = torch.float32)
+        torch._scaled_mm(a, a.t(), scale_a = one, scale_b = one, out_dtype = BF16)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _skip_without_fp8_gemm(kind):
+    if kind == "fp8" and not _cpu_scaled_mm_ok():
+        pytest.skip("no CPU fp8 GEMM here")
+
+
 KINDS = {
     "int8_w8a8": (FrozenInt8Linear, convert_frozen_int8),
     "fp8": (FrozenFp8Linear, convert_frozen_fp8),
@@ -129,6 +146,7 @@ def test_install_patches_lora_linears_over_frozen_lowp_bases(kind):
 @pytest.mark.parametrize("in_dtype", [torch.float32, BF16])
 @pytest.mark.parametrize("alpha", [8, 16])  # scaling 1.0 skips the multiply
 def test_bit_identical_to_peft_forward_and_backward(kind, rows, in_dtype, alpha):
+    _skip_without_fp8_gemm(kind)
     x = torch.randn(1, rows, 64, generator = torch.Generator().manual_seed(rows)).to(in_dtype)
     peft_model = _model(kind, alpha = alpha)
     fast_model = copy.deepcopy(peft_model)
@@ -142,6 +160,7 @@ def test_bit_identical_to_peft_forward_and_backward(kind, rows, in_dtype, alpha)
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_training_steps_and_checkpoint_recompute_match_peft(kind):
     """Loss, LoRA grads and weights after AdamW steps with gradient checkpointing: bit-equal to PEFT."""
+    _skip_without_fp8_gemm(kind)
     xs = [torch.randn(2, 16, 64, generator = torch.Generator().manual_seed(i)) for i in range(3)]
     peft_model = _model(kind)
     fast_model = copy.deepcopy(peft_model)
@@ -152,6 +171,7 @@ def test_training_steps_and_checkpoint_recompute_match_peft(kind):
         opt = torch.optim.AdamW(params, lr = 1e-2)
         hooks = fl.attach_training_hooks(opt, None)
         losses = []
+        fallback = fl.STATS["fallback"]
         for x in xs:
             opt.zero_grad(set_to_none = True)
             with torch.autocast("cpu", dtype = BF16):
@@ -162,6 +182,7 @@ def test_training_steps_and_checkpoint_recompute_match_peft(kind):
             losses.append(loss.detach())
         for h in hooks:
             h.remove()
+        assert fl.STATS["fallback"] == fallback
         runs.append(
             (
                 torch.stack(losses),
