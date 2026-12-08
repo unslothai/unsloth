@@ -7310,6 +7310,11 @@ def _unsloth_grpo_head_hooked(model):
         # unless FSDP2 reshards it after the forward, or the offloaded kept-set scorer (whose autograd
         # Function sees only the base weight) would drop head LoRA gradients.
         _sys = __import__("sys")
+        _enabled = getattr(
+            _sys.modules.get("unsloth.models.tp_native"), "_vocab_logprobs_enabled", None
+        )
+        if not (callable(_enabled) and _enabled()):
+            return True  # UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS=0: the logits route, as before
         _fsdp2 = getattr(_sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
         if callable(_fsdp2) and _fsdp2(model):
             return True
