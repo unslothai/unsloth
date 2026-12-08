@@ -177,6 +177,35 @@ def _linear_refusal(
     return None
 
 
+_CAST_HOOK = "layerwise_casting"
+
+
+def _mapped_cast(sub: Any) -> Optional[tuple]:
+    """``(storage, compute)`` dtypes of the small-host route's per-Linear cast on ``sub``, else None.
+
+    ``diffusion_small_host.prepare_streamed_encoder_`` leaves a dense denoiser's Linears at their stored float dtype
+    (memory-mapped) with one diffusers ``layerwise_casting`` hook each, cast to the compute dtype on every call. A
+    shard owns a fresh copy of its weights on its card, so it takes that cast once there (``_cast_shard_``) and
+    carries no hook. Anything else (an offload hook, another hook, fp8 storage) is not this route."""
+    import torch
+
+    reg = sub.__dict__.get("_diffusers_hook")
+    if reg is None or not sub.__dict__.get("_unsloth_mmap_streamed", False):
+        return None
+    if type(sub) is not torch.nn.Linear:
+        return None
+    hooks = getattr(reg, "hooks", None) or {}
+    if list(hooks) != [_CAST_HOOK]:
+        return None
+    hook = hooks[_CAST_HOOK]
+    floats = (torch.float32, torch.bfloat16, torch.float16)
+    storage = getattr(hook, "storage_dtype", None)
+    compute = getattr(hook, "compute_dtype", None)
+    if storage not in floats or compute not in floats:
+        return None
+    return storage, compute
+
+
 def _flex_name(block: Any) -> Optional[str]:
     name = type(getattr(getattr(block, "attn", None), "processor", None)).__name__
     return name if "Flex" in name else None
@@ -235,9 +264,12 @@ def refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
             if why is not None:
                 return why
         for sub_name, sub in blk.named_modules():
+            if _mapped_cast(sub) is not None:
+                # the small-host load's per-Linear cast: each shard casts its own copy once (shard_block)
+                continue
             if getattr(sub, "_diffusers_hook", None) is not None:
-                # block level: offload hooks (TP replaces offload); a leaf: a layerwise compute cast (the small-host
-                # load keeps bf16 storage and casts each Linear to fp16) that a plain shard would not carry
+                # block level: offload hooks (TP replaces offload); a leaf: any other hook or cast that a plain
+                # shard would not carry
                 where = f" on {sub_name}" if sub_name else ""
                 return f"the denoiser carries diffusers hooks{where} (offload or layerwise casting)"
             if getattr(sub, "_unsloth_mmap_streamed", False):
@@ -467,6 +499,17 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
         for key in _FUSED_ATTRS + ("forward",):
             if key in sub.__dict__:
                 stripped.append((sub, key, sub.__dict__.pop(key)))
+    # The small-host route's per-Linear casts: the copy takes no hook (the original keeps its own for uninstall)
+    # and its weights are cast once on the card below, as the dense load would have converted them.
+    casts = []
+    for name, sub in block.named_modules():
+        cast = _mapped_cast(sub)
+        if cast is None:
+            continue
+        casts.append((name, cast))
+        for key in ("forward", "_diffusers_hook", "_unsloth_mmap_streamed"):
+            if key in sub.__dict__:
+                stripped.append((sub, key, sub.__dict__.pop(key)))
     try:
         sb = copy.deepcopy(block, memo)
     finally:
@@ -490,7 +533,28 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
     else:
         sb.attn.heads = block.attn.heads // parts
         sb.attn.inner_dim = block.attn.inner_dim // parts
-    return sb.to(device)
+    sb = sb.to(device)
+    if casts:
+        _cast_shard_(sb, casts)
+    return sb
+
+
+def _cast_shard_(sb: Any, casts: list) -> None:
+    """Cast the shard's copies of the small-host route's mapped Linears (``(path, (storage, compute))``) to their
+    compute dtype, on the shard's card: the weights each call saw through the hook, converted once."""
+    import torch
+    with torch.no_grad():
+        for path, (storage, compute) in casts:
+            mod = _get(
+                sb, path
+            )  # a row-parallel path is its RowParallelOut wrapper; its inner shard is cast
+            for sub in mod.modules():
+                for pname, p in list(sub._parameters.items()):
+                    if p is not None and p.dtype == storage:
+                        p.data = p.data.to(compute)
+                for bname, b in list(sub._buffers.items()):
+                    if b is not None and b.dtype == storage:
+                        sub._buffers[bname] = b.to(compute)
 
 
 def _evict(host: Any, tmp: Any, keep: int) -> None:
