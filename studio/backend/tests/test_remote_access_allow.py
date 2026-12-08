@@ -58,6 +58,26 @@ def test_a_choice_is_saved_and_read_once(store):
     assert ras.remote_access_allows_mcp() is False
 
 
+def test_permission_storage_and_cache_share_one_lock(store, monkeypatch):
+    import storage.studio_db as db
+
+    def locked_get(*args):
+        assert ras._allow_lock.locked()
+        return store.get(*args)
+
+    def locked_upsert(values):
+        assert ras._allow_lock.locked()
+        store.upsert(values)
+
+    monkeypatch.setattr(db, "get_app_setting", locked_get)
+    monkeypatch.setattr(db, "upsert_app_settings", locked_upsert)
+    store.data[ras.REMOTE_ACCESS_ALLOW_TOOLS_KEY] = True
+    assert ras.remote_access_allows_tools() is True
+    ras.set_remote_access_allowed(tools = False)
+    assert ras.remote_access_allows_tools() is False
+    assert store.data[ras.REMOTE_ACCESS_ALLOW_TOOLS_KEY] is False
+
+
 def test_an_unreadable_setting_stays_closed_and_is_read_again(store, monkeypatch):
     import storage.studio_db as db
 

@@ -150,18 +150,17 @@ def set_remote_access_auto_start(enabled: bool) -> bool:
 def _remote_access_allows(kind: str) -> bool:
     with _allow_lock:
         cached = _allow_cache[kind]
-    if cached is not None:
-        return cached
-    try:
-        from storage.studio_db import get_app_setting
-        stored = get_app_setting(_REMOTE_ACCESS_ALLOW_KEYS[kind], None)
-    except Exception:
-        # Unreadable: stay closed, and read again next time instead of keeping the guess.
-        return False
-    allowed = _coerce_bool(stored) is True
-    with _allow_lock:
+        if cached is not None:
+            return cached
+        try:
+            from storage.studio_db import get_app_setting
+            stored = get_app_setting(_REMOTE_ACCESS_ALLOW_KEYS[kind], None)
+        except Exception:
+            # Retry an unreadable setting on the next check.
+            return False
+        allowed = _coerce_bool(stored) is True
         _allow_cache[kind] = allowed
-    return allowed
+        return allowed
 
 
 def remote_access_allows_tools() -> bool:
@@ -182,8 +181,8 @@ def set_remote_access_allowed(*, tools: bool | None = None, mcp: bool | None = N
         return
     from storage.studio_db import upsert_app_settings
 
-    upsert_app_settings({_REMOTE_ACCESS_ALLOW_KEYS[k]: v for k, v in chosen.items()})
     with _allow_lock:
+        upsert_app_settings({_REMOTE_ACCESS_ALLOW_KEYS[k]: v for k, v in chosen.items()})
         _allow_cache.update(chosen)
 
 
