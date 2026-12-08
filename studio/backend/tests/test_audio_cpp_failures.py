@@ -147,11 +147,10 @@ def test_estimate_uses_the_measured_family_profile(monkeypatch):
     # ACE-Step1.5 turbo Q8_0 / BF16 (Hub bytes): a 240 s cover peaks at 11.19 / 14.74 GiB on CUDA.
     assert af.estimate_resident_gb(6185468096, "ace_step") == 12.11 > 11.19 + 0.9
     assert af.estimate_resident_gb(10090406336, "ace_step") == 15.67 > 14.74 + 0.9
-    # #22049: Hub Q8_0 peak ~13.3 GB / measured ~13.5 GB; generic was ~26 GB and blocked 24 GB cards.
-    vibevoice_q8 = af.estimate_resident_gb(10581659618, "vibevoice")
-    assert vibevoice_q8 == 14.4 >= 13.5 + 0.9
-    assert vibevoice_q8 < 24.0
-    assert vibevoice_q8 < af.estimate_resident_gb(10581659618)
+    # VibeVoice 1.5B Q8_0 / BF16, 7B Q8_0: a 600-word script peaks at 7.58 / 9.64 / 20.1 GiB on CUDA.
+    assert af.estimate_resident_gb(3224706114, "vibevoice") == 8.5 >= 7.58 + 0.9
+    assert af.estimate_resident_gb(5420026434, "vibevoice") == 12.24 >= 9.64 + 0.9
+    assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.03 >= 20.1 + 0.9
 
 
 GIB = 1024**3
@@ -201,8 +200,6 @@ MEASURED_PEAKS = [
     ("yue2", 2933424181, 6.78, 6.52),
     ("yue2", 4531978293, 8.27, 8.58),
     ("yue2", 7529267253, 11.19, 11.87),
-    # Hub Q8_0 (#22049); Vulkan load ~13.5 GB on AMD.
-    ("vibevoice", 10581659618, 13.3, 13.5),
 ]
 
 
@@ -249,9 +246,8 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     gb = 1024**3
     assert af.estimate_resident_gb(3 * gb, "neutts") == at_3
     assert af.estimate_resident_gb(int(9.5 * gb), "neutts") == at_9_5
-    # vibevoice uses its measured line on every backend (no Vulkan override).
-    assert af.estimate_resident_gb(3 * gb, "vibevoice") == 7.55
-    assert af.estimate_resident_gb(10581659618, "vibevoice") == 14.4
+    assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.03
+    assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
 
 
 def test_the_runtime_backend_is_the_installed_servers(monkeypatch):
