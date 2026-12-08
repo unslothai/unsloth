@@ -219,10 +219,9 @@ def gram_newton_schulz_sym(
     try:
         # Row-major like newton_schulz_sym: a tall (transposed) input would otherwise tune and compile the first
         # Gram on a column-major layout and the later blocks on another, after the input is gone.
+        # Scaled before the cast: X's small entries reach float16 intact.
         Y = torch.empty(X.shape, dtype = inner, device = X.device)
-        torch.mul(
-            X, _GRAM_SCALE, out = Y
-        )  # scaled before the cast: X's small entries reach float16 intact
+        torch.mul(X, _GRAM_SCALE, out = Y)
     except BaseException:
         box.append(X)
         raise
@@ -261,14 +260,17 @@ def gram_newton_schulz_sym(
             Y = torch.bmm(Q, Y)
             Q = None
             first = False
-    except torch.cuda.OutOfMemoryError:
+    except torch.cuda.OutOfMemoryError as exc:
         if not first:
             raise
-        # The first block has not touched Y: hand the input back (exact from the scaled float16 copy down to
-        # ~1e-7 of the normalized stack) so the caller falls back to the direct iteration.
-        R = B = T = Q = None
-        _drop_tuner_args()
-        box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
-        del Y
-        raise
-    return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)
+        oom = repr(exc)
+    else:
+        return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)
+    # Out of the handler, so its traceback no longer holds the failed products' operands. The first block has not
+    # touched Y: hand the input back (exact from the scaled float16 copy down to ~1e-7 of the normalized stack) so
+    # the caller falls back to the direct iteration.
+    R = B = T = Q = None
+    _drop_tuner_args()
+    box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
+    del Y
+    raise torch.cuda.OutOfMemoryError(oom)
