@@ -3500,6 +3500,8 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         "core/inference/stt_download_worker.py",
         "core/inference/tools.py",
         "core/training/diffusion_training_service.py",
+        # Gated by the tunnel lifecycle admission, which close_studio_tunnel_lifecycle() revokes.
+        "utils/cloudflare_named_tunnel.py",
         "utils/diffusers_repair.py",
         "utils/prebuilt/update_flow.py",
         "utils/process_lifetime.py",
