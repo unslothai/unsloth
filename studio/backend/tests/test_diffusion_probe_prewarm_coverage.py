@@ -223,6 +223,54 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
     assert "== 'int8'" in ast.unparse(kick_if.test) and "kind == 'pipeline'" in ast.unparse(
         kick_if.test
     )
+    # After every pre-download refusal (gated repo, incompatible pick, footprint): a refused load compiles nothing.
+    refusals = [
+        c.lineno
+        for c in calls
+        if ast.unparse(c.func)
+        in (
+            "_assert_base_repo_accessible",
+            "assert_pick_is_not_speech",
+            "self.declared_footprint_shortfall",
+        )
+    ]
+    raises = [
+        n.lineno
+        for n in ast.walk(run_load)
+        if isinstance(n, ast.Raise)
+        and n.exc is not None
+        and "UnifiedMemoryShortfallError" in ast.unparse(n.exc)
+    ]
+    assert refusals and raises and min(kicks) > max(refusals + raises)
+    # Only for a live load: a load unload() cancelled during the Hub calls starts nothing afterwards.
+    test = ast.unparse(kick_if.test)
+    assert "self._load_token == token" in test and "cancel_event.is_set()" in test
+
+
+def test_unload_joins_the_early_warm_up():
+    tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
+    unload = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef)
+        and n.name == "unload"
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "self._unload_locked"
+            for c in ast.walk(n)
+        )
+    )
+    calls = [n for n in ast.walk(unload) if isinstance(n, ast.Call)]
+    teardown = [c.lineno for c in calls if ast.unparse(c.func) == "self._unload_locked"]
+    joins = [c.lineno for c in calls if ast.unparse(c.func) == "join_early_probe_prewarm"]
+    assert teardown and joins and min(joins) > max(teardown)
+    # Not in _unload_locked: load_pipeline calls it too, and a join there would end the overlap with the weight read.
+    locked = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_unload_locked"
+    )
+    assert not any(
+        isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+        for c in ast.walk(locked)
+    )
 
 
 def test_the_prefetch_restart_at_the_denoiser_read_keeps_the_warm_up_compiling():

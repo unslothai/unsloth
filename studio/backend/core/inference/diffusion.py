@@ -7877,22 +7877,6 @@ class DiffusionBackend:
                 )
             )
             kwargs["_pipeline_prequant_skipped"] = tuple(skipped_transformer_files)
-            if (
-                kind == "pipeline"
-                and kwargs["_pipeline_prequant_planned"] == "int8"
-                and self._state is None
-                and self._active_generate_cancel is None
-            ):
-                # The probe compiles need only the card and the family: start them beside the downloads and the
-                # encoder read. load_pipeline's own kick (at the denoiser read) then finds them running. Only on an
-                # idle engine: a resident model may still render or race until load_pipeline unloads it, so a model
-                # switch keeps the kick at the denoiser read.
-                try:
-                    _kick_early_probe_prewarm(
-                        fam, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
-                    )
-                except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
-                    pass
             # No seed, yet the DiT shards were swapped for a staged file: the fp16-card hosted int8 ConvRot read.
             kwargs["_fp16_hosted_planned"] = bool(skip_transformer_weights and not pipeline_planned)
             kwargs["_te_prequant_resolved"] = bool(te_prequant_files)
@@ -7967,6 +7951,24 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
+            if (
+                kind == "pipeline"
+                and kwargs.get("_pipeline_prequant_planned") == "int8"
+                and self._state is None
+                and self._active_generate_cancel is None
+                and self._load_token == token
+                and not (cancel_event is not None and cancel_event.is_set())
+            ):
+                # The probe compiles need only the card and the family: start them beside the downloads and the
+                # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
+                # read) then finds them running. Only on an idle engine and a live load: a resident model may still
+                # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                try:
+                    _kick_early_probe_prewarm(
+                        fam, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    )
+                except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
+                    pass
             # Outside the lock: a disk scan, and nothing of ours has written to the artifact repo yet.
             asset_baseline = self._cache_bytes(dit_prequant[0]) if skip_transformer_weights else 0
             planned_files = _planned_progress_files(
@@ -20574,6 +20576,13 @@ class DiffusionBackend:
                     finally:
                         # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
                         self._release_teardown_locked()
+            # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
+            # probe kernels compiling or launching on the card it hands back.
+            try:
+                from .diffusion_int8_gemm import join_early_probe_prewarm
+                join_early_probe_prewarm()
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             if fenced:
                 with self._load_cancel_lock:
