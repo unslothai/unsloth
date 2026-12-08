@@ -177,8 +177,25 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
 
     monkeypatch.setattr(huggingface_hub, "model_info", _rate_limited)
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _rate_limited)
+    # Offline mode skips the probe entirely, which would let this pass without the guard.
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    import transformers.utils.hub as tf_hub
+
+    if hasattr(tf_hub, "_is_offline_mode"):  # 4.57.x snapshots the flag at import
+        monkeypatch.setattr(tf_hub, "_is_offline_mode", False)
+    # Restore the unguarded classmethods afterwards so later tests see stock transformers.
+    for module, name in probe._TARGETS:
+        try:
+            cls = getattr(__import__(module, fromlist = [name]), name, None)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(cls, type) and "_patch_mistral_regex" in cls.__dict__:
+            monkeypatch.setattr(cls, "_patch_mistral_regex", cls.__dict__["_patch_mistral_regex"])
     probe.install()
     loaded = transformers.AutoTokenizer.from_pretrained(
         "org/tok", cache_dir = str(tmp_path / "hub"), local_files_only = True
     )
     assert loaded("t1 t2")["input_ids"] == [1, 2]
+    assert calls, "the Mistral probe never asked the Hub, so the guard was not exercised"

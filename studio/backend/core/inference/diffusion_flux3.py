@@ -1486,6 +1486,11 @@ def load_flux3_pipeline(
     ``transformer`` / ``text_encoder`` let a quantised or pre-cast build hand in a component;
     the rest load from the repo's own subfolders. ``local_files_only`` keeps a load that was
     cleared as fully local from reaching the Hub (see diffusion_krea2.load_krea2_pipeline)."""
+    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
+
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     if not flux3_available():

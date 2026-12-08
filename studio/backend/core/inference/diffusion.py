@@ -7990,12 +7990,6 @@ class DiffusionBackend:
                 )
                 forced_offline = True
 
-            # A repo-id tokenizer load asks the Hub whether it is a Mistral base (transformers < the upstream guard); a
-            # 429 / offline answer there must not fail a load whose files are all cached. See tokenizer_hub_probe.
-            from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
-
-            _guard_tokenizer_hub_probe()
-
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 kwargs["_base_local_dir"] = (
@@ -10865,6 +10859,11 @@ class DiffusionBackend:
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
     ) -> dict[str, Any]:
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
+
         with self._load_cancel_lock:
             if _load_token is None:
                 _load_token = self._load_token

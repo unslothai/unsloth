@@ -8736,12 +8736,6 @@ class VideoBackend:
                 family = fam,
             )
 
-            # A repo-id tokenizer load asks the Hub whether it is a Mistral base (transformers < the upstream guard); a
-            # 429 / offline answer there must not fail a load whose files are all cached. See tokenizer_hub_probe.
-            from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
-
-            _guard_tokenizer_hub_probe()
-
             def _load(offline: bool) -> None:
                 if forced_offline:
                     kwargs["local_files_only"] = offline
@@ -11815,6 +11809,11 @@ class VideoBackend:
         _te_bf16_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
+
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
 
         if not isinstance(int8_attention, Int8Policy):
