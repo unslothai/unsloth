@@ -244,6 +244,10 @@ def _kill_group(proc, job = None) -> None:
 # Reward code is user code: one worker must not fill the disk or memory. No CPU cap, since one
 # worker scores a whole run; the batch timeout bounds a stuck call.
 REWARD_FSIZE_BYTES = 100 * 1024 * 1024
+# RLIMIT_FSIZE caps one file (and Windows has none), so the host also caps the folder as a whole.
+REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
+REWARD_WORKDIR_ENTRIES = 100_000
+_QUOTA_CHECK_SECONDS = 1.0
 REWARD_NOFILE = 4096
 REWARD_NPROC = 10000
 # Resolved before the fork: the settings store cannot be read in the child.
@@ -271,6 +275,30 @@ def _reward_worker_preexec() -> None:
             pass
 
 
+def _workdir_over_quota(root: str) -> bool:
+    """Whether the folder holds more than the quota, counted without following links."""
+    total = entries = 0
+    stack = [root]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for entry in it:
+                entries += 1
+                try:
+                    if entry.is_dir(follow_symlinks = False):
+                        stack.append(entry.path)
+                    else:
+                        total += entry.stat(follow_symlinks = False).st_size
+                except OSError:
+                    continue
+                if total > REWARD_WORKDIR_BYTES or entries > REWARD_WORKDIR_ENTRIES:
+                    return True
+    return False
+
+
 class RewardWorker:
     """One sandboxed process holding every Python reward of a run."""
 
@@ -295,10 +323,14 @@ class RewardWorker:
         self._prepared = None
         self._workdir: Optional[str] = None
         self._closed = threading.Event()
+        self._over_quota = False
 
     def _heartbeat(self) -> None:
         # Without this a crashed trainer would leave the worker polling forever.
         while not self._closed.wait(HEARTBEAT_SECONDS):
+            # A reward's background thread or child can keep writing between batches.
+            if self._check_quota():
+                return
             try:
                 # Rewritten, not touched: touch() would follow a link the reward put there.
                 _worker_io.put(os.path.join(self._workdir, "alive"), {})
@@ -375,11 +407,36 @@ class RewardWorker:
         logger.info("Python reward worker started (%s)", self.isolation)
         return self
 
+    def _check_quota(self) -> bool:
+        """Stops the worker once its folder is over the quota; True if it is."""
+        workdir, proc = self._workdir, self._proc
+        if not self._over_quota and workdir and _workdir_over_quota(workdir):
+            self._over_quota = True
+            logger.warning("Python rewards: the reward worker went over its disk quota.")
+            if proc is not None:
+                job, self._job = self._job, None
+                _kill_tree(proc)
+                _kill_group(proc, job)
+        return self._over_quota
+
+    def _quota_error(self) -> PythonRewardError:
+        return PythonRewardError(
+            f"The Python rewards wrote more than {REWARD_WORKDIR_BYTES // (1024 * 1024)} MB "
+            f"(or {REWARD_WORKDIR_ENTRIES} files) to their folder, so the reward worker was stopped."
+        )
+
     def _wait_for(self, filename: str, timeout: float) -> dict:
         path = os.path.join(self._workdir, filename)
         deadline = time.monotonic() + timeout
+        next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
         while not os.path.exists(path):
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
+                if self._check_quota():
+                    raise self._quota_error()
             if self._proc.poll() is not None:
+                if self._over_quota:
+                    raise self._quota_error()
                 raise PythonRewardError(
                     f"The reward worker exited (code {self._proc.returncode}). {self.log_tail()}".strip()
                 )
@@ -420,6 +477,8 @@ class RewardWorker:
             },
         }
         with self._lock:
+            if self._over_quota:
+                raise self._quota_error()
             if self._proc is None or self._proc.poll() is not None:
                 raise PythonRewardError("The reward worker is not running.")
             seq = self._seq
