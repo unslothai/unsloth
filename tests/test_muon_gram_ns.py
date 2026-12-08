@@ -295,7 +295,8 @@ def test_replica_tile_agreement_ignores_float16_gram_space_entries():
     "coefficients, ok",
     [
         (CO, True),
-        ((2.0, -1.5, 0.5), True),
+        ((2.0, -1.5, 0.5), False),  # validated for the default coefficients only
+        ((1.0, 1.0, 0.0), False),
         ((48.0, -96.0, 49.0), False),  # 48^3 overflows the float16 accumulator
         ((64.0, -63.0, 0.0), False),
         ((torch.tensor(3.4445), -4.7750, 2.0315), False),  # Triton takes `a` as a scalar argument

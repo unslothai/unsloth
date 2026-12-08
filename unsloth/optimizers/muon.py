@@ -588,23 +588,18 @@ def _gram_gpu_blocks(ns_steps):
     return (_GRAM_GPU_BLOCK,) * full + ((rest,) if rest else ())
 
 
-_GRAM_GPU_MAX_GAIN = 64.0
-
-
 def _gram_gpu_coefficients_ok(ns_coefficients):
-    """The float16 accumulator Q holds the product of a block's polynomials p(s) = a + b s^2 + c s^4: its gain must
-    stay far inside float16 range (default coefficients: 3.4445^3 ~ 41) over the singular values the iteration
-    visits (s^2 up to 1.6). Python real numbers only (the Triton epilogue takes `a` as a scalar argument)."""
+    """Only the default coefficients, as plain numbers: float16 accuracy and range (the accumulator Q holds the
+    product of a block's polynomials, 3.4445^3 ~ 41 here) were validated for them. Others take the direct path."""
     if ns_coefficients is None:
         return True
     try:
         a, b, c = ns_coefficients
     except (TypeError, ValueError):
         return False
-    if not all(type(x) in (int, float) and math.isfinite(x) for x in (a, b, c)):
+    if not all(type(x) in (int, float) for x in (a, b, c)):
         return False
-    gain = max(abs(a + b * t + c * t * t) for t in (i * 1.6 / 64 for i in range(65)))
-    return gain**_GRAM_GPU_BLOCK <= _GRAM_GPU_MAX_GAIN
+    return (a, b, c) == DEFAULT_NS_COEFFICIENTS
 
 
 def _use_gram_gpu(
@@ -615,9 +610,11 @@ def _use_gram_gpu(
 ):
     """Y is the wide (m <= n) normalized stack. DDP replicas keep the agreed direct half-Gram: their own autotune of
     these kernels could round differently per rank."""
-    if ns_steps <= 0 or _compiling() or not _gram_gpu_coefficients_ok(ns_coefficients):
+    if ns_steps <= 0 or _compiling():
         return False
     if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not _gram_gpu_coefficients_ok(ns_coefficients):
         return False
     m, n = Y.shape[-2:]
     if m * _GRAM_GPU_MIN_ASPECT > n or _replica_ranks():
