@@ -25,8 +25,11 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   NEW_CHAT_DRAFT_ID,
   composerDraftKey,
+  isQueryDraftId,
+  publishDraft,
   writeComposerDraft,
 } from "@/features/chat/utils/composer-draft";
+import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
@@ -42,8 +45,16 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type KeyboardEvent, type RefObject, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { ListScrollbar } from "./composer-model-picker/list-scrollbar";
+
+const ENHANCE_DRAFT_SOURCE = Symbol("prompt-enhance");
 
 type Composer = {
   getState: () => { text: string };
@@ -178,6 +189,7 @@ export function PromptEnhanceSubmenu({
   onClose: () => void;
 }) {
   const aui = useAui();
+  const newChatNonce = useContext(NewChatNonceContext);
   const running = usePromptEnhanceRun((s) => s.running);
   const custom = usePromptEnhanceOptions((s) => s.custom);
   const save = usePromptEnhanceOptions((s) => s.save);
@@ -214,15 +226,21 @@ export function PromptEnhanceSubmenu({
       own = null;
     }
     const item = aui.threadListItem().getState();
-    const saveDraft =
-      useChatRuntimeStore.getState().incognito ||
-      useChatPreferencesStore.getState().shareComposerDraft
-        ? null
-        : (text: string) =>
-            writeComposerDraft(
-              composerDraftKey(item.remoteId ?? NEW_CHAT_DRAFT_ID),
-              text,
-            );
+    // The composer's own draft slot (see draftKey in thread.tsx): a `?q=` chat keeps its own.
+    const queryId =
+      !item.remoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
+    const shared =
+      useChatPreferencesStore.getState().shareComposerDraft && !queryId;
+    const draftKey = composerDraftKey(
+      item.remoteId ?? queryId ?? NEW_CHAT_DRAFT_ID,
+      shared,
+    );
+    const saveDraft = useChatRuntimeStore.getState().incognito
+      ? null
+      : (text: string) => {
+          writeComposerDraft(draftKey, text);
+          if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
+        };
     void runEnhance(
       aui.composer(),
       own,

@@ -66,3 +66,18 @@ test("Undo from another chat also rewrites that chat's saved draft", () => {
     /target\(\)\?\.setText\(before\);\n\s+if \(!sameChat\(\)\) saveDraft\?\.\(before\);/,
   );
 });
+
+test("the saved draft slot matches the composer's: query chats and shared drafts included", () => {
+  assert.match(
+    MENU,
+    /!item\.remoteId && isQueryDraftId\(newChatNonce\) \? newChatNonce : null/,
+  );
+  assert.match(
+    MENU,
+    /item\.remoteId \?\? queryId \?\? NEW_CHAT_DRAFT_ID,\n\s+shared,/,
+  );
+  assert.match(
+    MENU,
+    /if \(shared\) publishDraft\(text, ENHANCE_DRAFT_SOURCE\);/,
+  );
+});
