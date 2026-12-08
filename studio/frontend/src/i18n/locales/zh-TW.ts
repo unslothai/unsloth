@@ -5764,6 +5764,7 @@ export const zhTW = {
       filter: "篩選",
       source: "來源",
       fileType: "檔案類型",
+      unfiledOnly: "僅顯示未歸入資料夾的項目",
       clearFilters: "清除篩選",
       workflow: "製作工具",
       uploaded: "已上傳",

@@ -5786,6 +5786,7 @@ export const he = {
       filter: "סינון",
       source: "מקור",
       fileType: "סוג קובץ",
+      unfiledOnly: "רק פריטים שאינם בתיקייה",
       clearFilters: "נקה מסננים",
       workflow: "נוצר באמצעות",
       uploaded: "הועלו",

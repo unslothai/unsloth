@@ -5821,6 +5821,7 @@ export const th = {
       filter: "ตัวกรอง",
       source: "แหล่งที่มา",
       fileType: "ประเภทไฟล์",
+      unfiledOnly: "เฉพาะรายการที่ไม่ได้อยู่ในโฟลเดอร์",
       clearFilters: "ล้างตัวกรอง",
       workflow: "สร้างด้วย",
       uploaded: "อัปโหลด",

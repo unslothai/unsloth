@@ -5775,6 +5775,7 @@ export const it = {
       filter: "Filtra",
       source: "Origine",
       fileType: "Tipo di file",
+      unfiledOnly: "Solo elementi senza cartella",
       clearFilters: "Rimuovi filtri",
       workflow: "Creato con",
       uploaded: "Caricati",

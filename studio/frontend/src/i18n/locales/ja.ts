@@ -5638,6 +5638,7 @@ export const ja = {
       filter: "フィルタ",
       source: "ソース",
       fileType: "ファイルの種類",
+      unfiledOnly: "フォルダーに入っていない項目のみ",
       clearFilters: "フィルタをクリア",
       workflow: "作成元",
       uploaded: "アップロード済み",
