@@ -74,6 +74,7 @@ import {
   useHubModelSearch,
   servedCheckpoint,
   useOnlineStatus,
+  UpdateConfirmDialog,
 } from "@/features/hub";
 import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
 import {
@@ -1147,10 +1148,43 @@ const JUMP_LABEL: Partial<Record<ListSection, string>> = {
   custom: "Go to custom folders",
 };
 
-function AmberTag({ label, hint }: { label: string; hint: string }) {
+/** A span that acts as a button: these tags sit inside the row's own button, which a real one cannot nest in. */
+function tagPress(onPress: () => void) {
+  return {
+    role: "button" as const,
+    tabIndex: 0,
+    onClick: (event: MouseEvent) => {
+      event.stopPropagation();
+      onPress();
+    },
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        onPress();
+      }
+    },
+  };
+}
+
+function AmberTag({
+  label,
+  hint,
+  onPress,
+}: {
+  label: string;
+  hint: string;
+  onPress?: () => void;
+}) {
   return (
     <Hint label={hint}>
-      <span className="shrink-0 text-ui-11 font-medium text-amber-700 dark:text-amber-300">
+      <span
+        className={cn(
+          "shrink-0 text-ui-11 font-medium text-amber-700 dark:text-amber-300",
+          onPress && "cursor-pointer underline-offset-2 hover:underline",
+        )}
+        {...(onPress ? tagPress(onPress) : {})}
+      >
         {label}
       </span>
     </Hint>
@@ -1172,18 +1206,22 @@ function StatusTag({
   label,
   hint,
   lead,
+  onPress,
 }: {
   tone: keyof typeof STATUS_TONE;
   label: string;
   hint?: string;
   lead?: ReactNode;
+  onPress?: () => void;
 }) {
   const tag = (
     <span
       className={cn(
         "inline-flex h-[calc(16px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 rounded-full px-[calc(7px*var(--ui-space-scale,1))] font-sans text-ui-10 font-medium leading-none",
         STATUS_TONE[tone],
+        onPress && "cursor-pointer hover:brightness-125",
       )}
+      {...(onPress ? tagPress(onPress) : {})}
     >
       {lead}
       {label}
@@ -1197,12 +1235,15 @@ function QuantStatus({
   loaded,
   recommended,
   onDevice,
+  onUpdate,
 }: {
   variant: GgufVariantDetail;
   loaded: boolean;
   recommended: boolean;
   /** Off Discover every quant is on disk, and a dot marks the loaded one. */
   onDevice: boolean;
+  /** Pressing the Update tag asks to update this quant, as its menu does. */
+  onUpdate?: () => void;
 }) {
   const tags: ReactNode[] = [];
   if (onDevice && loaded) {
@@ -1244,7 +1285,13 @@ function QuantStatus({
   }
   if ((loaded || variant.downloaded) && variant.update_available) {
     tags.push(
-      <StatusTag key="update" tone="amber" label="Update" hint={UPDATE_HINT} />,
+      <StatusTag
+        key="update"
+        tone="amber"
+        label="Update"
+        hint={onUpdate ? UPDATE_PRESS_HINT : UPDATE_HINT}
+        onPress={onUpdate}
+      />,
     );
   }
   return tags.length > 0 ? <>{tags}</> : null;
@@ -1257,6 +1304,7 @@ const PARTIAL_HINT = {
 };
 const UPDATE_HINT =
   "A newer upload is on Hugging Face. Update it from the menu.";
+const UPDATE_PRESS_HINT = "A newer upload is on Hugging Face. Click to update.";
 
 function Hint({
   label,
@@ -4453,6 +4501,26 @@ export function ComposerModelPicker({
         }
       : undefined;
 
+  // The Update tag asks the same question the menu does; the dialog sits at the picker's root.
+  const [tagUpdate, setTagUpdate] = useState<{
+    row: Row;
+    variant: GgufVariantDetail;
+  } | null>(null);
+  const pressUpdateFor = (row: Row, variant: GgufVariantDetail) =>
+    updateFor(row, variant) && !source?.deleteDisabled
+      ? () => setTagUpdate({ row, variant })
+      : undefined;
+  // A row header can only name the quant when exactly one on disk has an update.
+  const soleUpdate = (row: Row, onDisk: readonly GgufVariantDetail[]) => {
+    const updatable = onDisk.filter((v) => v.update_available);
+    return updatable.length === 1
+      ? pressUpdateFor(row, updatable[0])
+      : undefined;
+  };
+  const tagUpdateInfo = tagUpdate
+    ? updateFor(tagUpdate.row, tagUpdate.variant)
+    : undefined;
+
   const deleteQuantFor = (row: Row, variant: GgufVariantDetail) => {
     const inMemory =
       Boolean(row.loaded) &&
@@ -4860,7 +4928,13 @@ export function ComposerModelPicker({
                 }
               />
             ) : onDisk.some((v) => v.update_available) ? (
-              <AmberTag label="Update" hint={UPDATE_HINT} />
+              <AmberTag
+                label="Update"
+                hint={
+                  soleUpdate(row, onDisk) ? UPDATE_PRESS_HINT : UPDATE_HINT
+                }
+                onPress={soleUpdate(row, onDisk)}
+              />
             ) : null}
             {soleQuant ? (
               <QuantPill quant={soleQuant} gguf={row.format === "gguf"} />
@@ -5316,12 +5390,14 @@ export function ComposerModelPicker({
       onPick,
       actions,
       onDevice = false,
+      onUpdate,
     }: {
       loaded: boolean;
       recommended: boolean;
       onPick: () => void;
       actions: ReactNode;
       onDevice?: boolean;
+      onUpdate?: () => void;
     },
   ) => {
     const fit = classifyVariantFitOnCard(quantBudget.fitOf, variant, 0);
@@ -5363,6 +5439,7 @@ export function ComposerModelPicker({
               loaded={loaded}
               recommended={recommended}
               onDevice={onDevice}
+              onUpdate={onUpdate}
             />
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
@@ -5418,6 +5495,7 @@ export function ComposerModelPicker({
             },
             actions: renderQuantActions(row, variant, true),
             onDevice: true,
+            onUpdate: pressUpdateFor(row, variant),
           }),
         )}
       </div>
@@ -5477,6 +5555,7 @@ export function ComposerModelPicker({
               !offer.mlx,
               offer.hasVision ?? row.gguf?.has_vision,
             ),
+            onUpdate: pressUpdateFor(row, variant),
           }),
         )}
       </div>
@@ -6476,6 +6555,29 @@ export function ComposerModelPicker({
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
         : null}
+      {tagUpdateInfo ? (
+        <UpdateConfirmDialog
+          open={true}
+          onOpenChange={(next) => {
+            if (!next) {
+              setTagUpdate(null);
+            }
+          }}
+          title={tagUpdateInfo.title}
+          description={tagUpdateInfo.description}
+          updating={false}
+          onConfirm={() => {
+            setTagUpdate(null);
+            void Promise.resolve()
+              .then(tagUpdateInfo.onConfirm)
+              .catch((err) => {
+                toast.error(
+                  err instanceof Error ? err.message : "Failed to start update",
+                );
+              });
+          }}
+        />
+      ) : null}
       <TransportConflictDialog
         conflict={updateConflict}
         onCancel={() => {

@@ -34,3 +34,12 @@ test("a background scan fills the cache one repo at a time, when idle, without r
   // The expanded-row read leaves a row alone while its answer is fresh.
   assert.match(src, /!knownUpdatesFresh\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/);
 });
+
+test("the Update tag is pressable and asks the same question the menu does", () => {
+  assert.match(src, /const UPDATE_PRESS_HINT = "A newer upload is on Hugging Face\. Click to update\."/);
+  // A span, not a button: the tag sits inside the row's own button.
+  assert.match(src, /role: "button" as const/);
+  assert.match(src, /onUpdate: pressUpdateFor\(row, variant\)/);
+  assert.match(src, /<UpdateConfirmDialog[\s\S]*?tagUpdateInfo\.onConfirm/);
+  assert.match(src, /updatable\.length === 1/);
+});
