@@ -62,11 +62,7 @@ _GEMM_RES_OP = "native_cuda_i8mm_res"
 _GEMM_GELU_OP = "native_cuda_i8mm_gelu"
 # (M, K): ragged rows, the narrow per-K tile (3 / 16 / 8 groups), deep K (64 groups: two rows per tile; 128: one), the
 # arch default (36 groups between the per-K rules), an all-zero row (the 1e-12 floor) and outliers in every shape.
-# The probes' verdicts per card across processes (diffusion_probe_cache: card, driver, torch / CUDA / Triton / torchao,
-# the env switches including UNSLOTH_NATIVE_INT8_*, these sources and the int8 GEMM toolchain in the key): a returning
-# process skips their launches, compiles and allocations. Only a finished answer is stored (a pass, or a mismatch): an
-# out-of-memory or any other error is never a verdict, so the next process probes again. UNSLOTH_DIFFUSION_PROBE_CACHE=0
-# turns it off. Bump when a probe changes in a way the sources' digest does not see.
+# Bump when a probe changes in a way the sources' digest does not see.
 _PERSIST_VERSION = 1
 PERSIST_SOURCES = (
     "diffusion_native_w8a8_cuda.py",
@@ -75,9 +71,8 @@ PERSIST_SOURCES = (
     "diffusion_triton_prefetch.py",
     "triton_closure_globals.py",
 )
-# Probe failures that are no verdict (out of memory, compile / launch errors): a verdict decided beside one is not stored.
 _FAULTS: list = [0]
-_SOURCE_DIGEST: list = []  # [digest], hashed once per process
+_SOURCE_DIGEST: list = []
 
 
 def _fault(exc: BaseException) -> None:
@@ -85,7 +80,7 @@ def _fault(exc: BaseException) -> None:
 
 
 def _persist_extra(index: int) -> dict:
-    """The int8 GEMM toolchain the probed cubins depend on (libdevice, ptxas for this card, Triton, prefetch fix)."""
+    """The int8 GEMM toolchain the probed cubins depend on."""
     from . import diffusion_int8_gemm as g8
     return {"version": _PERSIST_VERSION, "toolchain": g8._cfg_extra(index)}
 
@@ -111,8 +106,7 @@ def _persisted(
     probe: Any,
     decode: Any = None,
 ) -> Any:
-    """``probe()``'s stored answer for card ``index`` and ``slot``, else ``probe()``, stored when no fault ran beside
-    it. Exceptions (an out-of-memory one included) propagate unstored."""
+    """The stored verdict for card ``index`` and ``slot``, else ``probe()``'s, stored only if no fault ran beside it."""
     view = None
     try:
         view = _persist_view(index)
@@ -120,7 +114,7 @@ def _persisted(
         if isinstance(found, dict) and "v" in found:
             value = found["v"]
             return decode(value) if decode is not None else value
-    except Exception:  # noqa: BLE001 - a miss
+    except Exception:  # noqa: BLE001
         view = None
     faults = _FAULTS[0]
     value = probe()
@@ -989,8 +983,7 @@ def _gemm_cases_probe(index: int) -> Optional[str]:
 
 
 def _stored_tma(index: int) -> Optional[tuple]:
-    """``_tma_probe`` through the per-card store, keyed by the TMA tile asked for (the kill switch and arch table) and the
-    pointer tile its cases run on. Out of memory raises unstored (``_tma_verdict``)."""
+    """``_tma_probe`` through the per-card store; out of memory raises unstored (``_tma_verdict``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8

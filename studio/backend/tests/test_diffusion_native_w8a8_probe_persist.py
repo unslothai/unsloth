@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusion_native_w8a8_cuda's load-time probe verdicts (rotation + quant tiles, RMSNorm prologue, native-epilogue
-GEMM, residual / GELU folds, sm_120 TMA tile and its folds) persist per card (diffusion_probe_cache): a returning
-process arms the same routes without one probe launch; an UNSLOTH_NATIVE_INT8_* or TMA switch flip, a source change or
-the cache off switch re-probes, and an out-of-memory probe is never stored. CPU only (card, kernels and launches faked)."""
+"""diffusion_native_w8a8_cuda's probe verdicts persist per card; CPU only (card, kernels and launches faked)."""
 
 from __future__ import annotations
 
@@ -78,7 +75,7 @@ def card(monkeypatch, tmp_path):
     monkeypatch.setattr(g8, "tma_config", lambda cap: _TMA if g8.tma_enabled() else None)
     monkeypatch.setattr(g8, "_cfg_extra", lambda index = None: {"libdevice": "x", "ptxas": "13.0"})
     monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
-    # the real env part of the key: every UNSLOTH_NATIVE_INT8_* / UNSLOTH_DIFFUSION_* switch set in the environment
+    # real env part of the key, so switch flips re-probe
     monkeypatch.setattr(
         pc, "fingerprint", lambda c: {"card": c, "uuid": "GPU-t", "env": pc._env_switches()}
     )
@@ -168,7 +165,7 @@ def test_returning_process_arms_every_route_without_probing(monkeypatch, card):
     )
     assert armed1["res"] == {0: True} and armed1["act"] == {0: True} and armed1["gemm"] == {0: True}
     runs2, armed2 = _load(monkeypatch, card)
-    assert runs2 == []  # no probe, no case built, no launch
+    assert runs2 == []  # no probe, case or launch
     assert armed2 == armed1
 
 
@@ -194,7 +191,7 @@ def test_mismatch_verdicts_persist_too(monkeypatch, card):
 )
 def test_switch_flip_reprobes(monkeypatch, card, name, value):
     _load(monkeypatch, card)
-    assert _load(monkeypatch, card)[0] == []  # stored
+    assert _load(monkeypatch, card)[0] == []
     monkeypatch.setenv(name, value)
     runs, armed = _load(monkeypatch, card)
     assert {"rotq", "gemm", "tma"} <= set(runs)
@@ -214,7 +211,7 @@ def test_source_change_reprobes(monkeypatch, card):
     monkeypatch.setattr(pc.Namespace, "_source_digest", lambda self: digest[0])
     _load(monkeypatch, card)
     assert _load(monkeypatch, card)[0] == []
-    digest[0] = "b"  # any edit to the persisted sources
+    digest[0] = "b"
     runs, _ = _load(monkeypatch, card)
     assert {"rotq", "pro", "gemm", "res", "act", "tma", "tma_fold"} <= set(runs)
 
@@ -241,13 +238,10 @@ def test_out_of_memory_tma_probe_is_not_stored_and_retries_once_per_load(monkeyp
     _new_process(monkeypatch, card)
     assert mod.prepare(torch.device("cuda", 0))
     assert card["runs"].count("tma") == 1 and 0 not in mod._STATE["tma"]
-    mod._tma_load_retry(0)  # the load's one retry, still short of memory
+    mod._tma_load_retry(0)  # the load's one retry
     assert card["runs"].count("tma") == 2 and 0 not in mod._STATE["tma"]
-    assert mod.prepare(
-        torch.device("cuda", 0)
-    )  # every Linear's constructor calls it: no retry there
+    assert mod.prepare(torch.device("cuda", 0))
     assert card["runs"].count("tma") == 2  # once per load, not per Linear
-    # the rest of the card's verdicts are stored; the TMA ones are not
     card["oom"].clear()
     runs, armed = _load(monkeypatch, card)
     assert runs.count("tma") == 1 and armed["tma"] == {0: _TMA}
@@ -263,7 +257,7 @@ def test_faulted_fold_probe_is_not_stored(monkeypatch, card):
         card["runs"].append("res")
         try:
             raise torch.OutOfMemoryError("CUDA out of memory (faked)")
-        except Exception as exc:  # noqa: BLE001 - what _res_probe's own except does
+        except Exception as exc:  # noqa: BLE001
             getattr(mod, "_fault", lambda e: None)(exc)
             return False
 
@@ -271,7 +265,7 @@ def test_faulted_fold_probe_is_not_stored(monkeypatch, card):
     _, armed = _load(monkeypatch, card)
     assert armed["res"] == {}
     runs, _ = _load(monkeypatch, card)
-    assert runs == ["res"]  # everything else read back; the faulted verdict probed again
+    assert runs == ["res"]
 
 
 def test_real_res_probe_counts_its_own_out_of_memory_as_a_fault(monkeypatch):

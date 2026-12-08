@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""device_config's sm_120 TMA tile probe and an unlisted card's fallback-tile probe and latency verdict persist per
-card next to the tile verdict (diffusion_probe_cache, ``int8_gemm_cfg``): a returning process launches none of them;
-the TMA switch, a source change or the cache off switch re-probes; an out-of-memory or erroring probe is never stored.
-CPU only (card, kernels and probes faked)."""
+"""Persisted sm_120 TMA and unlisted-card probe / latency verdicts (CPU only; card and kernels faked)."""
 
 from __future__ import annotations
 
@@ -67,7 +64,7 @@ def card(monkeypatch, tmp_path):
         kind = "tma" if tma else "ptr"
         state["probes"].append(kind)
         if kind in state["oom"]:
-            g8._PROBE_OOMS[0] += 1  # what _probe's except counts on an out-of-memory failure
+            g8._PROBE_OOMS[0] += 1  # as _probe's except counts an OOM
             return False
         if kind in state["error"]:
             g8._PROBE_ERRORS[0] += 1
@@ -117,7 +114,7 @@ def test_sm120_tma_verdict_is_read_back(monkeypatch, card):
 def test_tma_switch_and_cache_switch_reprobe(monkeypatch, card):
     _load(monkeypatch, card)
     assert _load(monkeypatch, card)[2] == []
-    monkeypatch.setenv(g8.INT8_GEMM_TMA_ENV, "1")  # same answer, but a new key
+    monkeypatch.setenv(g8.INT8_GEMM_TMA_ENV, "1")  # same answer, new key
     assert "tma" in _load(monkeypatch, card)[2]
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     assert "tma" in _load(monkeypatch, card)[2]
@@ -139,9 +136,7 @@ def test_faulted_tma_probe_is_not_stored(monkeypatch, card, fault):
     assert tma == {} and "tma" in probes
     card[fault].clear()
     _, tma, probes, _ = _load(monkeypatch, card)
-    assert probes == ["tma"] and tma == {
-        0: g8._TMA_CONFIG[(12, 0)]
-    }  # the tile verdict read back, TMA probed again
+    assert probes == ["tma"] and tma == {0: g8._TMA_CONFIG[(12, 0)]}
     assert _load(monkeypatch, card)[2] == []
 
 
@@ -176,7 +171,7 @@ def test_unlisted_failed_latency_run_is_not_stored(monkeypatch, card):
 
     monkeypatch.setattr(g8, "_unlisted_latency", broken)
     assert _load(monkeypatch, card)[0] is None
-    assert _load(monkeypatch, card)[3] == 1  # measured again
+    assert _load(monkeypatch, card)[3] == 1
 
 
 @pytest.mark.parametrize("fused", [11.9, 12.1])
@@ -191,4 +186,4 @@ def test_unlisted_close_latency_race_is_not_stored(monkeypatch, card, fused):
     monkeypatch.setattr(g8, "_unlisted_latency", close)
     cfg = _load(monkeypatch, card)[0]
     assert (cfg == g8._FALLBACK_CONFIG) == (fused <= 12.0)
-    assert _load(monkeypatch, card)[3] == 1  # measured again
+    assert _load(monkeypatch, card)[3] == 1

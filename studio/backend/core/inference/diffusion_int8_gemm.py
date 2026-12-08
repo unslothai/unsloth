@@ -3122,8 +3122,7 @@ def shape_tiles(capability: Optional[tuple]) -> tuple:
 
 
 def _tma_probe(index: int, capability: tuple) -> Optional[tuple]:
-    """This arch's TMA tile when its kernel matches the eager epilogue bit for bit (``_probe``), else None. The
-    verdict persists per card (``_stored_probe``); one decided beside an out-of-memory or other error is not stored."""
+    """This arch's TMA tile when its kernel matches the eager epilogue bit for bit (``_probe``), else None."""
     tma = tma_config(capability)
     try:
         ok = (
@@ -3344,7 +3343,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                 ok = timing["fused"] <= timing["stock"]
                                 if _latency_clear(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
-                            except Exception:  # noqa: BLE001 - main's path stays; never stored
+                            except Exception:  # noqa: BLE001 - never stored
                                 ok = False
                         if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
@@ -3654,12 +3653,10 @@ def _cfg_key(cfg: tuple) -> str:
 
 
 def _stored_probe(index: int, slot: str, probe: Any) -> bool:
-    """A persisted ``_probe`` verdict (the TMA tile, the unlisted card's fallback tile) for card ``index``, else
-    ``probe()``: stored when it ran with no out-of-memory or other error (a bit-exact pass or mismatch). Never raises
-    out of the store; ``probe``'s own exceptions propagate unstored."""
+    """Persisted verdict for card ``index`` and ``slot``, else ``probe()``, stored unless an OOM or error ran during it."""
     try:
         found = _cfg_store(index).get(f"cuda:{int(index)}", slot)
-    except Exception:  # noqa: BLE001 - a miss
+    except Exception:  # noqa: BLE001
         found = None
     if isinstance(found, bool):
         return found
@@ -3668,7 +3665,7 @@ def _stored_probe(index: int, slot: str, probe: Any) -> bool:
     if _PROBE_OOMS[0] == ooms and _PROBE_ERRORS[0] == errors:
         try:
             _cfg_store(index).put(f"cuda:{int(index)}", slot, passed)
-        except Exception:  # noqa: BLE001 - the next process probes again
+        except Exception:  # noqa: BLE001
             pass
     return passed
 
@@ -3685,7 +3682,7 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
     return None
 
 
-# A latency verdict sticks until the key changes, so a close race (noise on a busy card) is re-measured per process.
+# Stored verdicts stick until the key changes: only a clear race is stored, a close one is re-measured.
 _LATENCY_STORE_MARGIN = 0.05
 
 
@@ -3697,7 +3694,7 @@ def _latency_clear(timing: dict) -> bool:
 def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:
     try:
         _cfg_store(index).put(f"cuda:{int(index)}", slot, {"ok": bool(ok), "timing": dict(timing)})
-    except Exception:  # noqa: BLE001 - the next process measures again
+    except Exception:  # noqa: BLE001
         pass
 
 
