@@ -85,6 +85,34 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
     return dict(counts)
 
 
+_FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
+
+
+def fp8_lora_gemm_summary(stats: Optional[dict] = None) -> Optional[tuple[str, int]]:
+    """(log line, 16-bit fallback count) from Core's FP8_LORA_STATS, or None when Core has no counters or
+    no fp8_lora GEMM ran. Reads the already imported kernel module only: never loads torch or Unsloth."""
+    if stats is None:
+        import sys
+        module = sys.modules.get(_FP8_LORA_KERNELS)
+        stats = getattr(module, "FP8_LORA_STATS", None)
+    if not isinstance(stats, dict):
+        return None
+    try:
+        fp8 = int(stats.get("fwd", 0)) + int(stats.get("dgrad", 0))
+        fallback = int(stats.get("fwd_16bit", 0)) + int(stats.get("dgrad_16bit", 0))
+    except (TypeError, ValueError):
+        return None
+    if fp8 + fallback == 0:
+        return None
+    parts = [
+        f"fp8 GEMMs forward {int(stats.get('fwd', 0))}, backward {int(stats.get('dgrad', 0))}",
+        f"16-bit fallbacks forward {int(stats.get('fwd_16bit', 0))}, "
+        f"backward {int(stats.get('dgrad_16bit', 0))}",
+    ]
+    share = 100.0 * fallback / (fp8 + fallback)
+    return f"FP8 LoRA: {'; '.join(parts)} ({share:.1f}% of base GEMMs ran in 16-bit)", fallback
+
+
 LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")
 _PROBE_MARKER = "STUDIO_LORA_PRECISION "
 _PROBE_TIMEOUT_S = 300.0

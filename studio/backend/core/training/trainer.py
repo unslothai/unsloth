@@ -62,6 +62,7 @@ from core.training.resume import checked_resume_checkpoint
 from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
+    fp8_lora_gemm_summary,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -1114,6 +1115,23 @@ class UnslothTrainer:
         if not counts:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
+    def _report_fp8_lora_gemms(self) -> None:
+        """Logs how many base GEMMs fp8_lora ran in fp8 vs fell back to 16-bit (Core's FP8_LORA_STATS)."""
+        if (self.lora_base_precision or "default") != "fp8_lora":
+            return
+        try:
+            summary = fp8_lora_gemm_summary()
+        except Exception as exc:  # noqa: BLE001 -- a stats line never fails the run
+            logger.debug("FP8 LoRA stats unavailable: %s", exc)
+            return
+        if summary is None:
+            return
+        line, fallback = summary
+        if fallback:
+            logger.warning(line)
+        else:
+            logger.info(line)
+
     def _offload_peft_kwargs(self) -> dict:
         if not self._offload_layers:
             return {}
@@ -1461,6 +1479,7 @@ class UnslothTrainer:
         label = "",
     ):
         """Save model after training and update progress. Used by all training branches."""
+        self._report_fp8_lora_gemms()
         # Saves are collective (FSDP2 gathers on every rank): all ranks must take the same save path.
         main_rank = _parallel_launch.is_main_rank()
         if _parallel_launch.is_multi_process():
