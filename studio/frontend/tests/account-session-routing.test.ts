@@ -38,19 +38,38 @@ test("refresh preserves a backfilled session marker when access token is missing
   assert.equal(session.getRefreshToken(), "new-refresh");
 });
 
-for (const [desktop, loginMode, change, expected] of [
-  [true, "single", true, "/chat"],
-  [true, "single", false, "/chat"],
-  [true, "multi", true, "/change-password"],
-  [true, "multi", false, "/chat"],
-  [false, "single", true, "/change-password"],
-  [false, "multi", true, "/change-password"],
+for (const [desktop, loginMode, change, target, expected] of [
+  [true, "single", true, "local", "/chat"],
+  [true, "single", false, "local", "/chat"],
+  [true, "multi", true, "local", "/change-password"],
+  [true, "multi", false, "local", "/chat"],
+  [false, "single", true, "local", "/change-password"],
+  [false, "multi", true, "local", "/change-password"],
+  // A remote hub in single mode still owes its password change; only the local backend skips it.
+  [true, "single", true, "remote", "/change-password"],
+  [true, "single", false, "remote", "/chat"],
+  [false, "single", true, "remote", "/change-password"],
 ] as const) {
-  test(`${desktop ? "desktop" : "browser"} ${loginMode} session with change=${change} routes to ${expected}`, (t) => {
+  test(`${desktop ? "desktop" : "browser"} ${loginMode} ${target} session with change=${change} routes to ${expected}`, (t) => {
     const previousWindow = globalThis.window;
     const previousStorage = globalThis.localStorage;
     const storage = {
-      getItem: () => (change ? "1" : null),
+      getItem: (key: string) => {
+        if (target === "remote") {
+          if (key !== 'unsloth.profile-session.v1:"office"') return null;
+          return change
+            ? JSON.stringify({
+                version: 1,
+                accessToken: "a.b.c",
+                refreshToken: "r",
+                sessionMark: "m",
+                mustChangePassword: true,
+                origin: "https://office.example.com",
+              })
+            : null;
+        }
+        return change ? "1" : null;
+      },
     } as unknown as Storage;
     globalThis.localStorage = storage;
     globalThis.window = {
@@ -67,7 +86,14 @@ for (const [desktop, loginMode, change, expected] of [
       {
         "@/lib/api-base": {
           isTauri: desktop,
-          getApiTarget: () => ({ kind: "local", port: 0 }),
+          getApiTarget: () =>
+            target === "remote"
+              ? {
+                  kind: "remote",
+                  profileId: "office",
+                  baseUrl: "https://office.example.com",
+                }
+              : { kind: "local", port: 0 },
         },
         "@/lib/account-transition": {
           installAccountTransitionListener: () => {
@@ -87,20 +113,33 @@ for (const [desktop, loginMode, change, expected] of [
 
 // A session still owing a password change is refused settings (403) though it holds tokens,
 // so the read gate must follow the route, not token presence.
-for (const [desktop, loginMode, token, change, expected] of [
-  [false, "single", false, false, false],
-  [false, "single", true, true, false],
-  [false, "multi", true, true, false],
-  [false, "single", true, false, true],
-  [true, "multi", true, true, false],
-  [true, "single", true, true, true],
-  [true, "single", false, false, false],
+for (const [desktop, loginMode, token, change, target, expected] of [
+  [false, "single", false, false, "local", false],
+  [false, "single", true, true, "local", false],
+  [false, "multi", true, true, "local", false],
+  [false, "single", true, false, "local", true],
+  [true, "multi", true, true, "local", false],
+  [true, "single", true, true, "local", true],
+  [true, "single", false, false, "local", false],
+  [true, "single", true, true, "remote", false],
+  [true, "single", true, false, "remote", true],
 ] as const) {
-  test(`${desktop ? "desktop" : "browser"} ${loginMode} session with token=${token} change=${change} is settled=${expected}`, (t) => {
+  test(`${desktop ? "desktop" : "browser"} ${loginMode} ${target} session with token=${token} change=${change} is settled=${expected}`, (t) => {
     const previousWindow = globalThis.window;
     const previousStorage = globalThis.localStorage;
     const storage = {
       getItem: (key: string) => {
+        if (target === "remote") {
+          if (key !== 'unsloth.profile-session.v1:"office"') return null;
+          return JSON.stringify({
+            version: 1,
+            accessToken: token ? "a.b.c" : null,
+            refreshToken: "r",
+            sessionMark: "m",
+            mustChangePassword: change,
+            origin: "https://office.example.com",
+          });
+        }
         if (key === "unsloth_auth_token") return token ? "a.b.c" : null;
         if (key === "unsloth_auth_must_change_password") return change ? "1" : null;
         return null;
@@ -120,7 +159,14 @@ for (const [desktop, loginMode, token, change, expected] of [
       {
         "@/lib/api-base": {
           isTauri: desktop,
-          getApiTarget: () => ({ kind: "local", port: 0 }),
+          getApiTarget: () =>
+            target === "remote"
+              ? {
+                  kind: "remote",
+                  profileId: "office",
+                  baseUrl: "https://office.example.com",
+                }
+              : { kind: "local", port: 0 },
         },
         "@/lib/account-transition": { installAccountTransitionListener: () => {} },
         "./login-client": { getLoginMode: () => loginMode },
