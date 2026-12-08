@@ -172,7 +172,8 @@ def _arch_for(cap) -> _Arch:
 _ARCH = {}
 
 
-# ROCm: every GEMM on torch._int_mm, the rotation as a block-diagonal GEMM, one-pass row quantization.
+# ROCm: every GEMM on torch._int_mm, the rotation and quantization in the two-pass Triton kernel, one-pass row
+# quantization.
 _ROCM_ARCH = _Arch((False, _DGRAD_TILE, True, False, True))
 
 
@@ -651,7 +652,9 @@ def quantize_rotated_rows(x: torch.Tensor):
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
-    if _arch(x.device).cublas:
+    if _arch(x.device).cublas and not _ROCM:
+        # sm_75 (fp16 only): the rotation as a cuBLAS GEMM. ROCm keeps the Triton kernel below, whose fp32
+        # accumulation does not round the rotated bf16 values before they are quantized.
         return _quantize_rotated_rows_cublas(x)
     q = torch.empty((M, K), device = x.device, dtype = torch.int8)
     s = torch.empty((M,), device = x.device, dtype = torch.float32)

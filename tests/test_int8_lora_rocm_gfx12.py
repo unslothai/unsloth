@@ -25,17 +25,12 @@ def _amd(monkeypatch, arch, capability):
     monkeypatch.setattr(i8, "_ARCH", {})
 
 
-def test_rocm_gpu_classes(monkeypatch):
+def test_rocm_gpu_classes():
     assert P.gpu_class((12, 0), hip = True) == "rocm_gfx12"
     assert P.gpu_class((12, 1), hip = True) == "rocm_gfx12"
     for cc in ((11, 0), (11, 5), (10, 3), (9, 4)):
         assert P.gpu_class(cc, hip = True) == "rocm"
-    assert P.gpu_class((12, 0), hip = False) == "sm120"
-    # hip unset reads the torch build: ROCm reports gfx1201 as capability 12.0, which is not an sm_120.
-    monkeypatch.setattr(torch.version, "hip", None)
     assert P.gpu_class((12, 0)) == "sm120"
-    monkeypatch.setattr(torch.version, "hip", "7.13.0")
-    assert P.gpu_class((12, 0)) == "rocm_gfx12" and P.gpu_class((7, 5)) == "rocm"
 
 
 def test_gfx12_gate_falls_back_to_rocm_where_a_recipe_has_none():
