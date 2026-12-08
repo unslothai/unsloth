@@ -881,7 +881,7 @@ class Fp8LoRABaseState:
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
         if not self._use_fp8(X2):
-            _count("fwd_16bit")
+            _count("dgrad_16bit" if _is_transposed(W) else "fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
         elif _is_transposed(W):
             result = self.dgrad(X2, W.t())

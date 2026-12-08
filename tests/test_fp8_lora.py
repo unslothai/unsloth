@@ -201,6 +201,13 @@ def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):
     assert (
         FL.FP8_LORA_STATS["dgrad"] == 0 and FL.FP8_LORA_STATS["dgrad_16bit"] == 3
     ), FL.FP8_LORA_STATS
+    # matmul on the transposed view is the input gradient: decode-sized rows count as dgrad_16bit too.
+    FL.reset_fp8_lora_stats()
+    dy = torch.randn(1, 384).bfloat16()
+    torch.testing.assert_close(state.matmul(dy, W.t()), dy @ W, rtol = 2e-2, atol = 2e-2)
+    assert (
+        FL.FP8_LORA_STATS["fwd_16bit"] == 0 and FL.FP8_LORA_STATS["dgrad_16bit"] == 1
+    ), FL.FP8_LORA_STATS
 
 
 @needs_cpu_scaled_mm
