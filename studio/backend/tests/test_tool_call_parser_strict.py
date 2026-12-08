@@ -1642,8 +1642,7 @@ class TestProseCloseTagAfterClosedFunctionCall:
             assert json.loads(calls[0]["function"]["arguments"]) == {"code": "print(1)"}
         msg = {"role": "assistant", "content": text}
         assert (
-            ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False)
-            is False
+            ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False) is False
         )
 
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):

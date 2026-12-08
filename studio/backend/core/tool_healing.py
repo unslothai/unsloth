@@ -1155,7 +1155,9 @@ def parse_tool_calls_from_text(
                 at = content.find(_PARAM_CLOSE_TAG, at + 1)
             param_events.sort()
             param_balance.extend(itertools.accumulate(delta for _at, delta in param_events))
-            param_suffix_max.extend(reversed(list(itertools.accumulate(reversed(param_balance), max))))
+            param_suffix_max.extend(
+                reversed(list(itertools.accumulate(reversed(param_balance), max)))
+            )
         i = bisect.bisect_left(param_events, (pos,))
         level = param_balance[i - 1] if i else 0
         return i < len(param_events) and param_suffix_max[i] > level
