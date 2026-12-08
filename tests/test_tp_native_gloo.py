@@ -1137,7 +1137,67 @@ def _case_teardown_abort(rank, world, tmp):
     return {"rank": rank}
 
 
+def _case_coalesced_adapter_gather(rank, world, tmp, arch):
+    """Adapter gathers (tp_full_state_dict, save_tp_adapter's selection, gather_replica "adapters") make one
+    coalesced all_gather instead of one per sharded tensor, bitwise equal to UNSLOTH_COALESCED_GATHER=0."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    repo, overrides = ARCHS[arch]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    _train(model, _batch(model), 1, tpn.tp_clip_grad_norm_)
+    calls = {"gather": 0, "full_tensor": 0}
+    orig_gather, orig_full = dist.all_gather_into_tensor, DTensor.full_tensor
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def full_tensor(self, *a, **k):
+        calls["full_tensor"] += 1
+        return orig_full(self, *a, **k)
+
+    def replica_adapters():
+        tp_replica.gather_replica(model, select = "adapters")
+        out = {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
+        tp_replica.release_replica(model)
+        return out
+
+    def run():
+        out = {}
+        for name, fn in (
+            ("state", lambda: tpn.tp_full_state_dict(model, adapters_only = True)),
+            ("peft", lambda: tpn._peft_state_dict(model)),
+            ("replica", replica_adapters),
+        ):
+            calls.update(gather = 0, full_tensor = 0)
+            out[name] = ({k: v.detach().clone() for k, v in fn().items()}, dict(calls))
+        return out
+
+    dist.all_gather_into_tensor, DTensor.full_tensor = gather, full_tensor
+    try:
+        os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+        head = run()
+        os.environ["UNSLOTH_COALESCED_GATHER"] = "0"
+        base = run()
+    finally:
+        os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+        dist.all_gather_into_tensor, DTensor.full_tensor = orig_gather, orig_full
+    sharded = sum(
+        1
+        for n, p in model.named_parameters()
+        if "lora_" in n and isinstance(p, DTensor) and any(pl.is_shard() for pl in p.placements)
+    )
+    return {"head": head, "base": base, "sharded": sharded}
+
+
 CASES = {
+    "coalesced_adapter_gather": _case_coalesced_adapter_gather,
     "parity": _case_parity,
     "save_subgroup": _case_save_subgroup,
     "fused": _case_fused,
@@ -1737,3 +1797,27 @@ def test_trainer_length_samplers_resume_like_an_uninterrupted_run(dp, strategy):
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():
     # The sampler-resume ranks finished and then died with -6 in interpreter teardown.
     assert _spawn("teardown_abort", 2) == [{"rank": 0}, {"rank": 1}]
+
+
+@pytest.mark.parametrize("arch", ["llama", "phi3"])
+def test_tp2_adapter_gathers_coalesced_bitwise(arch):
+    """phi3: fused qkv / gate_up adapters, so the coalesced gather also goes through the part unpermute."""
+    skip_unsupported(arch)
+    for res in _spawn("coalesced_adapter_gather", 2, arch = arch):
+        assert res["sharded"] > 4, res["sharded"]
+        for name in ("state", "peft", "replica"):
+            head, head_calls = res["head"][name]
+            base, base_calls = res["base"][name]
+            assert head_calls == {"gather": 1, "full_tensor": 0}, (name, head_calls)
+            assert base_calls["gather"] == 0 and base_calls["full_tensor"] >= res["sharded"], (
+                name,
+                base_calls,
+            )
+            assert list(head) == list(base) and any("lora_" in k for k in head), name
+            for key in base:
+                assert (
+                    head[key].dtype == base[key].dtype and head[key].shape == base[key].shape
+                ), key
+                assert torch.equal(
+                    head[key].view(-1).view(torch.uint8), base[key].view(-1).view(torch.uint8)
+                ), (name, key)

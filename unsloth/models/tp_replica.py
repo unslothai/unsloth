@@ -399,10 +399,19 @@ def gather_replica(
     layouts = tpn._param_layouts(root)
     replica = _Replica(select, device) if keep else None
     with torch.no_grad():
+        # Adapters are small: one coalesced all_gather for all of them instead of one per tensor.
+        pre = {}
+        if select == "adapters":
+            sharded = [param for param, _ in items if tpn._is_dtensor(param)]
+            fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
+            pre = {id(p): full for p, full in zip(sharded, fulls)}
+            del fulls
         for param, owners in items:
             module = owners[0][0]
             if tpn._is_dtensor(param):
-                full = tpn._full(param, param, layouts.get(id(param)))
+                full = pre.pop(id(param), None)
+                if full is None:
+                    full = tpn._full(param, param, layouts.get(id(param)))
                 if not keep:
                     del full
                     continue
