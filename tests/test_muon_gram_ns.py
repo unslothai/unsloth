@@ -349,3 +349,7 @@ def test_owner_round_planner_prices_the_gram_space_peak():
     mm = 2048 * 2048
     assert M._ns_stack_bytes(3, 2048, 2048, 2, 2)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
     assert M._ns_stack_bytes(10, 2048, 3072, 4, 4)[0] == 10 * 4 * max(mn + 2 * ss, 2 * mn + ss)
+    # float16 NS (float32 stack) never takes the Gram-space path.
+    assert M._ns_stack_bytes(4, 2048, 3072, 4, 2)[0] == 4 * max(
+        6 * mn, 2 * max(mn + 2 * ss, 2 * mn + ss)
+    )

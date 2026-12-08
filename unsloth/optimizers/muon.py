@@ -2888,18 +2888,15 @@ def _ns_stack_bytes(count, m, n, stack, ns):
     the polynomial, the next Y), and the orthogonalized result it keeps. fp16 NS keeps a float32 stack and makes a
     float16 copy; a single matrix also keeps its stack alive until the iteration returns."""
     mn, ss = m * n, min(m, n) ** 2
-    # 16-bit wide stacks may take the Gram-space path (_use_gram_gpu): its float16 copy of the input sits beside
-    # R and B, and its block holds Y, R, B, T and Q.
-    gram = ns == 2 and min(m, n) * _GRAM_GPU_MIN_ASPECT <= max(m, n)
+    # bfloat16 wide stacks may take the Gram-space path (_use_gram_gpu): its float16 copy of the input sits beside
+    # R and B, and its block holds Y, R, B, T and Q. stack != ns is float16 NS, which never takes it.
+    gram = stack == ns == 2 and min(m, n) * _GRAM_GPU_MIN_ASPECT <= max(m, n)
     if stack != ns:
         if count == 1:
             return stack * mn + max(
-                stack * mn + ns * mn,
-                ns * (2 * mn + 2 * ss),
-                ns * (mn + (4 if gram else 3) * ss),
+                stack * mn + ns * mn, ns * (2 * mn + 2 * ss), ns * (mn + 3 * ss)
             ), ns * mn
-        work = max(mn + 2 * ss, 2 * mn + ss, *((2 * mn + 2 * ss, mn + 4 * ss) if gram else ()))
-        return count * max((stack + ns) * mn, ns * work), count * ns * mn
+        return count * max((stack + ns) * mn, ns * max(mn + 2 * ss, 2 * mn + ss)), count * ns * mn
     if count == 1:
         return ns * max(3 * mn + 2 * ss, (2 * mn + 4 * ss) if gram else (2 * mn + 3 * ss)), ns * mn
     work = max(mn + 2 * ss, 2 * mn + ss, *((2 * mn + 2 * ss, mn + 4 * ss) if gram else ()))
