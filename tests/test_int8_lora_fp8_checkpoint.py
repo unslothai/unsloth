@@ -288,6 +288,12 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = "cuda:1")
+    # Without a host master the FP8 base is not converted (it would be rebuilt from FP8): load the 16-bit copy.
+    from unsloth.kernels import fp8_lora
+
+    monkeypatch.setattr(fp8_lora, "offload_supported", lambda: False)
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
+    monkeypatch.setattr(fp8_lora, "offload_supported", lambda: True)
     monkeypatch.setenv("UNSLOTH_USE_MODELSCOPE", "1")
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
 

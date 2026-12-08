@@ -2722,6 +2722,12 @@ def _keep_fp8_checkpoint_for_int8(
         from ..kernels.int8_lora import min_hidden
 
         floor = min_hidden(torch.device("cuda", index))
+        # The FP8 base converts only with a host master (_int8_fp8_bases); else it would be rebuilt from FP8.
+        from .float8_training import _load_fp8_lora_kernels
+
+        fp8_kernels = _load_fp8_lora_kernels()
+        if fp8_kernels is None or not fp8_kernels.offload_supported():
+            return False
     except Exception:
         return False
     text = getattr(config, "text_config", None) or config
