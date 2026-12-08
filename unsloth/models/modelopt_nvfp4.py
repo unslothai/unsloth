@@ -124,14 +124,12 @@ def _name_hit(mod_name, wanted):
 
 
 def _ct_ignore(names, config) -> list:
-    from .modelopt_fp8 import _checkpoint_renames, _renamed
+    from .modelopt_fp8 import _checkpoint_renames
 
     renames = _checkpoint_renames(config)
     out = []
     for name in names:
-        variants = [str(name), _renamed(str(name), renames)]
-        variants += ["model." + v for v in variants if not v.startswith(("*", "model."))]
-        for v in variants:
+        for v in _variants(name, renames):
             # compressed-tensors matches exact names, or `re:` patterns with re.match.
             entry = "re:" + _glob_regex(v) if any(c in v for c in "*?[") else v
             if entry not in out:
@@ -384,11 +382,14 @@ def _swap_in_fp8_tables(model, names) -> int:
             "still load, they load without their scale.",
             missing,
         )
-    if resident:
-        try:
+    try:
+        if resident:
             setattr(model.config, FP8_TABLES_SAVED_ATTR, sorted(resident))
-        except Exception:
-            pass
+        elif hasattr(model.config, FP8_TABLES_SAVED_ATTR):
+            # A record read from a saved base must not outlive a load that kept no FP8 table (RAM store).
+            delattr(model.config, FP8_TABLES_SAVED_ATTR)
+    except Exception:
+        pass
     return swapped
 
 
@@ -430,6 +431,10 @@ def _before_loading(model, checkpoint_files):
     if nvfp4_names:
         _refuse_nvfp4_tables(model, nvfp4_names)
     tables = config.__dict__.pop(_FP8_TABLES_ATTR, None)
+    if not tables:
+        # Loads that re-read config.json (no `config =`) only carry the serialized record.
+        saved = getattr(config, FP8_TABLES_SAVED_ATTR, None)
+        tables = [str(t) for t in saved] if isinstance(saved, (list, tuple)) else None
     if tables:
         _swap_in_fp8_tables(model, tables)
     if not config.__dict__.pop(MODELOPT_NVFP4_ATTR, False):

@@ -2653,13 +2653,17 @@ def _get_text_only_config(model_config, model_name):
         pass
     # Carry over quantization_config; copy first, since get_text_config() shares the parent's object.
     qc = getattr(model_config, "quantization_config", None)
+    copied = False
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
         text_config = copy.copy(text_config)
+        copied = True
         text_config.quantization_config = _remap_text_only_skip_modules(qc)
-        # FP8 tables recorded by a saved ModelOpt MIXED_PRECISION load (modelopt_nvfp4); names are remapped there.
-        tables = getattr(model_config, "unsloth_fp8_embedding_tables", None)
-        if tables:
-            text_config.unsloth_fp8_embedding_tables = list(tables)
+    # FP8 tables recorded by a saved ModelOpt MIXED_PRECISION load (modelopt_nvfp4); names are remapped there.
+    tables = getattr(model_config, "unsloth_fp8_embedding_tables", None)
+    if tables and getattr(text_config, "unsloth_fp8_embedding_tables", None) is None:
+        if not copied:
+            text_config = copy.copy(text_config)
+        text_config.unsloth_fp8_embedding_tables = list(tables)
     return text_config
 
 

@@ -533,3 +533,55 @@ def test_serialized_globs_use_the_portable_end_anchor(monkeypatch):
     entries = mo._ct_ignore(["model.layers.*.self_attn"], None)
     assert any(e.startswith("re:") for e in entries)
     assert all(not e.endswith("\\z") for e in entries)
+
+
+def test_saved_base_reloads_scaled_without_a_config_argument(ckpt, tmp_path):
+    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
+    path, ref, _ = ckpt
+    model, _ = _load(path)
+    model.save_pretrained(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    emb = again.model.embed_tokens
+    assert type(emb).__name__ == "FP8Embedding"
+    want = ref["model.embed_tokens"]
+    assert ((emb(torch.arange(V)).float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+def test_stale_fp8_record_is_dropped_when_no_table_stays_resident():
+    class Frozen(torch.nn.Module):
+        pass
+
+    Frozen.__name__ = "UnslothFrozenTableEmbedding"
+    model = torch.nn.Module()
+    model.config = transformers.PretrainedConfig()
+    setattr(model.config, mo.FP8_TABLES_SAVED_ATTR, ["model.embed_tokens"])
+    model.model = torch.nn.Module()
+    model.model.embed_tokens = Frozen()
+    mo._swap_in_fp8_tables(model, ["model.embed_tokens"])
+    assert not hasattr(model.config, mo.FP8_TABLES_SAVED_ATTR)
+
+
+def test_text_only_keeps_the_record_when_the_text_config_has_its_own_quant_config():
+    from unsloth.models._utils import _get_text_only_config
+
+    if not hasattr(transformers, "Qwen4MoeConfig"):
+        pytest.skip("transformers without qwen4_moe")
+    parent = transformers.Qwen4MoeConfig()
+    parent.quantization_config = {"quant_method": "compressed-tensors"}
+    parent.get_text_config().quantization_config = {"quant_method": "compressed-tensors"}
+    setattr(parent, mo.FP8_TABLES_SAVED_ATTR, ["model.language_model.embed_tokens"])
+    text = _get_text_only_config(parent, "x")
+    assert getattr(text, mo.FP8_TABLES_SAVED_ATTR) == ["model.language_model.embed_tokens"]
+    assert not hasattr(parent.get_text_config(), mo.FP8_TABLES_SAVED_ATTR) or (
+        parent.get_text_config() is not text
+    )
+
+
+def test_ignore_entries_cover_text_only_names():
+    entries = mo._ct_ignore(["model.language_model.layers.*.mlp.gate"], None)
+    import re
+
+    pats = [e[3:] for e in entries if e.startswith("re:")]
+    assert any(re.match(p, "model.layers.4.mlp.gate") for p in pats)
