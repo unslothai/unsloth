@@ -295,8 +295,10 @@ def _cpu_load(
     if not kwargs.get("gguf_file"):
         try:
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
-        except Exception:
+        except Exception as error:
+            _raise_if_transformers_too_old(error, handling)  # the recorded GGUF retry could hide it
             from ._gguf_load import recorded_gguf_retry_kwargs
+
             recorded = recorded_gguf_retry_kwargs(
                 kwargs.get("model_name", args[0] if args else None), kwargs
             )

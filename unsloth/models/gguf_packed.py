@@ -2345,6 +2345,9 @@ def gguf_packed_retry_kwargs(error, kwargs):
     arch = packed_only_gguf_arch(error)
     if arch is None:
         return None
+    if arch.startswith("inkling2"):
+        from .inkling2 import raise_if_inkling2_unsupported
+        raise_if_inkling2_unsupported()  # a packed load would need transformers 5.24 too
     gguf_file = kwargs.get("gguf_file")
     what = (
         f"Unsloth: `{gguf_file}` is a `{arch}` GGUF. transformers cannot read this architecture's GGUFs, so "
@@ -2485,14 +2488,15 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # A saved adapter's base config is probed inside the loader, after its own minimum check.
+                # Before the recorded GGUF retry: its own failure (e.g. a renamed file) would hide this one.
+                raise_if_transformers_too_old_in_chain(error, handling)
                 # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
                     # Same load-probe scope: the failed base config probe is memoized.
                     _forget_load_probes()
                     return wrapper(*args, **retry)
-                # A saved adapter's base config is probed inside the loader, after its own minimum check.
-                raise_if_transformers_too_old_in_chain(error, handling)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),

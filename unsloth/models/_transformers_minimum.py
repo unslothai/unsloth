@@ -10,14 +10,16 @@ __all__ = [
     "_MIN_TRANSFORMERS_FOR_MODEL_TYPE",
     "_raise_if_transformers_too_old",
     "raise_if_transformers_too_old_in_chain",
+    "transformers_minimum_error",
 ]
 
 
 # (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
+# Matched whole against the refused type.
 _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
-    (re.compile(r"\bqwen4(?:_moe)?(?:_text)?\b"), "Qwen4", "5.26.0"),
-    (re.compile(r"qwen3_5"), "Qwen3.5", "5.2.0"),
-    (re.compile(r"\binkling2(?:_loop)?(?:_text)?\b"), "Inkling 2", "5.24.0"),
+    (re.compile(r"qwen4(?:_moe)?(?:_text)?"), "Qwen4", "5.26.0"),
+    (re.compile(r"qwen3_5(?:_moe)?(?:_text)?"), "Qwen3.5", "5.2.0"),
+    (re.compile(r"inkling2(?:_loop)?(?:_text)?"), "Inkling 2", "5.24.0"),
 )
 
 
@@ -36,22 +38,44 @@ _MODEL_TYPE_IN_ERROR = (
 )
 
 
+def _transformers_release_below(minimum):
+    # A dev / pre-release may predate the type whatever its number says: treat it as below.
+    try:
+        from packaging.version import Version
+        installed = Version(transformers_version)
+        return installed.is_prerelease or installed.release < Version(minimum).release
+    except Exception:
+        return True
+
+
+def transformers_minimum_error(name, minimum):
+    # transformers 5.23.0 onwards requires Python >= 3.11.
+    python = (
+        " (it needs Python 3.11 or newer)"
+        if tuple(map(int, minimum.split(".")[:2])) >= (5, 23)
+        else ""
+    )
+    error = ImportError(
+        f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
+        f"The minimum required version is {minimum}.\n"
+        f'Try `pip install --upgrade "transformers>={minimum}"`\n'
+        f"to obtain the latest transformers build{python}, then restart this session."
+    )
+    # A plain ImportError (pickles across processes) marked final: the GGUF packed retry keeps it.
+    error._unsloth_transformers_minimum = True
+    return error
+
+
 def _raise_if_transformers_too_old(autoconfig_error):
     # Only the type transformers names in its refusal: a path or repo id elsewhere in the message never counts.
     model_types = [m.group(1) for p in _MODEL_TYPE_IN_ERROR for m in p.finditer(autoconfig_error)]
     for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
-        # Probe the registry, not the version (dev builds parse above the release): a transformers that registers
-        # the type can still refuse it (e.g. its GGUF loader), which is not a version issue.
-        if any(pattern.search(t) and t not in _transformers_model_types() for t in model_types):
-            error = ImportError(
-                f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
-                f"The minimum required version is {minimum}.\n"
-                f'Try `pip install --upgrade "transformers>={minimum}"`\n'
-                f"to obtain the latest transformers build, then restart this session."
-            )
-            # A plain ImportError (pickles across processes) marked final: the GGUF packed retry keeps it.
-            error._unsloth_transformers_minimum = True
-            raise error
+        # Registered but refused (e.g. by its GGUF loader), or unregistered on a release at or above the minimum
+        # (a misspelled type): not a version issue. Dev builds may predate the type whatever their number says.
+        if _transformers_release_below(minimum) and any(
+            pattern.fullmatch(t) and t not in _transformers_model_types() for t in model_types
+        ):
+            raise transformers_minimum_error(name, minimum)
 
 
 def raise_if_transformers_too_old_in_chain(error, stop = None):
@@ -60,7 +84,7 @@ def raise_if_transformers_too_old_in_chain(error, stop = None):
     seen = set()
     while error is not None and error is not stop and id(error) not in seen:
         if getattr(error, "_unsloth_transformers_minimum", False):
-            return
+            raise error  # already named: final, no retry may replace it
         seen.add(id(error))
         _raise_if_transformers_too_old(str(error))
         error = error.__cause__ or error.__context__

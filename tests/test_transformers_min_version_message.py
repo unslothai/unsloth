@@ -15,10 +15,12 @@ _NAMES = {
     "_raise_if_transformers_too_old",
     "raise_if_transformers_too_old_in_chain",
     "_MODEL_TYPE_IN_ERROR",
+    "_transformers_release_below",
+    "transformers_minimum_error",
 }
 
 
-def _load_helper(registered = ()):
+def _load_helper(registered = (), version = "5.18.0"):
     """The real helper compiled from its source, without importing unsloth (pulls in torch)."""
     tree = ast.parse(MINIMUM.read_text(encoding = "utf-8"))
     nodes = [
@@ -30,8 +32,8 @@ def _load_helper(registered = ()):
             and any(isinstance(t, ast.Name) and t.id in _NAMES for t in n.targets)
         )
     ]
-    assert len(nodes) == 5
-    ns = {"re": re, "transformers_version": "5.18.0"}
+    assert len(nodes) == 7
+    ns = {"re": re, "transformers_version": version}
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(MINIMUM), "exec"), ns)
     ns["_transformers_model_types"] = lambda: frozenset(registered)
     return ns["_raise_if_transformers_too_old"]
@@ -65,11 +67,28 @@ def _unrecognized(model_type):
 )
 def test_names_minimum_version(model_type, name, minimum):
     with pytest.raises(ImportError) as info:
-        _load_helper()(_unrecognized(model_type))
+        _load_helper(version = "5.1.0")(_unrecognized(model_type))
     message = str(info.value)
-    assert f"5.18.0 does not support {name}." in message
+    assert f"5.1.0 does not support {name}." in message
     assert f"The minimum required version is {minimum}." in message
     assert f'"transformers>={minimum}"' in message
+    # transformers 5.23.0 onwards requires Python >= 3.11.
+    assert ("Python 3.11 or newer" in message) == (minimum != "5.2.0")
+
+
+@pytest.mark.parametrize(
+    "model_type", ["inkling2_lop", "qwen3_5_moee", "qwen3_5x", "qwen4_moe_txt"]
+)
+def test_misspelled_type_falls_through(model_type):
+    _load_helper()(_unrecognized(model_type))
+
+
+@pytest.mark.parametrize("model_type", ["inkling2", "qwen4"])
+def test_release_at_the_minimum_falls_through(model_type):
+    # A released transformers at or above the minimum lacking the type: not a version issue.
+    _load_helper(version = "5.30.0")(_unrecognized(model_type))
+    with pytest.raises(ImportError):  # a dev build may predate the type
+        _load_helper(version = "5.30.0.dev0")(_unrecognized(model_type))
 
 
 @pytest.mark.parametrize(
@@ -127,7 +146,9 @@ def test_chain_names_the_minimum_once():
     except ValueError as error:
         with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"') as info:
             check(error)
-    check(info.value)  # already named: nothing new
+    with pytest.raises(ImportError) as again:  # already named: re-raised as is, never rewritten
+        check(info.value)
+    assert again.value is info.value
     check(ValueError("unrelated"))
 
 
@@ -176,6 +197,11 @@ _CPU_PROBE = r"""
 import json, sys
 import unsloth
 from unsloth import _cpu_init
+
+# A release below the Inkling 2 minimum, whatever is installed.
+_cpu_init._load_by_file(
+    "_cpu_transformers_minimum", "models", "_transformers_minimum.py"
+).transformers_version = "5.18.0"
 
 
 class _FakeCPUModel:

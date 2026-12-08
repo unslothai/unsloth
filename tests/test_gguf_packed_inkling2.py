@@ -429,7 +429,10 @@ def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
     from transformers.models.auto import configuration_auto
 
+    from unsloth.models import _transformers_minimum
+
     monkeypatch.delitem(configuration_auto.CONFIG_MAPPING_NAMES, "inkling2_loop", raising = False)
+    monkeypatch.setattr(_transformers_minimum, "transformers_version", "5.18.0")
     calls = []
 
     @gp.gguf_packed_config_scope
@@ -448,6 +451,46 @@ def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_
     with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
         load(str(tmp_path), **kwargs)
     assert len(calls) == 1  # named before any packed retry
+
+
+def test_adapter_reload_names_the_minimum_before_the_recorded_retry(monkeypatch, tmp_path):
+    # The recorded GGUF may be renamed or gone: its retry's own error must not hide the refusal.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from transformers.models.auto import configuration_auto
+
+    from unsloth.models import _transformers_minimum
+
+    monkeypatch.delitem(configuration_auto.CONFIG_MAPPING_NAMES, "inkling2_loop", raising = False)
+    monkeypatch.setattr(_transformers_minimum, "transformers_version", "5.18.0")
+    monkeypatch.setattr(
+        gp, "recorded_gguf_retry_kwargs", lambda name, kwargs: {**kwargs, "gguf_file": "gone.gguf"}
+    )
+    calls = []
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        calls.append(kwargs.get("gguf_file"))
+        if kwargs.get("gguf_file"):
+            raise FileNotFoundError("gone.gguf")
+        raise ValueError(
+            "The checkpoint you are trying to load has model type `inkling2_loop` but Transformers "
+            "does not recognize this architecture."
+        )
+
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        load(str(tmp_path), local_files_only = True)
+    assert calls == [None]
+
+
+def test_dense_refusal_names_the_minimum_without_the_converters(monkeypatch):
+    # 5.23 registers Small but a packed load needs 5.24 too: never tell the user to drop gguf_packed = False.
+    from unsloth.models import inkling2
+
+    monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
+    error = ValueError("GGUF model with architecture inkling2 is not supported yet.")
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        gp.gguf_packed_retry_kwargs(error, {"gguf_file": "m.gguf", "gguf_packed": False})
 
 
 def test_gguf_wrapper_ignores_the_callers_error(tmp_path):

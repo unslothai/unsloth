@@ -850,16 +850,9 @@ def raise_if_inkling2_unsupported() -> None:
     """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
     if inkling2_expert_dequantization_available():
         return
-    from transformers import __version__ as transformers_version
+    from ._transformers_minimum import transformers_minimum_error
 
-    error = ImportError(
-        f"Unsloth: Your transformers version of {transformers_version} does not support Inkling 2.\n"
-        f"The minimum required version is 5.24.0.\n"
-        f'Try `pip install --upgrade "transformers>=5.24.0"`\n'
-        f"to obtain the latest transformers build, then restart this session."
-    )
-    error._unsloth_transformers_minimum = True  # the GGUF packed retry must not replace it
-    raise error
+    raise transformers_minimum_error("Inkling 2", "5.24.0")
 
 
 def register_inkling2_expert_dequantization() -> bool:
