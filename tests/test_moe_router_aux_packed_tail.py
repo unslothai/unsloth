@@ -51,10 +51,14 @@ def _model(seed = 1):
 
 @pytest.fixture
 def restore_globals():
+    from transformers.models.mixtral import modeling_mixtral
+
     scope = _forward_globals(_model())
     saved = scope["load_balancing_loss_func"]
+    saved_mixtral = modeling_mixtral.load_balancing_loss_func
     yield
     scope["load_balancing_loss_func"] = saved
+    modeling_mixtral.load_balancing_loss_func = saved_mixtral
     state = getattr(moe_router_aux, "_PACKED_ROWS", None)
     if state is not None:
         state.value = None
@@ -340,3 +344,37 @@ def test_context_parallel_shards_exclude_the_tail(monkeypatch):
         _load_balancing_from_statistics(summed[0] + summed[1], _E),
         _load_balancing_from_statistics(want, _E),
     )
+
+
+def test_fused_lm_head_loss_gets_the_prefix(restore_globals):
+    """TRL's fused LM head (loss_type="dft") calls Mixtral's loss, not the CausalLM forward's."""
+    from transformers.models.mixtral import modeling_mixtral
+
+    saved = modeling_mixtral.load_balancing_loss_func
+    saved = getattr(saved, "_unsloth_packed_mask_original", saved)
+    modeling_mixtral.load_balancing_loss_func = saved
+    try:
+        model = _model()
+        assert _install(model)
+        fn = modeling_mixtral.load_balancing_loss_func
+        assert fn._unsloth_packed_mask_original is saved
+        batch = _packed(_TAIL)
+        out = model(**batch, output_router_logits = True)
+        model.model(**batch, output_router_logits = True)  # the backbone call the fused head makes
+        got = fn(out.router_logits, _E, _K, None)
+        want = saved(tuple(r[: sum(_LENS)] for r in out.router_logits), _E, _K, None)
+        torch.testing.assert_close(got, want)
+    finally:
+        modeling_mixtral.load_balancing_loss_func = saved
+
+
+def test_statistics_install_leaves_context_parallel_chain(restore_globals):
+    """A context parallel wrapper outermost (it copies the packed marker) is never replaced."""
+    model = _model()
+    scope = _forward_globals(model)
+    sentinel = lambda gate_logits, num_experts = None, top_k = 2, attention_mask = None: 0  # noqa: E731
+    sentinel._unsloth_cp_original = scope["load_balancing_loss_func"]
+    sentinel._unsloth_packed_mask_original = scope["load_balancing_loss_func"]
+    scope["load_balancing_loss_func"] = sentinel
+    assert not moe_router_aux.install_statistics_load_balancing_loss(_model())
+    assert scope["load_balancing_loss_func"] is sentinel

@@ -80,6 +80,8 @@ def install_statistics_load_balancing_loss(model) -> bool:
         if scope is None:
             return False
         current = scope.get("load_balancing_loss_func")
+        if getattr(current, "_unsloth_cp_original", None) is not None:
+            return False  # context parallel's reduction owns the chain
         # Packing may have wrapped it already (another model of the class): swap underneath, keep the wrap.
         packed = getattr(current, "_unsloth_packed_mask_original", None)
         if packed is not None:
@@ -211,6 +213,16 @@ def _router_loss_owner(model):
     return None
 
 
+def _wrap_packed_mask(scope) -> bool:
+    current = scope.get("load_balancing_loss_func")
+    if getattr(current, "_unsloth_packed_mask_original", None) is not None:
+        return True
+    if not callable(current) or not _takes_standard_arguments(current):
+        return False
+    scope["load_balancing_loss_func"] = _packed_mask_load_balancing_loss(current)
+    return True
+
+
 def install_packed_router_aux_mask(model) -> bool:
     """Exclude a packed row's filler tail from the MoE load-balancing loss. True when installed."""
     if not _packed_mask_enabled():
@@ -225,12 +237,15 @@ def install_packed_router_aux_mask(model) -> bool:
         scope = _forward_globals(inner)
         if scope is None:
             return False
-        current = scope.get("load_balancing_loss_func")
-        if getattr(current, "_unsloth_packed_mask_original", None) is None:
-            # Families with other arguments (Doge: num_keys) keep their own loss.
-            if not _takes_standard_arguments(current):
-                return False
-            scope["load_balancing_loss_func"] = _packed_mask_load_balancing_loss(current)
+        # Families with other arguments (Doge: num_keys) keep their own loss.
+        if not _wrap_packed_mask(scope):
+            return False
+        try:
+            # TRL's fused LM head (loss_type="dft") imports Mixtral's loss at call time, past the forward's.
+            from transformers.models.mixtral import modeling_mixtral
+            _wrap_packed_mask(vars(modeling_mixtral))
+        except Exception:
+            pass
         if not getattr(decoder, "_unsloth_packed_rows_hook", False):
             decoder.register_forward_pre_hook(
                 functools.partial(_record_packed_rows, inner), with_kwargs = True
