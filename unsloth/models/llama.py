@@ -3653,6 +3653,16 @@ def _layered_request_matches_adapter(
     )
 
 
+def _peft_classifier_modules():
+    """The names PeftModelForSequenceClassification adds to modules_to_save. PEFT 0.22 also adds
+    pre_classifier: with only the first two, an unchanged repeat get_peft_model compared as different."""
+    try:
+        from peft.peft_model import CLASSIFIER_MODULE_NAMES
+    except ImportError:  # PEFT < 0.22 keeps the list inside __init__
+        return ["classifier", "score"]
+    return list(CLASSIFIER_MODULE_NAMES)
+
+
 def _resolve_all_linear(
     model,
     target_modules,
@@ -5473,7 +5483,7 @@ class FastLlamaModel:
             new_target_modules = _as_list(requested_targets) + list(requested_saved or [])
             if isinstance(model, PeftModelForSequenceClassification):
                 # PeftModelForSequenceClassification always adds these to modules_to_save, so mirror it.
-                new_target_modules += ["classifier", "score"]
+                new_target_modules += _peft_classifier_modules()
             # Tying is missed by check_parameters and leaves both lists looking alike, so compare its effective state separately.
             _requested_ties = _effective_weight_tying(
                 model,
