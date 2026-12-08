@@ -712,6 +712,7 @@ _HUB_SETTINGS_ENV = (
     "HF_DATASETS_SERVER",
     "NO_PROXY",
     "no_proxy",
+    "USE_HUB_KERNELS",
 )
 
 
