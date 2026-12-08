@@ -183,6 +183,7 @@ def parse_probe_output(stdout: str) -> dict[str, dict[str, Any]]:
 def _run_probe() -> dict[str, dict[str, Any]]:
     import subprocess
     import sys
+    from utils.child_stdio import utf8_child_env
 
     backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     code = (
@@ -197,7 +198,7 @@ def _run_probe() -> dict[str, dict[str, Any]]:
             encoding = "utf-8",
             errors = "replace",
             timeout = _PROBE_TIMEOUT_S,
-            env = {**os.environ, "UNSLOTH_DISABLE_STATISTICS": "1"},
+            env = utf8_child_env({**os.environ, "UNSLOTH_DISABLE_STATISTICS": "1"}),
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
