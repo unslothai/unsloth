@@ -175,6 +175,38 @@ def _edited_order(
     return _merge_order(saved, layout), False
 
 
+def _resolve_section_parents(sections, stored, base):
+    """Promote children of deleted sections, including children added by another browser."""
+    # A stale editor may know the parent of an already tombstoned section.
+    nearest = {}
+    for key, section in sections.items():
+        if section is None or key in nearest or not section.get("parentId"):
+            continue
+        path = {}
+        cursor = key
+        while cursor and cursor not in nearest and cursor not in path:
+            current = sections.get(cursor)
+            previous = current or stored.get(cursor) or base.get(cursor)
+            if previous is None:
+                break
+            path[cursor] = current
+            cursor = previous.get("parentId")
+
+        # A missing ancestor or a cycle terminates at the root.
+        ancestor = nearest.get(cursor)
+        for child, current in reversed(path.items()):
+            if current is not None:
+                if current.get("parentId") != ancestor:
+                    updated = current.copy()
+                    if ancestor is None:
+                        updated.pop("parentId", None)
+                    else:
+                        updated["parentId"] = ancestor
+                    sections[child] = updated
+                ancestor = child
+            nearest[child] = ancestor
+
+
 def _merge(
     stored,
     base,
@@ -201,6 +233,7 @@ def _merge(
                 **{field: value for field, value in edit.items() if previous.get(field) != value},
             }
 
+    _resolve_section_parents(sections, stored.get("sections", {}), base["sections"])
     live = {key for key, value in sections.items() if value is not None}
     result = {"sections": sections}
     assigned_rows: dict[str, set[str]] = {}

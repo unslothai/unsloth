@@ -56,8 +56,11 @@ function lineYAbove(header: Element): number {
 }
 
 function headedSiblingAfter(element: Element | undefined): Element | null {
+  // A bottom drop belongs below the target's entire visible subtree.
+  const depth = Number(element?.getAttribute("data-section-depth") ?? 0);
   for (let next = element?.nextElementSibling; next; next = next.nextElementSibling) {
-    if (next instanceof HTMLElement && next.offsetHeight > 0 && next.querySelector(HEADER_SELECTOR)) {
+    if (next instanceof HTMLElement && Number(next.dataset.sectionDepth ?? 0) <= depth &&
+      next.offsetHeight > 0 && next.querySelector(HEADER_SELECTOR)) {
       return next;
     }
   }
@@ -76,7 +79,7 @@ export function sectionKeyLanding(
   const list = event.currentTarget.parentElement;
   if (!list) return null;
   const drawn = [...list.querySelectorAll<HTMLElement>(`:scope > [${SECTION_ATTR}]`)]
-    .filter((element) => element.offsetHeight > 0)
+    .filter((element) => element.offsetHeight > 0 && element.dataset.sectionParent === event.currentTarget.dataset.sectionParent)
     .map((element) => element.getAttribute(SECTION_ATTR));
   const up = event.key === "ArrowUp";
   const at = drawn.indexOf(key);
@@ -129,7 +132,7 @@ export function useSectionDrag(
 
     const drawnBlocks = () =>
       [...list.querySelectorAll<HTMLElement>(`:scope > [${SECTION_ATTR}]`)].filter(
-        (element) => element.offsetHeight > 0,
+        (element) => element.offsetHeight > 0 && element.dataset.sectionParent === block.dataset.sectionParent,
       );
 
     const lift = () => {
