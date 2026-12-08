@@ -791,7 +791,6 @@ def install_fsdp2_no_sync():
 
 
 def _offloaded_dtensor_grads(parameters):
-    """True when a gradient is a DTensor whose local shard lives on the CPU (CPUOffloadPolicy)."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:
@@ -806,10 +805,7 @@ def _offloaded_dtensor_grads(parameters):
 
 
 def install_fsdp2_offload_clip():
-    """accelerate's FSDP2 clip reduces CPU-offloaded gradient norms as CPU DTensors (`full_tensor()`), which
-    raises "No backend type associated with device type cpu" under a NCCL-only process group (one a
-    script or Unsloth created before accelerate could add gloo). Offloaded gradients go through the
-    native clip instead: local shard norms on the CPU, only the scalar norms reduced on the GPU."""
+    """Offloaded grads take the native clip: accelerate's CPU DTensor all-reduce fails on NCCL-only groups."""
     try:
         from accelerate import Accelerator
     except Exception:

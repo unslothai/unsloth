@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gradient clipping of CPU-resident (CPUOffloadPolicy) FSDP2 gradients on a 2-rank gloo world:
-
-* _group_reduces_cpu tells a group with a CPU backend (gloo) from one without ("cuda:gloo", which is to a
-  CPU tensor what a NCCL-only group is): the native clip then reduces only the scalar norms on the GPU;
-* accelerate's FSDP2 clip_grad_norm_ routes CPU-resident DTensor gradients to the native clip (no
-  CPU DTensor all_reduce), returning the same norm and clipping the same way as accelerate's own."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib.util  # noqa: E402
 import sys  # noqa: E402

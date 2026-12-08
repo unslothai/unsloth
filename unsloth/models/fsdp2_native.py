@@ -3448,10 +3448,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 
 
 def _group_reduces_cpu(dist, group = None):
-    """True when `group` (None = the default group) has a backend for CPU tensors: gloo, or a
-    "cuda:nccl,cpu:gloo" pair. A NCCL-only group raises "No backend type associated with device type cpu"."""
     from torch.distributed import distributed_c10d as c10d
-
     try:
         pg = group if group is not None else c10d._get_default_group()
         get = getattr(pg, "_get_backend", None)
@@ -3510,8 +3507,7 @@ def native_clip_grad_norm_(
         return torch.tensor(0.0)
     initialized = dist.is_available() and dist.is_initialized()
     if device.type == "cpu" and torch.cuda.is_available() and initialized:
-        # CPU-offloaded shards: a group without a CPU backend (NCCL only, whatever its backend string)
-        # cannot reduce host tensors, so only the scalar norms cross to the GPU.
+        # Probe for a CPU backend, not the backend string: NCCL-only groups can't reduce host tensors.
         reduce_groups = [None] + [mesh.get_group(dim) for mesh, dims in groups for dim in dims]
         if not all(_group_reduces_cpu(dist, group) for group in reduce_groups):
             device = torch.device("cuda", torch.cuda.current_device())
