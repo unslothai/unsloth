@@ -4,6 +4,7 @@
 import { Button } from "@/components/ui/button";
 import {
   type StartValidationResult,
+  isRlRole,
   usePythonRewardRefusal,
   useTrainingActions,
   useTrainingConfigStore,
@@ -30,6 +31,7 @@ function resolveStartTrainingError(input: {
   hasDataset: boolean;
   datasetSource: DatasetSource;
   configValidation: StartValidationResult;
+  rlMissing: readonly string[];
   pythonRewardRefusal: string | null;
 }): string | null {
   const {
@@ -44,6 +46,7 @@ function resolveStartTrainingError(input: {
     hasDataset,
     datasetSource,
     configValidation,
+    rlMissing,
     pythonRewardRefusal,
   } = input;
   if (isIncompatible) {
@@ -62,6 +65,13 @@ function resolveStartTrainingError(input: {
   }
   if (!configValidation.ok) {
     return t(configValidation.errorKey);
+  }
+  if (rlMissing.length > 0) {
+    return t("rl.dataset.missing", {
+      roles: rlMissing
+        .map((name) => (isRlRole(name) ? t(`rl.dataset.role.${name}`) : name))
+        .join(", "),
+    });
   }
   if (pythonRewardRefusal) {
     return pythonRewardRefusal;
@@ -100,6 +110,7 @@ export function StartTrainingCta() {
     hasModel,
     hasDataset,
     configValidation,
+    rlMissing,
   } = useTrainingReadiness();
   const { startError, startBlocked, stopRequested, startTrainingRun } =
     useTrainingActions();
@@ -128,10 +139,16 @@ export function StartTrainingCta() {
     hasDataset,
     datasetSource,
     configValidation,
+    rlMissing,
     pythonRewardRefusal,
   });
   const isWarning =
-    !(startError || isIncompatible || !configValidation.ok) &&
+    !(
+      startError ||
+      isIncompatible ||
+      !configValidation.ok ||
+      rlMissing.length > 0
+    ) &&
     !!(modelError || datasetUnverified);
   const showsModelWarning =
     !!modelError &&

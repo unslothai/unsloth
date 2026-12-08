@@ -24,6 +24,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import {
+  matchesSearch as fieldsMatchSearch,
+  searchTerms,
+} from "@/lib/search-match";
+import {
   ArrowLeftIcon,
 } from "lucide-react";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -275,8 +279,8 @@ export function BlockSheet({
   const seedBlocks = useMemo(() => getBlocksForKind("seed"), []);
   const isControlled = typeof open === "boolean";
   const sheetOpen = isControlled ? (open as boolean) : uncontrolledOpen;
-  const normalizedSearch = search.trim().toLowerCase();
-  const hasSearch = normalizedSearch.length > 0;
+  const terms = useMemo(() => searchTerms(search), [search]);
+  const hasSearch = terms.length > 0;
   const isProcessorView = sheetView === "processor";
   const isRootView = sheetView === "root";
   const isScopedBlockView = !isRootView && !isProcessorView;
@@ -289,9 +293,8 @@ export function BlockSheet({
   };
   const matchesSearch = useCallback(
     (title: string, description: string) =>
-      title.toLowerCase().includes(normalizedSearch) ||
-      description.toLowerCase().includes(normalizedSearch),
-    [normalizedSearch],
+      fieldsMatchSearch(terms, title, description),
+    [terms],
   );
 
   const searchableBlocks = useMemo(

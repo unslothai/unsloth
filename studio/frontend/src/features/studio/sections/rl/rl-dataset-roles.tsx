@@ -23,8 +23,9 @@ import {
   RL_ROLES,
   type RlObjective,
   type RlRole,
-  missingRlRoles,
+  isRlRole,
   resolveRlMapping,
+  rlStartMissing,
   syncRlMapping,
 } from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
@@ -119,20 +120,22 @@ export function RlDatasetRoles({
       datasetLocalPath: s.datasetLocalPath,
       mapping: s.rlRoleMapping,
       setMapping: s.setRlRoleMapping,
+      grpoRewards: s.grpoRewards,
     })),
   );
-  const { previewRow, setPreviewRow } = useRlWorkspaceStore(
-    useShallow((s) => ({
-      previewRow: s.previewRow,
-      setPreviewRow: s.setPreviewRow,
-    })),
+  const { previewRow, setPreviewRow, library, setStartMissing } =
+    useRlWorkspaceStore(
+      useShallow((s) => ({
+        previewRow: s.previewRow,
+        setPreviewRow: s.setPreviewRow,
+        library: s.library,
+        setStartMissing: s.setStartMissing,
+      })),
+    );
+  // Columns stay tied to their dataset so a switch never maps roles from the previous one.
+  const [loaded, setLoaded] = useState<{ key: string; columns: string[] } | null>(
+    null,
   );
-  // Columns are kept with the dataset they came from: a switch must not map the new
-  // dataset's roles from the previous one's columns while its own are loading.
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    columns: string[];
-  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const latestRequest = useRef(0);
@@ -204,9 +207,7 @@ export function RlDatasetRoles({
     setPreviewRow,
   ]);
 
-  // Reload on remount and on dataset changes, so roles survive leaving the page.
   useEffect(() => {
-    // Deferred so loadColumns' state resets run in a callback, not the effect body.
     let live = true;
     void Promise.resolve().then(() => {
       if (live) void loadColumns();
@@ -220,14 +221,12 @@ export function RlDatasetRoles({
 
   const starting = useTrainingRuntimeStore((s) => s.isStarting);
   useEffect(() => {
-    // A Start in flight compares its whole request: filling roles now would cancel it. The
-    // backend resolves unmapped roles the same way, so the write can wait until it settles.
+    // A Start in flight compares its whole request, so filling roles now would cancel it.
     if (!columns || starting) {
       return;
     }
     const next = syncRlMapping(objective, columns, mapping);
     if (JSON.stringify(next) !== JSON.stringify(mapping)) {
-      // Derived, not a user edit.
       useTrainingConfigStore.setState({ rlRoleMapping: next });
     }
   }, [columns, objective, mapping, starting]);
@@ -247,13 +246,24 @@ export function RlDatasetRoles({
     config.setMapping(next);
   };
 
+  const selectedRewards = new Set(config.grpoRewards.map((r) => r.name));
+  const compareTo = library
+    .filter((r) => selectedRewards.has(r.name) && !r.shadowed)
+    .map((r) => r.rule?.compare_to)
+    .filter((c): c is string => typeof c === "string");
   const missing = columns
-    ? missingRlRoles(objective, columns, config.mapping)
+    ? rlStartMissing(objective, columns, config.mapping, compareTo)
     : [];
+  const missingKey = columns ? JSON.stringify(missing) : null;
+  useEffect(() => {
+    setStartMissing(missingKey === null ? null : JSON.parse(missingKey));
+  }, [missingKey, setStartMissing]);
+  useEffect(() => () => setStartMissing(null), [setStartMissing]);
   const mappedRoles = new Set(Object.values(config.mapping));
   const required = RL_REQUIRED_ROLES[objective];
   const chipRoles = roles.filter(
-    (role) => required.includes(role) || role === "answer" || role === "prompt",
+    (role) =>
+      required.includes(role) || role === "answer" || role === "prompt",
   );
   const implicitPrompt =
     columns !== null &&
@@ -330,7 +340,6 @@ export function RlDatasetRoles({
             <span>{t("rl.dataset.roleHeader")}</span>
           </div>
           {columns.map((column) => {
-            // A role kept for another objective shows as ignored here.
             const mapped = config.mapping[column] as RlRole | undefined;
             const role = mapped && roles.includes(mapped) ? mapped : undefined;
             const sample = previewCell(previewRow?.[column]);
@@ -380,7 +389,9 @@ export function RlDatasetRoles({
       {columns && missing.length > 0 && (
         <p className="text-ui-11p5 text-amber-700 dark:text-amber-300">
           {t("rl.dataset.missing", {
-            roles: missing.map((role) => t(ROLE_LABEL[role])).join(", "),
+            roles: missing
+              .map((name) => (isRlRole(name) ? t(ROLE_LABEL[name]) : name))
+              .join(", "),
           })}
         </p>
       )}

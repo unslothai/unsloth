@@ -6,6 +6,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 
+import asyncio
 import base64
 import hashlib
 import importlib.util
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -32,6 +34,7 @@ from models.auth import (
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
     RefreshTokenRequest,
+    UpdateApiKeyRequest,
 )
 from models.users import Token
 from auth import storage, hashing, policy
@@ -57,8 +60,7 @@ logger = get_logger(__name__)
 
 
 def _account_id_of(username: str) -> "str | None":
-    """Immutable account id for ``username``, or None. Names are reusable, so state must not key
-    on the name: a recreated account would inherit its predecessor's data."""
+    """Immutable account id or None; keyed by id, since reused names would inherit old data."""
     if username == storage.DEFAULT_ADMIN_USERNAME:
         return OWNER_ACCOUNT_ID
     account = storage.get_account(username)
@@ -87,9 +89,7 @@ _CLI_BOOTSTRAP = (
 
 
 def _cli_is_inside(prefix: str) -> bool:
-    """Whether unsloth_cli lives under *prefix*, so -I would still find it. Located rather than
-    imported: this runs in a request handler, and a spec lookup answers the only question asked
-    here, which is where the package is on disk and not whether it starts."""
+    """Under prefix so python -I finds it; find_spec, not import, since it runs per request."""
     try:
         spec = importlib.util.find_spec("unsloth_cli")
         origin = getattr(spec, "origin", None)
@@ -128,15 +128,13 @@ def _reset_password_command() -> str:
     return _reset_password_command_on_path()
 
 
-# Per-(ip, user) bucket stops one user's typos blocking others; per-IP stops username spray.
-# Single-process only; multi-worker deployments need a shared store.
+# Per-(ip, user) and per-IP buckets curb typos and spray; multi-worker needs a shared store.
 _LOGIN_BUCKETS: dict[tuple[str, str], deque] = {}
 _LOGIN_IP_BUCKETS: dict[str, deque] = {}
 _LOGIN_BUCKETS_LOCK = threading.Lock()
 _LOGIN_WINDOW_SECONDS = 60.0
 _LOGIN_MAX_FAILS = 5
 _LOGIN_IP_MAX_FAILS = 30
-_LOGIN_LOCKOUT_SECONDS = 60
 # On overflow, reclaim expired buckets, then use sharded overflow rather than evict a hot bucket.
 _LOGIN_MAX_BUCKETS = 4096
 # Last full stale-sweep time; rate-limits the O(n) sweep under a burst of new IPs.
@@ -152,7 +150,6 @@ def _overflow_shard(ip: str) -> dict:
 
 
 def _overflow_record(ip: str, now: float) -> int:
-    """Record an overflow failure for ``ip`` and return its windowed count."""
     shard = _overflow_shard(ip)
     entry = shard.get(ip)
     if entry is not None:
@@ -163,7 +160,6 @@ def _overflow_record(ip: str, now: float) -> int:
             entry[0] = min(entry[0] + 1, _LOGIN_IP_MAX_FAILS)
         return entry[0]
     if len(shard) >= _LOGIN_IP_OVERFLOW_MAX:
-        # Make room by dropping the lowest-count entry.
         del shard[min(shard, key = lambda k: shard[k][0])]
     shard[ip] = [1, now]
     return 1
@@ -184,8 +180,7 @@ def _overflow_blocked(ip: str, now: float) -> int:
 
 
 def _overflow_take(ip: str, now: float) -> tuple[int, float]:
-    """Pop ip's overflow entry, returning its ``(count, window_start)`` so the
-    count can migrate into a fresh per-IP bucket. ``(0, now)`` if none/expired."""
+    """Pop an IP overflow entry to migrate its count into a fresh bucket; (0, now) if none or expired."""
     entry = _overflow_shard(ip).pop(ip, None)
     if entry is None or now - entry[1] > _LOGIN_WINDOW_SECONDS:
         return 0, now
@@ -233,7 +228,6 @@ def _normalize_forwarded_addr(value: str) -> str:
 
 
 def _forwarded_for_from_element(element: str) -> str:
-    """Pick the `for=` token out of a single ``Forwarded`` element."""
     for tok in element.split(";"):
         key, sep, val = tok.strip().partition("=")
         if sep and key.lower() == "for":
@@ -245,8 +239,7 @@ def _client_ip(request: Request | None) -> str:
     if request is None:
         return "_unknown"
     if _trust_forwarded_for():
-        # Rightmost entry only: the trusted proxy appends the client it saw, and everything left of
-        # it is the caller's own text, so keying on it would let each guess pick a fresh bucket.
+        # Rightmost XFF only: the rest is caller-forged, so each guess gets a fresh bucket.
         from utils.client_ip import header_fields
 
         xff = header_fields(request.headers, "x-forwarded-for")
@@ -299,9 +292,7 @@ def _prune_stale_buckets(now: float) -> None:
 
 
 def _prune_stale_ip_buckets(now: float) -> None:
-    """Drop empty / expired per-IP buckets to bound memory under spray. The dict is otherwise reclaimed only on a
-    successful login, so a failure-only spray from many (or spoofed) IPs would grow it without bound.
-    """
+    """Prune stale IP buckets; failure-only spray otherwise grows the dict without bound."""
     stale: list[str] = []
     for bucket_ip, bucket in _LOGIN_IP_BUCKETS.items():
         _prune_bucket(bucket, now)
@@ -402,6 +393,37 @@ def identity(nonce: str, request: Request) -> dict:
     return {"proof": storage.compute_identity_proof(raw, host, port)}
 
 
+@router.get("/account")
+async def authenticated_account(current_subject: str = Depends(get_current_subject)) -> dict:
+    from utils.account_context import current_account
+    account = current_account()
+    return {
+        "account_id": account.account_id,
+        "username": account.username,
+        "role": account.role,
+        "via_api_key": account.via_api_key,
+    }
+
+
+@router.post("/model-access")
+async def allowed_model_references(
+    models: list[str], current_subject: str = Depends(get_current_subject)
+) -> dict:
+    from starlette.concurrency import run_in_threadpool
+    def visible_models():
+        from hub.services.models.account_access import filter_model_rows, managed_account
+        from utils.paths.path_utils import is_network_or_device_path
+
+        if not managed_account():
+            return models
+        rows = [
+            {"id": reference} for reference in models if not is_network_or_device_path(reference)
+        ]
+        return [row["id"] for row in filter_model_rows(rows)]
+
+    return {"allowed": await run_in_threadpool(visible_models)}
+
+
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
 @router.get("/status", response_model = AuthStatusResponse)
 def auth_status() -> AuthStatusResponse:
@@ -442,6 +464,23 @@ def _login_failure_detail() -> str:
     return f"Incorrect password. To reset it, run this in your terminal, {where}: {command}"
 
 
+# PBKDF2 off the event loop, in its own pool so guesses cannot hold the shared default executor.
+_login_check_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "auth-login")
+
+
+def _check_login(username: str, password: str):
+    """The account's (salt, hash, jwt_secret, must_change_password) when the password is right, else None."""
+    record = storage.get_user_and_secret(username)
+    if record is None:
+        # Per-name buckets as for real accounts: a shared unknown bucket is an existence oracle.
+        hashing.equalize_login_work(password)
+        return None
+    if username == storage.DEFAULT_ADMIN_USERNAME:
+        salt, pwd_hash, _jwt_secret, _must_change_password = record
+        return record if hashing.verify_password(password, salt, pwd_hash) else None
+    return storage.authenticate_account_login(username, password)
+
+
 @router.post("/login", response_model = Token)
 async def login(payload: AuthLoginRequest, request: Request) -> Token:
     """Login with username/password. Per-account + per-IP rate-limited."""
@@ -460,30 +499,17 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
             headers = {"Retry-After": str(blocked_for)},
         )
 
-    record = storage.get_user_and_secret(username)
+    # Counted before awaiting the hash so a burst cannot all pass the check above; success clears it.
+    _record_login_failure(key)
+    record = await asyncio.get_running_loop().run_in_executor(
+        _login_check_pool, _check_login, username, payload.password
+    )
     if record is None:
-        # Per-name buckets as for real accounts: a shared unknown bucket is an existence oracle.
-        hashing.equalize_login_work(payload.password)
-        _record_login_failure(key)
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = _login_failure_detail(),
         )
-
-    if username == storage.DEFAULT_ADMIN_USERNAME:
-        salt, pwd_hash, jwt_secret, must_change_password = record
-        verified = hashing.verify_password(payload.password, salt, pwd_hash)
-    else:
-        record = storage.authenticate_account_login(username, payload.password)
-        verified = record is not None
-        if record is not None:
-            salt, pwd_hash, jwt_secret, must_change_password = record
-    if not verified:
-        _record_login_failure(key)
-        raise HTTPException(
-            status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = _login_failure_detail(),
-        )
+    salt, pwd_hash, jwt_secret, must_change_password = record
 
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
@@ -676,15 +702,11 @@ async def set_desktop_initial_password(
     )
 
 
-@router.post("/change-password", response_model = Token)
-async def change_password(
-    payload: ChangePasswordRequest,
-    request: Request,
-    current_subject: str = Depends(get_current_subject_allow_password_change),
-    is_desktop: bool = Depends(authenticated_via_desktop_jwt),
-    _own_credential: None = Depends(_require_a_credential_of_its_own("Changing passwords")),
-) -> Token:
-    """Allow the authenticated user to replace the default password."""
+# PBKDF2 off-loop in its own pool so checks cannot hold the default executor or sign-in pool.
+_password_change_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "auth-change-password")
+
+
+def _verify_and_change_password(current_subject: str, payload, is_desktop: bool):
     record = storage.get_user_and_secret(current_subject)
     if record is None:
         raise HTTPException(
@@ -712,20 +734,33 @@ async def change_password(
     # Single transaction so pre-change refresh tokens cannot survive the password commit;
     # conditional on the hash just verified so a concurrent reset-password is not overwritten.
     if current_subject == storage.DEFAULT_ADMIN_USERNAME:
-        new_secret = storage.update_password(
+        return storage.update_password(
             current_subject,
             payload.new_password,
             revoke_refresh_tokens = True,
             expect_password_hash = pwd_hash,
             preserve_desktop_secret = is_desktop,
         )
-    else:
-        new_secret = storage.update_account_password(
-            current_subject,
-            payload.new_password,
-            expect_password_hash = pwd_hash,
-            expect_secret = _jwt_secret,
-        )
+    return storage.update_account_password(
+        current_subject,
+        payload.new_password,
+        expect_password_hash = pwd_hash,
+        expect_secret = _jwt_secret,
+    )
+
+
+@router.post("/change-password", response_model = Token)
+async def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject_allow_password_change),
+    is_desktop: bool = Depends(authenticated_via_desktop_jwt),
+    _own_credential: None = Depends(_require_a_credential_of_its_own("Changing passwords")),
+) -> Token:
+    """Allow the authenticated user to replace the default password."""
+    new_secret = await asyncio.get_running_loop().run_in_executor(
+        _password_change_pool, _verify_and_change_password, current_subject, payload, is_desktop
+    )
     if new_secret is None:
         raise HTTPException(
             status_code = status.HTTP_409_CONFLICT,
@@ -761,6 +796,9 @@ def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
         expires_at = row.get("expires_at"),
         is_active = bool(row["is_active"]),
         purpose = row.get("purpose"),
+        access = storage.API_KEY_ACCESS_INFERENCE
+        if row.get("access") not in (None, storage.API_KEY_ACCESS_FULL)
+        else storage.API_KEY_ACCESS_FULL,
     )
 
 
@@ -791,8 +829,7 @@ async def create_api_key(
         expires_at = (
             datetime.now(timezone.utc) + timedelta(days = payload.expires_in_days)
         ).isoformat()
-    # A key minted with an expiring key expires no later than it, so a leaked short-lived key cannot
-    # be turned into a permanent one.
+    # A key minted by an expiring key never outlives it, so leaks stay short-lived.
     parent_expires_at = _api_key_caller_expiry(credentials)
     if parent_expires_at is not None and (
         expires_at is None
@@ -810,6 +847,7 @@ async def create_api_key(
             purpose = storage.UNSLOTH_START_API_KEY_PURPOSE
             if payload.name == storage.UNSLOTH_START_API_KEY_NAME
             else None,
+            access = payload.access,
         )
     except storage.CredentialRotated:
         raise HTTPException(
@@ -823,8 +861,6 @@ async def create_api_key(
 
 
 def _api_key_caller_expiry(credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
-    """Expiry of the sk-unsloth key that authenticated this request, or None (UI session, keyless
-    caller, or a key that never expires)."""
     if credentials is None or is_keyless(credentials):
         return None
     raw = credentials.credentials or ""
@@ -849,6 +885,31 @@ def list_api_keys(
     return ApiKeyListResponse(
         api_keys = [_row_to_api_key_response(r) for r in rows],
     )
+
+
+@router.patch("/api-keys/{key_id}", response_model = ApiKeyResponse)
+async def update_api_key(
+    key_id: int,
+    payload: UpdateApiKeyRequest,
+    current_subject: str = Depends(get_current_subject),
+    _own_credential: None = Depends(_require_a_credential_of_its_own("Managing API keys")),
+) -> ApiKeyResponse:
+    """Change a key's name or access without changing its credential."""
+    if payload.name == storage.UNSLOTH_START_API_KEY_NAME:
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "This key name is reserved for `unsloth start`.",
+        )
+    row = storage.update_api_key(
+        current_subject,
+        key_id,
+        access = payload.access,
+        name = payload.name,
+        account_id = _key_account_scope(),
+    )
+    if row is None:
+        raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "API key not found")
+    return _row_to_api_key_response(row)
 
 
 @router.delete("/api-keys/{key_id}")

@@ -252,7 +252,8 @@ export function ChartsContent({
     [gradOutlierMode, visibleGradDisplayValues],
   );
   const lrDomain = useMemo(
-    () => buildYDomain(applyOutlierCap(visibleLrDisplayValues, lrOutlierMode)),
+    () =>
+      buildYDomain(applyOutlierCap(visibleLrDisplayValues, lrOutlierMode), 0),
     [lrOutlierMode, visibleLrDisplayValues],
   );
 
@@ -272,10 +273,8 @@ export function ChartsContent({
 
   const avgRaw =
     metrics.lossHistory.length > 0
-      ? +(
-          metrics.lossHistory.reduce((sum, point) => sum + point.loss, 0) /
-          metrics.lossHistory.length
-        ).toFixed(4)
+      ? metrics.lossHistory.reduce((sum, point) => sum + point.loss, 0) /
+        metrics.lossHistory.length
       : 0;
   const avgDisplay = lossScale === "log" ? toLog1p(avgRaw) : avgRaw;
 

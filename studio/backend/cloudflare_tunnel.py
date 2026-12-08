@@ -38,6 +38,13 @@ _DOWNLOAD_TIMEOUT = 60
 # A registered connection does not mean the hostname resolves; probe before advertising.
 _PUBLIC_PROBE_PATH = "/api/health"
 _PUBLIC_PROBE_MARKER = "Unsloth UI Backend"
+_PUBLIC_PROBE_MARKER_RE = re.compile(
+    rb'"service"\s*:\s*"' + re.escape(_PUBLIC_PROBE_MARKER.encode()) + rb'"'
+)
+_PUBLIC_PROBE_READ_LIMIT = 4096
+# cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
+_RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
+RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
 # One deadline for DNS propagation + the health probe, bounding the startup stall.
 _PUBLIC_PROBE_TIMEOUT = 45.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
@@ -81,8 +88,7 @@ def _lifetime_kwargs() -> dict:
 
 
 def _adopt_pid(pid: int) -> None:
-    """Record cloudflared so a force quit does not strand it (macOS has no
-    PDEATHSIG). Best-effort, like _lifetime_kwargs above."""
+    """Record cloudflared so a force quit cannot strand it (macOS has no PDEATHSIG); best-effort."""
     try:
         from utils.process_lifetime import adopt_pid
         adopt_pid(pid)
@@ -353,6 +359,17 @@ def _edge_addresses() -> list:
     return addresses[:2]
 
 
+def _is_studio_health(body: bytes) -> bool:
+    """Whether ``body`` is Studio's /api/health. The probes read only the start of it: with the ModelScope
+    hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but
+    "service" leads it. A complete body is still judged by its parsed value."""
+    import json
+    try:
+        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
+    except Exception:
+        return _PUBLIC_PROBE_MARKER_RE.search(body) is not None
+
+
 def _probe_edge(
     address: str,
     host: str,
@@ -374,13 +391,10 @@ def _probe_edge(
                 tls.sendall(request)
                 response = http.client.HTTPResponse(tls, method = "GET")
                 response.begin()
-                body = response.read(4096)
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
     except Exception:
         return None
-    try:
-        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
-    except Exception:
-        return False
+    return _is_studio_health(body)
 
 
 def _verify_through_edge(host: str, deadline: float) -> bool:
@@ -426,8 +440,8 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
         try:
             req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
             with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
-                body = response.read(4096)
-            if json.loads(body).get("service") == _PUBLIC_PROBE_MARKER:
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+            if _is_studio_health(body):
                 return True
         except Exception:
             pass
@@ -557,9 +571,8 @@ class CloudflareTunnel:
                 callback(self)
 
     def wait_for_ready(self, timeout: float = _READY_TIMEOUT) -> Optional[str]:
-        """Block until the tunnel is actually serving -- the URL has been minted *and* at least one edge connection
-        has registered -- or until timeout. Returns the URL only when ready, so callers never advertise a URL
-        that would return Cloudflare error 1033 (HTTP 530)."""
+        """Waits for the URL and an edge connection; returns it only when ready, to avoid Cloudflare
+        1033."""
         self._ready_event.wait(timeout)
         return self.url if self.ready else None
 
@@ -935,8 +948,10 @@ def start_studio_tunnel(
                     return None
                 return url
             saw_url = tunnel.url is not None
-            retry_no_url = not saw_url and bool(no_url_delays)
             tail = tunnel.output_tail() if hasattr(tunnel, "output_tail") else ""
+            # A refusal for asking too often is not cured by asking again in two seconds.
+            rate_limited = not saw_url and _RATE_LIMITED_RE.search(tail) is not None
+            retry_no_url = not saw_url and not rate_limited and bool(no_url_delays)
             logging.getLogger(__name__).warning(
                 "cloudflared attempt failed (protocol=%s, url=%s, registered=%s)%s",
                 protocol or "auto",
@@ -981,6 +996,9 @@ def start_studio_tunnel(
                     if _wait_before_retry(no_url_delays.pop(0)):
                         return None
                     continue
+            if rate_limited:
+                _set_failed(generation, managed_by, port, RATE_LIMITED_ERROR)
+                return None
             if not saw_url:
                 _set_failed(generation, managed_by, port, "cloudflared did not produce a URL")
                 return None

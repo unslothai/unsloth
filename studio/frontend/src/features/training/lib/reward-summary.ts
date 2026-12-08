@@ -9,6 +9,28 @@ export type RuleType =
   | "json_schema"
   | "length";
 
+export const RULE_TYPES: RuleType[] = [
+  "exact_match",
+  "numeric",
+  "regex",
+  "json_schema",
+  "length",
+];
+
+/** Rule rewards the editor can open: valid, active and of a known type. */
+export function canEditReward(
+  record:
+    | { valid: boolean; shadowed: boolean; kind: string; rule: Rule | null }
+    | undefined,
+): boolean {
+  return Boolean(
+    record?.valid &&
+      !record.shadowed &&
+      record.kind === "rule" &&
+      RULE_TYPES.includes(record.rule?.type as RuleType),
+  );
+}
+
 export interface RewardSummary {
   type: RuleType | null;
   key: string;
@@ -19,7 +41,17 @@ export interface RewardSummary {
 
 type Rule = Record<string, unknown>;
 
-export function formatScore(n: number): string {
+/** A typed reward weight within [-10, 10]; null while the field is cleared or not a number. */
+export function parseRewardWeight(raw: string): number | null {
+  const n = raw.trim() === "" ? Number.NaN : Number(raw);
+  return Number.isFinite(n) ? Math.max(-10, Math.min(10, n)) : null;
+}
+
+/** A Python reward that returned None has no score: shown as a dash. */
+export function formatScore(n: number | null): string {
+  if (n === null) {
+    return "–";
+  }
   if (n === 0) {
     return "0";
   }

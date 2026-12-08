@@ -33,7 +33,6 @@ def backend_for(owner: str) -> Any:
 
 
 def other_owner(owner: str) -> str:
-    """The media backend this one would take the GPU from."""
     return VIDEO if owner == DIFFUSION else DIFFUSION
 
 
@@ -58,6 +57,11 @@ def chat_busy(count_pending: bool = True) -> bool:
         counted = other_inference_request_count(
             current_request_counted = True, include_pending = count_pending
         )
+        from core.inference.load_policy import parent_chat_counted
+
+        # The chat of a tools call waits on this switch; that chat is never its own blocker.
+        if parent_chat_counted():
+            counted -= 1
         # counted once, since a request parked on a switch lock is a waiter inside its own switch
         return max(0, counted - max(0, parked - 1)) > 0
     except Exception:  # noqa: BLE001

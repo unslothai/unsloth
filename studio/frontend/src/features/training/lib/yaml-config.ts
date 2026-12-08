@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
+  GRPO_FORMAT_WARMUP_STEPS,
+} from "@/config/training";
+import {
+  GRPO_VARIANTS,
+  type GrpoPythonRewardIsolation,
+  type GrpoRewardSelection,
+  type GrpoVariant,
+  type TrainingObjective,
+} from "@/types/training";
 import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
 import { effectiveTrainingObjective } from "./rl-roles";
-import { type YamlRlSettings, parseRlSection } from "./rl-settings-config";
-
-export type { YamlRlSettings };
 
 const EXPECTED_TOP_KEYS = new Set([
   "training",
@@ -17,6 +25,7 @@ const EXPECTED_TOP_KEYS = new Set([
   "inference",
   "rl",
 ]);
+const RL_OBJECTIVES = ["dpo", "orpo", "grpo"] as const;
 
 export function parseYamlConfig(text: string): BackendModelConfig {
   const parsed = yaml.load(text);
@@ -87,6 +96,7 @@ export function serializeConfigToYaml(
     warmup_steps: state.warmupSteps,
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
+    save_total_limit: state.saveTotalLimit,
     eval_steps: state.evalSteps,
     early_stopping_patience: state.earlyStoppingPatience,
     weight_decay: state.weightDecay,
@@ -98,6 +108,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    gguf_int8_base: state.ggufInt8Base,
+    lora_base_precision: state.loraBasePrecision,
+    qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    full_finetuning_precision: state.fullFinetuningPrecision,
+    offload_optimizer_state: state.offloadOptimizerState,
+    async_checkpoint: state.asyncCheckpoint,
     optim: state.optimizerType,
     lr_scheduler_type: state.lrSchedulerType,
   };
@@ -138,6 +154,8 @@ export function serializeConfigToYaml(
             temperature: state.grpoTemperature,
             epsilon_high: state.grpoEpsilonHigh,
             mask_truncated_completions: state.grpoMaskTruncatedCompletions,
+            reasoning_format: state.grpoReasoningFormat,
+            format_warmup_steps: state.grpoFormatWarmupSteps,
             python_reward_isolation: state.grpoPythonRewardIsolation,
             enable_thinking: state.grpoEnableThinking,
             system_prompt: state.grpoSystemPrompt,
@@ -150,9 +168,150 @@ export function serializeConfigToYaml(
   return yaml.dump(config, { lineWidth: -1, noRefs: true });
 }
 
-/** The objective and RL settings from a saved YAML. A file with no rl section is SFT;
- * fields with the wrong type are dropped so the current value stays. */
+export interface YamlRlSettings {
+  trainingObjective: TrainingObjective;
+  rlBeta?: number | null;
+  rlMaxPromptLength?: number | null;
+  grpoVariant?: GrpoVariant;
+  grpoNumGenerations?: number;
+  grpoMaxCompletionLength?: number | null;
+  grpoTemperature?: number;
+  grpoEpsilonHigh?: number | null;
+  grpoMaskTruncatedCompletions?: boolean;
+  grpoReasoningFormat?: boolean;
+  grpoFormatWarmupSteps?: number;
+  grpoPythonRewardIsolation?: GrpoPythonRewardIsolation;
+  grpoEnableThinking?: boolean;
+  grpoSystemPrompt?: string;
+  grpoRewards?: GrpoRewardSelection[];
+}
+
+const isNum = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+const numOrNull = (v: unknown): number | null | undefined =>
+  v === null ? null : isNum(v) ? v : undefined;
+
+/** Objective and RL settings from a saved YAML (no rl section = SFT; mistyped fields dropped). */
 export function parseYamlRlSettings(text: string): YamlRlSettings {
   const parsed = yaml.load(text) as Record<string, unknown> | null;
-  return parseRlSection(parsed?.rl);
+  const training = parsed?.training as Record<string, unknown> | undefined;
+  return parseRlSection(parsed?.rl, training?.max_seq_length);
+}
+
+/** A saved run's objective, `rl_settings` and `reward_specs`. */
+export function parseRunConfigRlSettings(
+  config: Record<string, unknown>,
+): YamlRlSettings {
+  const settings = config.rl_settings;
+  return parseRlSection(
+    {
+      ...(settings !== null && typeof settings === "object" ? settings : {}),
+      objective: config.objective,
+      rewards: config.reward_specs,
+    },
+    config.max_seq_length,
+  );
+}
+
+function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
+  if (rl == null || typeof rl !== "object" || Array.isArray(rl)) {
+    return { trainingObjective: "sft" };
+  }
+  const r = rl as Record<string, unknown>;
+  const objective = RL_OBJECTIVES.find((o) => o === r.objective);
+  if (!objective) {
+    return { trainingObjective: "sft" };
+  }
+  const out: YamlRlSettings = { trainingObjective: objective };
+  const set = <K extends keyof YamlRlSettings>(
+    key: K,
+    value: YamlRlSettings[K] | undefined,
+  ) => {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  };
+  // Out-of-range values are dropped, matching the backend's TrainingStartRequest bounds.
+  const inRange = (v: unknown, lo: number, hi: number, loOpen = false) => {
+    const n = numOrNull(v);
+    return n == null || (n <= hi && (loOpen ? n > lo : n >= lo))
+      ? n
+      : undefined;
+  };
+  // DPO/ORPO refuse beta 0 at Start (TrainingStartRequest); GRPO's KL coefficient may be 0.
+  set("rlBeta", inRange(r.beta, 0, 10, objective !== "grpo"));
+  const intInRange = (v: unknown, lo: number, hi: number) => {
+    const n = inRange(v, lo, hi);
+    return n == null || Number.isInteger(n) ? n : undefined;
+  };
+  set("rlMaxPromptLength", intInRange(r.max_prompt_length, 16, Infinity));
+  if (objective !== "grpo") {
+    return out;
+  }
+  set(
+    "grpoVariant",
+    GRPO_VARIANTS.find((v) => v === r.variant),
+  );
+  set("grpoNumGenerations", intInRange(r.num_generations, 2, 16) ?? undefined);
+  set(
+    "grpoMaxCompletionLength",
+    intInRange(r.max_completion_length, 16, Infinity),
+  );
+  set(
+    "grpoTemperature",
+    isNum(r.temperature) && r.temperature > 0 && r.temperature <= 2
+      ? r.temperature
+      : undefined,
+  );
+  set("grpoEpsilonHigh", inRange(r.epsilon_high, 0, 1, true));
+  if (typeof r.reasoning_format === "boolean") {
+    out.grpoReasoningFormat = r.reasoning_format;
+  }
+  set(
+    "grpoFormatWarmupSteps",
+    // The backend's range: anything else would only fail at Start.
+    intInRange(r.format_warmup_steps, 0, 1000) ?? undefined,
+  );
+  // An omitted count gets the backend's default, not the store's 0; a written 0 stays.
+  if (
+    out.grpoReasoningFormat === true &&
+    out.grpoFormatWarmupSteps === undefined &&
+    !(isNum(context) && context < GRPO_FORMAT_WARMUP_MIN_CONTEXT)
+  ) {
+    out.grpoFormatWarmupSteps = GRPO_FORMAT_WARMUP_STEPS;
+  }
+  if (typeof r.mask_truncated_completions === "boolean") {
+    out.grpoMaskTruncatedCompletions = r.mask_truncated_completions;
+  }
+  if (
+    r.python_reward_isolation === "required" ||
+    r.python_reward_isolation === "auto"
+  ) {
+    out.grpoPythonRewardIsolation = r.python_reward_isolation;
+  }
+  if (typeof r.enable_thinking === "boolean") {
+    out.grpoEnableThinking = r.enable_thinking;
+  }
+  if (typeof r.system_prompt === "string") {
+    out.grpoSystemPrompt = r.system_prompt;
+  } else if (r.system_prompt === null) {
+    out.grpoSystemPrompt = "";
+  }
+  if (Array.isArray(r.rewards)) {
+    out.grpoRewards = r.rewards.flatMap((item) => {
+      const x = item as Record<string, unknown> | null;
+      return x && typeof x.name === "string" && x.name
+        ? [
+            {
+              name: x.name,
+              weight:
+                isNum(x.weight) && x.weight >= -10 && x.weight <= 10
+                  ? x.weight
+                  : 1,
+            },
+          ]
+        : [];
+    });
+  }
+  return out;
 }

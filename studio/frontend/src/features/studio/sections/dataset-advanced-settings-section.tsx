@@ -4,6 +4,7 @@
 import { usePlatformStore } from "@/config/env";
 import {
   effectiveTrainingObjective,
+  streamingBlockersClearChoice,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
@@ -15,7 +16,6 @@ import { getDatasetStreamingBlockers } from "./dataset-panel-helpers";
 
 export function DatasetAdvancedSettingsSection() {
   const t = useT();
-  const platformDeviceType = usePlatformStore((state) => state.deviceType);
   const {
     datasetEvalSplit,
     datasetFormat,
@@ -68,7 +68,6 @@ export function DatasetAdvancedSettingsSection() {
     datasetSource,
     datasetSplit,
     evalSteps,
-    isAppleSilicon: platformDeviceType === "mac",
     isAudioModel,
     isDatasetAudio,
     isDatasetImage,
@@ -80,8 +79,10 @@ export function DatasetAdvancedSettingsSection() {
   });
   const isStreamingSupported = streamingBlockers.length === 0;
 
+  const clearsStreaming = streamingBlockersClearChoice(streamingBlockers);
+
   useEffect(() => {
-    if (!datasetStreaming || isStreamingSupported) {
+    if (!datasetStreaming || !clearsStreaming) {
       return;
     }
     setDatasetStreaming(false);
@@ -91,7 +92,7 @@ export function DatasetAdvancedSettingsSection() {
       );
     }
   }, [
-    isStreamingSupported,
+    clearsStreaming,
     datasetStreaming,
     isDatasetAudio,
     isDatasetImage,
@@ -104,7 +105,7 @@ export function DatasetAdvancedSettingsSection() {
       datasetFormat={datasetFormat}
       datasetSliceEnd={datasetSliceEnd}
       datasetSliceStart={datasetSliceStart}
-      datasetStreaming={datasetStreaming}
+      datasetStreaming={datasetStreaming && isStreamingSupported}
       isDecisionModel={isDecisionModel}
       isStreamingSupported={isStreamingSupported}
       setDatasetFormat={setDatasetFormat}

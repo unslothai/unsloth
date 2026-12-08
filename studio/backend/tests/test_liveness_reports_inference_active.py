@@ -90,15 +90,18 @@ idle_after = probe()
 # Keep this independent of main._MEDIA_BACKEND_MODULES so omissions are detected.
 media_modules = (
     "core.inference.video",
+    "core.inference.video_restyle",
     "core.inference.diffusion",
     "core.inference.sd_cpp_backend",
     "core.inference.mlx_diffusion_backend",
     "routes.inference",
 )
-# routes.inference is imported at startup regardless, so the ML-stack question is only
-# about the three engines.
+# routes.inference and the import-light restyle module load at startup regardless, so the
+# ML-stack question is only about the three engines.
 media_import_free = [
-    name for name in media_modules if name.startswith("core.") and name in sys.modules
+    name
+    for name in media_modules
+    if name.startswith("core.") and name != "core.inference.video_restyle" and name in sys.modules
 ]
 scanned = list(getattr(main, "_MEDIA_BACKEND_MODULES", ()) or ())
 
@@ -157,9 +160,8 @@ def test_liveness_reports_a_generation_in_flight():
 
 
 def test_the_marker_disappears_once_nothing_is_generating():
-    """The wide budget is for a backend that is producing tokens. Leaving the marker lit
-    after the last stream ends would arm it for the rest of the session, and a genuinely
-    hung backend would sit unreported."""
+    """The wide budget is for token production; a marker left lit after the stream would hide a real
+    hang."""
     result = _probe()["probes"]
 
     assert not result["idle_before"][
@@ -183,8 +185,7 @@ def _watchdog_probe_budget_s() -> float:
 
 
 def test_the_marker_costs_nothing_to_read():
-    """A probe every 15s cannot pay for anything that waits, which is why the route reads
-    a registry len() rather than asking the backend what it is doing."""
+    """A probe every 15s cannot wait, so the route reads a registry len() instead of asking the backend."""
     result = _probe()["probes"]
 
     # relative bound vs a trivial route catches new I/O; absolute bound is the watchdog budget
@@ -200,8 +201,7 @@ def test_the_marker_costs_nothing_to_read():
 
 
 def test_the_desktop_watchdog_still_reads_the_marker():
-    """Cross-language guard: the marker only does anything because commands.rs reads it,
-    and either side can be changed without the other."""
+    """Cross-language guard: commands.rs must keep reading the marker, or the watchdog ignores it."""
     assert _COMMANDS_RS.is_file(), f"{_COMMANDS_RS} moved; update this guard"
     rust = _COMMANDS_RS.read_text(encoding = "utf-8")
     probe = rust[rust.index("async fn check_health_inner") :]
@@ -282,9 +282,60 @@ def test_liveness_covers_the_image_persist_tail():
     assert routes_inference.generation_in_flight() is False
 
 
+def test_liveness_covers_a_model_load_in_flight():
+    """A registered /load is busy: a 125 GB GGUF load starved the probes and was killed at three misses (#22198)."""
+    import importlib
+
+    routes_inference = importlib.import_module("routes.inference")
+    assert routes_inference.generation_in_flight() is False
+    routes_inference._pending_load_attempts["issue-22198"] = object()
+    try:
+        assert routes_inference.model_load_in_flight() is True
+        assert routes_inference.generation_in_flight() is True
+    finally:
+        routes_inference._pending_load_attempts.pop("issue-22198", None)
+    assert routes_inference.generation_in_flight() is False
+
+
+def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
+    """The watchdog reads the count from stdout; it must cover start and end, under the event name process.rs parses."""
+    import ast
+    import importlib
+
+    routes_inference = importlib.import_module("routes.inference")
+    calls = []
+
+    class _Recorder:
+        def info(self, event, **kwargs):
+            calls.append((event, kwargs))
+
+    monkeypatch.setattr(routes_inference, "logger", _Recorder())
+    routes_inference._log_model_loads_in_flight(2)
+    assert calls == [("model_loads_in_flight", {"count": 2})]
+    process_rs = (_COMMANDS_RS.parent / "process.rs").read_text(encoding = "utf-8")
+    assert 'const EVENT: &str = "\\"model_loads_in_flight\\"";' in process_rs
+
+    source = Path(routes_inference.__file__).read_text(encoding = "utf-8")
+    gated = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "load_model_gated"
+    )
+    logged = [
+        node
+        for node in ast.walk(gated)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_log_model_loads_in_flight"
+    ]
+    assert (
+        len(logged) == 2
+    ), "load_model_gated must log the in-flight count when a load registers and when it ends"
+
+
 _PERSIST_COUNTER = "_diffusion_persist_active"
-# The two image routes' run bodies: the Unsloth /images/generate and the OpenAI-compatible /images/generations.
-_PERSIST_ROUTES = {"_generate_diffusion_image_run", "_generate_openai_images"}
+# The image routes' run bodies: /images/generate, its X/Y grid, and the OpenAI-compatible /images/generations.
+_PERSIST_ROUTES = {"_generate_diffusion_image_run", "_generate_openai_images", "_generate_xy_grid"}
 
 
 def _persist_marker_violations(source: str) -> list[str]:
@@ -422,10 +473,7 @@ def _persist_marker_violations(source: str) -> list[str]:
 
 
 def test_both_image_routes_publish_the_persist_marker():
-    """The Unsloth route and the OpenAI-compatible one write the gallery on separate paths.
-    Only the first used to count, so an OpenAI client's persist was invisible to both
-    generate-progress and liveness. Each must raise the marker, and drop every raise on every exit
-    (the Detailer's hold included), or liveness reads idle mid-request or busy forever."""
+    """Both image routes must raise the persist marker and drop it on every exit, or liveness goes stale."""
     import inspect
     import importlib
 
@@ -444,7 +492,7 @@ def test_the_persist_marker_check_catches_each_imbalance():
     source = inspect.getsource(importlib.import_module("routes.inference"))
     detailer_drop = "_diffusion_persist_active -= 2 if detailer is not None else 1"
     handoff_drop = "        except BaseException:\n            _diffusion_persist_active -= 1\n            raise\n"
-    openai_raise = '    global _diffusion_persist_active\n    _diffusion_persist_active += 1\n    try:\n        with account_access.media_generation("diffusion"):\n            data ='
+    openai_raise = '\n    _diffusion_persist_active += 1\n    try:\n        with account_access.media_generation("diffusion"):\n            data ='
     assert source.count(detailer_drop) == 1
     assert source.count(handoff_drop) == 1
     assert source.count(openai_raise) == 1

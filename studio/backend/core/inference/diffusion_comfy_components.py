@@ -40,6 +40,7 @@ TE_KIND_CLASSES: dict[str, frozenset] = {
     "qwen3": frozenset({"Qwen3Model", "Qwen3ForCausalLM"}),
     "qwen2_5_vl": frozenset({"Qwen2_5_VLForConditionalGeneration", "Qwen2_5_VLModel"}),
     "qwen3_vl": frozenset({"Qwen3VLForConditionalGeneration", "Qwen3VLModel"}),
+    "qwen3_5": frozenset({"Qwen3_5Model", "Qwen3_5ForConditionalGeneration", "Qwen3_5ForCausalLM"}),
     "mistral3": frozenset({"Mistral3ForConditionalGeneration", "Mistral3Model"}),
     "llama": frozenset({"LlamaForCausalLM", "LlamaModel"}),
     "gemma2": frozenset({"Gemma2Model", "Gemma2ForCausalLM"}),
@@ -191,6 +192,9 @@ def parse_component_file(
             f"{what} '{spec}' is neither a local file nor owner/repo/path/to/file.safetensors"
         )
     repo_id, filename = "/".join(parts[:2]), "/".join(parts[2:])
+    # The cache joins the file name onto the snapshot folder as is, so it must stay inside it.
+    if any(part.strip() in (".", "..") or re.match(r"^[A-Za-z]:", part) for part in parts[2:]):
+        raise ComponentFileError(f"{what} '{spec}' names a file outside its Hub repo")
     if trusted_repo is not None and not trusted_repo(repo_id):
         raise ComponentFileError(
             f"{what} from the Hub is restricted to the same repos as a single-file transformer "
@@ -246,6 +250,9 @@ def classify_text_encoder(
     lm_prefix = "model.language_model." if has("model.language_model.layers.") else "model."
     if not has(lm_prefix + "layers."):
         return None
+    if has(lm_prefix + "layers.0.linear_attn."):
+        # Qwen3.5's layer 0 is gated-delta (no q_norm there), so the checks below would read it as Qwen2.5-VL.
+        return "qwen3_5"
     q_norm = has(lm_prefix + "layers.0.self_attn.q_norm.")
     if has(lm_prefix + "layers.0.pre_feedforward_layernorm."):
         return (
@@ -417,7 +424,8 @@ def quant_layers(path: str) -> dict[str, Any]:
         raise ComponentFileError(
             f"'{os.path.basename(path)}' uses a ComfyUI quantization Unsloth cannot load as a text encoder "
             f"or VAE: {shown}{more}. Supported: unquantized, scaled fp8 (float8_e4m3fn / float8_e5m2), nvfp4, "
-            "mxfp8 and int8_tensorwise (with or without ConvRot); use the bf16 or fp8 file instead."
+            "mxfp8, int8_tensorwise (with or without ConvRot) and the packed asym_w4a8_int8 / w6a8_int8; use the "
+            "bf16 or fp8 file instead."
         )
     return dict(scan.layers)
 
@@ -465,7 +473,7 @@ def resident_bytes(
         dtype = str(entry.get("dtype", ""))
         layer = layers.get(key[: -len(".weight")]) if key.endswith(".weight") else None
         if layer is not None and layer.convrot and layer.format == "int8_tensorwise":
-            total += _numel(shape) + int(shape[0]) * 4
+            total += _numel(_logical_shape(layer, shape)) + int(shape[0]) * 4
         elif layer is not None:
             total += _numel(_logical_shape(layer, shape)) * dtype_itemsize
         elif dtype in ("F32", "F16", "BF16", "F8_E4M3", "F8_E5M2", "I8", "U8") or layer is not None:
@@ -503,6 +511,8 @@ def _logical_shape(layer: Any, shape: Sequence[int]) -> tuple:
     dims = tuple(int(d) for d in shape)
     if layer is not None and layer.format == NVFP4 and len(dims) == 2:
         return (dims[0], dims[1] * 2)
+    if layer is not None and getattr(layer, "packed_bits", 0) and len(dims) == 2:
+        return (dims[0], dims[1] * 8 // layer.packed_bits)
     return dims
 
 
@@ -591,6 +601,19 @@ def build_text_encoder(
             )
             scale = handle.get_tensor(scale_key) if scale_key else None
             codes = handle.get_tensor(src)
+            if getattr(layer, "packed_bits", 0):
+                # W4A8 / W6A8: the int8 grid and the channel scale make it an int8 ConvRot layer
+                from .diffusion_grouped_int8 import decode_int8_torch
+
+                book_key = stem + ".weight_codebook"
+                codes = decode_int8_torch(
+                    codes,
+                    handle.get_tensor(stem + ".weight_s_rel"),
+                    handle.get_tensor(book_key).float() if book_key in header else None,
+                    layer.group_size,
+                    layer.packed_bits,
+                )
+                scale = handle.get_tensor(stem + ".weight_s_channel").to(torch.float32)
             if layer.format == "int8_tensorwise":
                 if scale is None:
                     raise ComponentFileError(f"'{name}': {stem} is int8 with no weight_scale")
@@ -656,6 +679,10 @@ def build_text_encoder(
         for key, tensor in list(state.items()):
             if key.endswith(".bias") and tensor.is_floating_point():
                 state[key] = tensor.to(dtype)
+    from .prequant_safetensors import _unviewed
+
+    # Views of the file mapping would keep it alive through the streaming pin's ``.data =`` re-point.
+    state = {key: _unviewed(tensor) for key, tensor in state.items()}
     missing, unexpected = encoder.load_state_dict(state, strict = False, assign = True)
     bad_missing = [k for k in missing if k not in tied and not _is_dead(k, _DEAD_MISSING)]
     if bad_missing or unexpected:
@@ -944,9 +971,7 @@ def assign_components(
     *,
     family: str = "",
 ) -> tuple[dict[str, ComponentFileRef], dict[str, str]]:
-    """Each supplied file onto the one base component whose class it can fill (header-only). Raises
-    when a file fits nothing, or two files want the same slot. A CLIP-L vs CLIP-G pair is told apart by
-    width, so HiDream's two CLIP slots resolve in index order."""
+    """Header-only: raises when a file fits no slot or two want one; CLIP-L and CLIP-G split by width."""
     assigned: dict[str, ComponentFileRef] = {}
     kinds: dict[str, str] = {}
     for ref, header in te_headers:
@@ -1026,9 +1051,11 @@ def plan_component_overrides(
     trusted_repo: Optional[Callable[[str], bool]] = None,
     hf_token: Optional[str] = None,
     resolve_hub: Optional[Callable[[ComponentFileRef], str]] = None,
+    resolve_hub_all: Optional[Callable[[Sequence[ComponentFileRef]], list[str]]] = None,
 ) -> Optional[ComponentOverrides]:
     """Parse, classify and assign. ``resolve_hub`` turns a Hub ref into a local path (the load's download);
-    None plans from the Hub header alone (the download plan)."""
+    None plans from the Hub header alone (the download plan). ``resolve_hub_all`` fetches every Hub ref in one call
+    (paths in order), so the files can download together."""
     te_specs = list(text_encoder_files or ())
     if not te_specs and not vae_file:
         return None
@@ -1044,10 +1071,19 @@ def plan_component_overrides(
         else None
     )
     paths: dict[int, str] = {}
+    if resolve_hub_all is not None:
+        hub_refs = [r for r in [*refs, vae_ref] if r is not None and not r.local_path]
+        # One download per Hub file, even when two specs name it.
+        unique = list({(r.repo_id, r.filename): r for r in hub_refs}.values())
+        fetched = dict(zip(((r.repo_id, r.filename) for r in unique), resolve_hub_all(unique)))
+        for ref in hub_refs:
+            paths[id(ref)] = fetched[(ref.repo_id, ref.filename)]
 
     def header_of(ref: ComponentFileRef) -> dict:
         if ref.local_path:
             return read_safetensors_header(ref.local_path)[0]
+        if id(ref) in paths:
+            return read_safetensors_header(paths[id(ref)])[0]
         if resolve_hub is not None:
             local = resolve_hub(ref)
             paths[id(ref)] = local
@@ -1196,6 +1232,7 @@ def load_override_modules(
     missing = [c for c in overrides.files if c not in overrides.modules]
     if not missing:
         return dict(overrides.modules)
+    from .diffusion_families import MOSS_IMAGE_FAMILY_NAME
     from .diffusion_text_encoder_trim import family_trims_lm_head
 
     for component in missing:
@@ -1209,8 +1246,10 @@ def load_override_modules(
             cache_dir = cache_dir,
         )
         if component == COMPONENT_VAE:
+            # MOSS-Image decodes in fp32: a bf16 build first would round its weights.
+            vae_dtype = None if family == MOSS_IMAGE_FAMILY_NAME else dtype
             overrides.modules[component] = build_vae(
-                path, vae_cls = cls, config = config, dtype = dtype, logger = logger
+                path, vae_cls = cls, config = config, dtype = vae_dtype, logger = logger
             )
             continue
         trim = component == "text_encoder" and family_trims_lm_head(family)
@@ -1352,14 +1391,7 @@ def pick_comfy_text_encoders(
     fits: Callable[[ComponentOverrides], None],
     auto_scheme: Optional[str] = None,
 ) -> list[str]:
-    """The ComfyUI text-encoder files to load in place of the base repo's, one per slot, from ``candidates``.
-
-    A slot takes a file only when it fits that slot's real class strictly (``fits`` raises otherwise) and is
-    the single best by precision: dense, then fp8, then int8, the base repo's own precision first. Under a
-    family's automatic scheme (``auto_scheme``) only files that stay in that scheme once loaded count (int8
-    ConvRot; fp8 and plain int8 load dense), so a larger resident encoder never displaces the one the family
-    loads by default. Two equally good files for one slot (a
-    fine-tune beside the original) leave it to the base repo. Unreadable or unfitting files are skipped."""
+    """Best-precision fitting file per slot; under auto_scheme only in-scheme files count; ties keep base"""
     classes = component_classes_from_index(model_index)
     standalone = _STANDALONE_TE_SLOTS.get(family, ())
     wanted = {classes[c] for c in TEXT_ENCODER_COMPONENTS if c in classes and c not in standalone}

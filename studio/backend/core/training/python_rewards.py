@@ -472,9 +472,14 @@ def _without_padding(turns: Any) -> Any:
     # Arrow's None for fields only other rows' messages have; Try it never sees them.
     if not isinstance(turns, list):
         return turns
-    from core.training.rl import _drop_nulls
+    from utils.datasets.chat_templates import _drop_none_values
+
+    # Tool-call arguments stay as given: a null there can be the answer (nullable).
     return [
-        {**_drop_nulls(m), "content": m.get("content")} if isinstance(m, dict) else m for m in turns
+        {**_drop_none_values(m, verbatim = ("arguments",)), "content": m.get("content")}
+        if isinstance(m, dict)
+        else m
+        for m in turns
     ]
 
 

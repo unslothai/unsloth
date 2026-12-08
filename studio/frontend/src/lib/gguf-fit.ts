@@ -14,13 +14,14 @@ export type GgufFitClass =
 export interface GgufFitInput {
   gpuGb?: number;
   systemRamGb?: number;
-  /** Absent falls back to the shared default, NOT the whole card. Keeps the badge in step with the
-   * memory bar on the same row. */
+  /** Absent uses the shared default, not the whole card, so the badge matches the memory bar. */
   budgetFraction?: number;
   /** Only the reserve floor uses it; absent means one card. */
   gpuCount?: number;
   /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`): past it, `fits` becomes `marginal`. */
   unifiedLoadBudgetGb?: number | null;
+  /** `audioCppCardGb`, what audio.cpp estimates are judged on; absent means gpuGb is one card. */
+  audioCppCardGb?: number;
 }
 
 /** Shared with the memory bar; the loader's `_CTX_FIT_VRAM_FRACTION`. 0.90 was tried and
@@ -87,13 +88,10 @@ export function classifyGgufFit(
       ? "marginal"
       : "fits";
   }
-  // Raw card, deliberately. This band means "over your budget, still card-sized", which is the only
-  // thing that distinguishes it from `fits`: scoring it against `budget` too would make it
-  // unreachable, since `required <= budget` has already returned above. It is a warning tier, not a
-  // claim that the load will be admitted.
+  // Raw card size on purpose: this marginal band is over budget yet card-sized, and budget scoring
+  // would make it unreachable; a warning tier, not a claim the load will be admitted.
   if (required <= gpuGb) return "marginal";
-  // Once layers spill, the GPU contributes only its budget; the reserve is off-limits
-  // (vram_budget_settings.py).
+  // Spilled layers may use only the GPU budget, never the reserve (vram_budget_settings.py).
   const combined = budget + (systemRamGb ?? 0) * RAM_OFFLOAD_USABLE_RATIO;
   if (required <= combined) return "partial";
   return "oom";
@@ -105,6 +103,50 @@ export interface GgufVariantSizes {
   download_size_bytes?: number;
   /** Lookup tables inside `size_bytes` llama.cpp reads lazily from disk; 0 on older backends. */
   lookup_table_bytes?: number;
+  /** audio.cpp only: the GiB its load check requires. It loads whole on one GPU, never offloaded. */
+  estimated_resident_gb?: number | null;
+}
+
+/** The card an audio.cpp load lands on: the largest GPU torch sees, the placement check's inventory
+ *  (llama.cpp's can add Vulkan-only cards). 0 for a CPU RAM load, left to the llama.cpp rule. */
+export function audioCppCardGb(
+  gpu: { available: boolean; maxDeviceMemoryGb: number },
+  cpuLoad = false,
+): number {
+  return gpu.available && !cpuLoad ? gpu.maxDeviceMemoryGb : 0;
+}
+
+export function audioCppResidentFit(
+  residentGb: number | null | undefined,
+  gpuGb: number,
+): GgufFitClass | null {
+  if (residentGb == null || !(residentGb > 0) || !(gpuGb > 0)) return null;
+  return residentGb <= gpuGb ? "fits" : "oom";
+}
+
+/** An audio.cpp model row fits a card when any variant does, so its smallest variant decides. */
+export function audioCppRowFit(
+  row: {
+    estimatedResidentGb?: number | null;
+    smallestResidentGb?: number | null;
+  },
+  gpuGb: number,
+): GgufFitClass | null {
+  return audioCppResidentFit(
+    row.smallestResidentGb ?? row.estimatedResidentGb,
+    gpuGb,
+  );
+}
+
+export function classifyVariantFitOnCard(
+  fitOf: (sizeBytes: number) => GgufFitClass,
+  variant: GgufVariantSizes,
+  gpuGb: number,
+): GgufFitClass {
+  return (
+    audioCppResidentFit(variant.estimated_resident_gb, gpuGb) ??
+    classifyGgufFitWithLookupTables(fitOf, variant)
+  );
 }
 
 /** The larger of `size_bytes` and `download_size_bytes` (companions like mmproj or a drafter).
@@ -127,16 +169,19 @@ export function classifyGgufFitWithLookupTables(
   const full = fitOf(size);
   const table = ggufVariantLookupTableBytes(variant);
   if (table <= 0) return full;
-  if (full !== "oom") return full;
-  return fitOf(size - table) === "oom" ? full : "streamed";
+  // llama.cpp keeps the tables in host memory, never in VRAM, so the GPU verdict is the rest.
+  const rest = fitOf(size - table);
+  if (full !== "oom") return rest;
+  return rest === "oom" ? full : "streamed";
 }
 
 export function classifyGgufVariantFit(
   variant: GgufVariantSizes,
   input: GgufFitInput,
 ): GgufFitClass {
-  return classifyGgufFitWithLookupTables(
+  return classifyVariantFitOnCard(
     (sizeBytes) => classifyGgufFit(sizeBytes, input),
     variant,
+    input.audioCppCardGb ?? input.gpuGb ?? 0,
   );
 }

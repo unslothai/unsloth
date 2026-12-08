@@ -99,6 +99,8 @@ def _call_route(
     swa_full: bool | None = None,
     no_mmproj_offload: bool | None = None,
     tensor_parallel: bool = False,
+    cache_type_kv: str | None = None,
+    caps: dict | None = None,
 ):
     """Drive the real handler with the quant already resolved to *path*."""
     monkeypatch.setattr(
@@ -112,14 +114,14 @@ def _call_route(
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
-        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token}),
+        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token, **(caps or {})}),
     )
     return asyncio.run(
         models_routes.get_kv_cache_estimate(
             repo_id = repo_id,
             quant = "Q4_K_M",
             n_ctx = n_ctx,
-            cache_type_kv = None,
+            cache_type_kv = cache_type_kv,
             n_parallel = n_parallel,
             speculative_type = speculative_type,
             spec_draft_n_max = spec_draft_n_max,
@@ -187,6 +189,41 @@ class TestMtpReserveFollowsTheLoader:
             speculative_type = "mtp",
         )
         assert out["spec_bytes"] and out["spec_bytes"] > 0
+
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, monkeypatch, tmp_path, confirmed):
+        """Priced at the type the launch emits: mirrored only on a build with both draft cache flags."""
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "headed-Q4_K_M.gguf", fields)
+        caps = {"found": True}
+        if confirmed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        seen = []
+        real = LlamaCppBackend._estimate_mtp_overhead_bytes
+
+        def record(self, *args, **kwargs):
+            seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(LlamaCppBackend, "_estimate_mtp_overhead_bytes", record)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: True)
+        )
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/headed",
+            speculative_type = "mtp",
+            cache_type_kv = "q4_0",
+            caps = caps,
+        )
+        assert out["spec_bytes"]
+        assert seen and set(seen) == {("q4_0", "q4_0") if confirmed else (None, None)}, seen
 
     def test_ngram_costs_nothing(self, monkeypatch, tmp_path):
         """ngram drafts from generated text, so it holds no VRAM."""
@@ -261,8 +298,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(nested)
 
     def test_nested_fallback_prefers_q8_over_bf16(self, tmp_path):
-        """bf16 sorts first by name and is the worst head: larger and slower,
-        because a draft step is dominated by the LM head."""
+        """bf16 sorts first yet is the worst head: larger and slower, as drafting is LM-head bound."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "MTP" / "mtp-model-BF16.gguf", _MLA_NO_HEAD)
@@ -392,8 +428,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(first)
 
     def test_an_incomplete_root_split_falls_through_to_the_nested_tier(self, tmp_path):
-        """The root tier returns early, so an incomplete root set used to hide a
-        usable nested head and leave the load with no drafter at all."""
+        """An incomplete root shard set must fall through to the nested tier, not hide a usable head."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "mtp-model-Q8_0-00001-of-00002.gguf", _MLA_NO_HEAD)
@@ -610,6 +645,25 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         )
         assert off["projector_bytes"] is None, "vision off must free the projector"
 
+    def test_an_imported_split_model_charges_its_root_projector(self, monkeypatch, tmp_path):
+        from storage import studio_db
+
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(studio_db, "_schema_ready", set())
+        monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+        model_dir = tmp_path / "Vision-GGUF"
+        quant_dir = model_dir / "Vision-Q4_K_M"
+        gguf = _write_gguf(quant_dir / "Vision-Q4_K_M-00001-of-00002.gguf", _MLA_NO_HEAD)
+        (model_dir / "mmproj-Vision-F16.gguf").write_bytes(b"\x00" * 800_000)
+        try:
+            studio_db.add_scan_folder(str(model_dir))
+            out = _call_std_route(monkeypatch, path = gguf, repo_id = str(quant_dir), is_local = True)
+        finally:
+            studio_db.close_wal_keeper()
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        assert out["projector_bytes"] == int(800_000 * LlamaCppBackend._MMPROJ_VRAM_SAFETY)
+
     def test_a_host_pinned_projector_is_not_charged_to_the_card(self, monkeypatch, tmp_path):
         """``--no-mmproj-offload`` keeps vision ON with the projector in HOST memory, and
         the frontend adds ``projectorBytes`` onto its GPU weights segment regardless."""
@@ -760,9 +814,7 @@ class TestHostMemoryIsNotChargedToTheCard:
 
 
 class TestAutoAbstainsOverASidecar:
-    """Auto promotes to DSpark or DFlash when the model ships one, so the route must say
-    the reserve is unpriced rather than chart a total without it. Asserted on the OUTCOME: an
-    earlier guard raised NameError into the surrounding except and showed nothing."""
+    """Auto promotes to DSpark or DFlash with a sidecar, so the route must flag the reserve as unpriced."""
 
     def _call(self, monkeypatch, tmp_path, *, sidecar: str | None, supports: bool):
         model_dir = tmp_path / "local-model"
@@ -878,9 +930,7 @@ class TestThePlannerFiguresArrive:
 
 
 class TestADirectGgufFileResolves:
-    """A custom or LM Studio entry whose path is the .gguf itself never goes
-    through variant selection, so there is no quant label to match. The file
-    names the weights on its own."""
+    """A custom or LM Studio .gguf path skips variant selection, since the file names its own weights."""
 
     def test_a_direct_file_is_its_own_resolution(self, tmp_path):
         gguf = _write_gguf(tmp_path / "some-model-Q4_K_M.gguf", _PLAIN_GQA)
@@ -899,9 +949,8 @@ class TestADirectGgufFileResolves:
 
 
 class TestTheInheritedEnvironmentIsPriced:
-    """Studio can be launched with llama.cpp's own environment variables set, and
-    the child inherits them. The estimate has to price what the child will run,
-    not what the request said."""
+    """Inherited llama.cpp env vars reach the child, so the estimate prices what it runs, not the
+    request."""
 
     def test_an_inherited_context_beats_the_native_length(self, monkeypatch, tmp_path):
         # load_model drops an inherited context only when zero; a positive one sets the window.
