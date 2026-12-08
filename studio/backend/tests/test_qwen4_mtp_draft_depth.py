@@ -382,9 +382,7 @@ def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N
 
 
-# The 12-07 MTP head, read from the head's weights: resident on discrete CUDA / ROCm Qwen4 drafts 3 when the
-# planned context is short (<= _QWEN4_NEW_HEAD_SHORT_CTX_MAX), else 2 (3 lost at 16K on every device); the depth
-# env overrides either. A spill keeps main's depth. The plumbing tests below pin 3 (NEW_N) through the env.
+# NEW_N is pinned through the env by the autouse fixture; the default depends on planned context.
 
 # blk.40.indexer.k_norm.weight (F32[128]) of unsloth/Qwen4-35B-A3B-GGUF at 252c8a4e (new) and 85a51187 (old).
 _NEW_HEAD_NORM = zlib.decompress(
@@ -558,7 +556,6 @@ def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
         assert lc._qwen4_new_head_draft_n_max() == 2, raw
         assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 2, raw
         assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2, raw
-        # Short planned contexts draft 3; Auto (0), unknown and longer ones keep 2.
         for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 2), (16384, 2), (262144, 2), (0, 2)):
             got = lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = ctx)
             assert got == n, (raw, ctx)
@@ -569,7 +566,6 @@ def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, "2")
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = 4096) == 2
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, "3")
-    # The opt-in never reaches the old head, CPU or another family.
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = False) == 2
     assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2
     assert lc._mtp_default_draft_n_max(True, (FLASH,), new_head = True) == 2
@@ -712,11 +708,9 @@ def test_resident_qwen4_default_depth_follows_head_and_planned_context(
     capsys.readouterr()
     depth, charged = _launched_and_priced(tmp_path / "default", Q4, n_ctx = n_ctx)
     assert depth == expected
-    # The load prices the depth it launches, on both sides of the threshold.
     assert charged == _priced_at(tmp_path, Q4, expected, n_ctx = n_ctx)
     assert charged != _priced_at(tmp_path, Q4, 5 - expected, n_ctx = n_ctx)
     assert seen
-    # The detector still runs: the new head is announced with its depth and both switches.
     out = capsys.readouterr().out
     announced = f"Qwen4 MTP head is the 12-07 update: drafting {expected} tokens" in out
     assert announced == (digest == lc._QWEN4_NEW_MTP_HEAD_SHA256), out

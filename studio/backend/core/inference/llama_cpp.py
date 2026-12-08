@@ -6723,17 +6723,13 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# Resident GPU depth with the 12-07 MTP head. 3 gained 1-6% at an empty context but lost 2-11% at 16K on every
-# device measured (5090, 4090, 3090, R9700, Spark, Mac), and the depth is picked once at launch, so it drafts 2.
+# Depth 3 gains 1-6% at an empty context but loses 2-11% at 16K on every device measured; the depth is fixed at launch.
 _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 2
-# ... unless the planned context keeps every prompt short: then it drafts 3. Conservative: nothing between d0 and
-# 16K is measured yet. The planned context (-c) bounds every slot's, since a unified KV cache lets one fill it.
+# Conservative: nothing between d0 and 16K is measured. -c bounds every slot (a unified KV cache lets one fill it).
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
-# Depth override for the new head (a positive integer), whatever the context.
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-# Families (_mtp_draft_gpu_backend) where the new head may draft deeper; Metal and unified SoCs gained nothing
-# at 3, Vulkan is unmeasured.
+# Metal and unified SoCs gained nothing at 3; Vulkan is unmeasured.
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
@@ -6777,8 +6773,6 @@ def _is_qwen4_family(
 
 
 def _qwen4_new_head_draft_n_max(planned_ctx: Optional[int] = None) -> int:
-    """The new head's resident GPU depth: _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV when it is a positive integer, else 3
-    for a planned context of 1.._QWEN4_NEW_HEAD_SHORT_CTX_MAX tokens, else 2 (an unknown or Auto context is long)."""
     raw = str(os.environ.get(_QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV) or "").strip()
     try:
         n = int(raw)
@@ -6799,11 +6793,7 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 2 everywhere. Measured on
-    Qwen4, depth 2 beat 1 on Apple Silicon code (1.40x vs 1.33x) and datacenter GPU chat (216-219 vs 195-196
-    tok/s), while depths 3 and 4 were slower than 2 on every device tested. A Qwen4 file carrying the 12-07
-    head drafts _qwen4_new_head_draft_n_max(planned_ctx) on GPU when new_head (_qwen4_new_mtp_head: the head and
-    a discrete CUDA / ROCm GPU): 3 for a short planned context, else 2; CPU keeps 2."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
     if _is_qwen4_family(model_names, header_names):
         if new_head and has_gpu:
             return _qwen4_new_head_draft_n_max(planned_ctx)
@@ -30067,8 +30057,7 @@ class LlamaCppBackend:
                 # Seed safe defaults before probing so the except path has valid state.
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
-                # Context the Qwen4 new-head depth is picked for: the request before any fit shrinks it, so the
-                # load prices and launches one depth; Auto plans the native length.
+                # The request before any fit shrinks the context, so the load prices and launches one depth.
                 _qwen4_planned_ctx = (
                     requested_ctx if requested_ctx > 0 else (self._context_length or 0)
                 )
@@ -42214,7 +42203,6 @@ class LlamaCppBackend:
 
         def _note_new_head(n: int, applied: bool) -> int:
             nonlocal new_head_logged
-            # Extras naming a depth override the emitted one (last wins): nothing to announce.
             if applied and not new_head_logged and _extra_args_spec_draft_n_max(extra_args) is None:
                 new_head_logged = True
                 logger.info(
