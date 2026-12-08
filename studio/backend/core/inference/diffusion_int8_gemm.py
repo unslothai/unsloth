@@ -3125,7 +3125,11 @@ def _tma_probe(index: int, capability: tuple) -> Optional[tuple]:
     """This arch's TMA tile when its kernel matches the eager epilogue bit for bit (``_probe``), else None."""
     tma = tma_config(capability)
     try:
-        ok = tma is not None and _tensor_descriptor() is not None and _probe(index, tma, tma = True)
+        ok = (
+            tma is not None
+            and _tensor_descriptor() is not None
+            and _stored_probe(index, f"tma|{_cfg_key(tma)}", lambda: _probe(index, tma, tma = True))
+        )
     except Exception:  # noqa: BLE001 - pointer loads stay
         ok = False
     return tma if ok else None
@@ -3314,20 +3318,35 @@ def unlisted_config(index: int) -> Optional[tuple]:
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
-                _UNLISTED_PROBE[index] = _probe(index, _FALLBACK_CONFIG)
+                _UNLISTED_PROBE[index] = _stored_probe(
+                    index,
+                    f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}",
+                    lambda: _probe(index, _FALLBACK_CONFIG),
+                )
             if _UNLISTED_PROBE[index]:
                 tile = _FALLBACK_CONFIG if mode == "force" else _unlisted_tile(index)
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
                     ok = True
                     if mode != "force":
-                        try:
-                            timing = _unlisted_latency(index, tile)
-                            _UNLISTED_TIMING[index] = {k: round(v, 1) for k, v in timing.items()}
+                        slot = f"latency|{_cfg_key(tile)}"
+                        stored = _stored_latency(index, slot)
+                        if stored is not None:
+                            ok, timing = stored
+                            _UNLISTED_TIMING[index] = dict(timing)
+                        else:
+                            try:
+                                timing = _unlisted_latency(index, tile)
+                                _UNLISTED_TIMING[index] = {
+                                    k: round(v, 1) for k, v in timing.items()
+                                }
+                                ok = timing["fused"] <= timing["stock"]
+                                if _latency_clear(timing):
+                                    _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
+                            except Exception:  # noqa: BLE001
+                                ok = False
+                        if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
-                            ok = timing["fused"] <= timing["stock"]
-                        except Exception:  # noqa: BLE001 - main's path stays
-                            ok = False
                     _UNLISTED_OK[key] = ok
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
@@ -3627,6 +3646,58 @@ def _stored_cfg(index: int, cap: tuple, want: tuple) -> Optional[tuple]:
         return cfg, ok
     except Exception:  # noqa: BLE001
         return None
+
+
+def _cfg_key(cfg: tuple) -> str:
+    return ",".join(str(int(v)) for v in cfg)
+
+
+def _stored_probe(index: int, slot: str, probe: Any) -> bool:
+    try:
+        found = _cfg_store(index).get(f"cuda:{int(index)}", slot)
+    except Exception:  # noqa: BLE001
+        found = None
+    if isinstance(found, bool):
+        return found
+    ooms, errors = _PROBE_OOMS[0], _PROBE_ERRORS[0]
+    passed = bool(probe())
+    if _PROBE_OOMS[0] == ooms and _PROBE_ERRORS[0] == errors:
+        try:
+            _cfg_store(index).put(f"cuda:{int(index)}", slot, passed)
+        except Exception:  # noqa: BLE001
+            pass
+    return passed
+
+
+def _stored_latency(index: int, slot: str) -> Optional[tuple]:
+    try:
+        got = _cfg_store(index).get(f"cuda:{int(index)}", slot)
+        if isinstance(got, dict) and isinstance(got.get("ok"), bool):
+            timing = got.get("timing") if isinstance(got.get("timing"), dict) else {}
+            return got["ok"], timing
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# Stored verdicts stick until the key changes: only a clear race is stored, a close one is re-measured.
+_LATENCY_STORE_MARGIN = 0.05
+
+
+def _latency_clear(timing: dict) -> bool:
+    import math
+
+    fused, stock = float(timing["fused"]), float(timing["stock"])
+    if not (math.isfinite(fused) and math.isfinite(stock) and fused > 0 and stock > 0):
+        return False  # a broken timer is no verdict
+    return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
+
+
+def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:
+    try:
+        _cfg_store(index).put(f"cuda:{int(index)}", slot, {"ok": bool(ok), "timing": dict(timing)})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _store_cfg(index: int, cap: tuple, want: tuple, cfg: tuple, ok: dict, ooms: int) -> None:
