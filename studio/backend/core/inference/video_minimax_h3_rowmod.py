@@ -21,7 +21,7 @@ from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import CardStore, race_clear
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
@@ -277,7 +277,10 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
 
 
 def _persist_extra() -> dict:
-    return {"version": _PERSIST_VERSION, "env": {ROW_MOD_ENV: os.environ.get(ROW_MOD_ENV)}}
+    return {
+        "version": _PERSIST_VERSION,
+        "env": {k: os.environ.get(k) for k in (ROW_MOD_ENV, *TRITON_KERNEL_ENVS)},
+    }
 
 
 _STORE = CardStore("h3_rowmod", PERSIST_SOURCES, extra = _persist_extra)
@@ -306,7 +309,10 @@ def _storable(found: Any) -> bool:
 
 def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
     slot = f"{dtype}|{int(dim)}"
-    found = _stored(index, slot)
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim)

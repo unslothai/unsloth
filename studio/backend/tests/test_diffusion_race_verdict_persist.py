@@ -278,6 +278,9 @@ _TAMPER = {
         lambda v: v.update(order = ["fused", "fused"]),
         lambda v: v.update(fused = 1),
         lambda v: v["ms"].update(stock = "1.0"),
+        lambda v: v.update(order = 1),
+        lambda v: (v.update(rope = False), v["ms"].pop("rope")),
+        lambda v: v["ms"].update(rope = "0.5"),
     ],
     F: [
         lambda v: v.update(faster = not v["faster"]),
@@ -440,3 +443,24 @@ def test_every_persisted_source_exists(mod):
 def test_race_clear(a, b, want):
     assert pc.race_clear(a, b) is want
     assert pc.RACE_STORE_MARGIN == 0.05 and not math.isnan(pc.RACE_STORE_MARGIN)
+
+
+@_MODS
+@pytest.mark.parametrize("name", pc.TRITON_KERNEL_ENVS)
+def test_a_triton_switch_change_measures_again(card, monkeypatch, mod, name):
+    calls = _scripted(monkeypatch, mod, [_CLEAR[mod]])
+    _run(mod)
+    _fresh()
+    monkeypatch.setenv(name, "1")
+    _run(mod)
+    assert len(calls) == 2
+
+
+def test_flux3_reset_rereads_the_key(card, monkeypatch):
+    calls = _scripted(monkeypatch, F, [_CLEAR[F]])
+    _run(F)
+    F._VERDICTS.clear()
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PATCH_FLUX3_QK_ROPE", "0")
+    F.reset()
+    _run(F)
+    assert len(calls) == 2

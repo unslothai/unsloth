@@ -22,7 +22,7 @@ from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import CardStore, race_clear
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 QK_NORM_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE"
 # registry switch; strided and ConvRot paths call the helper without the swap
@@ -379,7 +379,7 @@ def _check(device: Any, dtype: Any, wdtype: Any, dim: int, eps: float) -> dict:
 def _persist_extra() -> dict:
     return {
         "version": _PERSIST_VERSION,
-        "env": {k: os.environ.get(k) for k in (QK_NORM_ROPE_ENV, PATCH_ENV)},
+        "env": {k: os.environ.get(k) for k in (QK_NORM_ROPE_ENV, PATCH_ENV, *TRITON_KERNEL_ENVS)},
     }
 
 
@@ -410,7 +410,10 @@ def _persisted_check(
     index: int, device: Any, dtype: Any, wdtype: Any, dim: int, eps: float
 ) -> dict:
     slot = f"{dtype}|{wdtype}|{int(dim)}|{float(eps)!r}"
-    found = _stored(index, slot)
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, wdtype, dim, eps)
@@ -687,6 +690,7 @@ def reset() -> None:
     with _LOCK:
         _VERDICTS.clear()
         _FAILED[0] = False
+        _STORE.forget()
 
 
 __all__ = [

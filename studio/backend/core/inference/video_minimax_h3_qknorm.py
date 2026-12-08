@@ -26,7 +26,7 @@ from typing import Any, Optional
 from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
-from .diffusion_probe_cache import CardStore, race_clear
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 QK_ROPE_ENV = "UNSLOTH_H3_QK_ROPE"
 QK_ROPE_MODE_ENV = "UNSLOTH_H3_QK_ROPE_MODE"
@@ -705,6 +705,7 @@ def _persist_extra() -> dict:
         QK_ROPE_BATCHED_ENV,
         QK_ROPE_ROCM_ENV,
         QK_ROPE_ROUNDING_ENV,
+        *TRITON_KERNEL_ENVS,
     )
     return {"version": _PERSIST_VERSION, "env": {k: os.environ.get(k) for k in envs}}
 
@@ -720,7 +721,9 @@ def _race_settled(found: dict) -> bool:
         return True
     if not isinstance(ms, dict) or not all(race_clear(ms.get(m), ms.get("stock")) for m in passed):
         return False
-    order = found.get("order") or ()
+    order = found.get("order")
+    if not isinstance(order, list):
+        return False
     if "fused" in order and "rope" in order:
         return race_clear(ms["fused"], _FUSED_SLACK * ms["rope"])
     return True
@@ -743,7 +746,10 @@ def _persisted_check(
     index: int, device: Any, dtype: Any, dim: int, rot: int, rounding: str
 ) -> dict:
     slot = f"{dtype}|{int(dim)}|{int(rot)}|{rounding}"
-    found = _stored(index, slot)
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim, rot, rounding)

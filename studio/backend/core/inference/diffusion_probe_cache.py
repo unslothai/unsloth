@@ -545,6 +545,8 @@ class Namespace:
 
 # A close or broken race is used in this process only and re-measured by the next one.
 RACE_STORE_MARGIN = 0.05
+# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
 
 
 def race_clear(
