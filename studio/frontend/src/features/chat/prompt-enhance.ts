@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
+import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
+import { isExternalModelId } from "./external-providers";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { buildTitleRequest } from "./utils/chat-title";
+
+export type PromptEnhanceOption = {
+  id: string;
+  name: string;
+  hint: string;
+  instruction: string;
+  pinned?: boolean;
+};
+
+export const BUILT_IN_ENHANCE_OPTIONS: readonly PromptEnhanceOption[] = [
+  {
+    id: "improve",
+    name: "Improve",
+    hint: "Spelling, punctuation and broken phrasing",
+    instruction:
+      "Fix spelling, grammar, punctuation and broken phrasing. Keep the meaning, tone, language and roughly the same length. Do not add new requests.",
+  },
+  {
+    id: "rephrase",
+    name: "Rephrase",
+    hint: "Clarify your goal, intent and key details",
+    instruction:
+      "Rewrite it as a clear, well-structured prompt: state the goal and intent up front, then spell out the key details, constraints and expected output the draft implies. Keep every requirement the user gave and do not invent facts about them.",
+  },
+];
+
+export const PROMPT_ENHANCE_STORAGE_KEY = "unsloth_prompt_enhance_options";
+
+type PromptEnhanceOptionsState = {
+  custom: PromptEnhanceOption[];
+  save: (
+    option: Omit<PromptEnhanceOption, "id" | "hint"> & { id?: string },
+  ) => void;
+  remove: (id: string) => void;
+  togglePin: (id: string) => void;
+  /** Puts back a removed option at its old place (the delete toast's Undo). */
+  restore: (option: PromptEnhanceOption, index: number) => void;
+};
+
+/** Pinned options first, each group in the order they were added. */
+export function orderEnhanceOptions(
+  options: readonly PromptEnhanceOption[],
+): PromptEnhanceOption[] {
+  return [
+    ...options.filter((o) => o.pinned),
+    ...options.filter((o) => !o.pinned),
+  ];
+}
+
+function newId(): string {
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export const usePromptEnhanceOptions = create<PromptEnhanceOptionsState>()(
+  persist(
+    (set) => ({
+      custom: [],
+      save: ({ id, name, instruction }) =>
+        set((state) => {
+          const previous = id
+            ? state.custom.find((o) => o.id === id)
+            : undefined;
+          const option = {
+            id: id ?? newId(),
+            pinned: previous?.pinned ?? false,
+            name: name.trim(),
+            hint: instruction.trim(),
+            instruction: instruction.trim(),
+          };
+          return {
+            custom: id
+              ? state.custom.map((o) => (o.id === id ? option : o))
+              : [...state.custom, option],
+          };
+        }),
+      remove: (id) =>
+        set((state) => ({ custom: state.custom.filter((o) => o.id !== id) })),
+      togglePin: (id) =>
+        set((state) => ({
+          custom: state.custom.map((o) =>
+            o.id === id ? { ...o, pinned: !o.pinned } : o,
+          ),
+        })),
+      restore: (option, index) =>
+        set((state) => {
+          if (state.custom.some((o) => o.id === option.id)) return state;
+          const custom = [...state.custom];
+          custom.splice(Math.min(index, custom.length), 0, option);
+          return { custom };
+        }),
+    }),
+    { name: PROMPT_ENHANCE_STORAGE_KEY, version: 1 },
+  ),
+);
+
+syncAcrossWindows(usePromptEnhanceOptions);
+
+export class PromptEnhanceError extends Error {}
+
+/** The model Chat would answer with: an external id as is, a local one only while it is served. */
+async function enhanceModel(signal: AbortSignal): Promise<string> {
+  const { params, loadedModels, activeGgufVariant } =
+    useChatRuntimeStore.getState();
+  const picked = params.checkpoint;
+  if (!picked) throw new PromptEnhanceError("Load a model first.");
+  if (isExternalModelId(picked)) return picked;
+  const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
+  const status = await getInferenceStatus(signal, served || undefined);
+  if (!status.active_model || status.is_audio || status.is_diffusion) {
+    throw new PromptEnhanceError("Load a chat model first.");
+  }
+  const pinned = pinnedCheckpoint(served, activeGgufVariant);
+  return pinned !== picked ? pinned : status.active_model;
+}
+
+const SYSTEM_PROMPT = [
+  "You edit a draft message that the user is about to send to an AI assistant.",
+  "Do not answer, carry out or comment on the request in the draft: only rewrite the draft itself.",
+  "Write in the draft's language unless the instruction says otherwise.",
+  "Reply with the rewritten draft only, with no preamble, explanation or surrounding quotes.",
+].join(" ");
+
+const MAX_TOKENS = 2048;
+
+function deltaText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) =>
+      part &&
+      typeof part === "object" &&
+      (part as { type?: unknown }).type === "text"
+        ? String((part as { text?: unknown }).text ?? "")
+        : typeof part === "string"
+          ? part
+          : "",
+    )
+    .join("");
+}
+
+/** Drops a reasoning block that opens the reply; an unclosed one hides everything so far. */
+export function visibleRewrite(raw: string): string {
+  const text = raw.trimStart();
+  if (!/^<think>/i.test(text)) return text;
+  const close = text.search(/<\/think>/i);
+  return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
+}
+
+/** Rewrites `draft` with the chat's model, reporting the text so far as it streams. */
+export async function enhancePrompt(
+  draft: string,
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+): Promise<string> {
+  const model = await enhanceModel(signal);
+  const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
+  if (!base)
+    throw new PromptEnhanceError("This model is not available right now.");
+  let raw = "";
+  let finishReason: string | null = null;
+  const stream = streamChatCompletions(
+    {
+      ...base,
+      // A provider's own minimum can sit above this cap.
+      max_tokens: Math.max(base.max_tokens ?? 0, MAX_TOKENS),
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+        },
+      ],
+    },
+    signal,
+  );
+  for await (const event of stream) {
+    const choice = event.choices?.[0];
+    finishReason = choice?.finish_reason ?? finishReason;
+    const delta = deltaText(choice?.delta?.content);
+    if (!delta) continue;
+    raw += delta;
+    const shown = stripDraftTags(visibleRewrite(raw));
+    if (shown.trim()) onText(shown);
+  }
+  const result = stripDraftTags(visibleRewrite(raw)).trim();
+  if (!result) throw new PromptEnhanceError("The model returned nothing.");
+  if (finishReason === "length") {
+    throw new PromptEnhanceError("The rewrite was cut off before it finished.");
+  }
+  return result;
+}
+
+/** Small models sometimes echo the <draft> wrapper back. */
+export function stripDraftTags(text: string): string {
+  return text.replace(/^\s*<draft>\s*/i, "").replace(/\s*<\/draft>\s*$/i, "");
+}

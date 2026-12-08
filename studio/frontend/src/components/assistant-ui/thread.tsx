@@ -190,6 +190,7 @@ import {
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { PromptEnhanceSubmenu } from "./prompt-enhance-menu";
 import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
@@ -7282,6 +7283,9 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
+  const composerHasText = useAuiState(
+    ({ composer }) => composer.text.trim().length > 0,
+  );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
@@ -7579,6 +7583,13 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuSub>
     ),
   };
+  const enhancePromptNode = (
+    <PromptEnhanceSubmenu
+      inputRef={inputRef}
+      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      onClose={() => setPlusMenuOpen(false)}
+    />
+  );
   const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
     splitPlusMenuItems(plusOrder, plusPins);
   const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
@@ -7727,10 +7738,15 @@ const ComposerToolsMenu: FC<{
               Attach from Library
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            {/* Enhance prompt sits just above Saved prompts, or leads the list when that is pinned. */}
+            {overflowPlusItems.includes("savedPrompts") ? null : enhancePromptNode}
             {overflowPlusItems.map((id) => (
-              <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+              <Fragment key={id}>
+                {id === "savedPrompts" ? enhancePromptNode : null}
+                {plusMenuNodes[id]}
+              </Fragment>
             ))}
-            {overflowPlusItems.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
                 scrollTarget: "chat-composer",
