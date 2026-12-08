@@ -6723,13 +6723,12 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# Depth 3 gains 1-6% at an empty context but loses 2-11% at 16K on every device measured; the depth is fixed at launch.
+# Not 3: 3 wins ~1-6% at d0 but loses 2-11% at 16K on every device measured (PR #22210).
 _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 2
-# Conservative: nothing between d0 and 16K is measured. -c bounds every slot (a unified KV cache lets one fill it).
+# Conservative: nothing between d0 and 16K is measured.
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-# Metal and unified SoCs gained nothing at 3; Vulkan is unmeasured.
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
@@ -6793,7 +6792,6 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
     if _is_qwen4_family(model_names, header_names):
         if new_head and has_gpu:
             return _qwen4_new_head_draft_n_max(planned_ctx)
@@ -30057,7 +30055,7 @@ class LlamaCppBackend:
                 # Seed safe defaults before probing so the except path has valid state.
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
-                # The request before any fit shrinks the context, so the load prices and launches one depth.
+                # Taken before any fit shrinks the context, so pricing and launch share one depth.
                 _qwen4_planned_ctx = (
                     requested_ctx if requested_ctx > 0 else (self._context_length or 0)
                 )

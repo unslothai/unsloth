@@ -382,8 +382,6 @@ def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N
 
 
-# NEW_N is pinned through the env by the autouse fixture; the default depends on planned context.
-
 # blk.40.indexer.k_norm.weight (F32[128]) of unsloth/Qwen4-35B-A3B-GGUF at 252c8a4e (new) and 85a51187 (old).
 _NEW_HEAD_NORM = zlib.decompress(
     base64.b64decode(
