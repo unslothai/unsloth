@@ -150,6 +150,9 @@ def _output_head(trainer, model):
     get_head = getattr(unwrapped, "get_output_embeddings", None)
     if get_head is None:
         return None, None
+    # UNSLOTH_FSDP2_SHARD_REF: a held reference root keeps a DTensor head until gathered.
+    if getattr(unwrapped, "_unsloth_ref_hold_root", 0) and hasattr(unwrapped, "unshard"):
+        unwrapped.unshard()
     try:
         head = get_head()
     except Exception:
@@ -1029,7 +1032,8 @@ def unsloth_fused_dpo_compute_loss_v1(
             mean_logps = aligned_logps.sum(dim = 1) / completion_lengths
             weights = torch.exp(mean_logps)
             chosen_weights, rejected_weights = weights.chunk(2, dim = 0)
-            per_sequence_loss *= chosen_weights * rejected_weights
+            # SFT expands a scalar, and hinge backward needs the original ReLU output.
+            per_sequence_loss = per_sequence_loss * (chosen_weights * rejected_weights)
 
         loss += per_sequence_loss.mean() * loss_weight
 

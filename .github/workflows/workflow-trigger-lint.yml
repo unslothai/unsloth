@@ -108,6 +108,7 @@ jobs:
             tests/studio/test_en_catalog.py \
             tests/studio/test_frontend_dep_removal.py \
             tests/studio/test_frontend_dist_cache.py \
+            tests/studio/test_diffusion_mini_verdict_on_cancel.py \
             tests/studio/test_heavy_suites_skip_draft_prs.py \
             tests/studio/test_gguf_smoke_phases_stay_independent.py \
             tests/studio/test_indicator_browsers_run_in_parallel.py \
@@ -116,6 +117,7 @@ jobs:
             tests/studio/test_install_phase_timing.py \
             tests/studio/test_installer_av_shapes.py \
             tests/studio/test_installers_npm_ci.py \
+            tests/studio/test_load_orchestrator_lane_pins.py \
             tests/studio/test_mac_bundled_job_phases.py \
             tests/studio/test_mac_host_offload_optin.py \
             tests/studio/test_settings_smoke_covers_every_tab.py \

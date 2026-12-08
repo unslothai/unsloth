@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -19,7 +20,14 @@ _FILE_NAME = "diffusion_quant_probe.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
 # Env prefixes that can change a verdict.
-_ENV_PREFIXES = ("UNSLOTH_DIFFUSION_", "UNSLOTH_NVFP4", "UNSLOTH_INT8", "TORCHAO", "TORCHINDUCTOR_")
+_ENV_PREFIXES = (
+    "UNSLOTH_DIFFUSION_",
+    "UNSLOTH_NVFP4",
+    "UNSLOTH_INT8",
+    "UNSLOTH_NATIVE_INT8",
+    "TORCHAO",
+    "TORCHINDUCTOR_",
+)
 _ENV_IGNORED = frozenset(
     {
         _ENV,
@@ -533,3 +541,62 @@ class Namespace:
 
     def forget(self) -> None:
         self._tables.clear()
+
+
+# A close or broken race is used in this process only and re-measured by the next one.
+RACE_STORE_MARGIN = 0.05
+# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
+
+
+def race_clear(
+    a: Any,
+    b: Any,
+    margin: float = RACE_STORE_MARGIN,
+) -> bool:
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+        return False
+    if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0):
+        return False
+    return abs(a - b) >= margin * max(a, b)
+
+
+class CardStore:
+    """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
+    fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
+    and ``put`` a skipped write on any error: a check is then run as if nothing were stored."""
+
+    def __init__(
+        self,
+        name: str,
+        sources: tuple,
+        extra: Optional[Any] = None,
+    ) -> None:
+        self._args = (str(name), tuple(sources), extra)
+        self._ns: list = []  # [Namespace or None]
+
+    def _namespace(self) -> Optional[Namespace]:
+        if not self._ns:
+            try:
+                name, sources, extra = self._args
+                self._ns.append(Namespace(name, sources, extra = extra))
+            except Exception:  # noqa: BLE001
+                self._ns.append(None)
+        return self._ns[0]
+
+    def get(self, index: Any, slot: str) -> Any:
+        try:
+            ns = self._namespace()
+            return None if ns is None else ns.get(f"cuda:{int(index)}", str(slot))
+        except Exception:  # noqa: BLE001 - a miss, never an error
+            return None
+
+    def put(self, index: Any, slot: str, value: Any) -> bool:
+        try:
+            ns = self._namespace()
+            return bool(ns is not None and ns.put(f"cuda:{int(index)}", str(slot), value))
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            return False
+
+    def forget(self) -> None:
+        self._ns.clear()

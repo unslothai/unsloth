@@ -134,10 +134,19 @@ def h3_amd_host(monkeypatch, tmp_path):
     from core.inference import sd_cpp_backend, sd_cpp_engine
     from core.inference import video as video_mod
 
-    def _setup(*, platform: str, backend: str, device: str, devices: dict):
+    def _setup(
+        *,
+        platform: str,
+        backend: str,
+        device: str,
+        devices: dict,
+        h3_mirror: bool = False,
+    ):
         monkeypatch.setattr(
             sd_cpp_engine.sys, "platform", "linux" if platform == "wsl" else platform
         )
+        if platform in ("linux", "wsl") and not h3_mirror:
+            monkeypatch.setenv("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0")
         monkeypatch.setattr(
             video_mod,
             "resolve_diffusion_device_target",
@@ -2287,10 +2296,9 @@ def test_the_route_tells_the_selection_which_card_it_picked(fake_settings):
 
     body = inspect.getsource(router.select_and_activate_engine)
     assert "_selected_card(gpu_ordinal)" in body
-    assert (
-        "preferred_accelerator(\n            image_install_accelerator(backend), selected_card\n        )"
-        in body
-    )
+    assert "image_build_accelerator(backend, selected_card, fam)" in body
+    funnel = inspect.getsource(router.image_build_accelerator)
+    assert "preferred_accelerator(image_install_accelerator(backend), card)" in funnel
 
     import routes.inference as inference_routes
 
@@ -3239,13 +3247,99 @@ def test_a_user_override_still_gets_the_rocm_build(
     assert host.ensured == ["rocm"], host.ensured
 
 
-@pytest.mark.parametrize("platform", ["linux", "wsl"])
-def test_linux_h3_rocm_is_unchanged(h3_amd_host, fake_settings, monkeypatch, platform):
+# Capped H3 fails on AMD gfx1151 with upstream's Linux ROCm build (no adaptive token tiling).
+@pytest.fixture
+def linux_rocm_host(monkeypatch):
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: False)
-    monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
-    host = h3_amd_host(platform = platform, backend = "rocm", device = "cuda", devices = _ROCM_WORKS)
+    monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    for env in (
+        "UNSLOTH_SD_CPP_WINDOWS_ROCM",
+        "UNSLOTH_SD_CPP_TAG",
+        "UNSLOTH_SD_CPP_REPO",
+        "UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK",
+        "UNSLOTH_SD_CPP_H3_MIRROR_VULKAN",
+    ):
+        monkeypatch.delenv(env, raising = False)
+
+
+def test_the_pinned_mirror_release_has_linux_vulkan_but_no_linux_rocm():
+    inst = sd_backend._installer_module()
+    names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
+
+    def pick(accel):
+        return inst.resolve_release_asset(
+            names, system = "Linux", machine = "x86_64", accelerator = accel
+        )
+
+    assert pick("rocm") is None
+    assert pick("vulkan") and "vulkan" in pick("vulkan")
+
+
+def test_linux_h3_rocm_asks_for_the_mirror_vulkan_build(linux_rocm_host):
+    assert sd_backend.h3_mirror_vulkan_preferred("rocm") is True
+    assert sd_backend.h3_install_accelerator("rocm") == "vulkan"
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl"])
+def test_linux_h3_installs_the_mirror_vulkan_build_not_upstream_rocm(
+    h3_amd_host, fake_settings, linux_rocm_host, platform
+):
+    host = h3_amd_host(
+        platform = platform, backend = "rocm", device = "cuda", devices = _ROCM_WORKS, h3_mirror = True
+    )
+    backend_obj = host.run()
+    assert host.ensured == ["vulkan"], host.ensured
+    assert backend_obj._state.device == "cuda"
+    assert fake_settings == {}
+
+
+@pytest.mark.parametrize(
+    "env,value",
+    [
+        ("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0"),
+        ("UNSLOTH_SD_CPP_TAG", "master-982-0518b34"),
+        ("UNSLOTH_SD_CPP_TAG", ""),
+        ("UNSLOTH_SD_CPP_REPO", "leejet/stable-diffusion.cpp"),
+        ("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0"),
+    ],
+)
+def test_a_linux_user_override_still_gets_the_rocm_build(
+    h3_amd_host, fake_settings, linux_rocm_host, monkeypatch, env, value
+):
+    monkeypatch.setenv(env, value)
+    host = h3_amd_host(
+        platform = "linux", backend = "rocm", device = "cuda", devices = _ROCM_WORKS, h3_mirror = True
+    )
     host.run()
     assert host.ensured == ["rocm"], host.ensured
+
+
+def test_a_linux_mirror_vulkan_build_that_cannot_run_steps_back_to_rocm_not_cpu(
+    h3_amd_host, fake_settings, linux_rocm_host
+):
+    devices = {"rocm": _DEVICES_ROCM, "vulkan": _DEVICES_CPU_ONLY, "cpu": _DEVICES_CPU_ONLY}
+    host = h3_amd_host(
+        platform = "linux", backend = "rocm", device = "cuda", devices = devices, h3_mirror = True
+    )
+    backend_obj = host.run()
+    assert host.ensured == ["vulkan", "rocm"], host.ensured
+    assert backend_obj._state.device == "cuda"
+
+
+def test_a_recorded_linux_vulkan_failure_goes_straight_to_rocm(linux_rocm_host, monkeypatch):
+    monkeypatch.setattr(
+        sd_backend, "accelerator_runtime_failed", lambda klass, card = None: klass == "vulkan"
+    )
+    assert sd_backend.h3_install_accelerator("rocm") == "rocm"
+
+
+def test_a_mirror_release_with_a_linux_rocm_bundle_keeps_rocm(linux_rocm_host, monkeypatch):
+    inst = sd_backend._installer_module()
+    names = dict(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
+    names[f"sd-{inst.DEFAULT_TAG}-bin-Linux-Ubuntu-24.04-x86_64-rocm.zip"] = "0" * 64
+    monkeypatch.setitem(inst.PINNED_RELEASE_ASSETS, inst.DEFAULT_TAG, names)
+    assert sd_backend.h3_install_accelerator("rocm") == "rocm"
 
 
 def test_a_mirror_release_with_a_windows_rocm_bundle_keeps_rocm(windows_with_hip_sdk, monkeypatch):

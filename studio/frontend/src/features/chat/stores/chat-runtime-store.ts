@@ -3087,6 +3087,7 @@ type ChatRuntimeStore = {
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
       sandboxPaths?: SandboxPaths;
+      rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
   webFetchToolsEnabled: boolean;
@@ -3224,6 +3225,7 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
+  externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
   activeLoadId: string | null;
@@ -3433,6 +3435,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -5102,7 +5105,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
-  toolCallTimeout: 5,
+  toolCallTimeout: 10,
   kvCacheDtype: null,
   mlxKvQuant: null,
   loadedMlxKvQuantRequested: null,
@@ -5208,6 +5211,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   pendingImageEditReference: null,
   contextUsage: null,
   contextUsageByThreadId: {},
+  externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
   activeLoadId: null,
@@ -7301,6 +7305,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         delete next[state.activeThreadId];
       }
       return { contextUsage: stamped, contextUsageByThreadId: next };
+    }),
+  setExternalContextWindow: (checkpoint, window, displayOnly) =>
+    set((state) => {
+      const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
+      return known?.window === window && known.displayOnly === displayOnly
+        ? state
+        : {
+            externalContextWindows: {
+              ...state.externalContextWindows,
+              [checkpoint]: { window, displayOnly },
+            },
+          };
     }),
   setThreadContextUsage: (threadId, usage) =>
     set((state) => {

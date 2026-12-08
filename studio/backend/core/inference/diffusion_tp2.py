@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-process tensor parallelism of a DiT over two cards (opt-in UNSLOTH_DIFFUSION_TP=1; Krea 2 also engages
-it with the env unset when its Automatic plan would stream the denoiser from host memory, ``=0`` turns that off).
+"""Single-process tensor parallelism of a DiT over two cards (UNSLOTH_DIFFUSION_TP=1; ``=0`` disables auto-engage).
 
 Megatron split of every block: q/k/v and the MLP input layers by output rows (each card its heads and its share
 of the hidden width), attention out-proj and MLP out by input channels, one all-reduce after each. One Python
@@ -37,8 +36,7 @@ HOSTSWAP_SIZES = 2
 TP_ATTR = "_unsloth_tp2"
 _KREA2 = "Krea2Transformer2DModel"
 _DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
-# Engaged without the env when the load would otherwise stream the denoiser from host memory (``auto_wanted``)
-_AUTO_DITS = frozenset({_KREA2})
+_AUTO_DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
 _COLUMN = ("attn.to_q", "attn.to_k", "attn.to_v", "img_mlp.gate_layer", "img_mlp.proj")
 _ROW = ("attn.to_out.0", "img_mlp.out")
 # Krea 2: GQA q / k / v and the sigmoid output gate by heads, SwiGLU gate / up by width; out-proj / down by input
@@ -772,12 +770,7 @@ def _stack_class():
             eager. Reached via ``compile_repeated_blocks`` or at install when the blocks were compiled already."""
             import torch
 
-            if (os.environ.get(TP_COMPILE_ENV) or "").strip().lower() not in (
-                "1",
-                "on",
-                "true",
-                "yes",
-            ):
+            if not stages_compile():
                 return
             kw = dict(kwargs)
             object.__setattr__(
@@ -1343,6 +1336,13 @@ def place_atomically(
                 delattr(pipe, "_unsloth_tp2")
         raise
     commit(tr, logger)
+    try:
+        from .diffusion_multigpu import note_tensor_parallel
+        record = getattr(tr, TP_ATTR, None)
+        note_tensor_parallel(pipe, (record or {}).get("devices") or ())
+    except Exception as exc:  # noqa: BLE001 - status only
+        if logger is not None:
+            logger.warning("diffusion.tp2: placement status not updated: %s", exc)
     return out, plan
 
 
@@ -1364,6 +1364,29 @@ def is_installed(transformer: Any) -> bool:
     return getattr(transformer, TP_ATTR, None) is not None
 
 
+def stages_compile() -> bool:
+    return (os.environ.get(TP_COMPILE_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def stages_uncompiled(transformer: Any) -> bool:
+    if not is_installed(transformer):
+        return False
+    stack = _stack(transformer)
+    return stack is None or not bool(getattr(stack, "compiled", False))
+
+
+def shard_attentions(transformer: Any) -> list:
+    stack = _stack(transformer) if is_installed(transformer) else None
+    if stack is None:
+        return []
+    return [
+        blk.attn
+        for card in stack.shards()
+        for blk in card
+        if getattr(blk, "attn", None) is not None
+    ]
+
+
 def status(transformer: Any) -> Optional[dict]:
     rec = getattr(transformer, TP_ATTR, None)
     if rec is None:
@@ -1380,7 +1403,10 @@ def status(transformer: Any) -> Optional[dict]:
 
 def _card_free_total_mib(device: Any) -> tuple:
     import torch
-    free, total = torch.cuda.mem_get_info(device)
+
+    from utils.hardware import trusted_mem_get_info
+
+    free, total = trusted_mem_get_info(device, module = torch.cuda)
     return int(free // 2**20), int(total // 2**20)
 
 
@@ -1438,10 +1464,21 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         stream_transformer = False,
         stream_text_encoders = bool(getattr(plan, "stream_text_encoders", False) or offloads),
         resident_transformer_mib = None,
+        **(
+            {"resident_text_encoder_mib": None}
+            if hasattr(plan, "resident_text_encoder_mib")
+            else {}
+        ),
         secondary_ordinal = None,
         secondary_components = None,
         layer_split = None,
         fallback_plan = None,
+        # the shards take the second card: nothing parks beside them there
+        **(
+            {"parked_ordinal": None, "parked_components": None}
+            if hasattr(plan, "parked_ordinal")
+            else {}
+        ),
         reasons = tuple(plan.reasons)
         + (f"denoiser tensor parallel over {', '.join(record['devices'])}",),
     )

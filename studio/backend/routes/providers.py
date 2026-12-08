@@ -254,6 +254,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
             else None
         ),
         shared = bool(row.get("shared")),
+        request_usage = bool(row.get("request_usage")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -498,6 +499,7 @@ async def create_provider_config(
             reasoning_config = payload.reasoning_config,
             extra_headers = payload.extra_headers,
             shared = payload.shared,
+            request_usage = payload.request_usage,
             auto_compact_tokens = payload.auto_compact_tokens,
             compaction_mode = payload.compaction_mode,
             auto_compact_percent = payload.auto_compact_percent,
@@ -611,6 +613,7 @@ async def update_provider_config(
         "reasoning_config",
         "extra_headers",
         "shared",
+        "request_usage",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -652,6 +655,7 @@ async def update_provider_config(
             manual_models = manual_models,
             api_type = payload.api_type,
             shared = payload.shared,
+            request_usage = payload.request_usage,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
@@ -691,11 +695,12 @@ async def update_provider_config(
         reasoning_config = existing.get("reasoning_config"),
         extra_headers = existing.get("extra_headers") or {},
         shared = bool(existing.get("shared")),
+        request_usage = bool(existing.get("request_usage")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared"):
+        if field in ("is_enabled", "shared", "request_usage"):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -1543,6 +1548,11 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     return [name for name in values if isinstance(name, str) and name]
 
 
+def _ollama_embedding_only(model: dict) -> bool:
+    names = _model_capability_names(model) or []
+    return "embedding" in names and "completion" not in names
+
+
 async def _catalog_window(row: dict, model: str, request: Optional[Request]) -> Optional[int]:
     # A hosted listing needs the key: same gate as the chat path (UI session or the `unsloth start` key).
     from routes.inference import _request_may_use_saved_provider_key
@@ -1735,6 +1745,8 @@ async def list_provider_models(
             denylist = info.get("model_id_denylist")
             if denylist is not None:
                 models = [m for m in models if not denylist.search(m.get("id", ""))]
+        if payload.provider_type == "ollama":
+            models = [m for m in models if not _ollama_embedding_only(m)]
         if shared_models is not None:
             models = [m for m in models if m.get("id", "") in shared_models]
         limit = info.get("model_id_limit")

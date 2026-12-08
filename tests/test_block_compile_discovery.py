@@ -269,6 +269,7 @@ def test_skip_list_still_applies(monkeypatch):
 @pytest.mark.parametrize("forced", [False, True])
 def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
     M = _load()
+    monkeypatch.setattr(M, "_SKIP_UNLESS_FORCED", {"Qwen4MoeTextDecoderLayer"})
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
@@ -287,12 +288,15 @@ def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
         assert wrapped == ["Qwen3NextDecoderLayer"]
         assert not getattr(Qwen4.forward, M._MARK, False)
         assert out.count("Qwen4MoeTextDecoderLayer is not block compiled") == 1
+        # The reason, not the override that brings the CheckpointError back.
+        assert "CheckpointError" in out and "UNSLOTH_BLOCK_COMPILE=1" not in out
         assert M._class_stats("Qwen4MoeTextDecoderLayer")["skipped"] == 2
         assert all(l.__dict__["_unsloth_block_mode"] == M._OFF for l in text.layers[:2])
 
 
 def test_qwen4_moe_gate_after_forced_load(monkeypatch):
     M = _load()
+    monkeypatch.setattr(M, "_SKIP_UNLESS_FORCED", {"Qwen4MoeTextDecoderLayer"})
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
@@ -309,11 +313,17 @@ def test_qwen4_moe_gate_after_forced_load(monkeypatch):
     assert second.layers[0].__dict__["_unsloth_block_mode"] == M._OFF
 
 
-def test_qwen4_moe_gate_names_the_transformers_class():
-    modeling = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+def test_qwen4_moe_layer_block_compiled_by_default(monkeypatch, capsys):
     M = _load()
-    assert M._SKIP_UNLESS_FORCED == {"Qwen4MoeTextDecoderLayer"}
-    assert hasattr(modeling, "Qwen4MoeTextDecoderLayer")
+    assert "Qwen4MoeTextDecoderLayer" not in M._SKIP_UNLESS_FORCED
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    Qwen4 = _layer_class("Qwen4MoeTextDecoderLayer")
+    text = _Embed()
+    text.layers = torch.nn.ModuleList([Qwen4(), Qwen4()])
+    assert M.patch_block_compile(text) == ["Qwen4MoeTextDecoderLayer"]
+    assert "is not block compiled" not in capsys.readouterr().out
 
 
 def test_cache_limit_covers_every_layer_kind(monkeypatch):

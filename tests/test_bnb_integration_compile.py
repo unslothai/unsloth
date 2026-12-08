@@ -126,13 +126,16 @@ def _dynamo_traces_params4bit():
 
 
 def _eager_rows_on_bnb(bsz):
-    """gfx1151 eager 2-16 rows run bitsandbytes' matmul, compiled code dequantizes: equal to rounding only."""
-    return (
-        torch.version.hip is not None
-        and 2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
+    """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
+    rounding only: each arch rule's rows (gfx1151 2-512)."""
+    device = torch.device(DEVICE)
+    if not (
+        2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
         and bool(U._BNB_GEMM_4BIT)
-        and U._bnb_gemm_4bit_device_ok(torch.device(DEVICE))
-    )
+        and U._bnb_gemm_4bit_device_ok(device)
+    ):
+        return False
+    return bsz <= U._bnb_gemm_4bit_device_rule(device)[0]
 
 
 def _assert_compiled_matches(
@@ -493,6 +496,7 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
 def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bsz):
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
     _, block = _lora_block(dtype = torch.float16)
     fn = lambda x: U.fast_linear_forward(block.o_proj, x)
@@ -557,7 +561,12 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
     if bnb_gemm:
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
+        monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        monkeypatch.setattr(
+            U, "_bnb_gemm_4bit_device_rule", lambda device: U._BNB_GEMM_4BIT_OTHER_RULE
+        )
         matmul_4bit = U.bnb.matmul_4bit
         monkeypatch.setattr(
             U.bnb, "matmul_4bit", lambda *a, **k: calls.append(1) or matmul_4bit(*a, **k)
@@ -667,3 +676,54 @@ def test_compiled_lora_mlp_backward_never_reads_stale_memory(mlp):
         timeout = 600,
     )
     assert "NONFINITE 0" in run.stdout, run.stdout[-2000:] + run.stderr[-3000:]
+
+
+@pytest.mark.parametrize("rows", [1, 2, 8])
+@pytest.mark.parametrize("supplied", [False, True])
+def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, supplied):
+    # Raw-pointer decode kernels drop tangents; an out= matmul rejects a dual.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", U._BNB_GEMM_4BIT_DTYPES)
+    monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.cuda.current_device(), 4)
+    monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
+    x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)
+    tangent = torch.randn_like(x)
+    out = torch.empty_like(x) if supplied else None
+    with torch.no_grad():
+        expected = proj(tangent).float()  # bias-free: the JVP is the layer applied to the direction
+        with fwAD.dual_level():
+            y = U.fast_linear_forward(proj, fwAD.make_dual(x, tangent), out = out)
+            dy = fwAD.unpack_dual(y).tangent
+            assert dy is not None
+            rel = ((dy.float() - expected).norm() / expected.norm()).item()
+    assert rel < 1e-2, rel
+
+
+def test_compiled_nf4_prefill_forward_ad_keeps_the_base_tangent(nf4_kernels):
+    # The opaque NF4 matmul has no forward-mode rule: under forward AD the compiled prefill keeps the base tangent.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = CDTYPE)
+    proj = block.o_proj
+    x = torch.randn(2, 3, 256, dtype = CDTYPE, device = DEVICE)
+    dx = torch.randn_like(x)
+
+    def tangent_of(primal, direction):
+        y = U.fast_linear_forward(proj, fwAD.make_dual(primal, direction))
+        return fwAD.unpack_dual(y).tangent
+
+    with torch.no_grad():
+        expected = proj(dx).float()  # bias-free: the JVP is the layer applied to the direction
+        torch._dynamo.reset()
+        compiled = torch.compile(tangent_of, fullgraph = True, backend = "aot_eager")
+        with fwAD.dual_level():
+            tangent = compiled(x, dx)
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel
