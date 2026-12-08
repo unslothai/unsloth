@@ -4221,6 +4221,9 @@ VOCAB_PARALLEL_CALLS = {
 }
 # Live vocab-parallel heads: lets an RL scorer handed only a (cast) weight find its module, and so its LoRA.
 _VOCAB_HEADS = weakref.WeakSet()
+# cast weight -> head, so a scorer's cached fp32 copy is matched once.
+_VOCAB_CASTS = weakref.WeakKeyDictionary()
+_VOCAB_ORDER = [0]
 _VOCAB_LOGPROB_ENV = "UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 _VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
@@ -4360,6 +4363,8 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     head.__dict__["_unsloth_vocab_rows"] = (rank * (vocab // tp), vocab // tp, vocab)
     head.__dict__[_VOCAB_PARALLEL] = True
     head.forward = types.MethodType(_vocab_head_forward, head)
+    _VOCAB_ORDER[0] += 1
+    head.__dict__["_unsloth_vocab_order"] = _VOCAB_ORDER[0]
     _VOCAB_HEADS.add(head)
     install_vocab_parallel_rl_scorers()
     return head
@@ -4590,7 +4595,9 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
     """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
 
     @staticmethod
-    def forward(ctx, z, local_target, owned, group, vocab, want):
+    def forward(ctx, z, raw_target, owned, group, vocab, want):
+        # raw_target: target id - this rank's first id (may fall outside the slice).
+        local_target = torch.where(owned, raw_target, 0)
         with torch.no_grad():
             m = _all_reduce_max(z.amax(-1), group)
             m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
@@ -4610,6 +4617,9 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 parts.append((e * e).sum(-1))
             if want["is_top1"]:
                 parts.append((owned & (d_target == 0)).to(z.dtype))
+                # argmax takes the lowest id among tied maxima: count maxima before the target.
+                cols = torch.arange(z.shape[-1], device = z.device)
+                parts.append((at_max & (cols < raw_target.unsqueeze(-1))).sum(-1).to(z.dtype))
             stats = _all_reduce_sum(torch.stack(parts), group)
             total = stats[0] + stats[1]
             log_s = torch.log1p(stats[0] + (stats[1] - 1))
@@ -4628,7 +4638,7 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 lssp = torch.log(stats[k]) - 2 * log_s
                 k += 1
             if want["is_top1"]:
-                top1 = stats[k] > 0
+                top1 = (stats[k] > 0) & (stats[k + 1] == 0)
         ctx.save_for_backward(z, m, log_s, entropy, logp, local_target, owned)
         ctx.mark_non_differentiable(mean, lssp, top1)
         ctx.set_materialize_grads(False)
@@ -4675,9 +4685,7 @@ def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, voc
         z = z / temperature
     local = targets - lo
     owned = (local >= 0) & (local < width)
-    return _VocabParallelSoftmaxStats.apply(
-        z, torch.where(owned, local, 0), owned, group, vocab, want
-    )
+    return _VocabParallelSoftmaxStats.apply(z, local, owned, group, vocab, want)
 
 
 def vocab_parallel_log_probs_and_entropy(
@@ -4760,33 +4768,65 @@ def vocab_parallel_log_probs_and_entropy(
     return logp.reshape(lead)
 
 
-def _same_first_row(own, weight):
+def _same_values(
+    own,
+    weight,
+    rows = 4096,
+):
     # a dtype cast of the weight keeps its values; an unrelated same-layout DTensor does not.
     a, b = _local(own), _local(weight)
-    if a.shape[0] == 0:
-        return True
     with torch.no_grad():
-        return bool(torch.equal(a[:1].to(b.dtype), b[:1]))
+        return all(
+            torch.equal(a[i : i + rows].to(b.dtype), b[i : i + rows])
+            for i in range(0, a.shape[0], rows)
+        )
+
+
+def _head_lora_active(head):
+    if "lora_A" not in head._modules or getattr(head, "disable_adapters", False):
+        return False
+    return any(name in head.lora_A for name in head.active_adapters)
 
 
 def vocab_parallel_head_for(weight):
     if weight is None or not _is_dtensor(weight):
         return None
-    matches = []
-    for head in list(_VOCAB_HEADS):
-        if not vocab_parallel_active(head):
-            continue
-        own = _weight(head)[0]
-        if own is weight:
+    heads = sorted(
+        (h for h in list(_VOCAB_HEADS) if vocab_parallel_active(h)),
+        key = lambda h: h.__dict__.get("_unsloth_vocab_order", 0),
+    )
+    for head in heads:
+        if _weight(head)[0] is weight:
             return head
-        if (
-            tuple(own.shape) == tuple(weight.shape)
-            and own.device_mesh == weight.device_mesh
-            and tuple(own.placements) == tuple(weight.placements)
-            and _same_first_row(own, weight)
-        ):
-            matches.append(head)
-    return matches[0] if len(matches) == 1 else None
+    cached = _VOCAB_CASTS.get(weight)
+    if cached is not None and vocab_parallel_active(cached):
+        return cached
+    layout = [
+        h
+        for h in heads
+        if tuple(_weight(h)[0].shape) == tuple(weight.shape)
+        and _weight(h)[0].device_mesh == weight.device_mesh
+        and tuple(_weight(h)[0].placements) == tuple(weight.placements)
+    ]
+    if not layout:
+        return None
+    # A cast (fp32 scorer copy) carries the head's values; every tp rank must pick the same head, so the
+    # per-rank verdicts are min-reduced (layout is identical on every rank: heads are registered SPMD).
+    flags = torch.tensor(
+        [float(_same_values(_weight(h)[0], weight)) for h in layout],
+        device = _local(weight).device,
+    )
+    flags = -_all_reduce_max(-flags, layout[0].__dict__["_unsloth_tp_group"])
+    matches = [h for h, f in zip(layout, flags.tolist()) if f > 0.5]
+    if not matches:
+        return None
+    if len(matches) > 1 and any(_head_lora_active(h) for h in matches):
+        raise RuntimeError(
+            "Unsloth: a cast lm_head weight matches several vocab-parallel heads with different LoRA "
+            "adapters; pass the head's own weight to the scorer."
+        )
+    _VOCAB_CASTS[weight] = matches[0]
+    return matches[0]
 
 
 def vocab_parallel_full_weight(head, dtype = None):
@@ -4823,9 +4863,11 @@ def _vocab_scorer_dtype(
     weight,
     fp32 = False,
 ):
+    if fp32 is True:
+        return torch.float32
     if _weight(head)[0].dtype == torch.float32:
         return None
-    if fp32 is True or weight.dtype == torch.float32:
+    if weight.dtype == torch.float32:
         return torch.float32
     return None
 
@@ -5004,14 +5046,21 @@ def _vocab_kernel_wrapper(original, native):
     if getattr(original, "_unsloth_vocab_parallel", False):
         return original
 
+    signature = inspect.signature(original)
+    weight_name = list(signature.parameters)[1]
+
+    # native takes the original's parameter names, so keyword calls bind the same way.
     @functools.wraps(original)
-    def kernel(hidden, weight, *args, **kwargs):
+    def kernel(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        weight = bound.arguments[weight_name]
         head = vocab_parallel_head_for(weight)
         if head is None:
-            return original(hidden, weight, *args, **kwargs)
+            return original(*args, **kwargs)
         if _vocab_logprobs_enabled():
-            return native(hidden, weight, *args, **kwargs)
-        return original(hidden, vocab_parallel_full_weight(head, weight.dtype), *args, **kwargs)
+            return native(*args, **kwargs)
+        bound.arguments[weight_name] = vocab_parallel_full_weight(head, weight.dtype)
+        return original(*bound.args, **bound.kwargs)
 
     kernel._unsloth_vocab_parallel = True
     return kernel

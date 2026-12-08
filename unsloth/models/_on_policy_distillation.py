@@ -535,6 +535,7 @@ def _vocab_parallel_route(model):
         or head._forward_hooks
         or head._forward_pre_hooks
         or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
     ):
         return None
     transforms = _unsloth_pref_logit_transforms(unwrapped)

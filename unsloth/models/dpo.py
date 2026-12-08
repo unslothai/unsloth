@@ -20,6 +20,7 @@ __all__ = [
 
 import inspect
 import os
+import sys
 import weakref
 
 import torch
@@ -145,7 +146,16 @@ def _vocab_parallel_head(unwrapped, head):
     weight = getattr(head, "weight", None)
     if type(weight).__name__ != "DTensor" or _global_module_hooks():
         return None
-    if head._forward_hooks or head._forward_pre_hooks or head._backward_hooks:
+    if (
+        head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    # FSDP2 swaps the head's parameter during unshard, so a weight captured before the forward goes stale.
+    is_fsdp2 = getattr(sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+    if callable(is_fsdp2) and is_fsdp2(unwrapped):
         return None
     config = getattr(unwrapped, "config", None)
     for holder in (config, getattr(config, "text_config", None)):

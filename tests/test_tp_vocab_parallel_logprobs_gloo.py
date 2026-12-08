@@ -341,13 +341,41 @@ def _case_scorers(rank, world, tmp, head):
     owned = (local >= 0) & (local < width)
     want = {"entropy": True, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": False}
     _, entropy, *_ = tpn._VocabParallelSoftmaxStats.apply(
-        z, torch.where(owned, local, 0), owned, vp_head.__dict__["_unsloth_tp_group"], 4, want
+        z, local, owned, vp_head.__dict__["_unsloth_tp_group"], 4, want
     )
     entropy.sum().backward()
     z64 = z_full.double().requires_grad_(True)
     p64 = torch.log_softmax(z64, -1)
     (-(p64.exp() * p64).sum()).backward()
     out["entropy_grad"] = (z.grad.double(), z64.grad[:, rank * width : (rank + 1) * width])
+
+    # Tied maxima: argmax takes the lowest id, so only target 0 of [1, 0 | 1, 0] is top-1.
+    want = {"entropy": False, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": True}
+    z_tie = torch.tensor([[1.0, 0.0, 1.0, 0.0]] * 2)[:, rank * width : (rank + 1) * width]
+    tie_targets = torch.tensor([0, 2])
+    tie_local = tie_targets - rank * width
+    tie_owned = (tie_local >= 0) & (tie_local < width)
+    out["tie_top1"] = tpn._VocabParallelSoftmaxStats.apply(
+        z_tie, tie_local, tie_owned, vp_head.__dict__["_unsloth_tp_group"], 4, want
+    )[4]
+
+    # Keyword calls bind like the zoo helpers' own signatures, on sharded and dense weights.
+    with torch.no_grad():
+        kw = preference_loss.fused_linear_token_logps(
+            hidden_states = h, lm_head_weight = weight, lm_head_bias = None, labels = t, mask = mask
+        )["per_token_logps"]
+        pos = preference_loss.fused_linear_token_logps(h, weight, None, t, mask)["per_token_logps"]
+        dense = preference_loss.linear_mean_logits(hidden_states = h, lm_head_weight = ref_weight())
+    out["keyword_calls"] = (kw, pos, dense.shape == t.shape)
+
+    # A backward pre-hook on the head also keeps GRPO and DPO on the head's own forward.
+    handle = vp_head.register_full_backward_pre_hook(lambda mod, grad_output: grad_output)
+    try:
+        out["hooked_with_bwd_pre_hook"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
+        out["dpo_with_bwd_pre_hook"] = dpo._output_head(trainer, model)[1]
+    finally:
+        handle.remove()
+    out["explicit_fp32"] = tpn._vocab_scorer_dtype(vp_head, weight, True)
     return out
 
 
@@ -479,4 +507,9 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         _close(res["opd_terminal_tp"], res["opd_terminal_ref"], "opd terminal logps", rtol = 1e-4)
         assert res["hooked_with_hook"] is True
         assert res["head_for_cast"] is True and res["head_for_look_alike"] is None
+        assert res["tie_top1"].tolist() == [True, False]
+        kw, pos, dense_ok = res["keyword_calls"]
+        assert torch.equal(kw, pos) and dense_ok
+        assert res["hooked_with_bwd_pre_hook"] is True and res["dpo_with_bwd_pre_hook"] is None
+        assert res["explicit_fp32"] is torch.float32
         _close(*res["entropy_grad"], "confident-row entropy grad", rtol = 1e-4)
