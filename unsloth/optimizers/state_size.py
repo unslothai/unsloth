@@ -202,13 +202,14 @@ def state_bytes_fn(
         # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
         adamw_ids = _muon_adamw_ids(model, options)
-        eight_bit = bool(
-            options.get(
-                "momentum_8bit",
-                _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False),
-            )
+        muon = _sibling("muon")
+        explicit = options.get(
+            "momentum_8bit", _parsed_optim_args(muon, args).get("momentum_8bit", None)
         )
-        floor = _sibling("muon")._muon_8bit_min_numel() if eight_bit else 0
+        if explicit is None and "adamw_param_ids" in options:
+            explicit = False  # explicit optimizer kwargs without the flag: the class default
+        eight_bit = muon.resolve_momentum_8bit(args, model, explicit)
+        floor = muon._muon_8bit_min_numel() if eight_bit else 0
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
