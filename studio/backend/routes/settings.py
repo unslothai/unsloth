@@ -4663,40 +4663,6 @@ def update_remote_access_allow(
     return _remote_access_response(request)
 
 
-class ApiToolsPayload(BaseModel):
-    enable_tools: Optional[StrictBool] = None
-    enable_mcp: Optional[StrictBool] = None
-
-
-class ApiToolsResponse(BaseModel):
-    enable_tools: bool
-    enable_mcp: bool
-    default_enable_tools: bool
-    default_enable_mcp: bool
-
-
-@_owner_settings_router.get("/api-tools", response_model = ApiToolsResponse)
-def get_api_tools_settings(current_subject: str = Depends(get_current_subject)) -> ApiToolsResponse:
-    from utils.api_tools_settings import api_tools_status
-    return ApiToolsResponse(**api_tools_status())
-
-
-@_owner_settings_router.put("/api-tools", response_model = ApiToolsResponse)
-def update_api_tools_settings(
-    payload: ApiToolsPayload, current_subject: str = Depends(get_current_subject)
-) -> ApiToolsResponse:
-    from utils.api_tools_settings import api_tools_status, set_api_tools
-
-    set_api_tools(tools = payload.enable_tools, mcp = payload.enable_mcp)
-    logger.info(
-        "settings.api_tools_updated subject=%s tools=%s mcp=%s",
-        current_subject,
-        payload.enable_tools,
-        payload.enable_mcp,
-    )
-    return ApiToolsResponse(**api_tools_status())
-
-
 class LanAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 

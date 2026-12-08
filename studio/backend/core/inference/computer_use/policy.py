@@ -232,7 +232,6 @@ def coordinate_mode(model: Any, encoder: Optional[str] = None) -> str:
 
 def host_problem() -> Optional[str]:
     from auth.policy import full_access_permitted
-
     # The operator's flag alone: a tunnel's tool-call pause is explained by the reachability message below.
     from state.tool_policy import get_cli_tool_policy
     from utils.account_context import via_api_key_context

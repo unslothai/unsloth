@@ -244,19 +244,8 @@ def get_cli_tool_policy() -> Optional[bool]:
     return _tool_policy
 
 
-def _api_blocks_tools() -> bool:
-    """Requests that came in through an API key get no tools while "Enable tools" is off for the API."""
-    from utils.account_context import via_api_key_context
-
-    if not via_api_key_context():
-        return False
-    from utils.api_tools_settings import api_tools_enabled
-
-    return not api_tools_enabled()
-
-
 def get_tool_policy() -> Optional[bool]:
-    if _force_disabled.get() or _tunnel_blocks_tools() or _api_blocks_tools():
+    if _force_disabled.get() or _tunnel_blocks_tools():
         return False
     return _tool_policy
 

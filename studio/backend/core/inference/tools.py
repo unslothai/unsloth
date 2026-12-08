@@ -15294,22 +15294,9 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     )
 
 
-def _api_mcp_blocked() -> bool:
-    """An API-key request gets no MCP tools until "Enable MCP" is on for the API."""
-    from utils.account_context import via_api_key_context
-
-    if not via_api_key_context():
-        return False
-    from utils.api_tools_settings import api_mcp_enabled
-
-    return not api_mcp_enabled()
-
-
 async def get_enabled_mcp_tools(
     include_stdio: bool = True, server_ids: set[str] | None = None
 ) -> list[dict]:
-    if _api_mcp_blocked():
-        return []
     # keep the SQLite-backed server list off the event loop.
     servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
@@ -15383,7 +15370,7 @@ async def mcp_search_tools(
 ) -> list[dict]:
     from state.tool_policy import get_tool_policy
 
-    if get_tool_policy() is False or _api_mcp_blocked():
+    if get_tool_policy() is False:
         return []
     await get_enabled_mcp_tools(include_stdio = include_stdio, server_ids = server_ids)
     servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))

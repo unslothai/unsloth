@@ -40,7 +40,6 @@ import { KeyRevealCard } from "../components/key-reveal-card";
 import { CorsOriginsLink } from "../components/cors-origins-link";
 import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
 import { ModelAliasesSection } from "../components/model-aliases-section";
-import { ApiToolsRows } from "../components/api-tools-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
 import { ModelMemorySection } from "../components/model-memory-section";
 import { RemoteAccessSection } from "../components/remote-access-section";
@@ -330,10 +329,6 @@ export function ApiKeysTab() {
       {isOwner ? (
         <>
           <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
-
-          <SettingsSection title="Tools">
-            <ApiToolsRows />
-          </SettingsSection>
 
           <ModelMemorySection variant="api" />
 
