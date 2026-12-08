@@ -846,16 +846,30 @@ def test_tool_results_match_the_ui_serializer(name, result, sent):
     assert trace.messages[2].text == sent
 
 
-def test_claude_read_unwraps_only_when_imported_from_claude():
-    result = {"text": "file", "images": [_PNG], "extra": 1}
-    rows = lambda meta: [
-        _row("u", "user", _text("go"), None, 1),
-        _row("a", "assistant", [_call("k", "Read", result)], "u", 2, metadata = meta),
-    ]
-    assert (
-        session_to_trace({"id": "t"}, rows({"importedFrom": "claude"})).messages[2].text == "file"
+def test_saved_tool_result_numbers_match_browser_replay():
+    result = {"values": [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]}
+    _native_thread(
+        "numbers",
+        [
+            _row("u", "user", _text("go"), None, 1),
+            _row("a", "assistant", [_call("k", "measure", result)], "u", 2),
+        ],
     )
-    assert session_to_trace({"id": "t"}, rows({})).messages[2].text.startswith('{"text":"file"')
+    tool = load_session_trace("numbers").messages[-1]
+    assert tool.role == "tool"
+    assert tool.text == '{"values":[1700000000000000000,-9007199254740992,1e+21,null,true,false]}'
+
+
+@pytest.mark.parametrize("metadata", [{}, {"importedFrom": "claude"}])
+@pytest.mark.parametrize("extra", [{}, {"extra": 1}])
+def test_read_tool_only_unwraps_bare_image_results(metadata, extra):
+    result = {"text": "file", "images": [_PNG], **extra}
+    rows = [
+        _row("u", "user", _text("go"), None, 1),
+        _row("a", "assistant", [_call("k", "Read", result)], "u", 2, metadata = metadata),
+    ]
+    expected = json.dumps(result, separators = (",", ":")) if extra else "file"
+    assert session_to_trace({"id": "t"}, rows).messages[2].text == expected
 
 
 def test_audio_attachment_is_flagged():

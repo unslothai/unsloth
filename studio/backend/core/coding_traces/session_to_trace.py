@@ -339,9 +339,7 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
     ui = _as_dict(result.get("ui")) if isinstance(result, dict) else {}
     if name.startswith("mcp__") and isinstance(ui.get("resourceUri"), str):
         result = result["text"] if isinstance(result.get("text"), str) else result
-    wire["content"] = _tool_text(
-        result, name, _as_dict(message.get("metadata")).get("importedFrom")
-    )
+    wire["content"] = _tool_text(result, name)
     suffix = _as_dict(part.get("provenance")).get("model_suffix")
     if isinstance(suffix, str) and suffix:
         wire["extra_content"] = {TOOL_MODEL_SUFFIX_KEY: suffix}
@@ -354,7 +352,7 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
     )
 
 
-def _tool_text(result: object, name: str, imported_from: object) -> str:
+def _tool_text(result: object, name: str) -> str:
     """serializeToolResultPart (chat-adapter.ts) minus the image envelope the trace leaves out."""
     if isinstance(result, str):
         return result or _EMPTY_TOOL_RESULT
@@ -362,7 +360,6 @@ def _tool_text(result: object, name: str, imported_from: object) -> str:
     image_tool = name in ("view_image", "computer", "browser_screenshot") or name.startswith(
         "mcp__"
     )
-    image_tool = image_tool or (name == "Read" and imported_from == "claude")  # isImageToolName
     searched = _search_images_result(result)
     if (
         (image and (image_tool or set(result) <= {"text", "images"}))
@@ -572,6 +569,12 @@ def _js_json(value: object) -> str:
         return "{" + ",".join(f"{_js_string(k)}:{_js_json(value[k])}" for k in keys) + "}"
     if isinstance(value, list):
         return "[" + ",".join(_js_json(v) for v in value) + "]"
+    if isinstance(value, int) and not isinstance(value, bool):
+        # The browser parses stored JSON numbers as doubles before serializing the result.
+        try:
+            value = float(value)
+        except OverflowError:
+            return "null"
     if isinstance(value, float):
         return _js_number(value) if math.isfinite(value) else "null"
     return _js_string(value) if isinstance(value, str) else json.dumps(value)
