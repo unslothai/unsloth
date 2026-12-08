@@ -49,6 +49,7 @@ const dictation = loadWithStubs<
     "./stt-errors": {},
     "./dictation-outcome": {},
     "./studio-web-speech-dictation-adapter": {},
+    "../voice/live-transcript": {},
   },
 );
 

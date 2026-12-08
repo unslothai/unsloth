@@ -304,6 +304,8 @@ test("recounts decline historical audio only when the selected model replays it"
   };
   const audioGuard = [
     "const modelVisibleMessage = (message) => message;",
+    "const withHeardNotes = (messages) => [...messages];",
+    "const withHeardCut = (message) => message;",
     "const useChatRuntimeStore = { getState: () => state };",
     "const isServedByLlamaCpp = ({ loadedIsGguf }) => loadedIsGguf;",
     "const isAbandonedAssistantTurn = (message) => message.id === 'abandoned';",

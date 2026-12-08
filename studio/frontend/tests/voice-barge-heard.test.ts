@@ -60,7 +60,8 @@ function storeWith(save: (record: unknown, options: unknown) => Promise<unknown>
       }),
     },
     "./research-message-sync": { RESEARCH_METADATA_KEYS: [] },
-    "./saved-context-usage": { withMessageRevision: (m: unknown) => m },
+    "./saved-context-usage": { revisionOf: () => 0, withMessageRevision: (m: unknown) => m },
+    "../gemini-thought-replay": { withoutGeminiContinuationReplay: (m: unknown) => m },
     "../voice/voice-loop-bridge": { clearPendingHeardCut, noteWrittenHeardCut: () => {}, pendingHeardCut, setPendingHeardCut },
   });
   return { mod, saves, ChatMessageProtectedError };

@@ -12,7 +12,6 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { audioCppSizeLabel } from "@/features/audio/audio-cpp-catalog";
 import { startSttDownload } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import {
   hfApiToken,

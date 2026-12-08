@@ -85,7 +85,8 @@ def test_the_speech_route_still_returns_the_raw_wav(monkeypatch):
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
 
     resp = TestClient(app).post(
-        "/v1/audio/speech", json = {"input": "hello", "model": "some/custom-tts"}
+        "/v1/audio/speech",
+        json = {"input": "hello", "model": "some/custom-tts", "response_format": "wav"},
     )
 
     assert resp.status_code == 200
