@@ -97,15 +97,21 @@ def coalesced_full_tensors(tensors, fallback = None):
         plan = None
         local = getattr(t, "_local_tensor", None)
         if enabled and not (t.requires_grad and torch.is_grad_enabled()):
-            on_mesh = local.device.type == t.device_mesh.device_type
-            if type(local) is torch.Tensor and local.layout == torch.strided and on_mesh:
+            if (
+                type(local) is torch.Tensor
+                and local.layout == torch.strided
+                and not local.is_meta
+                and local.device.type == t.device_mesh.device_type
+            ):
                 plan = _plan(t, orders)
         if plan is None:
             slow.append(i)
             continue
         group, world, coord, dim = plan
-        if dim is None:  # replicated
-            out[i] = t.to_local()
+        if (
+            dim is None
+        ):  # replicated; a plain view, as full_tensor() returns (to_local() keeps Parameter)
+            out[i] = local.view_as(local)
             continue
         if t.numel() == 0:
             out[i] = torch.empty(t.shape, dtype = t.dtype, device = local.device)
