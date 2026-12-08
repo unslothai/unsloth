@@ -64,6 +64,9 @@ def _modules(transformer: Any) -> list:
         attn = getattr(block, "attn", None)
         if attn is not None:
             out.append(attn)
+    from .diffusion_tp2 import shard_attentions
+
+    out.extend(m for m in shard_attentions(transformer) if all(m is not o for o in out))
     return out
 
 
@@ -386,5 +389,10 @@ def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
 
 def demote(pipe: Any) -> None:
     transformer = getattr(pipe, "transformer", None)
-    if transformer is not None and getattr(transformer, "__dict__", {}).get(_ATTR) is not None:
-        set_state(transformer, BG)
+    if transformer is None or getattr(transformer, "__dict__", {}).get(_ATTR) is None:
+        return
+    from .diffusion_tp2 import is_installed, stages_compile
+
+    if is_installed(transformer) and not stages_compile():
+        return
+    set_state(transformer, BG)
