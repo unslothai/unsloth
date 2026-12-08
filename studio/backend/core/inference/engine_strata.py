@@ -6,12 +6,15 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import sys
 from pathlib import Path
 
 from .engine_specs import Command, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
+# `strata launch --no-tui` prints its own downloads as "Downloading the model files: 12.3 of 66.4 GB".
+_DOWNLOADED_GB = re.compile(r"\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 # Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
@@ -156,6 +159,21 @@ class Strata(ServerEngine):
             return listens(process, port)
         except (OSError, ValueError, KeyError, TypeError, psutil.Error):
             return False
+
+    def download(self, line):
+        found = _DOWNLOADED_GB.search(line)
+        if found is None:
+            return None
+        done, total = (int(float(figure) * 1e9) for figure in found.groups())
+        return (min(done, total), total) if total > 0 else None
+
+    def progress(self, line):
+        if self.download(line) is not None:
+            return "downloading"
+        # "Downloading the engine… 40%" is not the weights loading.
+        if "loading" in line.lower().replace("downloading", ""):
+            return "loading_weights"
+        return None
 
     def ready(self, health, get) -> bool:
         return (
