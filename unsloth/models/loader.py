@@ -1352,11 +1352,16 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         model.__dict__.pop("_kernels_device", None)
     else:
         model._kernels_device = kernels_device
-    print(
+    line = (
         f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
         + ("Load once online, or pass" if offline else "Pass")
         + " use_kernels = False to skip this."
     )
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        # A non-ASCII cache path on a strict stdout (redirected Windows cp1252) must not fail the recovered load.
+        print(line.encode("ascii", "backslashreplace").decode("ascii"))
     return None
 
 

@@ -283,3 +283,16 @@ def test_patches_installed_on_import_rope_fix_outermost():
     ]
     kernels = calls.index("_patch_from_pretrained_offline_kernels")
     assert kernels < calls.index("_patch_from_pretrained_rope_fix")
+
+
+def test_message_unencodable_on_stdout_still_returns_the_model(patched, monkeypatch):
+    # A kernels cache path with non-ASCII characters, printed to a strict cp1252 stream (redirected Windows stdout).
+    import io
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding = "cp1252", errors = "strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    error = PermissionError("Permission denied: 'C:\\缓存\\kernels\\refs'")
+    model = patched(_raised_in_kernels_package(error)).from_pretrained("repo")
+    assert model.resets == 1
+    stream.flush()
+    assert b"Permission denied" in stream.buffer.getvalue()
