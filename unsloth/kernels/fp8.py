@@ -1291,6 +1291,26 @@ def _fp8_device_lacks_kernel(device):
     return torch.cuda.get_device_capability(device) < (8, 9)
 
 
+@functools.lru_cache(maxsize = None)
+def _rocm_fp8_mma_arch(device):
+    # CDNA3 / CDNA4 (gfx94x / gfx950) and RDNA4 (gfx12) have fp8 matrix cores; every other gfx arch emulates.
+    try:
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0].lower()
+    except Exception:
+        return False
+    return arch.startswith(("gfx94", "gfx95", "gfx12"))
+
+
+def _fp8_device_lacks_mma(device):
+    """True where an fp8 GEMM has no fp8 matrix cores to run on. Triton 3.5+ compiles fp8e4nv on every ROCm arch,
+    by emulation where the cores are missing, and torchao's block GEMM autotunes every candidate config for each
+    new row count, so a training step there only compiles (gfx1100 / gfx1151: no step in 40 minutes). Such a GEMM
+    runs as dequant + 16-bit matmul instead, as below sm89."""
+    if _fp8_device_lacks_kernel(device):
+        return True
+    return _is_rocm_torch(torch) and not _rocm_fp8_mma_arch(device)
+
+
 # gfx11: byte decoder measured 7.5x faster than the torch loop on gfx1151, bit-identical for bf16 / fp32.
 _HIP_FP8_BYTES_DEQUANT = os.environ.get("UNSLOTH_FP8_HIP_BYTES_DEQUANT", "1") != "0"
 
@@ -2071,8 +2091,13 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         if not weight.is_contiguous():
             weight = weight.contiguous()
 
-        if X.shape[-1] % block_size[1] != 0 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
-            # Odd hidden dim or pre-sm89 fp8 skips act_quant and gemm: dequant plus matmul, keeping the un-expanded scale
+        if (
+            X.shape[-1] % block_size[1] != 0
+            or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
+            or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
+        ):
+            # Odd hidden dim, pre-sm89 fp8 or no fp8 matrix cores (ROCm gfx11, gfx10, CDNA2) skips act_quant and
+            # gemm: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )
