@@ -100,7 +100,6 @@ function keepKeys(event: KeyboardEvent) {
   if (event.key !== "Escape") event.stopPropagation();
 }
 
-// The model picker's row action: a 20px box whose hover wash is a circle drawn apart from it.
 const ROW_ACTION =
   "relative flex size-[calc(20px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground opacity-0 transition-[opacity,color] hover:text-foreground focus-visible:opacity-100 group-hover/enhance:opacity-100 group-data-[highlighted]/enhance:opacity-100 max-md:opacity-100 before:pointer-events-none before:absolute before:inset-0 before:rounded-full before:transition-colors before:content-[''] hover:before:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:before:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] [&>svg]:relative";
 
@@ -111,7 +110,6 @@ type Draft = {
   pinned?: boolean;
 };
 
-/** "+" menu entry that rewrites the composer draft with the model the chat is using. */
 export function PromptEnhanceSubmenu({
   inputRef,
   disabled,
@@ -119,7 +117,7 @@ export function PromptEnhanceSubmenu({
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   disabled: boolean;
-  /** Closes the whole "+" menu; Enter in a text field is not a menu selection. */
+  /** Closes the + menu: Enter in a field is not a menu selection. */
   onClose: () => void;
 }) {
   const aui = useAui();
@@ -141,7 +139,6 @@ export function PromptEnhanceSubmenu({
   const [describe, setDescribe] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // The app's floating thumb (as in the model picker) in place of the native bar.
   const describeRef = useRef<HTMLTextAreaElement | null>(null);
   const instructionRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -157,7 +154,6 @@ export function PromptEnhanceSubmenu({
     run(instruction, "Rewriting");
   };
 
-  // Two-line rows: the name, then what it does.
   const rowText = (o: PromptEnhanceOption) => (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{o.name}</span>
@@ -196,7 +192,7 @@ export function PromptEnhanceSubmenu({
           }),
       },
       { label: "Delete", icon: Delete02Icon, onClick: () => deleteOption(o) },
-      // Last, so Pin/Unpin sits where the at-rest pin shows.
+      // Last: Pin takes the at-rest pin's spot.
       {
         label: o.pinned ? "Unpin" : "Pin",
         icon: o.pinned ? PinOffIcon : PinIcon,
@@ -213,7 +209,6 @@ export function PromptEnhanceSubmenu({
         {rowText(o)}
         <span className="relative flex shrink-0 items-center gap-1">
           {o.pinned ? (
-            // Pinned reads at rest; the actions take its place on hover.
             <HugeiconsIcon
               icon={PinIcon}
               strokeWidth={1.75}
@@ -369,7 +364,7 @@ export function PromptEnhanceSubmenu({
                     value={describe}
                     onChange={(e) => setDescribe(e.target.value)}
                     onKeyDown={(e) => {
-                      // Expanded, Enter is a new line; Cmd/Ctrl+Enter runs it.
+                      // Enter adds a line; Cmd/Ctrl+Enter runs it.
                       if (
                         e.key === "Enter" &&
                         (e.metaKey || e.ctrlKey) &&
@@ -379,7 +374,6 @@ export function PromptEnhanceSubmenu({
                         runDescribed();
                       }
                     }}
-                    // Grows with the text up to the cap, then scrolls on a thin bar at the edge.
                     className="prompt-enhance-scroll min-h-28 max-h-[calc(200px*var(--ui-space-scale,1))] overflow-y-auto pr-9"
                   />
                   <ListScrollbar
@@ -420,7 +414,6 @@ export function PromptEnhanceSubmenu({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setExpanded((v) => !v)}
               >
-                {/* Same glyph as the composer's own expand control. */}
                 <svg
                   viewBox="0 0 20 20"
                   fill="none"
@@ -440,7 +433,6 @@ export function PromptEnhanceSubmenu({
             {BUILT_IN_ENHANCE_OPTIONS.map(builtIn)}
             {custom.length > 0 ? (
               <>
-                {/* Scrolls past a handful so a long list never outgrows the screen; pinned ones lead. */}
                 <div className="relative">
                   <div
                     ref={listRef}

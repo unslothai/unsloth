@@ -8789,7 +8789,6 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
 }
 
 
-/* Prompt enhancer: the draft breathes while the chat model rewrites it. */
 @keyframes prompt-enhance-breathe {
 	0%,
 	100% {
@@ -8810,9 +8809,7 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
 	}
 }
 
-/* Prompt enhancer fields and list draw the app's floating thumb (ListScrollbar) instead of the native
-   bar. !important beats the global `* { scrollbar-width: thin }` and the Windows restore rule; a native
-   bar here also squared off the rounded field's corner. */
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
 .prompt-enhance-scroll {
 	scrollbar-width: none !important;
 }

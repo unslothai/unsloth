@@ -7738,7 +7738,6 @@ const ComposerToolsMenu: FC<{
               Attach from Library
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            {/* Enhance prompt sits just above Saved prompts, or leads the list when that is pinned. */}
             {overflowPlusItems.includes("savedPrompts") ? null : enhancePromptNode}
             {overflowPlusItems.map((id) => (
               <Fragment key={id}>

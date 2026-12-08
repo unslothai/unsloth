@@ -47,11 +47,9 @@ type PromptEnhanceOptionsState = {
   ) => void;
   remove: (id: string) => void;
   togglePin: (id: string) => void;
-  /** Puts back a removed option at its old place (the delete toast's Undo). */
   restore: (option: PromptEnhanceOption, index: number) => void;
 };
 
-/** Pinned options first, each group in the order they were added. */
 export function orderEnhanceOptions(
   options: readonly PromptEnhanceOption[],
 ): PromptEnhanceOption[] {
@@ -61,7 +59,6 @@ export function orderEnhanceOptions(
   ];
 }
 
-/** A blank name falls back to the instruction's first few words. */
 export function defaultOptionName(instruction: string): string {
   const words = instruction.trim().split(/\s+/).filter(Boolean);
   const head = words.slice(0, 5).join(" ");
@@ -121,7 +118,7 @@ syncAcrossWindows(usePromptEnhanceOptions);
 
 export class PromptEnhanceError extends Error {}
 
-/** The model Chat would answer with: an external id as is, a local one only while it is served. */
+/** External ids as is; a local one only while it is served. */
 async function enhanceModel(signal: AbortSignal): Promise<string> {
   const { params, loadedModels, activeGgufVariant } =
     useChatRuntimeStore.getState();
@@ -170,7 +167,6 @@ export function visibleRewrite(raw: string): string {
   return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
 }
 
-/** Rewrites `draft` with the chat's model, reporting the text so far as it streams. */
 export async function enhancePrompt(
   draft: string,
   instruction: string,
