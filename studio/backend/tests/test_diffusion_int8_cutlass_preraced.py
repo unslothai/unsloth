@@ -261,8 +261,10 @@ def test_the_kill_switch_races_and_drops_unchanged_seeds(monkeypatch, card):
     monkeypatch.setenv(pre.PRERACED_ENV, "0")
     plan = _image_load(0, [_rec()])
     assert plan == {} and defer.status()["state"] == "pending"
-    assert table[CKEY] == {SKEY2: {"512": None, "4224": 1, "16384": None}}
-    assert SKEY not in table[CKEY + "|rows"] and pre.provenance_key(CKEY) not in table
+    # point by point: the re-raced points stay, the 512-row point still reading as seeded goes (and races again)
+    assert table[CKEY] == {SKEY2: {"4224": 1, "16384": None}}
+    assert SKEY not in table[CKEY + "|rows"] and table[CKEY + "|rows"][SKEY2] == [4224]
+    assert pre.provenance_key(CKEY) not in table
 
 
 def _restart(monkeypatch, kill = False):
@@ -288,8 +290,9 @@ def test_the_kill_switch_drops_seeds_after_a_lent_bucket_and_a_row_reorder(monke
     _restart(monkeypatch, kill = True)
     plan = _image_load(0, [_rec()])
     assert plan == {} and defer.status()["state"] == "pending"
-    assert SKEY not in table[CKEY] and SKEY not in table[CKEY + "|inherited"]
-    assert SKEY not in table[CKEY + "|rows"] and pre.provenance_key(CKEY) not in table
+    # the seeded points and the bucket lent from one go; the live-raced bucket is the card's own
+    assert table[CKEY][SKEY] == {"4608": 1} and SKEY not in table[CKEY + "|inherited"]
+    assert pre.provenance_key(CKEY) not in table
 
 
 def test_the_kill_switch_takes_effect_in_process(monkeypatch, card):
@@ -310,6 +313,7 @@ def test_the_provenance_record_stays_clear_of_the_cache_trim(monkeypatch, card):
     table: dict = {}
     _load(monkeypatch, table)
     _image_load(0, [_rec()])
+    monkeypatch.setattr(g8, "_CUT_CACHE_MAX", 8)
     table.update({f"other|{i}": {} for i in range(5)})
     _restart(monkeypatch)
     _image_load(0, [_rec()])
@@ -423,3 +427,48 @@ def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
         assert pre.stale_reasons(doc)
     finally:
         g8._sources_digest.cache_clear()
+
+
+def test_the_kill_switch_drops_seeds_after_the_card_raced_the_16384_row_point(monkeypatch, card):
+    """The shipped tables carry an unseen 16384-row point; the card racing it keeps that point only."""
+    _ship(
+        card, _doc(pre.seed_key(CKEY, 24), race = {SKEY: {"512": None, "4224": 8, "16384": "unseen"}})
+    )
+    table: dict = {}
+    _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    table[CKEY][SKEY]["16384"] = 2
+    (doc,) = pre.export(table, 24) or [None]
+    assert (
+        doc is None
+    )  # nothing raced here but the 16384-row point: no first point, nothing to ship
+    _restart(monkeypatch, kill = True)
+    _image_load(0, [_rec()])
+    assert table[CKEY][SKEY] == {"16384": 2}
+
+
+def test_the_kill_switch_applies_on_a_video_load(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    _image_load(0, [_rec()])
+    _restart(monkeypatch, kill = True)
+    g8._plan_or_defer(0, [_rec()], True, False)  # a video load races at load
+    assert SKEY not in table[CKEY] or table[CKEY][SKEY] != SEED_HIT
+    assert raced  # raced here, not served from the table
+
+
+def test_a_marker_row_bucket_is_not_shippable():
+    doc = _doc(
+        pre.seed_key(CKEY, 24),
+        race = {SKEY: {"512": None, "4224": 8, "16384": "unseen"}},
+        rows = {SKEY: [4224, 16384]},
+    )
+    assert not pre._valid(doc)
+
+
+@pytest.mark.parametrize("power", ["", "inf", "nan", "0"])
+def test_a_table_without_a_finite_power_limit_is_not_shippable(power):
+    doc = _doc(pre.seed_key(CKEY, 24))
+    doc["card"]["power_w"] = power
+    assert not pre._valid(doc)

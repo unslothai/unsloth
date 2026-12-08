@@ -1814,7 +1814,8 @@ def _plan_or_defer(
     missed: list = []
     try:
         import torch
-        if (
+
+        image_load = bool(
             recs
             and triton_gemm
             and not f16_card
@@ -1824,9 +1825,12 @@ def _plan_or_defer(
             and cutlass_wanted(torch.cuda.get_device_capability(index))
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
-        ):
-            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before)
-            _preraced_seed(index, logger)
+        )
+        if recs:
+            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
+            # only image loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load)
+        if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
