@@ -13,6 +13,7 @@ from packed_seq_lengths when such a tail exists. UNSLOTH_MOE_AUX_PACKED_MASK=0 t
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import threading
 
@@ -79,6 +80,10 @@ def install_statistics_load_balancing_loss(model) -> bool:
         if scope is None:
             return False
         current = scope.get("load_balancing_loss_func")
+        # Packing may have wrapped it already (another model of the class): swap underneath, keep the wrap.
+        packed = getattr(current, "_unsloth_packed_mask_original", None)
+        if packed is not None:
+            current = packed
         if getattr(current, "_unsloth_statistics_original", None) is not None:
             return True
         code = getattr(getattr(current, "__func__", current), "__code__", None)
@@ -91,7 +96,10 @@ def install_statistics_load_balancing_loss(model) -> bool:
             return False
         if not _statistics_match(current, num_experts, top_k):
             return False
-        scope["load_balancing_loss_func"] = _statistics_load_balancing_loss(current)
+        replacement = _statistics_load_balancing_loss(current)
+        if packed is not None:
+            replacement = _packed_mask_load_balancing_loss(replacement)
+        scope["load_balancing_loss_func"] = replacement
         return True
     except Exception:
         return False  # never block loading on a memory saving
@@ -103,6 +111,7 @@ def _packed_mask_enabled() -> bool:
 
 # (real tokens, row tokens) of the packed row the decoder last ran on in this thread, or None.
 _PACKED_ROWS = threading.local()
+_LOSS_PARAMETERS = ("gate_logits", "num_experts", "top_k", "attention_mask")
 
 
 def _packed_real_tokens(lengths):
@@ -139,6 +148,11 @@ def _record_packed_rows(inner, module, args, kwargs):
     return None
 
 
+def _clear_packed_rows(*_args, **_kwargs):
+    # Runs even when the forward raised, so a row never leaks into another forward's loss.
+    _PACKED_ROWS.value = None
+
+
 def _packed_mask_load_balancing_loss(original):
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -158,15 +172,43 @@ def _packed_mask_load_balancing_loss(original):
                 torch.is_tensor(g) and g.dim() == 2 and g.shape[0] == rows[1] for g in gate_logits
             )
         ):
-            real, total = rows
-            # Filler rows after the last document get weight 0, as an unpacked batch's padding does.
-            attention_mask = (torch.arange(total, device = gate_logits[0].device) < real).to(
-                torch.int64
-            )[None]
+            # The real-token prefix, as an unpacked batch counts it; slicing (not a mask) keeps transformers
+            # < 5.16's unmasked float32 reduction (its masked one divides by a float16-overflowing count).
+            gate_logits = tuple(g[: rows[0]] for g in gate_logits)
         return original(gate_logits, num_experts, top_k, attention_mask)
 
     load_balancing_loss_func._unsloth_packed_mask_original = original
     return load_balancing_loss_func
+
+
+def _takes_standard_arguments(fn) -> bool:
+    try:
+        parameters = tuple(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    return tuple(p.name for p in parameters) == _LOSS_PARAMETERS and all(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters
+    )
+
+
+def _router_loss_owner(model):
+    """The module whose forward calls load_balancing_loss_func: the CausalLM, or a composite (Qwen3.5 MoE)
+    that reads the coefficient from its text config."""
+    from ..context_parallel import _causal_lm, _forward_globals
+
+    inner = _causal_lm(model)
+    if inner is not None or not isinstance(model, torch.nn.Module):
+        return inner
+    for module in model.modules():
+        config = getattr(module, "config", None)
+        text = getattr(config, "text_config", None) or config
+        if getattr(text, "router_aux_loss_coef", None) is None:
+            continue
+        if isinstance(getattr(module, "model", None), torch.nn.Module) and (
+            _forward_globals(module) is not None
+        ):
+            return module
+    return None
 
 
 def install_packed_router_aux_mask(model) -> bool:
@@ -174,9 +216,9 @@ def install_packed_router_aux_mask(model) -> bool:
     if not _packed_mask_enabled():
         return False
     try:
-        from ..context_parallel import _causal_lm, _forward_globals
+        from ..context_parallel import _forward_globals
 
-        inner = _causal_lm(model)
+        inner = _router_loss_owner(model)
         decoder = getattr(inner, "model", None) if inner is not None else None
         if not isinstance(decoder, torch.nn.Module):
             return False
@@ -185,12 +227,18 @@ def install_packed_router_aux_mask(model) -> bool:
             return False
         current = scope.get("load_balancing_loss_func")
         if getattr(current, "_unsloth_packed_mask_original", None) is None:
+            # Families with other arguments (Doge: num_keys) keep their own loss.
+            if not _takes_standard_arguments(current):
+                return False
             scope["load_balancing_loss_func"] = _packed_mask_load_balancing_loss(current)
         if not getattr(decoder, "_unsloth_packed_rows_hook", False):
             decoder.register_forward_pre_hook(
                 functools.partial(_record_packed_rows, inner), with_kwargs = True
             )
             decoder._unsloth_packed_rows_hook = True
+        if not getattr(inner, "_unsloth_packed_rows_clear_hook", False):
+            inner.register_forward_hook(_clear_packed_rows, always_call = True)
+            inner._unsloth_packed_rows_clear_hook = True
         return True
     except Exception:
         return False

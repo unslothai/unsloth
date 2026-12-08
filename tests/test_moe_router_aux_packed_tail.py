@@ -201,3 +201,142 @@ def test_composes_with_statistics_wrapper():
     for a, b in zip(got_grads, want_grads):
         assert torch.allclose(a, b, rtol = 1e-5, atol = 1e-8)
         assert a[real:].abs().max() == 0
+
+
+def test_tail_is_sliced_not_masked(restore_globals):
+    """transformers < 5.16's masked path divides by a float16 count that overflows: hand the original the
+    real-token prefix and no mask."""
+    seen = []
+
+    def original(
+        gate_logits,
+        num_experts = None,
+        top_k = 2,
+        attention_mask = None,
+    ):
+        seen.append(([g.shape[0] for g in gate_logits], attention_mask))
+        return torch.zeros(())
+
+    fn = moe_router_aux._packed_mask_load_balancing_loss(original)
+    moe_router_aux._PACKED_ROWS.value = (21, 32)
+    fn(tuple(torch.randn(32, _E) for _ in range(3)), _E, _K, None)
+    assert seen == [([21, 21, 21], None)]
+
+
+def test_other_signatures_are_left_alone(restore_globals):
+    """A family whose loss takes extra arguments (num_keys) keeps its own function: no TypeError."""
+    model = _model()
+    scope = _forward_globals(model)
+    current = scope["load_balancing_loss_func"]
+
+    def five_args(
+        gate_logits,
+        num_experts = None,
+        num_keys = None,
+        top_k = 2,
+        attention_mask = None,
+    ):
+        return current(gate_logits, num_experts, top_k, attention_mask)
+
+    scope["load_balancing_loss_func"] = five_args
+    assert not _install(model)
+    assert scope["load_balancing_loss_func"] is five_args
+
+
+def test_failed_forward_does_not_leak_the_row(restore_globals):
+    """A forward that raises after the decoder ran leaves no packed row for the next loss on this thread."""
+    model = _model()
+    assert _install(model)
+    batch = _packed(_TAIL)
+    bad = dict(batch, labels = torch.zeros(1, 3, dtype = torch.long))
+    with pytest.raises(Exception):
+        model(**bad, output_router_logits = True)
+    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
+
+
+def test_composite_owner_reads_coefficient_from_text_config():
+    """A composite (Qwen3.5 MoE) has no router_aux_loss_coef attribute; the owner is the module whose
+    forward calls load_balancing_loss_func."""
+    from types import SimpleNamespace
+
+    class Composite(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(text_config = SimpleNamespace(router_aux_loss_coef = 0.01))
+            self.model = torch.nn.Linear(2, 2)
+
+        def forward(self, x):
+            return load_balancing_loss_func(x)  # noqa: F821  (only its name is inspected)
+
+    composite = Composite()
+    wrapper = torch.nn.Sequential(composite)
+    assert (
+        moe_router_aux._router_loss_owner(wrapper) is None
+    )  # no callable in this module's globals
+    globals()["load_balancing_loss_func"] = lambda g, n = None, k = 2, m = None: 0
+    try:
+        assert moe_router_aux._router_loss_owner(wrapper) is composite
+    finally:
+        del globals()["load_balancing_loss_func"]
+
+
+def test_statistics_install_after_packing_keeps_both(restore_globals):
+    """Packing installed first (one model) does not stop the statistics form for a later model."""
+    from transformers.models.qwen3_moe import modeling_qwen3_moe
+
+    model = _model()
+    scope = _forward_globals(model)
+    base = scope["load_balancing_loss_func"]
+    base = getattr(base, "_unsloth_packed_mask_original", base)
+    base = getattr(base, "_unsloth_statistics_original", base)
+    scope["load_balancing_loss_func"] = base
+    assert _install(model)
+    installed = moe_router_aux.install_statistics_load_balancing_loss(_model())
+    current = scope["load_balancing_loss_func"]
+    inner = current._unsloth_packed_mask_original
+    if "one_hot" in base.__code__.co_names:
+        assert installed and inner._unsloth_statistics_original is base
+    else:
+        assert not installed and inner is base
+    assert modeling_qwen3_moe is not None
+
+
+def test_context_parallel_shards_exclude_the_tail(monkeypatch):
+    """Under Ulysses cp the lengths stay global: each shard masks its tokens at or past their sum, so the
+    statistics summed over the shards equal one process's over the real rows."""
+    from types import SimpleNamespace
+
+    from unsloth import context_parallel
+    from unsloth.models.pp_native import _load_balancing_from_statistics, _router_statistics
+
+    real, total, size = 21, 32, 2
+    rows = total // size
+    g = torch.Generator().manual_seed(5)
+    logits = [torch.randn(total, _E, generator = g).requires_grad_(True) for _ in range(3)]
+    summed = []
+
+    class _Sum:
+        @staticmethod
+        def apply(stats, group):
+            summed.append(stats)
+            return stats
+
+    monkeypatch.setattr(context_parallel, "_SumOverGroup", _Sum)
+    fn = context_parallel._cp_load_balancing_loss(lambda *a: None)
+    for rank in range(size):
+        manager = SimpleNamespace(
+            router_aux_scale = 1.0,
+            size = size,
+            in_training_step = True,
+            packed_seq_lengths = torch.tensor(_LENS, dtype = torch.int32),
+            mesh = SimpleNamespace(get_local_rank = lambda r = rank: r, get_group = lambda: None),
+            real_token_mask = lambda n: None,
+        )
+        monkeypatch.setattr(context_parallel, "_ACTIVE_MANAGER", manager)
+        fn(tuple(t[rank * rows : (rank + 1) * rows] for t in logits), _E, _K, None)
+    want = _router_statistics(tuple(t[:real] for t in logits), _E, _K, None)
+    torch.testing.assert_close(summed[0] + summed[1], want)
+    torch.testing.assert_close(
+        _load_balancing_from_statistics(summed[0] + summed[1], _E),
+        _load_balancing_from_statistics(want, _E),
+    )
