@@ -208,6 +208,7 @@ from utils.openai_auto_switch_settings import (
     set_model_override,
     set_openai_auto_switch,
 )
+from utils import cors_settings
 from utils.keyless_api_access import (
     access_exposure,
     get_keyless_api_access_settings,
@@ -252,6 +253,7 @@ from utils.lan_access_settings import (
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
     remote_access_status,
+    set_remote_access_allowed,
     set_remote_access_auto_start,
     start_remote_access,
     stop_remote_access,
@@ -4548,12 +4550,20 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessAllowPayload(BaseModel):
+    tools: Optional[StrictBool] = None
+    mcp: Optional[StrictBool] = None
+
+
 class RemoteAccessResponse(BaseModel):
     state: Literal["off", "starting", "online", "stopping", "error"]
     url: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
     default_auto_start: bool = DEFAULT_REMOTE_ACCESS_AUTO_START
+    # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
+    allow_tools: bool = False
+    allow_mcp: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -4632,6 +4642,23 @@ def update_remote_access_auto_start(
         "settings.remote_access_auto_start_updated subject=%s enabled=%s",
         current_subject,
         payload.enabled,
+    )
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.put("/remote-access/allow", response_model = RemoteAccessResponse)
+def update_remote_access_allow(
+    request: Request,
+    payload: RemoteAccessAllowPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    set_remote_access_allowed(tools = payload.tools, mcp = payload.mcp)
+    logger.info(
+        "settings.remote_access_allow_updated subject=%s tools=%s mcp=%s",
+        current_subject,
+        payload.tools,
+        payload.mcp,
     )
     return _remote_access_response(request)
 
@@ -5022,6 +5049,80 @@ def update_keyless_api_access(
         access_exposure(request.app.state),
     )
     return _keyless_api_access_response(request)
+
+
+class CorsBlockedOrigin(BaseModel):
+    origin: str
+    since: float
+    last_seen: float
+
+
+class CorsOriginsPayload(BaseModel):
+    add: list[StrictStr] = []
+    remove: list[StrictStr] = []
+    allow_loopback: Optional[StrictBool] = None
+
+
+class CorsOriginsResponse(BaseModel):
+    restricted: bool
+    origins: list[str]
+    allow_loopback: bool
+    env_origins: list[str]
+    env_allow_loopback: bool
+    blocked: list[CorsBlockedOrigin]
+
+
+def _require_ui_session_for_cors(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(
+            status_code = 403,
+            detail = "Allowed web origins can only be changed from the Unsloth UI.",
+        )
+
+
+def _cors_origins_response(request: Request) -> CorsOriginsResponse:
+    origins, allow_loopback = cors_settings.saved_settings()
+    return CorsOriginsResponse(
+        restricted = bool(getattr(request.app.state, "cors_restricted", False)),
+        origins = list(origins),
+        allow_loopback = allow_loopback,
+        env_origins = cors_settings.env_origins(),
+        env_allow_loopback = cors_settings.env_allow_loopback(),
+        blocked = [CorsBlockedOrigin(**item) for item in cors_settings.blocked_origins()],
+    )
+
+
+@_owner_settings_router.get("/cors-origins", response_model = CorsOriginsResponse)
+def get_cors_origins(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    return _cors_origins_response(request)
+
+
+@_owner_settings_router.patch("/cors-origins", response_model = CorsOriginsResponse)
+def update_cors_origins(
+    request: Request,
+    payload: CorsOriginsPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    try:
+        origins, allow_loopback = cors_settings.update_settings(
+            add = payload.add, remove = payload.remove, allow_loopback = payload.allow_loopback
+        )
+    except cors_settings.CorsSettingsUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc))
+    logger.info(
+        "settings.cors_origins_updated subject=%s origins=%d allow_loopback=%s",
+        current_subject,
+        len(origins),
+        allow_loopback,
+    )
+    return _cors_origins_response(request)
 
 
 def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:

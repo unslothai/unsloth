@@ -2871,6 +2871,67 @@ def test_clarification_request_is_not_nudged(monkeypatch):
     assert content_texts and content_texts[-1] == clarification
 
 
+def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
+    proposal = (
+        "I've read every stack. Here's what I'd change:\n\n"
+        "1. **norish**: the healthcheck points at the wrong port.\n"
+        "2. **Labels**: none of the stacks have homepage labels yet.\n\n"
+        "I'll add `homepage.*` labels to each stack using `http://192.168.1.73:<port>` "
+        "unless you tell me which ones have proper domains. Want me to just discover "
+        "the ports from the stacks myself?\n\nGreen light? \U0001f6a6"
+    )
+    streams = [
+        [_tool_call_sse("web_search", {"query": "stack list"}, "call_stacks"), _done()],
+        [_sse({"content": proposal}), _done()],
+        [_tool_call_sse("web_search", {"query": "update stack"}, "call_update"), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "Stacks: norish, homepage, paperless.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Review my stacks and suggest fixes. Do not edit."}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS not in _status_texts(events)
+    assert len(payloads) == 2
+    assert len(executed) == 1
+    content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
+    assert content_texts and content_texts[-1].endswith("Green light? \U0001f6a6")
+
+
+def test_a_question_left_in_reasoning_is_still_nudged(monkeypatch):
+    streams = [
+        [_sse({"reasoning_content": "Let me check the docs. Is this option supported?"}), _done()],
+        [_tool_call_sse("web_search", {"query": "option docs"}, "call_docs"), _done()],
+        [_sse({"content": "It is supported."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "The option is supported.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Does the docs page list this option?"}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS in _status_texts(events)
+    assert len(executed) == 1
+
+
 def test_nudge_status_absent_when_nudging_is_disabled(monkeypatch):
     backend, payloads = _backend_and_payloads(monkeypatch, _nudge_then_search_streams())
     monkeypatch.setattr(
@@ -7778,6 +7839,234 @@ def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choi
         assert not any(e.get("type") == "tool_end" for e in events)
 
 
+_GEMMA4_TEMPLATE = (
+    Path(__file__).resolve().parent.parent / "assets" / "chat_templates" / "gemma-4.jinja"
+)
+# Older Gemma 4 templates, still embedded in many GGUFs, lack this branch.
+_GEMMA4_THOUGHT_AFTER_TOOL = (
+    "    {%- elif ns.prev_message_type == 'tool_response' and enable_thinking -%}\n"
+    "        {{- '<|channel>thought\\n' -}}\n"
+)
+_GEMMA4_THOUGHT_OFF_PREFILL = (
+    "        {%- if not enable_thinking -%}\n"
+    "            {{- '<|channel>thought\\n<channel|>' -}}\n"
+    "        {%- endif -%}\n"
+)
+_GEMMA4_SYSTEM_THINK = (
+    "    {%- if enable_thinking -%}\n"
+    "        {{- '<|think|>\\n' -}}\n"
+    "        {%- set ns.prev_message_type = 'think' -%}\n"
+    "    {%- endif -%}\n"
+)
+# Thinking set only in the system block; a tool result closes differently from a user message,
+# but the reply opens the same way after both.
+_FRESH_TURN_TEMPLATE = (
+    "<|start|>system<|message|>Reasoning: {{ 'high' if enable_thinking else 'low' }}<|end|>"
+    "{%- for m in messages if m.role in ('user', 'tool') -%}"
+    "{{ '<|start|>user<|message|>' + m.content + '<|end|>' if m.role == 'user' else '[' + m.content + ']' }}"
+    "{%- endfor -%}{% if add_generation_prompt %}<|start|>assistant{% endif %}"
+)
+
+
+def _apply_template_client(
+    template: str,
+    renders: list,
+    statuses = (),
+):
+    """httpx.Client stand-in answering /apply-template the way llama-server renders it."""
+    from transformers.utils.chat_template_utils import _compile_jinja_template
+
+    compiled = _compile_jinja_template(template)
+    statuses = list(statuses)
+
+    class _Response:
+        def __init__(self, status_code, prompt):
+            self.status_code = status_code
+            self._prompt = prompt
+
+        def json(self):
+            return {"prompt": self._prompt} if self.status_code == 200 else {}
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **kwargs):
+            assert url.endswith("/apply-template")
+            body = kwargs["json"]
+            messages = copy.deepcopy(body["messages"])
+            for message in messages:
+                for call in message.get("tool_calls") or ():
+                    call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+            if "thought probe" in messages[0]["content"]:
+                assert body["tools"], "a tool_use template is selected only with tools"
+                renders.append(body["chat_template_kwargs"])
+            status = statuses.pop(0) if statuses else 200
+            if status == "raise":
+                raise httpx.ReadTimeout("slow")
+            return _Response(
+                status,
+                compiled.render(
+                    messages = messages,
+                    tools = body.get("tools"),
+                    add_generation_prompt = body.get("add_generation_prompt", True),
+                    bos_token = "<bos>",
+                    # llama-server's own default when the request omits it.
+                    **{"enable_thinking": True, **body["chat_template_kwargs"]},
+                ),
+            )
+
+    return _Client
+
+
+def _gemma4_template(*removed: str) -> str:
+    template = _GEMMA4_TEMPLATE.read_text(encoding = "utf-8")
+    for branch in removed:
+        assert branch in template
+        template = template.replace(branch, "")
+    return template
+
+
+@pytest.mark.parametrize(
+    "template, enable_thinking, knowledge_base, injected, probed",
+    [
+        ((), True, False, True, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, False, False, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), False, False, True, False),
+        # Omitted: the server's default (on) decides.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), None, False, False, True),
+        # The knowledge-base search ends the prompt in a tool result either way.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, True, True, False),
+        # Thinking set only in the system block, as older E2B/E4B templates do.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL), True, False, False, True),
+        # Thinking changes nothing: nothing to lose.
+        (
+            (_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL, _GEMMA4_SYSTEM_THINK),
+            True,
+            False,
+            True,
+            True,
+        ),
+        (_FRESH_TURN_TEMPLATE, True, False, True, True),
+    ],
+)
+def test_mcp_search_is_not_injected_where_the_template_drops_thinking_after_a_tool(
+    monkeypatch, template, enable_thinking, knowledge_base, injected, probed
+):
+    from core.inference import tools
+    from core.inference.tools import build_synthetic_search_exchange
+
+    renders: list = []
+    monkeypatch.setattr(
+        llama_cpp.httpx,
+        "Client",
+        _apply_template_client(
+            template if isinstance(template, str) else _gemma4_template(*template), renders
+        ),
+    )
+    kb = build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "kb_auto_",
+        status_label = "Searching documents",
+        query = "ja, danke dir.",
+        text = "No matching passages.",
+        sources = None,
+    )
+    monkeypatch.setattr(
+        tools, "build_rag_autoinject", lambda *_a, **_kw: kb if knowledge_base else None
+    )
+
+    stream = [_sse({"content": "done"}), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    backend._supports_reasoning = True
+    backend._effective_context_length = 100_000
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "ja, danke dir."}],
+        _render_html_tools(),
+        mcp_match_exchange = _mcp_match_exchange(),
+        enable_thinking = enable_thinking,
+    )
+
+    sent = payloads[0]["messages"]
+    ends = [e["tool_name"] for e in events if e.get("type") == "tool_end"]
+    assert ("mcp_tool_search" in ends) is injected
+    assert (sent[-1].get("name") == "mcp_tool_search") is injected
+    assert [r.get("enable_thinking") for r in renders] == (
+        [enable_thinking, False] * 2 + [enable_thinking] if probed else []
+    )
+
+
+@pytest.mark.parametrize(
+    "statuses, answers, renders_made",
+    [
+        ((), (True, True, True), 5),
+        # The template refused: kept as no.
+        ((400,), (False, False, False), 5),
+        # Busy or unreachable: kept as no until the retry window passes.
+        ((503,), (False, False, True), 10),
+        ((429,), (False, False, True), 10),
+        (("raise",), (False, False, True), 6),
+        ((503, "raise"), (False, False, True), 7),
+    ],
+)
+def test_the_thought_after_tool_probe_asks_again_only_after_an_unanswered_probe(
+    monkeypatch, statuses, answers, renders_made
+):
+    renders: list = []
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders, statuses)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    now = [1000.0]
+    monkeypatch.setattr(llama_cpp.time, "monotonic", lambda: now[0])
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+
+    seen = []
+    for step in range(3):
+        if step == 2:
+            now[0] += llama_cpp._THOUGHT_AFTER_TOOL_RETRY_S
+        seen.append(backend._template_drops_thinking_after_tool_result(True, None, None))
+    assert tuple(seen) == answers
+    assert len(renders) == renders_made
+    # The caller's other template kwargs are rendered too, so they are probed apart.
+    backend._template_drops_thinking_after_tool_result(True, None, {"verification": True})
+    assert len(renders) == renders_made + 5
+    assert all(r["verification"] is True for r in renders[-5:])
+
+
+# Stopped before the probe, or while its last render is in flight.
+@pytest.mark.parametrize("stop_at", [0, 5])
+def test_a_stopped_request_leaves_the_thought_after_tool_probe_unasked(monkeypatch, stop_at):
+    stopped = threading.Event()
+
+    class _Renders(list):
+        def append(self, item):
+            super().append(item)
+            if len(self) == stop_at:
+                stopped.set()
+
+    renders = _Renders()
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+    if stop_at == 0:
+        stopped.set()
+
+    assert backend._template_drops_thinking_after_tool_result(True, None, None, stopped) is False
+    assert len(renders) == stop_at
+    # Nothing was remembered for the next request.
+    assert backend._template_drops_thinking_after_tool_result(True, None, None) is True
+    assert len(renders) == stop_at + 5
+
+
 def test_a_python_call_runs_with_the_analysis_its_classification_made(monkeypatch):
     """Auto mode screens the code once: the run gets the handoff the approval check filled."""
     from core.inference import tools as tools_mod
@@ -7947,7 +8236,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual, False)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual)
     )
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
     if manual:
@@ -8135,7 +8424,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     )
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False, False)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False)
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
@@ -8304,3 +8593,179 @@ def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, m
     assert [message["content"] for message in payloads[1]["messages"][-3:]] == [
         message["content"] for message in [*previous, followup]
     ]
+
+
+# #22104: a hidden nudge and withheld reasoning must come back from what the turn sent.
+_EXACT_REPLAY_PLAN = "The user wants the news. I should look this up."
+_EXACT_REPLAY_HIDDEN = "Searching two angles before answering."
+
+
+def _exact_replay_turn(monkeypatch, thread_id):
+    monkeypatch.setattr(
+        llama_cpp, "_LIVE_TOOL_TURNS", llama_cpp.collections.OrderedDict(), raising = False
+    )
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda name, arguments, **_kwargs: f"Result for {arguments.get('query')}",
+    )
+    plan_only = [
+        _sse({"reasoning_content": _EXACT_REPLAY_PLAN}),
+        _sse({"content": "Let me search the web for that."}),
+        _finish("stop"),
+        _done(),
+    ]
+    forced = [
+        _sse({"reasoning_content": _EXACT_REPLAY_HIDDEN}),
+        _tool_call_sse("web_search", {"query": "a"}, "call_a", 0),
+        _tool_call_sse("web_search", {"query": "b"}, "call_b", 1),
+        _finish("tool_calls"),
+        _done(),
+    ]
+    answer = [
+        _sse({"reasoning_content": "Both results agree."}),
+        _sse({"content": "Here is the news."}),
+        _finish("stop"),
+        _done(),
+    ]
+    streams = [plan_only, forced, answer]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._supports_reasoning = True
+    kwargs = dict(
+        tools = [_web_search_tool()],
+        max_tool_iterations = 5,
+        enable_thinking = True,
+        nudge_tool_calls = True,
+        auto_heal_tool_calls = True,
+        thread_id = thread_id,
+    )
+    events = _run_tool_loop(backend, [{"role": "user", "content": "news?"}], **kwargs)
+    assert len(payloads) == 3
+    shown = "".join(e["text"] for e in events if e.get("type") == "content")
+    # Preconditions: the nudge and the forced pass's thought never reach the client.
+    assert _EXACT_REPLAY_HIDDEN not in shown
+    live = payloads[-1]["messages"]
+    assert any(m["role"] == "user" and m is not live[0] for m in live)
+    replayed_turn = [
+        {
+            "role": "assistant",
+            "content": "Let me search the web for that.",
+            "reasoning_content": _EXACT_REPLAY_PLAN,
+            "tool_calls": [
+                {
+                    "id": f"call_{q}",
+                    "type": "function",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": q})},
+                }
+                for q in ("a", "b")
+            ],
+        },
+        {"role": "tool", "content": "Result for a", "tool_call_id": "call_a", "name": "web_search"},
+        {"role": "tool", "content": "Result for b", "tool_call_id": "call_b", "name": "web_search"},
+        {
+            "role": "assistant",
+            "content": "Here is the news.",
+            "reasoning_content": "Both results agree.",
+        },
+    ]
+    return backend, payloads, streams, kwargs, live, replayed_turn
+
+
+def test_next_turn_replays_a_reprompted_tool_turn_as_sent(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-reprompt"
+    )
+    streams.append([_sse({"content": "You're welcome."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *replayed_turn,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    # The tool rounds go out exactly as the turn last sent them, so the cached prefix holds.
+    assert sent[: len(live)] == live
+    assert sent[len(live) :] == [replayed_turn[-1], {"role": "user", "content": "thanks"}]
+
+
+def test_exact_tool_replay_reaches_back_past_a_later_turn(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-two-turns"
+    )
+    history = [{"role": "user", "content": "news?"}, *replayed_turn]
+    streams.append([_sse({"content": "Sure."}), _finish("stop"), _done()])
+    _run_tool_loop(backend, [*history, {"role": "user", "content": "thanks"}], **kwargs)
+    streams.append([_sse({"content": "Bye."}), _finish("stop"), _done()])
+    third = [
+        *history,
+        {"role": "user", "content": "thanks"},
+        {"role": "assistant", "content": "Sure."},
+        {"role": "user", "content": "bye"},
+    ]
+    _run_tool_loop(backend, third, **kwargs)
+
+    assert payloads[-1]["messages"][: len(live)] == live
+    # Only the newest turn holds a whole prompt; older ones keep just their tail.
+    turns = list(llama_cpp._LIVE_TOOL_TURNS["exact-replay-two-turns"].values())
+    assert ["sent" in turn for turn in turns] == [False, True]
+
+
+def test_exact_tool_replay_leaves_a_different_turn_alone(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-other-ids"
+    )
+    # Other call ids: not the turn that was recorded, so the client's messages are sent.
+    edited = copy.deepcopy(replayed_turn)
+    for call in edited[0]["tool_calls"]:
+        call["id"] = call["id"] + "_x"
+    for message in edited[1:3]:
+        message["tool_call_id"] = message["tool_call_id"] + "_x"
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *edited,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["reasoning_content"] == _EXACT_REPLAY_PLAN
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "assistant", "user"]
+
+
+def test_exact_tool_replay_keeps_an_edited_turn(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-edited"
+    )
+    # Tool cards survive a prose edit with their ids; the edit must still reach the model.
+    edited = copy.deepcopy(replayed_turn)
+    edited[0]["content"] = "I will check two sources."
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *edited,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["content"] == "I will check two sources."
+    assert sent[: len(live)] != live
+
+
+def test_exact_tool_replay_kill_switch(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-off"
+    )
+    monkeypatch.setenv("UNSLOTH_STUDIO_EXACT_TOOL_REPLAY", "0")
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *replayed_turn,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["reasoning_content"] == _EXACT_REPLAY_PLAN
+    assert sent[: len(live)] != live

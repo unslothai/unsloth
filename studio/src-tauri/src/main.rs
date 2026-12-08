@@ -48,6 +48,7 @@ mod native_vibrancy;
 mod preflight;
 mod process;
 mod process_identity;
+mod renderer_recovery;
 mod shell_path;
 mod staged_update;
 mod studio_home;
@@ -1904,6 +1905,8 @@ fn setup_quit_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.on_menu_event(|app, event| {
         if event.id() == APP_QUIT_MENU_ID {
             request_quit(app);
+        } else if event.id() == app_menu::RELOAD_WINDOW_MENU_ID {
+            renderer_recovery::reload_requested(app);
         } else {
             app_menu::handle_menu_event(app, event.id().as_ref());
         }
@@ -2371,6 +2374,8 @@ fn main() {
             }
             gpu_fallback_active
         });
+    #[cfg(target_os = "linux")]
+    let memory_pressure_monitor = linux_webkit::configure_memory_pressure_monitor();
 
     // Error 71 kills a GPU launch before anything can catch it in-process, so a parent watches
     // and relaunches on the CPU path. It never starts GTK, Tauri or the single-instance lock.
@@ -2496,6 +2501,10 @@ fn main() {
             },
             webkit_rendering.cpu_painting,
         );
+        info!(
+            "WebKit memory pressure monitor: {}",
+            memory_pressure_monitor.as_str()
+        );
     }
     #[cfg(windows)]
     if gpu_setting == gpu_rendering::GpuRendering::Off {
@@ -2518,7 +2527,10 @@ fn main() {
         window_state = window_state.skip_initial_state("main");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(renderer_recovery::web_content_terminated);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -2550,8 +2562,10 @@ fn main() {
         .manage(update::new_update_state())
         .manage(desktop_updater::new_desktop_update_state())
         .manage(new_close_to_tray_state())
+        .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
         .manage(browser_webview::new_browser_capture_rules())
@@ -2659,6 +2673,9 @@ fn main() {
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
+            native_file_dialogs::pick_native_chat_import_batch,
+            native_file_dialogs::open_native_chat_import_batch_file,
+            native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
@@ -2758,6 +2775,8 @@ fn main() {
             keep_resizable_across_first_configure(app)?;
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
+            #[cfg(any(target_os = "linux", windows))]
+            renderer_recovery::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;

@@ -1524,6 +1524,10 @@ def _compile_repeated_blocks(
         )
         try:
             transformer.compile_repeated_blocks(**dit_kwargs)
+            from .diffusion_tp2 import stages_uncompiled
+
+            if stages_uncompiled(transformer):
+                continue
             engaged = True
             # Kept so a caller compiling below an offload hook (MiniMax-H3) uses these exact compile settings.
             try:

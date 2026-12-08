@@ -528,6 +528,50 @@ def test_rocm_torch_with_a_cuda_llama_cpp_reports_the_nvidia_card(monkeypatch):
     assert card["vram_utilization_pct"] == 78.8
 
 
+def test_cpu_torch_with_a_cuda_llama_cpp_leaves_the_displayed_nvidia_card_unmarked(monkeypatch):
+    """No torch GPU: the monitor shows the NVIDIA card itself, placed by resident_on_gpu, not marked."""
+    import utils.hardware as hardware
+    import utils.hardware.amd as amd
+    import utils.hardware.hardware as hw
+    import utils.hardware.nvidia as nvidia
+
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "cuda")
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {"available": False, "backend": "cpu", "devices": []},
+    )
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(
+        nvidia,
+        "get_physical_gpu_inventory",
+        lambda: {
+            "available": True,
+            "devices": [
+                {
+                    "vendor": "nvidia",
+                    "index": 0,
+                    "name": "NVIDIA GeForce RTX 3080",
+                    "memory_total_gb": 10.0,
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        nvidia,
+        "get_visible_gpu_utilization",
+        lambda parent_visible_ids, parent_cuda_visible_devices = None: {
+            "devices": [{"index": 0, "vram_used_gb": 7.88, "vram_total_gb": 10.0}]
+        },
+    )
+    monkeypatch.setattr(amd, "get_gpu_vram_report", _refuse)
+
+    _, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert inference_gpu["backend"] == "cuda"
+    assert "is_displayed_gpu" not in inference_gpu["devices"][0]
+
+
 def test_rocm_torch_with_a_rocm_llama_cpp_keeps_the_training_inventory(monkeypatch):
     import utils.hardware.amd as amd
     import utils.hardware.nvidia as nvidia

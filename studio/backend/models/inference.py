@@ -2209,6 +2209,12 @@ class _InferenceRuntimeFields(BaseModel):
             "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
             "GPU but the drafter's reserve does not, and Auto keeps the context "
             "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
+            "spills so many experts to system RAM that its DSpark sidecar decodes "
+            "slower than no drafter, and the sidecar's reserve would spill more; "
+            "select DSpark in Settings to force it. Qwen3.8-Flash-Next likewise drops "
+            "its separate MTP drafter when its experts spill below the resident-share "
+            "floor; select MTP in Settings to force it. "
             "'mla_mtp_disabled' -> "
             "an Auto-mode policy downgrade: the model is MLA (GLM-5.2 et al.) "
             "whose llama.cpp MTP path runs slower than no speculation, so Auto "
@@ -2642,6 +2648,10 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     resident_on_gpu: Optional[bool] = Field(
         None,
         description = "True when resident_mib is model buffers on the GPUs /api/system reports, false for system RAM (a CPU-only llama.cpp build, an NPU model), null when unknown (Vulkan or SYCL buffers are not parsed).",
+    )
+    resident_vulkan_mib: Optional[dict[int, int]] = Field(
+        None,
+        description = "A Vulkan llama.cpp build's device buffers in MiB by Vulkan ordinal (the index of /api/system's inference_gpu devices, whose is_displayed_gpu says which are displayed cards); null off Vulkan.",
     )
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"
@@ -3594,6 +3604,10 @@ class ChatCompletionRequest(BaseModel):
     provider_reasoning_config: Optional[ProviderReasoningConfig] = Field(
         None,
         description = "[x-unsloth] Explicit Custom reasoning dialect; saved provider configuration takes precedence.",
+    )
+    provider_request_usage: bool = Field(
+        False,
+        description = "[x-unsloth] Ask a Custom endpoint for streamed usage; saved provider configuration takes precedence.",
     )
     provider_type: Optional[str] = Field(
         None,

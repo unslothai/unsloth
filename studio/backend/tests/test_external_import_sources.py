@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import os
 import re
 import sqlite3
@@ -334,6 +335,106 @@ def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
     assert (row["content"], row["metadata"]) == (_text("report"), {"custom": {"keep": 1}})
 
 
+def _add_source_pair_archive_and_fork(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid, model in (("c1", "model1"), ("c2", "model2")):
+            meta = {"id": tid, "title": "Compare q", "modelType": model, "pairId": "pair-1"}
+            studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        studio_db.update_chat_project("p1", {"archived": True})
+        settings = {"temperature": 0.2, "reasoningEnabled": False, "systemPrompt": "Pirate"}
+        settings |= {"fullAccess": True, "permissionMode": "off", "toolsEnabled": True}
+        studio_db.write_chat_thread_settings("t1", replace = settings)
+        ids = iter(["f1", "f1-m1", "f1-m2"])
+        studio_db.fork_chat_thread("t1", "t1-m2", "f1", 40, lambda: next(ids))
+
+
+def _sidebar():
+    return sorted(
+        (r["type"], r["title"], len(r["threadIds"]))
+        for r in studio_db.list_chat_sidebar_rows()["rows"]
+    )
+
+
+def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks(
+    other, monkeypatch
+):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+
+    c1, c2 = _thread(unsloth.SOURCE, "c1"), _thread(unsloth.SOURCE, "c2")
+    assert c1["pairId"] == c2["pairId"] and c1["pairId"] not in (None, "pair-1")
+    assert ("compare", "Compare q", 2) in _sidebar()
+    t1, fork = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "f1")
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is True
+    assert t1["settings"] == {"temperature": 0.2, "reasoningEnabled": False}
+    assert fork["settings"] == t1["settings"]
+    rows = studio_db.list_chat_messages(fork["id"])
+    assert fork["forkedFromThreadId"] == t1["id"]
+    assert fork["forkedFromMessageId"] == studio_db.list_chat_messages(t1["id"])[1]["id"]
+    assert (fork["forkBoundaryMessageId"], fork["forkTitleBase"]) == (rows[1]["id"], "Chat t1")
+
+    studio_db.update_chat_project(t1["projectId"], {"archived": False})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is False
+
+
+def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
+    ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
+    block = re.search(
+        r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]",
+        ts.read_text(encoding = "utf-8"),
+        re.S,
+    )
+    assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
+
+
+def test_unsloth_import_keeps_only_valid_allowlisted_settings(other):
+    valid = {"temperature": 0.5, "topK": -1, "reasoningEnabled": False, "seed": None}
+    settings = {
+        **valid,
+        "temperature": "0.5",
+        "topP": float("nan"),
+        "minP": 1.5,
+        "reasoningEffort": ["low"],
+        "systemPrompt": "Source prompt",
+        "fullAccess": True,
+        "permissionMode": "off",
+        "toolsEnabled": True,
+    }
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_threads SET settings_json = ? WHERE id = 't1'", (json.dumps(settings),)
+        )
+    run_import(unsloth.SOURCE, home = other)
+    assert _thread(unsloth.SOURCE, "t1")["settings"] == valid
+
+
+def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
+    db = _sql(
+        tmp_path / "studio.db",
+        """
+        CREATE TABLE chat_projects (id TEXT PRIMARY KEY, name TEXT, instructions TEXT,
+            archived INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE chat_threads (id TEXT PRIMARY KEY, title TEXT, model_type TEXT,
+            project_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
+        CREATE TABLE chat_messages (id TEXT PRIMARY KEY, thread_id TEXT, role TEXT,
+            content_json TEXT, metadata_json TEXT, created_at INTEGER);
+        INSERT INTO chat_projects VALUES ('p1', 'Legacy project', 'Be brief', 0);
+        INSERT INTO chat_threads VALUES ('old', 'Legacy chat', 'base', 'p1', 0, 10);
+        INSERT INTO chat_messages VALUES ('msg', 'old', 'user', '[]', NULL, 10);
+        """,
+    )
+    assert run_import(unsloth.SOURCE, home = db).new_chats == 1
+    thread = _thread(unsloth.SOURCE, "old")
+    assert (thread["pairId"], thread["forkedFromThreadId"], thread["settings"]) == (
+        None,
+        None,
+        None,
+    )
+
+
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
     studio_db.list_chat_threads()  # creates this install's studio.db
     with pytest.raises(ValueError):
@@ -406,3 +507,91 @@ def test_the_review_lists_chats_in_the_managed_codex_home(codex_home, client):
     from utils.paths import auth_root
     _rollout(auth_root() / "agents" / "codex", sid = "launched")
     assert sum(p["chats"] for p in client.get("/api/import/codex/projects").json()) == 1
+
+
+def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(
+    claude_home, codex_home, client
+):
+    from core import agents_md
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    files = {"command": "npx", "args": ["-y", "server-files", "/tmp"], "env": {"TOKEN": "x"}}
+    docs = {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}}
+    servers = {"files": {"type": "stdio", **files}, "docs": {"type": "http", **docs}}
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    preview = client.get("/api/import/claude/setup").json()
+    assert preview["instructions"]["path"].endswith("CLAUDE.md")
+    assert preview["instructions"]["imported"] is False
+    found = {(s["name"], s["local"], s["added"]) for s in preview["mcpServers"]}
+    assert found == {("files", True, False), ("docs", False, False)}
+
+    def run():
+        request = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]}
+        body = client.post("/api/import/claude", json = request).json()
+        return body["new_chats"], body["instructions_added"], body["mcp_servers_added"]
+
+    assert run() == (0, True, 2)
+    assert "Always answer in haiku." in agents_md.read_memory()
+    servers = {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+    assert servers["files"]["url"] == "npx -y server-files /tmp"
+    assert json.loads(servers["files"]["headers_json"]) == {"TOKEN": "x"}
+    assert not servers["files"]["is_enabled"] and not servers["docs"]["is_enabled"]
+    assert run() == (0, False, 0)
+    assert agents_md.read_memory().count("haiku") == 1
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "AGENTS.md").write_text("Prefer small diffs.")
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repl]\ncommand = "node"\nargs = ["repl.js"]\n\n'
+        '[mcp_servers.off]\ncommand = "x"\nenabled = false\n'
+    )
+    codex_setup = client.get("/api/import/codex/setup").json()
+    assert [s["name"] for s in codex_setup["mcpServers"]] == ["repl"]
+    client.post("/api/import/codex", json = {"chats": False, "instructions": True})
+    memory = agents_md.read_memory()
+    assert all(
+        t in memory for t in ("Always answer in haiku.", "## From Codex", "Prefer small diffs.")
+    )
+
+
+def test_setup_imports_without_tomllib(tmp_path):
+    import subprocess
+    import sys
+
+    (tmp_path / "config.toml").write_text('[mcp_servers.repl]\ncommand = "node"\n')
+    code = (
+        "import sys; sys.modules['tomllib'] = sys.modules['tomli'] = None\n"
+        "from core.external_import import setup\n"
+        "assert setup.tomllib is None and setup.MCP_READERS['codex']() == []\n"
+    )
+    env = {**os.environ, "CODEX_HOME": str(tmp_path)}
+    cwd = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
+
+
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    servers = {
+        n: {"command": "npx", "args": ["srv"], "env": {"KEY": n}} for n in ("prod", "staging")
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["prod", "staging"]}
+    assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
+    assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
+
+
+def test_crlf_instructions_import_once(claude_home, client):
+    from core import agents_md
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_bytes(b"Line one.\r\nLine two.\r\n")
+    for _ in range(2):
+        client.post("/api/import/claude", json = {"chats": False, "instructions": True})
+    assert agents_md.read_memory().count("Line one.") == 1
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True

@@ -837,8 +837,6 @@ export const id = {
       "Perintah disalin. Jalankan di terminal pada komputer yang menjalankan Unsloth, lalu beralih ke Tinggi.",
     ownerOnly:
       "Hanya pemilik yang dapat menginstalnya, dari komputer yang menjalankan Unsloth.",
-    windowsNote:
-      "Memerlukan langkah administrator setiap kali komputer dimulai ulang. MXC adalah pratinjau, bukan batas keamanan.",
     running:
       "Menyiapkan. Setujui permintaan kata sandi atau izin administrator di komputer yang menjalankan Unsloth…",
     succeeded: "Sandbox OS siap. Sandbox Tinggi aktif.",
@@ -851,6 +849,16 @@ export const id = {
     retry: "Coba lagi",
     keepsRunning:
       "Menutup ini tidak menghentikan penyiapan. Hasilnya ditampilkan di Pengaturan > Keamanan.",
+    close: "Tutup",
+    limitsNote:
+      "Membatasi akses Python dan Terminal ke folder chat dengan mengubah izin folder tersebut untuk sementara saat alat berjalan.",
+    adminHint:
+      "Memerlukan persetujuan administrator. Persetujuan diperlukan lagi setiap kali sistem dimulai ulang.",
+    manualToggle: "Jalankan secara manual",
+    stepAdmin: "Buka Terminal dengan hak administrator",
+    stepPaste:
+      "Salin perintah di bawah ini, lalu tempelkan di jendela Terminal yang baru dibuka dan jalankan.",
+    stepReturn: "Kembali ke sini dan beralih ke Tinggi",
   },
   composerSettings: {
     shareDraft: "Bagikan draf antarobrolan",
@@ -977,6 +985,29 @@ export const id = {
     tools: "Alat ({count})",
     messages: "Pesan",
     free: "Kosong",
+    systemPrompt: "Prompt sistem",
+    memoryFacts: "Memori tersimpan",
+    skillCatalog: "Katalog keterampilan",
+    mcpTools: "Alat MCP ({count})",
+    otherTools: "Alat lain ({count})",
+    replySpace: "Dicadangkan untuk balasan",
+    availableBeforeCompaction: "Tersedia sebelum pemadatan",
+    deferredMcp: "Alat MCP yang ditangguhkan",
+    connectors: "Koneksi MCP",
+    memoryTitle: "Memori dalam chat ini",
+    memoryLabel: "Gunakan memori",
+    memoryThreadDisabled: "Memori nonaktif.",
+    memorySettingsDisabled: "Memori dinonaktifkan di Pengaturan.",
+    memoryTemporary: "Memori nonaktif dalam chat sementara.",
+    memoryUnsaved: "Memori tersedia setelah chat ini disimpan.",
+    memoryPersonal: "Pribadi",
+    memoryProject: "Proyek",
+    memorySavedHere: "Disimpan dari percakapan ini ({count})",
+    memoryNoneSavedHere: "Tidak ada memori saat ini yang terakhir kali disimpan dari percakapan ini.",
+    memoryNone: "Belum ada memori yang disimpan untuk percakapan ini.",
+    memoryOmitted: "Memori yang dilewati karena batas konteks ({count})",
+    memoryLoadFailed: "Memori chat tidak dapat dimuat.",
+    memorySaveFailed: "Memori chat tidak dapat disimpan.",
     compactsAt: "Dipadatkan otomatis pada {tokens} token",
     waitForResponse: "Tunggu hingga respons saat ini selesai",
     noModel: "Muat model untuk menggunakan /context",
@@ -995,8 +1026,10 @@ export const id = {
       "Pemadatan memerlukan model GGUF atau MLX yang mendukung alat",
   },
   chatFiles: {
+    search: "Cari nama file atau prompt",
+    otherFiles: "File lainnya",
+    preview: "Pratinjau {name}",
     title: "File di obrolan ini",
-    code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
@@ -1533,6 +1566,99 @@ export const id = {
       connections: "Koneksi",
       dataAccess: "Data & akses",
     },
+    importExport: {
+      title: "Impor dan ekspor",
+      description:
+        "Impor chat dan proyek dari aplikasi lain ke Unsloth, lalu ekspor chat dan proyekmu untuk digunakan di mana saja.",
+      syncSection: "Sinkronisasi otomatis",
+      keepInSync: "Sinkronkan konten yang diimpor",
+      syncOn: "Memeriksa aplikasi sumber setiap {minutes} menit dan saat Unsloth dimulai.",
+      syncPaused: "Sinkronisasi dijeda. Pilihan kontenmu sudah disimpan.",
+      syncSaveFailed: "Sinkronisasi otomatis tidak dapat diubah.",
+      contentToSync: "Konten yang akan disinkronkan",
+      contentAfterFirstImport: "Tersedia setelah impor pertama",
+      customize: "Sesuaikan",
+      customizeTitle: "Konten yang akan disinkronkan",
+      customizeDescription:
+        "Pilih proyek yang akan terus disinkronkan. Proyek baru disertakan hingga sinkronisasinya kamu nonaktifkan.",
+      selectionSaved: "Pilihan konten untuk disinkronkan dari {source} sudah disimpan.",
+      fromAppsSection: "Impor dari aplikasi lain",
+      fromAppsDescription:
+        "Aplikasi berikut terdeteksi di komputer ini. Tinjau konten yang akan dibawa sebelum mengimpor.",
+      lastImported: "Terakhir diimpor: {when}",
+      reviewFirst: "Tinjau item yang tersedia sebelum mengimpor",
+      recents: "Chat di luar proyek",
+      chatCount: "{count} chat",
+      chatCountOne: "1 chat",
+      nothingFound: "Tidak ditemukan percakapan dari {source}.",
+      saveSelection: "Simpan",
+      unslothRow: "Instalasi Unsloth lain",
+      otherApps: "Aplikasi lain",
+      selectTitle: "Pilih item yang akan diimpor",
+      selectDescription:
+        "Pilih yang ingin kamu bawa dari {source}. Chat dan pengaturan yang sudah ada tidak akan terpengaruh.",
+      toolsSetup: "Alat dan konfigurasi",
+      mcpServersShort: "Server MCP",
+      instructions: "Instruksi",
+      instructionsDetail: "Tambahkan {path} ke memori Unsloth",
+      instructionsAlready: "Sudah ada di memori Unsloth",
+      instructionsInfo:
+        "Instruksi ditambahkan ke memorimu di Pengaturan > Personalisasi. Unsloth membacanya di setiap chat. Kamu dapat mengedit atau menghapus instruksi di sana.",
+      mcpServers: "Server MCP ({count})",
+      mcpServersInfo:
+        "Server ditambahkan ke daftar server MCP di Unsloth dalam keadaan nonaktif. Setiap server hanya berjalan setelah kamu mengaktifkannya.",
+      mcpAlready: "Sudah ditambahkan",
+      projects: "Proyek ({count})",
+      projectsDetail: "Gunakan folder proyek yang sudah ada",
+      projectsInfo:
+        "Setiap folder yang digunakan untuk chat menjadi proyek Unsloth. Proyek yang tidak dicentang juga tidak akan disinkronkan secara otomatis.",
+      chatSessions: "Sesi chat ({count})",
+      chatSessionsDetail: "Percakapan dalam proyek yang kamu pilih",
+      chatSessionsRecents: "Chat terbaru ditambahkan ke “Terbaru”",
+      chatSessionsInfo:
+        "Mencakup pesan, pemanggilan alat beserta hasilnya, dan gambar yang ditempelkan. Impor ulang hanya menambahkan konten baru.",
+      importToUnsloth: "Impor ke Unsloth",
+      setupImported: "Konfigurasi dari {source} telah diimpor.",
+      addedInstructions: "Instruksi ditambahkan ke memori.",
+      addedMcpServer: "1 server MCP ditambahkan dalam keadaan nonaktif.",
+      addedMcpServers: "{count} server MCP ditambahkan dalam keadaan nonaktif.",
+      notFound: "Chat dari {source} tidak ditemukan di komputer ini.",
+      fromFileSection: "Impor dari file",
+      importFiles: "File…",
+      importFolder: "Folder…",
+      batchProgress: "Mengimpor chat: file {file} dari {files}, sejauh ini {count} chat…",
+      batchDone: "{count} percakapan dari {files} file telah diimpor ke “Terbaru”.",
+      batchNone: "Tidak ada percakapan yang diimpor.",
+      batchNothing:
+        "Tidak ada file JSON, JSONL, NDJSON, CSV, Markdown, atau ZIP di folder tersebut.",
+      batchFailedChats: "{count} percakapan tidak dapat disimpan.",
+      batchFailedChatsOne: "1 percakapan tidak dapat disimpan.",
+      batchEmptyFiles: "{count} file tidak berisi percakapan.",
+      batchEmptyFilesOne: "1 file tidak berisi percakapan.",
+      batchUnreadable: "{count} file tidak dapat dibaca ({names}).",
+      batchUnreadableOne: "1 file tidak dapat dibaca ({names}).",
+      batchPartial:
+        "Pemrosesan {count} file terhenti di tengah jalan. Chat yang sudah diproses berhasil diimpor ({names}).",
+      batchPartialOne:
+        "Pemrosesan 1 file terhenti di tengah jalan. Chat yang sudah diproses berhasil diimpor ({names}).",
+      exportSection: "Ekspor",
+      exportChoose: "Pilih konten yang akan diekspor",
+      exportChooseDescription: "Pilih proyek, chat yang diarsipkan, rentang waktu, dan format.",
+      exportTitle: "Pilih item yang akan diekspor",
+      exportDescription: "Pilih yang ingin disertakan dalam unduhan. Isi Unsloth tidak berubah.",
+      exportProjectsDetail: "Proyek dan chat di luar proyek",
+      exportArchived: "Chat yang diarsipkan ({count})",
+      exportArchivedDetail: "Sertakan chat yang kamu arsipkan",
+      exportRange: "Rentang waktu",
+      exportRange_all: "Sepanjang waktu",
+      exportRange_week: "7 hari terakhir",
+      exportRange_month: "30 hari terakhir",
+      exportRange_year: "12 bulan terakhir",
+      exportFormat: "Format",
+      exportMerged: "Gabungkan semua chat dalam satu file",
+      exportOne: "Ekspor 1 chat",
+      exportCount: "Ekspor {count} chat",
+    },
     tabs: {
       sandbox: "Keamanan",
       accounts: "Akun",
@@ -1552,6 +1678,7 @@ export const id = {
       keyboardShortcuts: "Pintasan",
       debugging: "Log",
       about: "Tentang",
+      importExport: "Impor dan ekspor",
     },
     keyboardShortcuts: {
       title: "Pintasan keyboard",
@@ -2435,13 +2562,19 @@ export const id = {
         timeFormatDescription: "Tampilkan waktu dalam format 12 jam atau 24 jam.",
         timeFormatSystem: "Default sistem",
         timeFormat12: "12 jam",
-        timeFormat24: "24 jam",
+        timeFormat24: "Format 24 jam",
+        timeZone: "Zona waktu",
+        timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
+        time: "Waktu",
+        timeDescription: "Format jam dan zona waktu untuk semua waktu yang ditampilkan di Unsloth.",
+        timeZoneSystem: "Default sistem",
+        timeZoneSearch: "Cari zona waktu",
+        timeZoneNoResults: "Tidak ada zona waktu yang cocok",
       },
       notifications: {
         sectionTitle: "Notifikasi",
-        showLoadedModels: "Kartu model yang dimuat",
-        showLoadedModelsDescription:
-          "Kartu di sudut yang berisi setiap model yang dimuat, untuk melepasnya dengan sekali klik.",
+        showLoadedModels: "Tampilkan kartu model yang dimuat",
+        showLoadedModelsDescription: "Kartu kecil di sudut yang menampilkan model di memori, agar Anda bisa membongkar salah satunya dengan sekali klik.",
         updateReminders: "Pengingat pembaruan",
         updateRemindersDescription:
           "Seberapa sering menawarkan versi baru saat tersedia.",
@@ -2472,6 +2605,12 @@ export const id = {
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikasi desktop",
+      },
+      transfers: {
+        sectionTitle: "Unduhan dan unggahan",
       },
       power: {
         sectionTitle: "Daya",
@@ -3793,6 +3932,16 @@ export const id = {
       sourceUpToDate: "Percakapan {source} sudah yang terbaru.",
       importedSourcePartial:
         "Beberapa percakapan {source} tidak dapat diimpor.",
+      importFromUnsloth: "Impor dari instalasi Unsloth lain",
+      importFromUnslothDescription:
+        "Gabungkan obrolan dan proyek dari instalasi Unsloth lain, misalnya yang lebih lama atau salinan dari komputer lain.",
+      importFromUnslothDialogDescription:
+        "Obrolan dan proyek disalin berdampingan dengan milik Anda. Mengimpor folder yang sama lagi hanya menambahkan yang baru.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder yang berisi studio.db, biasanya .unsloth/studio di folder beranda instalasi lain tersebut.",
+      importFromUnslothFound: "Ditemukan di komputer ini",
+      importFromUnslothChatCount: "{count} obrolan",
       clearHistory: "Hapus riwayat chat",
       clearHistoryDescription: "Hapus riwayat chat dari perangkat ini.",
       clearAction: "Hapus",
@@ -4010,6 +4159,10 @@ export const id = {
         "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Laporkan penggunaan token",
+        description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
       title: "API",
       description:
         "Akses Unsloth melalui API yang kompatibel dengan OpenAI dan Anthropic.",
@@ -4566,6 +4719,7 @@ export const id = {
       advancedSettings: "Pengaturan lanjutan",
       defaultAdvancedSettings: "Default",
       nonDefaultAdvancedSettings: "{count} bukan default",
+      ggufQuant: "Kuantisasi GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4912,6 +5066,8 @@ export const id = {
       drafterDraftSteps: "Token draf",
       maxSteps: "Langkah Maks",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Pengaturan yang direkomendasikan untuk {model} diterapkan. Diganti: {fields}.",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
       stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",
@@ -4984,6 +5140,8 @@ export const id = {
       lrSchedulerOptions: {
         linear: "Linear",
         cosine: "Cosine",
+        constantWithWarmup: "Konstan + warmup",
+        constant: "Konstan",
       },
       batchSize: "Ukuran Batch",
       batchSizeTooltip:
@@ -5052,10 +5210,12 @@ export const id = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "kedalaman prefetch",
       offloadPanelPinned: "disematkan",
-      offloadPanelSweepNote:
-        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Kartu tidak dikenal",
+      offloadPanelSweepNote:
+        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
+      offloadPanelRunning: "Berjalan",
+      offloadPanelLayer: "Lapisan {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "Tukar komputasi dengan memori dengan menghitung ulang aktivasi.",
@@ -5320,6 +5480,7 @@ export const id = {
       terminalStart: "> pelatihan unsloth dimulai...",
       preparingResources: "> Menyiapkan model dan dataset...",
       gettingReady: "> Kami sedang menyiapkan semuanya untuk proses Anda...",
+      hide: "Sembunyikan (pelatihan tetap berjalan)",
       resumingTraining: "Melanjutkan pelatihan...",
       startingTraining: "memulai pelatihan...",
       dataset: "Dataset",
@@ -6518,6 +6679,7 @@ export const id = {
   },
   desktopUpdate: {
     updatingBackend: "Memperbarui backend...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
     downloadingApp: "Mengunduh pembaruan aplikasi...",
     installing: "Menginstal pembaruan...",
     failed: "Pembaruan gagal",

@@ -401,6 +401,15 @@ def turn_is_servable(
     return prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) <= context_length
 
 
+def turn_overflow_tokens(context_length: int, prompt_tokens: int) -> int:
+    if context_length <= 1:
+        return 0
+    return max(
+        0,
+        prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) - context_length,
+    )
+
+
 def _reply_floor(context_length: int) -> int:
     """Least reply room a turn must leave to be worth running. Not `prompt_budget`, which reserves
     all of `max_tokens` and refused 3,504-token turns at a 4096 window; llama-server admits on
@@ -691,28 +700,27 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
 
 
 def compact_completed_tool_arguments(
-    messages: list[dict], *, protect_last: int = 0
+    messages: list[dict],
+    *,
+    protect_last: int = 0,
+    free_chars: Optional[int] = None,
 ) -> tuple[list[dict], int]:
     """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    only answered calls, oldest first; protect_last keeps trailing messages unchanged."""
+    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
     answered = _executed_call_sites(messages)
     if not answered:
         return messages, 0
 
-    limit = len(messages) - int(protect_last or 0)
-    out: list[dict] = []
-    compacted_calls = 0
-    for index, message in enumerate(messages):
-        calls = message.get("tool_calls") if index < limit else None
-        if message.get("role") != "assistant" or not isinstance(calls, list) or not calls:
-            out.append(message)
+    limit = max(0, len(messages) - int(protect_last or 0))
+    replacements: dict[tuple[int, int], str] = {}
+    savings: list[tuple[int, int, int]] = []
+    for index, message in enumerate(messages[:limit]):
+        calls = message.get("tool_calls")
+        if message.get("role") != "assistant" or not isinstance(calls, list):
             continue
-        new_calls: list[dict] = []
-        changed = False
-        for call in calls:
+        for position, call in enumerate(calls):
             function = call.get("function") if isinstance(call, dict) else None
             if not isinstance(function, dict) or (index, str(call.get("id") or "")) not in answered:
-                new_calls.append(call)
                 continue
             replacement = _compacted_arguments(
                 str(function.get("name") or ""),
@@ -720,13 +728,77 @@ def compact_completed_tool_arguments(
                 reply = answered[(index, str(call.get("id") or ""))],
             )
             if replacement is None:
+                continue
+            replacements[(index, position)] = replacement
+            savings.append(
+                (index, position, len(str(function.get("arguments") or "")) - len(replacement))
+            )
+    if free_chars is not None:
+        chosen: dict[tuple[int, int], str] = {}
+        freed = 0
+        for index, position, saved in reversed(savings):
+            if freed >= free_chars:
+                break
+            chosen[(index, position)] = replacements[(index, position)]
+            freed += saved
+        replacements = chosen
+    if not replacements:
+        return messages, 0
+
+    out: list[dict] = []
+    for index, message in enumerate(messages):
+        calls = message.get("tool_calls")
+        if not any(key[0] == index for key in replacements):
+            out.append(message)
+            continue
+        new_calls: list[dict] = []
+        for position, call in enumerate(calls):
+            replacement = replacements.get((index, position))
+            if replacement is None:
                 new_calls.append(call)
                 continue
+            function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-            changed = True
-            compacted_calls += 1
-        out.append({**message, "tool_calls": new_calls} if changed else message)
-    return (out, compacted_calls) if compacted_calls else (messages, 0)
+        out.append({**message, "tool_calls": new_calls})
+    return out, len(replacements)
+
+
+# Chars per token, roughly 3-4 for code and prose; the exact recount catches any shortfall.
+_ARG_CHARS_PER_TOKEN = 4
+
+
+def compact_newest_tool_arguments(
+    messages: list[dict],
+    *,
+    tokens_to_free: int,
+    fits: Callable[[list[dict]], bool],
+    protect_last: int = 0,
+) -> tuple[list[dict], int]:
+    """Newest calls covering only the shortfall, else every call when `fits` rejects or raises; no
+    headroom: it moved the change back past the checkpoints a hybrid model resumes from."""
+    every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
+    if not every_count:
+        return messages, 0
+    fewest, fewest_count = compact_completed_tool_arguments(
+        messages,
+        protect_last = protect_last,
+        free_chars = max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN,
+    )
+    if fewest_count >= every_count:
+        return every, every_count
+    try:
+        enough = bool(fits(fewest))
+    except Exception:
+        enough = False
+    return (fewest, fewest_count) if enough else (every, every_count)
+
+
+def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:
+    """Index of the first replaced message; compactions must keep the rest by identity."""
+    for index, (old, new) in enumerate(zip(before, after)):
+        if old is not new:
+            return index
+    return None if len(before) == len(after) else min(len(before), len(after))
 
 
 def _blamed_role(message: dict) -> str:
@@ -871,6 +943,70 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
+def _counted_overflow(
+    messages: list[dict],
+    target: int,
+    count_tokens: Callable[[list[dict]], int],
+    estimate_message: Callable[[dict], int],
+    protected_message_ids: Optional[set[int]] = None,
+) -> Optional[tuple[list[dict], int, int]]:
+    """(window, dropped, tokens) for a newest window counted over target, else None.
+
+    Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
+    a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
+    """
+    if target <= 0:
+        return None
+    total = sum(estimate_message(m) for m in messages)
+    alive = {id(m) for m in messages}
+    span = target * 1.5
+    while span < total:
+        window, dropped = truncate_oldest_messages(
+            messages,
+            span / total,
+            protected_message_ids = protected_message_ids,
+            estimate_message = estimate_message,
+        )
+        if not dropped or not _renders_as_in_history(messages, window, alive):
+            return None
+        tokens = count_tokens(window)
+        # A filler turn the cut inserts is absent from the history; a whole prompt around one bounds its cost.
+        fillers = [m for m in window if id(m) not in alive]
+        proven = tokens - (
+            len(fillers) * count_tokens([{"role": "user", "content": "."}, fillers[0]])
+            if fillers
+            else 0
+        )
+        if proven > target:
+            return window, dropped, tokens
+        density = tokens / max(1, sum(estimate_message(m) for m in window))
+        span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
+    return None
+
+
+def _renders_as_in_history(messages: list[dict], window: list[dict], alive: set[int]) -> bool:
+    """Whether every kept turn renders as in the whole history: the history's own tail, with only
+    system, developer, user or filler turns kept ahead of it. An older assistant or tool turn kept
+    without the reply after it can render more (GPT-OSS shows a call's analysis once its final is gone)."""
+    kept = 0
+    while (
+        kept < len(window)
+        and kept < len(messages)
+        and window[len(window) - 1 - kept] is messages[len(messages) - 1 - kept]
+    ):
+        kept += 1
+    return all(
+        id(m) not in alive or m.get("role") in ("system", "developer", "user")
+        for m in window[: len(window) - kept]
+    )
+
+
+def _calibrated_total(
+    total_estimate: int, window: list[dict], window_tokens: int, estimate_message
+) -> int:
+    return int(total_estimate * window_tokens / max(1, sum(estimate_message(m) for m in window)))
+
+
 def fit_rolling_context(
     messages: list[dict],
     *,
@@ -892,9 +1028,20 @@ def fit_rolling_context(
 
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
-    initial_tokens = count_tokens(fitted)
-    current_tokens = initial_tokens
     dropped_total = 0
+    proof = _counted_overflow(
+        fitted, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    if proof is None:
+        initial_tokens = current_tokens = count_tokens(fitted)
+    else:
+        window, window_dropped, window_tokens = proof
+        initial_tokens = current_tokens = max(
+            prompt_target + 1,
+            _calibrated_total(
+                sum(estimate_message(m) for m in fitted), window, window_tokens, estimate_message
+            ),
+        )
 
     # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
     if sticky_dropped > 0 and initial_tokens > prompt_target:
@@ -919,6 +1066,10 @@ def fit_rolling_context(
             "fits": current_tokens <= prompt_target,
         }
 
+    adopted = proof is not None and dropped_total == 0
+    if adopted:
+        fitted, dropped_total, current_tokens = window, window_dropped, window_tokens
+
     # Phase two: take a chunk out rather than skimming to the brim, so the boundary can stay put.
     trim_target = prompt_target
     # Keyed on the ratio, not `headroom`, which is zeroed for threadless and incognito requests that chose nothing.
@@ -933,25 +1084,54 @@ def fit_rolling_context(
         headroom = int(prompt_target * ratio) if keeps_boundary else 0
         trim_target = max(1, prompt_target - reserve_tokens - headroom)
 
-    if on_evict is not None and current_tokens > trim_target:
-        on_evict()
-    while current_tokens > trim_target:
-        keep_ratio = trim_target / max(1, current_tokens)
-        if min_bite:
-            keep_ratio = min(0.95, keep_ratio)
-        candidate, dropped = truncate_oldest_messages(
+    def _bite(total: int) -> tuple[list[dict], int]:
+        keep_ratio = trim_target / max(1, total)
+        return truncate_oldest_messages(
             fitted,
-            keep_ratio,
+            min(0.95, keep_ratio) if min_bite else keep_ratio,
             protected_message_ids = protected_message_ids,
             estimate_message = estimate_message,
         )
+
+    if on_evict is not None and current_tokens > trim_target:
+        on_evict()
+    while current_tokens > trim_target:
+        candidate, dropped = _bite(current_tokens)
         if dropped == 0:
             break
         fitted = candidate
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
+    if adopted and current_tokens <= trim_target:
+        # Bites price turns by window density, which over-cuts a mixed history: refill the deepest cut that fits.
+        # Cuts snap to whole turns, so `upper` bounds the cut sizes not yet tried.
+        lo, upper = window_dropped, dropped_total
+        mid = upper - 1
+        while upper - lo > 1:
+            candidate, cut = truncate_oldest_messages(
+                messages,
+                1.0,
+                protected_message_ids = protected_message_ids,
+                min_dropped = mid,
+                estimate_message = estimate_message,
+            )
+            if cut < dropped_total:
+                tokens = count_tokens(candidate)
+                if tokens > trim_target:
+                    lo = cut
+                    mid = (lo + upper) // 2
+                    continue
+                fitted, dropped_total, current_tokens = candidate, cut, tokens
+            upper = mid
+            mid = (lo + upper) // 2
 
     if current_tokens > prompt_target:
+        if proof is not None:
+            # The rescue below keys on the real total; an extrapolated one can flip it.
+            over = _counted_overflow(
+                messages, context_length - 1, count_tokens, estimate_message, protected_message_ids
+            )
+            initial_tokens = max(initial_tokens, over[2]) if over else count_tokens(messages)
         # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.
         reply_floor = min(
             max(1, context_length // _RESCUE_REPLY_FLOOR_DIVISOR),

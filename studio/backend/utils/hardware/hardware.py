@@ -7317,6 +7317,7 @@ def auto_select_gpu_ids(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
@@ -7344,7 +7345,7 @@ def auto_select_gpu_ids(
         required_gb = float(required_override_gb)
         estimate_metadata = {
             "mode": "inference" if training_type is None else "training",
-            "model_size_source": "override",
+            "model_size_source": required_override_source,
             "required_gb": round(required_gb, 3),
         }
     metadata.update(estimate_metadata)
@@ -7530,6 +7531,7 @@ def prepare_gpu_selection(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
@@ -7560,6 +7562,7 @@ def prepare_gpu_selection(
         gradient_checkpointing = gradient_checkpointing,
         optimizer = optimizer,
         required_override_gb = required_override_gb,
+        required_override_source = required_override_source,
         max_gpus = max_gpus,
     )
     return selected_gpu_ids, metadata
@@ -7755,7 +7758,91 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; absent from an older probe.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
+        **({} if row.get("type_known", True) else {"type_known": False}),
     }
+
+
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
+    """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
+    proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
+    otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
+    its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
+    one. Else a card name (driver tag dropped) proves a match when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and nothing filters the Vulkan list
+    (_vulkan_list_filtered); a mismatch proves nothing, as two APIs may name one card differently.
+    An iGPU is never a displayed card; a device of unread type is never proven one by name, but
+    still counts as a possible match for the others."""
+    devices = inference_info.get("devices") or []
+    for dev in devices:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") else None
+    candidates = [dev for dev in devices if not dev.get("shared_memory")]
+    if not gpu_info.get("available"):
+        for dev in candidates:
+            if dev.get("type_known") is not False:
+                dev["is_displayed_gpu"] = True
+        return
+    displayed = [
+        d
+        for d in gpu_info.get("devices") or []
+        if not d.get("shared_memory") and not d.get("unified_memory")
+    ]
+    if not displayed or not candidates:
+        return
+
+    from . import nvidia
+
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in candidates):
+        # Bus ids are keyed by nvidia-smi row, which only a physical index names.
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus = {
+            bus_ids.get(d.get("index")) if d.get("index_kind", "physical") == "physical" else None
+            for d in displayed
+        }
+        if None not in displayed_bus:
+            for dev in candidates:
+                if dev.get("pci_id"):
+                    dev["is_displayed_gpu"] = (
+                        nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    )
+            return
+    names = [_real_card_name(d) for d in displayed]
+    vulkan_names = [_real_card_name(dev) for dev in candidates]
+    if not all(names) or not all(vulkan_names):
+        return
+    if _vulkan_list_filtered():
+        return
+    for dev, name in zip(candidates, vulkan_names):
+        if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
+            dev["is_displayed_gpu"] = True
+
+
+def _vulkan_list_filtered() -> bool:
+    """Whether the Vulkan list may leave out cards, so a filtered list can hold another physical card
+    of a displayed card's model: GGML_VK_VISIBLE_DEVICES, MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE,
+    or a Mesa selector ending in "!" (DRI_PRIME, MESA_VK_DEVICE_SELECT), which keeps only the device
+    it names. Without "!" Mesa only reorders."""
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    # A Mesa boolean: "0", "n", "no", "f" and "false" leave every device exposed.
+    force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
+    if force not in ("", "0", "n", "no", "f", "false"):
+        return True
+    return any(
+        "!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT")
+    )
+
+
+def _real_card_name(device: Dict[str, Any]) -> str:
+    """The card-name key, empty when there is no real name: the Vulkan probe labels an unnamed
+    device ``Vulkan<i>`` (vulkan_device_inventory), which identifies nothing."""
+    from utils.card_names import card_name_key
+
+    name = str(device.get("name") or "")
+    if re.fullmatch(r"\s*Vulkan\d+\s*", name, re.IGNORECASE):
+        return ""
+    return card_name_key(name)
 
 
 def get_mixed_vulkan_inference_gpu_info(
@@ -7927,12 +8014,15 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
 
 
 def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
-    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope."""
+    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
+    llama.cpp without ROCm torch asks llama-server itself (#22093)."""
     try:
         llama_backend = _installed_llama_backend()
     except Exception as e:
         logger.debug("Could not read the installed llama.cpp backend: %s", e)
         return None
+    if llama_backend == "rocm" and _backend_label(get_device()) != "rocm":
+        return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
     try:
@@ -7946,6 +8036,39 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
     return {
         "available": True,
         "backend": llama_backend,
+        "backend_cuda_visible_devices": None,
+        "parent_visible_gpu_ids": [],
+        "devices": devices,
+        "index_kind": "physical",
+    }
+
+
+def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """The cards a ROCm llama-server runs on when no ROCm torch can list them (chat-only install),
+    from its own --list-devices; None when that inventory does not apply."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = LlamaCppBackend.hip_device_inventory(display = True)
+    except Exception as e:
+        logger.debug("ROCm llama.cpp device query failed: %s", e)
+        return None
+    if not rows:
+        return None
+    # Windows HIP reports free near total whatever else is resident, so usage stays unknown there.
+    usage_known = sys.platform != "win32"
+    devices = [
+        _smi_inference_device(
+            row["index"],
+            row["index"],
+            row["name"],
+            round(row["total_mib"] / 1024, 2),
+            round((row["total_mib"] - row["free_mib"]) / 1024, 2) if usage_known else None,
+        )
+        for row in rows
+    ]
+    return {
+        "available": True,
+        "backend": "rocm",
         "backend_cuda_visible_devices": None,
         "parent_visible_gpu_ids": [],
         "devices": devices,

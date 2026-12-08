@@ -18,6 +18,7 @@ __all__ = [
     "install_fsdp2_policy_provenance",
     "install_fsdp2_prepare_hook",
     "install_fsdp2_no_sync",
+    "install_fsdp2_offload_clip",
     "install_fsdp2_peft_full_state_dict",
 ]
 
@@ -479,16 +480,9 @@ def _output_head_plan(trainer, model, FSDPModule):
     owner = _fsdp_owner(output, _parents(model), FSDPModule)
     if owner is None:
         return None
-    # Decline unless the root's post-backward runs: the trained model with a trainable module before the head.
+    # Only the trained model sees a backward; elsewhere no post-backward would reshard the head.
     trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
     if any(t is not None for t in trained) and not any(model is t for t in trained):
-        return None
-    if not any(
-        p.requires_grad
-        for module in model.modules()
-        if module is not output
-        for p in module.parameters(recurse = False)
-    ):
         return None
     units = [model] if owner is model else [model, owner]
     # Unsharding before the root's first forward would let a later unit claim the root.
@@ -518,7 +512,48 @@ def _keep_head_gathered_past_hidden_forwards(model, plan):
             group, info = saved.pop()
             group.post_forward_mesh_info = info
 
+    def carry_grad(module, args, output):
+        # Without a grad-requiring output, the root's post-backward never runs and the head stays gathered.
+        if (
+            not torch.is_grad_enabled()
+            or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1"
+        ):
+            return None
+        get_output = getattr(module, "get_output_embeddings", None)
+        head = get_output() if callable(get_output) else None
+        if not isinstance(head, torch.nn.Module) or not any(
+            p.requires_grad for p in head.parameters()
+        ):
+            return None
+        if isinstance(output, torch.Tensor):
+            hidden = output
+        elif isinstance(output, dict):
+            hidden = output.get("logits")
+        elif isinstance(output, (tuple, list)) and output:
+            hidden = output[0]
+        else:
+            return None
+        if (
+            not isinstance(hidden, torch.Tensor)
+            or hidden.requires_grad
+            or not hidden.is_floating_point()
+        ):
+            return None
+        hidden = hidden.detach().requires_grad_(True)
+        if isinstance(output, torch.Tensor):
+            return hidden
+        if isinstance(output, dict):
+            output["logits"] = hidden
+            return output
+        return (
+            type(output)([hidden, *output[1:]])
+            if isinstance(output, list)
+            else (hidden, *output[1:])
+        )
+
     model.register_forward_pre_hook(keep)
+    # Before FSDP's own post-forward, which registers the pre-backward hook on the outputs.
+    model.register_forward_hook(carry_grad, prepend = True)
     model.register_forward_hook(restore, always_call = True)
 
 
@@ -541,7 +576,12 @@ def fsdp2_gather_output_head(trainer, model):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(model, torch.nn.Module):
         return False
-    if "_unsloth_output_head_plan" not in model.__dict__:
+    sharded = isinstance(model, FSDPModule)
+    # fully_shard wraps the model in place, so a plan made before prepare is redone once it is sharded.
+    if (
+        "_unsloth_output_head_plan" not in model.__dict__
+        or model.__dict__.get("_unsloth_output_head_plan_sharded") != sharded
+    ):
         try:
             plan = _output_head_plan(trainer, model, FSDPModule)
         except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
@@ -556,6 +596,7 @@ def fsdp2_gather_output_head(trainer, model):
         if plan:
             _keep_head_gathered_past_hidden_forwards(model, plan)
         model.__dict__["_unsloth_output_head_plan"] = plan
+        model.__dict__["_unsloth_output_head_plan_sharded"] = sharded
     plan = model.__dict__["_unsloth_output_head_plan"]
     if plan is None:
         return False
@@ -749,6 +790,50 @@ def install_fsdp2_no_sync():
     return True
 
 
+def _offloaded_dtensor_grads(parameters):
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return False
+    for param in parameters:
+        grad = getattr(param, "grad", None)
+        if isinstance(grad, DTensor):
+            local = getattr(grad, "_local_tensor", None)
+            if local is not None and local.device.type == "cpu":
+                return True
+    return False
+
+
+def install_fsdp2_offload_clip():
+    """Offloaded grads take the native clip: accelerate's CPU DTensor all-reduce fails on NCCL-only groups."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = Accelerator.clip_grad_norm_
+    if getattr(original, _PATCHED, False):
+        return True
+
+    @functools.wraps(original)
+    def clip_grad_norm_(
+        self,
+        parameters,
+        max_norm,
+        norm_type = 2,
+    ):
+        if getattr(self, "is_fsdp2", False):
+            parameters = list(parameters)
+            if _offloaded_dtensor_grads(parameters):
+                from .fsdp2_native import native_clip_grad_norm_
+                self.unscale_gradients()
+                return native_clip_grad_norm_(parameters, max_norm, norm_type)
+        return original(self, parameters, max_norm, norm_type = norm_type)
+
+    setattr(clip_grad_norm_, _PATCHED, True)
+    Accelerator.clip_grad_norm_ = clip_grad_norm_
+    return True
+
+
 def install_fsdp2_peft_full_state_dict():
     """accelerate < 1.15 builds an FSDP2 PEFT model's FULL_STATE_DICT checkpoint (what Trainer writes for
     resuming) from `get_peft_model_state_dict`, i.e. each rank's DTensor shard, and rank 0 saves only
@@ -821,6 +906,7 @@ def install_fsdp2_hooks():
     install_fsdp2_policy_provenance()
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
@@ -835,6 +921,7 @@ def fsdp2_trainer_setup(trainer):
         return False, None
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 

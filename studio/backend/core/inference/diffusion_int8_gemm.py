@@ -364,10 +364,16 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         ws_ptr,
         b_ptr,
         c_ptr,
+        r_ptr,
+        g_ptr,
         M,
         N,
         K,
         stride_cm,
+        stride_rm,
+        T,
+        stride_gb,
+        stride_gt,
         HAS_BIAS: tl.constexpr,
         XS_FP32: tl.constexpr,
         WS_FP32: tl.constexpr,
@@ -375,6 +381,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
         GROUP_M: tl.constexpr,
+        NATIVE: tl.constexpr = False,  # i8mm_dq's native epilogue, op for op
+        RES: tl.constexpr = False,
+        ACT: tl.constexpr = 0,
     ):
         pid = tl.program_id(0)
         num_pid_m = tl.cdiv(M, BLOCK_M)
@@ -399,16 +408,36 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         rn = offs_n % N
         xs = tl.load(xs_ptr + rm).to(tl.float32)
         ws = tl.load(ws_ptr + rn).to(tl.float32)
-        if XS_FP32:
-            y = acc.to(tl.float32)
+        if NATIVE:
+            y = tl.extra.cuda.libdevice.mul_rn(
+                tl.extra.cuda.libdevice.int2float_rn(acc), xs[:, None]
+            )
+            if HAS_BIAS:
+                y = tl.extra.cuda.libdevice.fma_rn(
+                    y, ws[None, :], tl.load(b_ptr + rn).to(tl.float32)[None, :]
+                )
+            else:
+                y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
+            if RES:
+                gb = (rm // T) * stride_gb + (rm % T) * stride_gt
+                g = tl.load(g_ptr + gb[:, None] + rn[None, :]).to(tl.float32)
+                r = tl.load(r_ptr + rm[:, None] * stride_rm + rn[None, :]).to(tl.float32)
+                y = tl.extra.cuda.libdevice.fma_rn(_rbf16(y), g, r)
+            if ACT == 1:
+                y = _rbf16(y)
+                inner = (y + y * y * y * 0.044715) * 0.7978845608028654
+                y = (y * 0.5) * (tl.extra.cuda.libdevice.tanh(inner) + 1.0)
         else:
-            y = _rbf16(tl.extra.cuda.libdevice.int2float_rn(acc))
-        y = _rbf16(y * xs[:, None])
-        y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
-        if not WS_FP32:
-            y = _rbf16(y)
-        if HAS_BIAS:
-            y = tl.extra.cuda.libdevice.add_rn(y, tl.load(b_ptr + rn).to(tl.float32)[None, :])
+            if XS_FP32:
+                y = acc.to(tl.float32)
+            else:
+                y = _rbf16(tl.extra.cuda.libdevice.int2float_rn(acc))
+            y = _rbf16(y * xs[:, None])
+            y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
+            if not WS_FP32:
+                y = _rbf16(y)
+            if HAS_BIAS:
+                y = tl.extra.cuda.libdevice.add_rn(y, tl.load(b_ptr + rn).to(tl.float32)[None, :])
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
         tl.store(c_ptrs, y.to(tl.bfloat16), mask = mask)
@@ -530,7 +559,20 @@ def _tensor_descriptor() -> Any:
     return TensorDescriptor
 
 
-def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
+def _launch_tma(
+    a: Any,
+    w: Any,
+    xs: Any,
+    ws: Any,
+    bias: Any,
+    cfg: tuple,
+    native: bool = False,
+    residual: Any = None,
+    gate: Any = None,
+    tokens: int = 1,
+    act: int = 0,
+) -> Any:
+    """``_launch`` with host TMA descriptors for A / W; same epilogues and arguments."""
     import torch
     import triton
 
@@ -541,6 +583,10 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
     bm, bn, bk, gm, warps, stages = cfg
     out = torch.empty((m, n), device = a.device, dtype = torch.bfloat16)
     grid = (triton.cdiv(m, bm) * triton.cdiv(n, bn),)
+    res = residual is not None
+    if res:
+        sgb = gate.stride(0) if gate.shape[0] > 1 else 0
+        sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
         k.i8mm_dq_tma[grid](
             desc.from_tensor(a, [bm, bk]),
@@ -549,10 +595,16 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             ws,
             bias if bias is not None else ws,
             out,
+            residual if res else out,
+            gate if res else ws,
             m,
             n,
             kk,
             out.stride(0),
+            residual.stride(0) if res else 0,
+            max(1, int(tokens)),
+            sgb if res else 0,
+            sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
             WS_FP32 = ws.dtype != torch.bfloat16,
@@ -563,6 +615,9 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = False,
+            NATIVE = bool(native),
+            RES = res,
+            ACT = int(act),
         )
     return out
 
@@ -748,6 +803,10 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_SEEN,
         _CUT_HUGE_PACE,
         _CUT_HUGE_VETO,
+        _CUT_PLACE,
+        _CUT_VETOED,
+        _CUT_LOAD_OWNER,
+        _CUT_STEP_SESSION,
     ):
         d.pop(index, None)
 
@@ -1767,6 +1826,7 @@ def _plan_or_defer(
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
     if ready or missed:
+        _CUT_STEP_SESSION[index] = True
         _CUT_LIVE_LATER[index] = {
             "want": [],
             "hooked": False,
@@ -1834,6 +1894,22 @@ _CUT_STEP_QUEUED: dict = {}
 _CUT_STEP_HOOK: dict = {}
 # index -> step checks skipped for low driver-free memory this load
 _CUT_STEP_LOWMEM: dict = {}
+# index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
+_CUT_PLACE: dict = {}
+# "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
+# noted it) keeps it; an unload (``cancel_deferred_race``) clears it
+_NOTED_PLACE: dict = {}
+# "owner" -> the defer owner of the load that noted ``_NOTED_PLACE``: that load's own cancel (a failed or cancelled
+# load, no unload) forgets it too
+_NOTED_OWNER: dict = {}
+# index -> the defer owner (one per armed load / render, ``defer.current_owner``) whose swap last reset the card: a
+# swap under another owner (or none) is a new load's first, so a failed load's leftovers never count as this load's
+_CUT_LOAD_OWNER: dict = {}
+# index -> True once that owner's swap runs an image step session on the card (``_plan_or_defer``)
+_CUT_STEP_SESSION: dict = {}
+# index -> shape keys a step / render veto sent back; the next load plans them from the race cache again, as a new
+# process would, so only its own placement's vetoes apply
+_CUT_VETOED: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
@@ -1893,11 +1969,21 @@ def _render_digest() -> str:
     return h.hexdigest()[:12]
 
 
-def _verdict_holds(verdict: dict) -> bool:
+def _verdict_holds(verdict: dict, index: Any = None) -> bool:
+    """A sustained whole-step veto times the GEMMs alone and holds anywhere. A render check's veto times whole
+    renders, so it holds only for loads placed as the one it ran on (``note_placement``): renders of a streamed
+    denoiser (block-streamed CUDA graphs, encoder groups paged in per prompt) are no verdict on a resident one."""
     if "render_s" not in verdict:
         return True
     from . import diffusion_int8_cutlass_defer as defer
-    return defer.render_check_enabled() and verdict.get("rc") == _render_digest()
+
+    place = _CUT_PLACE.get(index)
+    return (
+        place is not None
+        and defer.render_check_enabled()
+        and verdict.get("rc") == _render_digest()
+        and verdict.get("place") == place
+    )
 
 
 def _step_reset(index: int) -> None:
@@ -1910,8 +1996,31 @@ def _step_reset(index: int) -> None:
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
         _CUT_INHERITED,
+        _CUT_PLACE,
     ):
         d.pop(index, None)
+
+
+def _swap_reset(index: int) -> None:
+    """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
+    if owner is None or _CUT_LOAD_OWNER.get(index) != owner:
+        # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
+        # denoiser on the card keeps this load's vetoes)
+        _CUT_STEP_SESSION.pop(index, None)
+        vetoed = _CUT_VETOED.pop(index, None) or ()
+        plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
+        for key in vetoed:
+            if plan is not None:
+                plan.pop(key, None)
+            if done is not None:
+                done.discard(key)
+    _step_reset(index)
+    _CUT_LOAD_OWNER[index] = owner
+    if "place" in _NOTED_PLACE:
+        _CUT_PLACE[index] = _NOTED_PLACE["place"]
 
 
 def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
@@ -1972,11 +2081,25 @@ def _step_table(index: int) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _render_sig(sig: str, place: Any) -> str:
+    """Where a render check's verdict is stored: per placement, never over the placement-free sustained verdict."""
+    return f"{sig}|place={place}"
+
+
 def _step_stored(index: int, sig: str) -> Optional[dict]:
     sigs = _step_table(index).get("sigs")
-    hit = sigs.get(sig) if isinstance(sigs, dict) else None
-    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit)
-    return hit if ok else None
+    if not isinstance(sigs, dict):
+        return None
+    place = _CUT_PLACE.get(index)
+    for key in ((_render_sig(sig, place),) if place is not None else ()) + (sig,):
+        hit = sigs.get(key)
+        if (
+            isinstance(hit, dict)
+            and isinstance(hit.get("keep"), bool)
+            and _verdict_holds(hit, index)
+        ):
+            return hit
+    return None
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
@@ -2002,6 +2125,7 @@ def _step_back(index: int, losers: list) -> None:
     plan = _CUT_PLAN.get(index) or {}
     inherited = _CUT_INHERITED.get(index) or {}
     dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
+    _CUT_VETOED.setdefault(index, set()).update(key for key, _ in (*losers, *dropped))
     for key, b in losers:
         entry = plan.get(key)
         if entry:
@@ -2078,7 +2202,7 @@ def _step_apply(index: int, logger: Any) -> int:
         if (
             not isinstance(verdict, dict)
             or verdict.get("keep") is not False
-            or not _verdict_holds(verdict)
+            or not _verdict_holds(verdict, index)
         ):
             continue
         shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
@@ -2115,6 +2239,36 @@ def _step_apply(index: int, logger: Any) -> int:
                 cut.STEP_CHECK_ENV,
             )
     return len(losers)
+
+
+def note_placement(
+    placement: Any,
+    logger: Any = None,
+    indices: Any = None,
+) -> int:
+    """The load placed its denoiser (diffusion.py's offload policy: ``none``, ``group``, ``streaming`` ...): render
+    check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
+    another placement do not (``_verdict_holds``). Returns the plan entries moved."""
+    moved = 0
+    place = (str(placement).strip() or None) if placement is not None else None
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
+    _NOTED_PLACE["place"] = place
+    _NOTED_OWNER["owner"] = owner
+    if indices is None:
+        # cards this load (its defer owner) swapped and runs an image step session on: never one an earlier or a
+        # failed load left
+        indices = [
+            i for i in _CUT_STEP_SESSION if owner is not None and _CUT_LOAD_OWNER.get(i) == owner
+        ]
+    for index in list(indices):
+        _CUT_PLACE[index] = place
+        try:
+            moved += _step_apply(index, logger)
+        except Exception:  # noqa: BLE001 - the race verdicts stand
+            pass
+    return moved
 
 
 def _step_operands(index: int, mix: list) -> Optional[list]:
@@ -2881,7 +3035,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
         return
     try:
         mix = _step_mix(index)
-        if mix:
+        place = _CUT_PLACE.get(index)
+        # a load that never noted its placement: the veto holds for this load only
+        if mix and place is not None:
             sig = _step_sig(mix)
             verdict = {
                 "keep": False,
@@ -2891,8 +3047,10 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 "w": [],
                 "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
                 "rc": _render_digest(),
+                # whole renders: the verdict of this placement only (``_verdict_holds``)
+                "place": place,
             }
-            _step_store(index, mix, sig, verdict)
+            _step_store(index, mix, _render_sig(sig, place), verdict)
             _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")
     except Exception:  # noqa: BLE001 - the plan still goes back below
         pass
@@ -2941,7 +3099,13 @@ def cancel_deferred_race(owner: Any = None) -> None:
         pass
     if owner is None:
         _CUT_DEFER_KEYS.clear()
+        _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
         return
+    if _NOTED_OWNER.get("owner", None) == owner:
+        # the load that noted the placement failed or was cancelled: the next load notes its own
+        _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
 
@@ -3070,7 +3234,11 @@ def _tma_probe(index: int, capability: tuple) -> Optional[tuple]:
     """This arch's TMA tile when its kernel matches the eager epilogue bit for bit (``_probe``), else None."""
     tma = tma_config(capability)
     try:
-        ok = tma is not None and _tensor_descriptor() is not None and _probe(index, tma, tma = True)
+        ok = (
+            tma is not None
+            and _tensor_descriptor() is not None
+            and _stored_probe(index, f"tma|{_cfg_key(tma)}", lambda: _probe(index, tma, tma = True))
+        )
     except Exception:  # noqa: BLE001 - pointer loads stay
         ok = False
     return tma if ok else None
@@ -3259,20 +3427,35 @@ def unlisted_config(index: int) -> Optional[tuple]:
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
-                _UNLISTED_PROBE[index] = _probe(index, _FALLBACK_CONFIG)
+                _UNLISTED_PROBE[index] = _stored_probe(
+                    index,
+                    f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}",
+                    lambda: _probe(index, _FALLBACK_CONFIG),
+                )
             if _UNLISTED_PROBE[index]:
                 tile = _FALLBACK_CONFIG if mode == "force" else _unlisted_tile(index)
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
                     ok = True
                     if mode != "force":
-                        try:
-                            timing = _unlisted_latency(index, tile)
-                            _UNLISTED_TIMING[index] = {k: round(v, 1) for k, v in timing.items()}
+                        slot = f"latency|{_cfg_key(tile)}"
+                        stored = _stored_latency(index, slot)
+                        if stored is not None:
+                            ok, timing = stored
+                            _UNLISTED_TIMING[index] = dict(timing)
+                        else:
+                            try:
+                                timing = _unlisted_latency(index, tile)
+                                _UNLISTED_TIMING[index] = {
+                                    k: round(v, 1) for k, v in timing.items()
+                                }
+                                ok = timing["fused"] <= timing["stock"]
+                                if _latency_clear(timing):
+                                    _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
+                            except Exception:  # noqa: BLE001
+                                ok = False
+                        if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
-                            ok = timing["fused"] <= timing["stock"]
-                        except Exception:  # noqa: BLE001 - main's path stays
-                            ok = False
                     _UNLISTED_OK[key] = ok
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
@@ -3572,6 +3755,58 @@ def _stored_cfg(index: int, cap: tuple, want: tuple) -> Optional[tuple]:
         return cfg, ok
     except Exception:  # noqa: BLE001
         return None
+
+
+def _cfg_key(cfg: tuple) -> str:
+    return ",".join(str(int(v)) for v in cfg)
+
+
+def _stored_probe(index: int, slot: str, probe: Any) -> bool:
+    try:
+        found = _cfg_store(index).get(f"cuda:{int(index)}", slot)
+    except Exception:  # noqa: BLE001
+        found = None
+    if isinstance(found, bool):
+        return found
+    ooms, errors = _PROBE_OOMS[0], _PROBE_ERRORS[0]
+    passed = bool(probe())
+    if _PROBE_OOMS[0] == ooms and _PROBE_ERRORS[0] == errors:
+        try:
+            _cfg_store(index).put(f"cuda:{int(index)}", slot, passed)
+        except Exception:  # noqa: BLE001
+            pass
+    return passed
+
+
+def _stored_latency(index: int, slot: str) -> Optional[tuple]:
+    try:
+        got = _cfg_store(index).get(f"cuda:{int(index)}", slot)
+        if isinstance(got, dict) and isinstance(got.get("ok"), bool):
+            timing = got.get("timing") if isinstance(got.get("timing"), dict) else {}
+            return got["ok"], timing
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# Stored verdicts stick until the key changes: only a clear race is stored, a close one is re-measured.
+_LATENCY_STORE_MARGIN = 0.05
+
+
+def _latency_clear(timing: dict) -> bool:
+    import math
+
+    fused, stock = float(timing["fused"]), float(timing["stock"])
+    if not (math.isfinite(fused) and math.isfinite(stock) and fused > 0 and stock > 0):
+        return False  # a broken timer is no verdict
+    return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
+
+
+def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:
+    try:
+        _cfg_store(index).put(f"cuda:{int(index)}", slot, {"ok": bool(ok), "timing": dict(timing)})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _store_cfg(index: int, cap: tuple, want: tuple, cfg: tuple, ok: dict, ooms: int) -> None:
@@ -4866,7 +5101,7 @@ def _swap_on(
     # bf16 cards: the Triton path takes any bias dtype; only the prebuilt kernel needs bf16 bias
     cut_recs = [(m, r) for m, r in recs if f16_card or _card_dtypes_ok(m, r, False)]
     _CUT_TRITON_ON[index] = bool(triton_gemm)
-    _step_reset(index)
+    _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
     if plan:

@@ -634,10 +634,11 @@ class TrainingStartRequest(BaseModel):
     lora_dropout: float = Field(0.0, description = "LoRA dropout")
     target_modules: List[str] = Field(default_factory = list, description = "Target modules for LoRA")
     gradient_checkpointing: str = Field("", description = "Gradient checkpointing setting")
-    offload_layers: Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]] = Field(
-        0,
+    offload_layers: Optional[Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]]] = Field(
+        None,
         description = "Decoder layers kept in host RAM and streamed to the GPU during training "
-        "(0 = off, 'auto' = as few as fit)",
+        "(0 = off, 'auto' = as few as fit). Unset means 'auto' where it can run (one NVIDIA card, "
+        "LoRA, gradient checkpointing on), which swaps nothing when the model fits, and 0 elsewhere.",
     )
     offload_vram_gb: Optional[float] = Field(
         None,
