@@ -184,6 +184,8 @@ def _run_probe() -> dict[str, dict[str, Any]]:
     import subprocess
     import sys
 
+    from utils.child_stdio import utf8_child_env
+
     backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     code = (
         "import sys; sys.path.insert(0, %r); from core.training.low_precision import _probe_main; _probe_main()"
@@ -197,7 +199,8 @@ def _run_probe() -> dict[str, dict[str, Any]]:
             encoding = "utf-8",
             errors = "replace",
             timeout = _PROBE_TIMEOUT_S,
-            env = {**os.environ, "UNSLOTH_DISABLE_STATISTICS": "1"},
+            # No argument on purpose: it also drops a stale Xet-shim GPU-init override (probe would read stubs).
+            env = {**utf8_child_env(), "UNSLOTH_DISABLE_STATISTICS": "1"},
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):

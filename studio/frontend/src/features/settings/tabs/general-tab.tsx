@@ -12,13 +12,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useChatRuntimeStore } from "@/features/chat";
 // From the keys module, not the barrel or the store: both are in an import cycle with this file,
@@ -52,9 +45,6 @@ import {
 import {
   TIME_FORMAT_STORAGE_KEY,
   TIME_ZONE_STORAGE_KEY,
-  type TimeFormat,
-  setTimeFormat,
-  useTimeFormat,
 } from "@/lib/time-format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -266,7 +256,6 @@ export function GeneralTab() {
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
   const spellCheck = useSpellCheck();
-  const timeFormat = useTimeFormat();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
@@ -560,8 +549,6 @@ export function GeneralTab() {
         </p>
       </header>
 
-      {/* Desktop-only, and self-gating: outside the desktop app these render
-          nothing and the section keeps just the version rows. */}
       <StudioVersionSection>
         {isTauri ? (
           <div data-settings-label={t("settings.about.updates")}>
@@ -569,9 +556,6 @@ export function GeneralTab() {
           </div>
         ) : null}
         <DesktopInstallTypeControl />
-      </StudioVersionSection>
-
-      <SettingsSection title={t("settings.general.account")}>
         <SettingsRow
           label={t("settings.general.huggingFaceToken")}
           description={t("settings.general.huggingFaceTokenDescription")}
@@ -663,7 +647,7 @@ export function GeneralTab() {
             <ChangePasswordDialog />
           </SettingsRow>
         )}
-      </SettingsSection>
+      </StudioVersionSection>
 
       <SettingsSection title={t("settings.general.display.title")}>
         <SettingsRow
@@ -673,36 +657,8 @@ export function GeneralTab() {
           <LanguageSelect />
         </SettingsRow>
         <SettingsRow
-          label={t("settings.general.display.timeFormat")}
-          description={t("settings.general.display.timeFormatDescription")}
-        >
-          <Select
-            value={timeFormat}
-            onValueChange={(next) => setTimeFormat(next as TimeFormat)}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-48"
-              aria-label={t("settings.general.display.timeFormat")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value="system">
-                {t("settings.general.display.timeFormatSystem")}
-              </SelectItem>
-              <SelectItem value="12h">
-                {t("settings.general.display.timeFormat12")}
-              </SelectItem>
-              <SelectItem value="24h">
-                {t("settings.general.display.timeFormat24")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.general.display.timeZone")}
-          description={t("settings.general.display.timeZoneDescription")}
+          label={t("settings.general.display.time")}
+          description={t("settings.general.display.timeDescription")}
         >
           <TimeZoneSelect />
         </SettingsRow>
@@ -712,12 +668,6 @@ export function GeneralTab() {
         >
           <Switch checked={spellCheck} onCheckedChange={setSpellCheck} />
         </SettingsRow>
-      </SettingsSection>
-
-      {/* Owner-only like the installation-wide block below: its routes are. */}
-      {isOwner ? <DocumentsRagSection /> : null}
-
-      <SettingsSection title={t("settings.general.notifications.sectionTitle")}>
         <SettingsRow
           label={t("settings.general.notifications.showLoadedModels")}
           description={t(
@@ -729,163 +679,10 @@ export function GeneralTab() {
             onCheckedChange={setShowLoadedModels}
           />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.general.notifications.updateReminders")}
-          description={t(
-            "settings.general.notifications.updateRemindersDescription",
-          )}
-          className="pb-1"
-        />
-        <div className="flex flex-col pb-3">
-          {UPDATE_REMINDER_CHANNELS.map(({ channel, name, hintKey }) => (
-            <div
-              key={channel}
-              data-settings-label={name}
-              className="flex items-start justify-between gap-4 py-1.5"
-            >
-              <div className="flex min-w-0 items-baseline gap-2">
-                <span className="text-sm text-foreground">{name}</span>
-                {hintKey ? (
-                  <span className="truncate text-xs text-muted-foreground">
-                    {t(hintKey)}
-                  </span>
-                ) : null}
-              </div>
-              <NotificationFrequencySelect
-                channel={channel}
-                label={`${t("settings.general.notifications.updateReminders")}: ${name}`}
-              />
-            </div>
-          ))}
-        </div>
       </SettingsSection>
-
-      {isOwner ? (
-        <>
-      <SettingsSection
-        title={t("settings.general.previewSharing.sectionTitle")}
-      >
-        <SettingsRow
-          label={t("settings.general.previewSharing.enableLabel")}
-          description={t("settings.general.previewSharing.enableDescription")}
-          below={
-            previewSharingError ? (
-              <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                {previewSharingError}
-              </span>
-            ) : null
-          }
-        >
-          <Switch
-            checked={previewSharing?.enabled ?? false}
-            disabled={!previewSharing || isSavingPreviewSharing}
-            onCheckedChange={(enabled) => void savePreviewSharing(enabled)}
-          />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.general.previewSharing.revokeLabel")}
-          description={t("settings.general.previewSharing.revokeDescription")}
-        >
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => setRevokePreviewOpen(true)}
-            className="text-destructive hover:text-destructive"
-          >
-            {t("settings.general.previewSharing.revokeAction")}
-          </Button>
-        </SettingsRow>
-      </SettingsSection>
-
-      <HubSettingsSection />
-
-      <SettingsSection title={t("settings.general.downloads.sectionTitle")}>
-        <DownloadTransportRow />
-        <DownloadSpeedLimitRow />
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.general.uploads.sectionTitle")}>
-        <SettingsRow
-          label={t("settings.general.uploads.maxUploadSize")}
-          description={t("settings.general.uploads.maxUploadSizeDescription", {
-            defaultSize: String(
-              uploadLimit?.defaultUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB,
-            ),
-          })}
-          below={
-            uploadLimitError ? (
-              <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                {uploadLimitError}
-              </span>
-            ) : null
-          }
-        >
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="number"
-                min={uploadLimit?.minUploadSizeMb ?? 1}
-                max={uploadLimit?.maxAllowedUploadSizeMb ?? 8192}
-                step={1}
-                value={draftUploadLimit}
-                aria-label={t("settings.general.uploads.maxUploadSize")}
-                onChange={(event) => setDraftUploadLimit(event.target.value)}
-                className="h-control w-24"
-              />
-              <span className="text-xs font-medium text-muted-foreground">
-                MB
-              </span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isSavingUploadLimit}
-              onClick={() => void saveUploadLimit()}
-            >
-              {isSavingUploadLimit ? t("common.saving") : t("common.save")}
-            </Button>
-          </div>
-        </SettingsRow>
-      </SettingsSection>
-
-
-      <MlWarmupSection />
-
-      <SettingsSection title={t("settings.general.helperLlm.sectionTitle")}>
-        <SettingsRow
-          label={t("settings.general.helperLlm.preloadOnStartup")}
-          description={t(
-            "settings.general.helperLlm.preloadOnStartupDescription",
-          )}
-          below={
-            helperPrecache?.disabledByEnv ? (
-              <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
-                {t("settings.general.helperLlm.disabledByEnv")}
-              </span>
-            ) : helperPrecacheError ? (
-              <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                {helperPrecacheError}
-              </span>
-            ) : null
-          }
-        >
-          <Switch
-            checked={helperPrecache?.enabled ?? false}
-            disabled={
-              !helperPrecache ||
-              isSavingHelperPrecache ||
-              helperPrecache.disabledByEnv
-            }
-            onCheckedChange={(enabled) => void saveHelperPrecache(enabled)}
-          />
-        </SettingsRow>
-      </SettingsSection>
-
-        </>
-      ) : null}
 
       {isTauri ? (
-        <SettingsSection title={t("settings.general.startup.sectionTitle")}>
+        <SettingsSection title={t("settings.general.desktopApp.sectionTitle")}>
           <SettingsRow
             label={t("settings.general.startup.launchAtLogin")}
             description={t("settings.general.startup.launchAtLoginDescription")}
@@ -949,29 +746,176 @@ export function GeneralTab() {
               </div>
             </SettingsRow>
           ) : null}
+          {keepAwakeSetting.supported || keepAwakeSetting.error ? (
+            <SettingsRow
+              label={t("settings.general.power.keepAwake")}
+              description={t("settings.general.power.keepAwakeDescription")}
+              below={
+                keepAwakeSetting.error ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {keepAwakeSetting.error}
+                  </span>
+                ) : null
+              }
+            >
+              <Switch
+                checked={keepAwakeSetting.value ?? false}
+                disabled={keepAwakeSetting.value === null || keepAwakeSetting.saving}
+                onCheckedChange={(enabled) => void keepAwakeSetting.update(enabled)}
+              />
+            </SettingsRow>
+          ) : null}
         </SettingsSection>
       ) : null}
 
-      {keepAwakeSetting.supported || keepAwakeSetting.error ? (
-        <SettingsSection title={t("settings.general.power.sectionTitle")}>
-          <SettingsRow
-            label={t("settings.general.power.keepAwake")}
-            description={t("settings.general.power.keepAwakeDescription")}
-            below={
-              keepAwakeSetting.error ? (
-                <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                  {keepAwakeSetting.error}
-                </span>
-              ) : null
-            }
+      {/* Owner-only: its routes are. */}
+      {isOwner ? <DocumentsRagSection /> : null}
+
+      <SettingsSection title={t("settings.general.notifications.sectionTitle")}>
+        <SettingsRow
+          label={t("settings.general.notifications.updateReminders")}
+          description={t(
+            "settings.general.notifications.updateRemindersDescription",
+          )}
+          className="pb-1"
+        />
+        <div className="flex flex-col pb-3">
+          {UPDATE_REMINDER_CHANNELS.map(({ channel, name, hintKey }) => (
+            <div
+              key={channel}
+              data-settings-label={name}
+              className="flex items-start justify-between gap-4 py-1.5"
+            >
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="text-sm text-foreground">{name}</span>
+                {hintKey ? (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {t(hintKey)}
+                  </span>
+                ) : null}
+              </div>
+              <NotificationFrequencySelect
+                channel={channel}
+                label={`${t("settings.general.notifications.updateReminders")}: ${name}`}
+              />
+            </div>
+          ))}
+        </div>
+      </SettingsSection>
+
+      {isOwner ? (
+        <>
+          <HubSettingsSection>
+            <DownloadTransportRow />
+            <DownloadSpeedLimitRow />
+            <SettingsRow
+              label={t("settings.general.uploads.maxUploadSize")}
+              description={t("settings.general.uploads.maxUploadSizeDescription", {
+                defaultSize: String(
+                  uploadLimit?.defaultUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB,
+                ),
+              })}
+              below={
+                uploadLimitError ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {uploadLimitError}
+                  </span>
+                ) : null
+              }
+            >
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="number"
+                    min={uploadLimit?.minUploadSizeMb ?? 1}
+                    max={uploadLimit?.maxAllowedUploadSizeMb ?? 8192}
+                    step={1}
+                    value={draftUploadLimit}
+                    aria-label={t("settings.general.uploads.maxUploadSize")}
+                    onChange={(event) => setDraftUploadLimit(event.target.value)}
+                    className="h-control w-24"
+                  />
+                  <span className="text-xs font-medium text-muted-foreground">
+                    MB
+                  </span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isSavingUploadLimit}
+                  onClick={() => void saveUploadLimit()}
+                >
+                  {isSavingUploadLimit ? t("common.saving") : t("common.save")}
+                </Button>
+              </div>
+            </SettingsRow>
+          </HubSettingsSection>
+
+          <MlWarmupSection>
+            <SettingsRow
+              label={t("settings.general.helperLlm.preloadOnStartup")}
+              description={t(
+                "settings.general.helperLlm.preloadOnStartupDescription",
+              )}
+              below={
+                helperPrecache?.disabledByEnv ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
+                    {t("settings.general.helperLlm.disabledByEnv")}
+                  </span>
+                ) : helperPrecacheError ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {helperPrecacheError}
+                  </span>
+                ) : null
+              }
+            >
+              <Switch
+                checked={helperPrecache?.enabled ?? false}
+                disabled={
+                  !helperPrecache ||
+                  isSavingHelperPrecache ||
+                  helperPrecache.disabledByEnv
+                }
+                onCheckedChange={(enabled) => void saveHelperPrecache(enabled)}
+              />
+            </SettingsRow>
+          </MlWarmupSection>
+
+          <SettingsSection
+            title={t("settings.general.previewSharing.sectionTitle")}
           >
-            <Switch
-              checked={keepAwakeSetting.value ?? false}
-              disabled={keepAwakeSetting.value === null || keepAwakeSetting.saving}
-              onCheckedChange={(enabled) => void keepAwakeSetting.update(enabled)}
-            />
-          </SettingsRow>
-        </SettingsSection>
+            <SettingsRow
+              label={t("settings.general.previewSharing.enableLabel")}
+              description={t("settings.general.previewSharing.enableDescription")}
+              below={
+                previewSharingError ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {previewSharingError}
+                  </span>
+                ) : null
+              }
+            >
+              <Switch
+                checked={previewSharing?.enabled ?? false}
+                disabled={!previewSharing || isSavingPreviewSharing}
+                onCheckedChange={(enabled) => void savePreviewSharing(enabled)}
+              />
+            </SettingsRow>
+            <SettingsRow
+              label={t("settings.general.previewSharing.revokeLabel")}
+              description={t("settings.general.previewSharing.revokeDescription")}
+            >
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => setRevokePreviewOpen(true)}
+                className="text-destructive hover:text-destructive"
+              >
+                {t("settings.general.previewSharing.revokeAction")}
+              </Button>
+            </SettingsRow>
+          </SettingsSection>
+        </>
       ) : null}
 
       <SettingsSection

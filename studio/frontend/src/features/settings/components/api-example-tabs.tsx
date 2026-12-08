@@ -47,8 +47,8 @@ export type ApiExampleKind =
   | "decision"
   | "agents";
 
-/** Training has no chip of its own: it shows only while the Train page's API button has it open. */
-export function useApiExampleKinds(current?: ApiExampleKind): {
+/** Every example chip. Training is always one, so the tab does not come and go with the Train page's API button. */
+export function useApiExampleKinds(): {
   id: ApiExampleKind;
   label: string;
   icon: IconSvgElement;
@@ -70,15 +70,12 @@ export function useApiExampleKinds(current?: ApiExampleKind): {
       icon: AiSpeechIcon,
       searchLabel: "settings.apiKeys.audioApi.title",
     },
-    ...(current === "training"
-      ? [
-          {
-            id: "training" as const,
-            label: "Training",
-            icon: TestTubeOutlineIcon,
-          },
-        ]
-      : []),
+    {
+      id: "training",
+      label: "Training",
+      icon: TestTubeOutlineIcon,
+      searchLabel: "settings.apiKeys.trainingApi.title",
+    },
     ...(isOwner
       ? [
           {
@@ -103,7 +100,7 @@ export function ApiExampleTabNav({
   className?: string;
 }): ReactElement {
   const t = useT();
-  const kinds = useApiExampleKinds(kind);
+  const kinds = useApiExampleKinds();
   return (
     <nav aria-label="Example" className={cn("flex flex-wrap gap-1", className)}>
       {kinds.map((entry) => (
