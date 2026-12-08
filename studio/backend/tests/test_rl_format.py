@@ -275,7 +275,7 @@ def test_the_tool_refusal_and_the_offline_skip_come_before_the_warmup():
     from core.training import trainer
 
     src = inspect.getsource(trainer)
-    refuse = src.index("refusal = reasoning_format_refusal(rl_train)")
+    refuse = src.index("for rows in (rl_train, eval_dataset):\n")
     load = src.index("warmup_source = load_warmup_source()")
     run = src.index("run_format_warmup(\n")
     assert refuse < load < run
