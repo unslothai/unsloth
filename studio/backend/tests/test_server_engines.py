@@ -525,6 +525,77 @@ def test_strata_failed_launch_reaps_the_detached_server(tmp_path):
             pass
 
 
+def test_strata_reads_its_own_download_figures():
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    # The lines `strata launch --no-tui` prints for the model, drafter and picture reader downloads.
+    line = "    Downloading the model files: 12.3 of 58.5 GB"
+    assert strata.download(line) == (12_300_000_000, 58_500_000_000)
+    assert strata.progress(line) == "downloading"
+    assert strata.download("    Downloading 58.5 of 58.5 GB") == (58_500_000_000, 58_500_000_000)
+    assert strata.download("    Downloading the draft layer 0.25 of 4.80 GB")[1] == 4_800_000_000
+    # The engine download has no figures and is not the weights loading.
+    assert strata.download("    Downloading the engine… 40%") is None
+    assert strata.progress("    Downloading the engine… 40%") is None
+    assert strata.progress("    The model files are already on this computer (58.5 GB); checking them") is None
+    assert strata.progress("    Loading the model… 15 s") == "loading_weights"
+    assert strata.download("model size = 20.10 GiB of 24.0 GiB") is None
+
+
+def test_a_managed_engine_reports_the_download_the_engine_runs_itself():
+    from core.inference import managed_engine
+
+    engine = managed_engine.ManagedEngine("strata")
+    lines = [
+        "    No engine is installed yet. Getting the one for your graphics card…\n",
+        "    Downloading the engine… 40%\n",
+        "    Downloading the model files: 5.9 of 58.5 GB\n",
+        "    Downloading the model files: 11.7 of 58.5 GB\n",
+    ]
+    engine._drain(SimpleNamespace(stdout = lines), None, ())
+    assert engine.phase == "downloading"
+    assert engine.download_bytes == (11_700_000_000, 58_500_000_000)
+
+    engine._drain(
+        SimpleNamespace(
+            stdout = [
+                "    Checking the files downloaded so far (11.7 of 58.5 GB); the download goes on after it\n",
+                "    Qwen4 35B A3B is ready.\n",
+                "    Loading the model… 15 s\n",
+                # The engine's own log after the load is not a download.
+                "VRAM in use: 20.1 of 24.0 GB\n",
+            ]
+        ),
+        None,
+        (),
+    )
+    assert engine.phase == "loading_weights"
+    assert engine.download_bytes is None
+
+
+def test_load_progress_returns_the_bytes_of_a_managed_engine_download(monkeypatch):
+    import asyncio
+
+    from core.inference import managed_engine
+    from routes import inference as routes_inference
+
+    engine = managed_engine.ManagedEngine("strata")
+    engine.phase = "downloading"
+    engine.download_bytes = (11_700_000_000, 58_500_000_000)
+    backend = SimpleNamespace(_managed_engine = engine, loading_models = {"unsloth/Qwen4-35B-A3B-GGUF"})
+    monkeypatch.setattr(routes_inference.model_slots, "visible_loading", lambda: None)
+    monkeypatch.setattr(routes_inference.account_access, "resident_hidden", lambda kind: False)
+    monkeypatch.setattr(routes_inference, "_peek_inference_backend", lambda: backend)
+
+    progress = asyncio.run(routes_inference.get_load_progress(current_subject = "unsloth"))
+    assert progress.phase == "downloading"
+    assert (progress.bytes_loaded, progress.bytes_total) == (11_700_000_000, 58_500_000_000)
+    assert progress.fraction == pytest.approx(0.2)
+
+    engine.phase, engine.download_bytes = "loading_weights", None
+    progress = asyncio.run(routes_inference.get_load_progress(current_subject = "unsloth"))
+    assert progress.phase == "loading_weights" and progress.bytes_total == 0
+
+
 def test_strata_counts_tokens_through_its_anthropic_endpoint():
     strata = engine_specs.SERVER_ENGINES["strata"]
     sent = {}
