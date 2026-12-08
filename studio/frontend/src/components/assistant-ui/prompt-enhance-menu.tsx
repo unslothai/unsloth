@@ -24,8 +24,8 @@ import { useAui } from "@assistant-ui/react";
 import {
   ArrowLeft01Icon,
   Delete02Icon,
+  Edit03Icon,
   MagicWand01Icon,
-  PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
   PlusSignIcon,
@@ -182,7 +182,7 @@ export function PromptEnhanceSubmenu({
     const actions = [
       {
         label: "Edit",
-        icon: PencilEdit02Icon,
+        icon: Edit03Icon,
         onClick: () =>
           setDraft({
             id: o.id,
