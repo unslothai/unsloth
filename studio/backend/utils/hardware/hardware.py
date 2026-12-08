@@ -7801,7 +7801,6 @@ def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict
             for d in displayed
         }
         if None not in displayed_bus:
-            # Each known bus id decides its own device; one without an id stays unknown.
             for dev in candidates:
                 if dev.get("pci_id"):
                     dev["is_displayed_gpu"] = (

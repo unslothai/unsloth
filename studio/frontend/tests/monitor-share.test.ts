@@ -137,9 +137,6 @@ test("a model size ahead of the memory sample is scaled into the measured share"
   assert.deepEqual(steady.map((segment) => [segment.kind, segment.gb]), [["model", 8], ["app", 4], ["other", 8], ["free", 12]]);
 });
 
-// llama.cpp's inventory, placed by the backend (is_displayed_gpu): a chat model is billed per
-// card proven displayed, counts 0 on cards proven elsewhere, and anything unproven leaves the
-// VRAM bar unsplit rather than read 0 GiB.
 const chat = (sizes?: Record<string, number>, residentMib?: number) => ({
   id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
   residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
@@ -177,7 +174,6 @@ test("only a Vulkan inventory is placed per card; others keep the backend rule",
 
 test("a Vulkan model is billed to the displayed card its buffers sit on", () => {
   // Reported on Windows: ROCm torch and a Vulkan llama.cpp on one RX 7900 XTX read "Unsloth 0.00 GiB".
-  // The same holds when the Vulkan inventory is itself what the bar shows (no torch GPU).
   assert.deepEqual(vramSplit([chat({ "0": 22 * 1024 })], placed(true), 22.4), [
     ["unsloth", 22], ["unattributed", 0.4], ["free", 1.6],
   ]);
@@ -217,7 +213,6 @@ test("an unproven placement leaves the VRAM bar unsplit instead of reading 0 GiB
 test("a model known to be in RAM adds no VRAM and does not hide the VRAM split", () => {
   const split = poolSplit({
     entries: [
-      // An NPU chat model, reported in RAM.
       { id: "npu", name: "a/Npu-Chat", source: "chat", residentMib: 3072, residentOnGpu: false },
       { id: "img", name: "a/Image", source: "image", residentMib: 4096, residentOnGpu: true },
     ],

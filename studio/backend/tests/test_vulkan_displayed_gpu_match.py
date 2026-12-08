@@ -30,7 +30,6 @@ XTX = {"name": "AMD Radeon RX 7900 XTX"}
 
 
 def test_the_same_card_through_two_apis_is_displayed():
-    # The RADV driver tag and trademark marks do not hide the match.
     assert _marks([XTX], [{"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}]) == [True]
 
 
@@ -39,7 +38,6 @@ def test_a_name_proves_a_match_never_a_mismatch():
     assert _marks(
         [{"name": "NVIDIA GeForce RTX 3090"}], [{"name": "NVIDIA GeForce RTX 3090 Ti"}]
     ) == [None]
-    # An iGPU is never a displayed card.
     assert _marks([XTX], [XTX, {"name": "AMD Radeon(TM) Graphics", "shared_memory": True}]) == [
         True,
         False,
@@ -73,7 +71,6 @@ def test_nvidia_bus_ids_decide_whatever_the_names(monkeypatch):
         {"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"},
     ]
     assert _marks(displayed, vulkan, backend = "cuda") == [True, False]
-    # Each known bus id decides its own row; one without an id stays unknown, even if its name matches.
     vulkan = [
         {"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"},
         {"name": "NVIDIA GeForce RTX 3070"},
