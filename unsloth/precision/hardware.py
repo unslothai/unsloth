@@ -29,7 +29,8 @@ def gpu_class(cc: Optional[Tuple[int, int]], hip: bool = False) -> Optional[str]
     class is 'rocm', except RDNA4 (gfx12, which ROCm reports as capability 12.x): 'rocm_gfx12', which falls back
     to the 'rocm' gate where a recipe has none of its own."""
     if hip:
-        return "rocm_gfx12" if cc is not None and int(cc[0]) == 12 else "rocm"
+        # RDNA4 (gfx1200 / gfx1201) reports 12.0; gfx1250 (Instinct, 12.5) stays 'rocm'.
+        return "rocm_gfx12" if cc is not None and (int(cc[0]), int(cc[1])) == (12, 0) else "rocm"
     if cc is None:
         return None
     major, minor = int(cc[0]), int(cc[1])

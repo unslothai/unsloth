@@ -248,6 +248,16 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     # int8 stays off below MIN_HIDDEN (unsloth/Qwen3-0.6B-FP8): keep its 16-bit copy.
     fp8_repo["hidden"] = 1024
     assert not keep("unsloth/Qwen3-0.6B-FP8", "unsloth/Qwen3-0.6B")
+    # On an AMD GPU the floor is wider (ROCM_MIN_HIDDEN): Qwen3-1.7B (2048) keeps its 16-bit copy there.
+    from unsloth.kernels import int8_lora as i8
+
+    fp8_repo["hidden"] = 2048
+    monkeypatch.setattr(i8, "MIN_HIDDEN", 2048)
+    monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 2560)
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
+    assert not keep("unsloth/Qwen3-1.7B-FP8", "unsloth/Qwen3-1.7B")
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
+    assert keep("unsloth/Qwen3-1.7B-FP8", "unsloth/Qwen3-1.7B")
     fp8_repo["hidden"] = 4096
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.bfloat16)
     # The probe honours an offline load and its cache folder.

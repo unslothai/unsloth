@@ -273,7 +273,8 @@ def int8_lora_supported(device) -> Optional[str]:
 
 def _rocm_refusal(device) -> Optional[str]:
     arch = _rocm_arch_name(device)
-    if not arch.startswith("gfx12"):
+    # RDNA4 only (gfx1200 / gfx1201); gfx1250 is an Instinct part, unmeasured.
+    if not arch.startswith("gfx120"):
         return f"on AMD GPUs it needs RDNA4 (gfx12), got {arch or 'an unknown architecture'}"
     if not _ROCM_INT8:
         return "the ROCm int8 path is off (UNSLOTH_INT8_LORA_ROCM=0)"

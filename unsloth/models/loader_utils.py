@@ -2719,13 +2719,15 @@ def _keep_fp8_checkpoint_for_int8(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-        from ..kernels.int8_lora import MIN_HIDDEN
+        from ..kernels.int8_lora import min_hidden
+
+        floor = min_hidden(torch.device("cuda", index))
     except Exception:
         return False
     text = getattr(config, "text_config", None) or config
     hidden = getattr(text, "hidden_size", None)
-    # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
-    if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+    # Below the device's floor the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
+    if not isinstance(hidden, int) or hidden < floor:
         return False
     stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
     if isinstance(stored, str):

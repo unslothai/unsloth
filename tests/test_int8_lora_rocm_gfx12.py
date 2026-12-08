@@ -27,8 +27,8 @@ def _amd(monkeypatch, arch, capability):
 
 def test_rocm_gpu_classes():
     assert P.gpu_class((12, 0), hip = True) == "rocm_gfx12"
-    assert P.gpu_class((12, 1), hip = True) == "rocm_gfx12"
-    for cc in ((11, 0), (11, 5), (10, 3), (9, 4)):
+    # gfx1250 (Instinct, 12.5) is not RDNA4.
+    for cc in ((12, 5), (11, 0), (11, 5), (10, 3), (9, 4)):
         assert P.gpu_class(cc, hip = True) == "rocm"
     assert P.gpu_class((12, 0)) == "sm120"
 
@@ -57,7 +57,13 @@ def test_rdna4_runs_the_int_mm_route(monkeypatch, arch, capability):
 
 @pytest.mark.parametrize(
     "arch, capability",
-    [("gfx1100", (11, 0)), ("gfx1151", (11, 5)), ("gfx1030", (10, 3)), ("gfx942", (9, 4))],
+    [
+        ("gfx1100", (11, 0)),
+        ("gfx1151", (11, 5)),
+        ("gfx1030", (10, 3)),
+        ("gfx942", (9, 4)),
+        ("gfx1250", (12, 5)),
+    ],
 )
 def test_other_amd_gpus_stay_refused(monkeypatch, arch, capability):
     _amd(monkeypatch, arch, capability)
