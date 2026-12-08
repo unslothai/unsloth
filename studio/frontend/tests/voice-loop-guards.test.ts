@@ -422,3 +422,8 @@ test("signing out ends voice; a held continuation keeps the coalesced reply wait
   assert.match(loop, /registerVoiceSessionEnd\(\(\) => liveSession\?\.cancel\(\)\);/);
   assert.match(loop, /return utterancesPending > 0 \|\| heldTurn !== null;/);
 });
+
+test("leaving the Chat route turns voice mode off", () => {
+  const engine = readSrc("features/chat/voice/voice-engine.tsx");
+  assert.match(engine, /const chatActive = useChatActive\(\);\s*useEffect\(\(\) => \{\s*if \(!chatActive && voiceModeRef\.current !== "off"\) toggle\(\);/);
+});
