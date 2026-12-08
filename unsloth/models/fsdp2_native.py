@@ -1473,6 +1473,24 @@ def _float32_kept_param_ids(model):
     return {id(p) for name, p in model.named_parameters() if keep.search(name)}
 
 
+def _frozen_dtype_mismatch(model, param_dtype):
+    """Frozen floating dtype other than a 16-bit param_dtype holding over a minority of frozen elements, else None."""
+    if param_dtype not in (torch.bfloat16, torch.float16):
+        return None
+    kept = _float32_kept_param_ids(model)
+    total = 0
+    other = {}
+    for p in model.parameters():
+        if p.requires_grad or not _floating(p) or _is_quantized_param(p) or id(p) in kept:
+            continue
+        total += p.numel()
+        if p.dtype != param_dtype:
+            other[p.dtype] = other.get(p.dtype, 0) + p.numel()
+    if not other or sum(other.values()) <= _REPLICATE_MINORITY_FRACTION * total:
+        return None
+    return max(other, key = other.get)
+
+
 def _unify_dtypes(
     model,
     units,
@@ -1921,25 +1939,24 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
-# Unrouted ModuleList experts get no grad, so ranks desync on reduce-scatter (torch 2.14 opt-in fix:
-# set_reduce_scatter_unused_params).
-_EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
+# Trainable params some ranks used in backward and others did not would hang the reduce-scatter (mismatched inputs).
+# So unused params are zero-filled on every rank; one vote then drops grads no rank used (None, as in one process).
+# Not torch 2.14's set_reduce_scatter_unused_params (zero grads, which AdamW moves; half-precision reduce off).
 FSDP2_UNUSED_ZERO_FILLS = [0]
 FSDP2_UNUSED_SKIPPED = [0]
 FSDP2_UNUSED_VOTES = [0]
+_UNUSED_FALSE = ("0", "false", "off", "no")
+_UNUSED_ORDER = [0]  # marking order of param groups: the same on every rank
+_UNUSED_PENDING = {}
+
+
+def _env_off(*keys):
+    return any(os.environ.get(k, "1").strip().lower() in _UNUSED_FALSE for k in keys)
 
 
 def _mark_expert_groups(model):
-    if os.environ.get("UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS", "1").strip().lower() in (
-        "0",
-        "false",
-        "off",
-    ):
-        return 0
-    experts = {
-        id(p) for n, p in model.named_parameters() if p.requires_grad and _EXPERT_FQN.search(n)
-    }
-    if not experts:
+    """Mark every FSDP2 param group with a trainable param for the zero fill (not only experts, despite the name)."""
+    if _env_off("UNSLOTH_FSDP2_ZERO_UNUSED", "UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS"):
         return 0
     marked = 0
     for module in model.modules():
@@ -1949,93 +1966,135 @@ def _mark_expert_groups(model):
         if groups is None:
             groups = [getattr(state, "_fsdp_param_group", None)]
         for group in groups:
-            if group is not None and any(
-                id(getattr(fp, "sharded_param", None)) in experts
-                for fp in getattr(group, "fsdp_params", ())
+            if (
+                group is None
+                or getattr(group, "_unsloth_zero_unused", False)
+                or not any(
+                    getattr(getattr(fp, "sharded_param", None), "requires_grad", False)
+                    for fp in getattr(group, "fsdp_params", ())
+                )
             ):
-                group._unsloth_zero_unused = True
-                marked += 1
+                continue
+            group._unsloth_zero_unused = True
+            group._unsloth_unused_order = _UNUSED_ORDER[0]
+            _UNUSED_ORDER[0] += 1
+            marked += 1
     if marked:
         _patch_zero_unused_expert_grads()
     return marked
 
 
 def _unused_vote_enabled():
-    return os.environ.get("UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE", "1").strip().lower() not in (
-        "0",
-        "false",
-        "off",
-        "no",
-    )
+    return not _env_off("UNSLOTH_FSDP2_UNUSED_VOTE", "UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE")
 
 
-def _vote_used_params(group, params):
-    """Per param: did any data-parallel rank produce a gradient (MAX all-reduce over the reduce-scatter and,
-    under HSDP, replicate groups). All True when UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists."""
-    if not params or not _unused_vote_enabled():
-        return [True] * len(params)
-    import torch.distributed as dist
-
-    if not dist.is_available() or not dist.is_initialized():
-        return [True] * len(params)
-    flags = []
-    for p in params:
-        unsharded = getattr(p, "_unsharded_param", None)
-        flags.append(
-            unsharded is not None
-            and (
-                unsharded.grad is not None
-                or getattr(p, "unsharded_accumulated_grad", None) is not None
-            )
-        )
-    device = getattr(group, "device", None) or torch.device("cpu")
-    used = torch.tensor(flags, dtype = torch.int32, device = device)
+def _vote_pgs(group):
     mesh = getattr(group, "mesh_info", None)
     shard = getattr(mesh, "reduce_scatter_process_group", None) or getattr(
         mesh, "shard_process_group", None
     )
-    pgs = [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+    return [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+
+
+def _finish_unused_vote():
+    """Drop the zero-filled grad of params no data-parallel rank used; a grad accumulated before backward stays."""
+    if not _UNUSED_PENDING:
+        return 0
+    keys = sorted(_UNUSED_PENDING)
+    entries = [_UNUSED_PENDING[k] for k in keys]
+    _UNUSED_PENDING.clear()
+    if not _unused_vote_enabled():
+        return 0
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_initialized():
+        return 0
+    group = entries[0][0]
+    pgs = _vote_pgs(group)
     if not pgs:
-        return [True] * len(params)
+        return 0
+    device = getattr(group, "device", None) or torch.device("cpu")
+    used = torch.tensor([int(e[2]) for e in entries], dtype = torch.int32, device = device)
     for pg in pgs:
         dist.all_reduce(used, op = dist.ReduceOp.MAX, group = pg)
     FSDP2_UNUSED_VOTES[0] += 1
-    return [bool(u) for u in used.tolist()]
+    dropped = 0
+    for (_, fp, _, filled, was_none), any_used in zip(entries, used.tolist()):
+        if any_used or not filled or not was_none:
+            continue
+        sharded = getattr(fp, "sharded_param", None)
+        if sharded is not None and sharded.grad is not None:
+            sharded.grad = None
+            FSDP2_UNUSED_SKIPPED[0] += 1
+            dropped += 1
+    return dropped
 
 
 def _patch_zero_unused_expert_grads():
     try:
         FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+        FSDPState = _fsdp_private("_fsdp_state").FSDPState
     except Exception:
         return False
     original = getattr(FSDPParamGroup, "post_backward", None)
-    if original is None or getattr(original, "_unsloth_zero_unused_patched", False):
-        return original is not None
+    final = getattr(FSDPState, "_root_post_backward_final_callback", None)
+    if original is None or final is None:
+        return False
+    if not getattr(original, "_unsloth_zero_unused_patched", False):
 
-    @functools.wraps(original)
-    def post_backward(self, *args, **kwargs):
-        if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
-            params = list(getattr(self, "fsdp_params", ()))
-            # A param no rank routed keeps grad None (AdamW skips it, as in one process); the vote keeps ranks agreed.
-            used = _vote_used_params(self, params)
-            for p, routed in zip(params, used):
-                unsharded = getattr(p, "_unsharded_param", None)
-                if (
-                    unsharded is None
-                    or not unsharded.requires_grad
-                    or unsharded.grad is not None
-                    or getattr(p, "unsharded_accumulated_grad", None) is not None
-                ):
-                    continue
-                if not routed:
-                    FSDP2_UNUSED_SKIPPED[0] += 1
-                    continue
-                unsharded.grad = torch.zeros_like(unsharded)
-                FSDP2_UNUSED_ZERO_FILLS[0] += 1
-        return original(self, *args, **kwargs)
+        @functools.wraps(original)
+        def post_backward(self, *args, **kwargs):
+            if getattr(self, "_unsloth_zero_unused", False) and getattr(
+                self, "reduce_grads", False
+            ):
+                order = getattr(self, "_unsloth_unused_order", 0)
+                for i, p in enumerate(getattr(self, "fsdp_params", ())):
+                    sharded = getattr(p, "sharded_param", None)
+                    if sharded is None or not sharded.requires_grad:
+                        continue
+                    unsharded = getattr(p, "_unsharded_param", None)
+                    used = unsharded is not None and (
+                        unsharded.grad is not None
+                        or getattr(p, "unsharded_accumulated_grad", None) is not None
+                    )
+                    filled = unsharded is not None and not used and unsharded.requires_grad
+                    entry = _UNUSED_PENDING.get((order, i))
+                    if entry is None:
+                        _UNUSED_PENDING[(order, i)] = [self, p, used, filled, sharded.grad is None]
+                    else:
+                        entry[2] = entry[2] or used
+                        entry[3] = entry[3] or filled
+                    if filled:
+                        unsharded.grad = torch.zeros_like(unsharded)
+                        FSDP2_UNUSED_ZERO_FILLS[0] += 1
+            return original(self, *args, **kwargs)
 
-    post_backward._unsloth_zero_unused_patched = True
-    FSDPParamGroup.post_backward = post_backward
+        post_backward._unsloth_zero_unused_patched = True
+        FSDPParamGroup.post_backward = post_backward
+    if not getattr(final, "_unsloth_zero_unused_patched", False):
+
+        @functools.wraps(final)
+        def root_post_backward_final_callback(self, *args, **kwargs):
+            try:
+                return final(self, *args, **kwargs)
+            finally:
+                _finish_unused_vote()
+
+        root_post_backward_final_callback._unsloth_zero_unused_patched = True
+        FSDPState._root_post_backward_final_callback = root_post_backward_final_callback
+    # torch 2.15 manual finalization runs the deferred post_backwards here, after the callback above
+    finalize = getattr(FSDPState, "finalize_backward", None)
+    if finalize is not None and not getattr(finalize, "_unsloth_zero_unused_patched", False):
+
+        @functools.wraps(finalize)
+        def finalize_backward(self, *args, **kwargs):
+            try:
+                return finalize(self, *args, **kwargs)
+            finally:
+                _finish_unused_vote()
+
+        finalize_backward._unsloth_zero_unused_patched = True
+        FSDPState.finalize_backward = finalize_backward
     return True
 
 
@@ -2488,6 +2547,15 @@ def _all_trainable_float32(model):
     return bool(trainable) and all(p.dtype == torch.float32 for p in trainable)
 
 
+def _fit_gathers_as_stored(model, config, param_dtype):
+    """Replicated-frozen fit layout gathers float32 LoRA masters as stored (no 16-bit cast anywhere)."""
+    return (
+        config.param_dtype is None
+        and param_dtype in (torch.bfloat16, torch.float16)
+        and _all_trainable_float32(model)
+    )
+
+
 def _agree_over_ranks(
     dist,
     device,
@@ -2667,6 +2735,48 @@ def _sync_trainable_from_first_rank(
             "rank's values, as DDP does."
         )
     return len(index)
+
+
+def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist, param_dtype):
+    """Frozen encoders with no dummy input: replicated, they issue no collectives, so mixed micro-batches are safe."""
+    from .fsdp2_perf import _env_tristate
+
+    if (
+        layout.replicate_frozen
+        or config.shard_frozen is True
+        or pp_stage is not None
+        or _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is False
+        or _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS") is False
+    ):
+        return set()
+    if not _supports_ignored_params(_fsdp_api()[2]):
+        return set()
+    try:
+        from .fsdp2_vision import frozen_encoders_without_dummy
+        modules = frozen_encoders_without_dummy(model)
+    except Exception:
+        modules = []
+    params = {p for m in modules for p in m.parameters()}
+    # Must already be placeable on this rank: no meta placeholders, no 4-bit weight off this device.
+    if any(
+        p.device.type == "meta" or (p.device != device and _is_quantized_param(p)) for p in params
+    ):
+        params = set()
+    # Replicated they would skip the root's param_dtype cast (float32 conv gets bfloat16 features).
+    if param_dtype is not None and any(
+        _floating(p) and not _is_quantized_param(p) and p.dtype != param_dtype for p in params
+    ):
+        params = set()
+    if not _agree_over_ranks(dist, device, [bool(params)], config.mesh)[0] or not params:
+        return set()
+    size = sum(p.numel() * p.element_size() for p in params)
+    _print_rank0(
+        f"Unsloth: native FSDP2 keeps the frozen {', '.join(type(m).__name__ for m in modules)} "
+        f"({size / 2**30:.2f} GiB) whole on every rank: Unsloth has no dummy input for its modality, so "
+        "sharded it would make micro-batches with that modality on only some ranks hang. "
+        "UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS=0 shards it."
+    )
+    return params
 
 
 def _place_replicated(params, device):
@@ -2849,6 +2959,28 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
+    mismatched = (
+        _frozen_dtype_mismatch(model, param_dtype)
+        if layout.replicate_frozen and not _fit_gathers_as_stored(model, config, param_dtype)
+        else None
+    )
+    if mismatched is not None:
+        # Replicated weights skip the gather's param_dtype cast, so a float32 base meets 16-bit activations.
+        if (
+            config.shard_frozen is None
+            and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not True
+        ):
+            layout.replicate_frozen = False
+            layout.root_only = False
+            layout.reasons.append(
+                f"replicate_frozen=False (frozen weights are {mismatched}, param_dtype {param_dtype})"
+            )
+        else:
+            raise ValueError(
+                f"Unsloth: native FSDP2 cannot keep the frozen weights replicated: they are {mismatched} "
+                f"but compute runs in {param_dtype}. Load the model in {param_dtype}, or shard them "
+                "(shard_frozen = True / UNSLOTH_FSDP2_REPLICATE_FROZEN=0)."
+            )
     from .fsdp2_reduce import half_transport_mode
 
     transport_mode = half_transport_mode()
@@ -2892,6 +3024,12 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "UNSLOTH_FROZEN_TABLE=disk (or ram) instead."
             )
         ignored_params.update(tables)
+    encoders = _replicated_frozen_encoders(
+        model, layout, config, pp_stage, device, dist, param_dtype
+    )
+    if encoders:
+        ignored_params.update(encoders)
+        tables = set(tables) | encoders  # whole on every rank like frozen tables, placed with them
     units = (
         list(config.units) if config.units is not None else find_shard_units(model, ignored_params)
     )
@@ -2976,12 +3114,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if extra_units:
         check_shard_units(model, units + extra_units, ignored_params = None)
     gather_dtype = param_dtype
-    if (
-        config.param_dtype is None
-        and layout.replicate_frozen
-        and param_dtype in (torch.bfloat16, torch.float16)
-        and _all_trainable_float32(model)
-    ):
+    if layout.replicate_frozen and _fit_gathers_as_stored(model, config, param_dtype):
         # Fit layout: only trainable params are sharded; gather float32 LoRA masters as they are (a
         # 16-bit gather moves grad norms off one GPU); the 4-bit storage stays 16-bit.
         gather_dtype = None
@@ -3314,6 +3447,19 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 # --------------------------------------------------------------------------------------------------
 
 
+def _group_reduces_cpu(dist, group = None):
+    from torch.distributed import distributed_c10d as c10d
+    try:
+        pg = group if group is not None else c10d._get_default_group()
+        get = getattr(pg, "_get_backend", None)
+        if get is not None:
+            get(torch.device("cpu"))
+            return True
+    except Exception:
+        return False
+    return dist.get_backend(group) != "nccl"
+
+
 def native_clip_grad_norm_(
     parameters,
     max_norm,
@@ -3359,10 +3505,12 @@ def native_clip_grad_norm_(
             device = device or g.device
     if device is None:
         return torch.tensor(0.0)
-    if device.type == "cpu" and torch.cuda.is_available() and dist.is_initialized():
-        if dist.get_backend() == "nccl":
-            device = torch.device("cuda", torch.cuda.current_device())
     initialized = dist.is_available() and dist.is_initialized()
+    if device.type == "cpu" and torch.cuda.is_available() and initialized:
+        # Probe for a CPU backend, not the backend string: NCCL-only groups can't reduce host tensors.
+        reduce_groups = [None] + [mesh.get_group(dim) for mesh, dims in groups for dim in dims]
+        if not all(_group_reduces_cpu(dist, group) for group in reduce_groups):
+            device = torch.device("cuda", torch.cuda.current_device())
     p = norm_type
 
     def _per_tensor(grads):

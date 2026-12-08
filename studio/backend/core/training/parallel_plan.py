@@ -9,6 +9,7 @@ refuses are refused here, with Unsloth's reason, before any VRAM moves.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
 import re
@@ -17,6 +18,8 @@ import threading
 import time
 import types
 from typing import Any, Optional
+
+from core.training.offload_default import checkpointing_is_off
 
 __all__ = [
     "MODES",
@@ -310,7 +313,9 @@ def model_facts(
     from utils.hardware import hardware as hw
 
     if gguf_file:
-        return _gguf_facts(gguf_file, batch_size, max_seq_length)
+        return _gguf_facts(
+            gguf_file, batch_size, max_seq_length, lora_rank, optimizer, gradient_checkpointing
+        )
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},
@@ -469,6 +474,10 @@ def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
 _GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
 _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
+_GGUF_LORA_LINEAR = re.compile(
+    r"blk\.\d+\.(?:attn_(?:q|k|v|output|q_a|q_b|kv|output_a|output_b|compressor_kv|compressor_gate|qkv|gate|qkv_gate)|ssm_out|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
+)
+_GGUF_GATE_EXPS = re.compile(r"(blk\.\d+\.)ffn_gate_exps\.weight$")
 _GGUF_SIZES: dict = {}
 
 
@@ -563,7 +572,13 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         return None
     if key in _GGUF_SIZES:
         return _GGUF_SIZES[key]
-    sizes: Optional[dict] = {"held_bytes": 0, "elements": 0, "is_moe": False}
+    sizes: Optional[dict] = {
+        "held_bytes": 0,
+        "elements": 0,
+        "is_moe": False,
+        "vocab": 0,
+        "lora_in_out": 0,
+    }
     try:
         from gguf.constants import GGML_QUANT_SIZES
 
@@ -571,6 +586,7 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
 
         # Not gguf.GGUFReader: it decodes every tokenizer KV (~7 s on an 8B).
         tensors = {}
+        dims_of = {}
         for shard in shards:
             for raw_name, dims, ggml_type, _offset in _layout_of_local(
                 shard, _MAX_HEADER_BYTES
@@ -579,6 +595,7 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 for dim in dims:
                     elements *= int(dim)
                 block, type_size = GGML_QUANT_SIZES[ggml_type]
+                dims_of[raw_name.decode("utf-8", "replace")] = tuple(dims)
                 tensors[raw_name.decode("utf-8", "replace")] = (
                     elements,
                     elements // block * type_size,
@@ -603,6 +620,22 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
             sizes["held_bytes"] += n_bytes if packed else max(n_bytes, elements * 2)
             sizes["elements"] += elements
             sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
+            if name == "token_embd.weight" and dims_of.get(name):
+                sizes["vocab"] = int(dims_of[name][-1])
+            elif _GGUF_LORA_LINEAR.match(name) and len(dims_of.get(name, ())) in (2, 3):
+                dims = dims_of[name]
+                sizes["lora_in_out"] += (int(dims[2]) if len(dims) == 3 else 1) * (
+                    int(dims[0]) + int(dims[1])
+                )
+        # The loader concatenates ffn_gate_exps and ffn_up_exps into one gate_up_proj: one adapter input, not two.
+        for name in tensors:
+            # The loader splits a fused attn_qkv_gate into in_proj_qkv and in_proj_z: two adapter inputs.
+            if name.endswith(".attn_qkv_gate.weight") and len(dims_of.get(name, ())) == 2:
+                sizes["lora_in_out"] += int(dims_of[name][0])
+            gate = _GGUF_GATE_EXPS.match(name)
+            up = gate and f"{gate.group(1)}ffn_up_exps.weight"
+            if gate and len(dims_of.get(name, ())) == 3 and len(dims_of.get(up, ())) == 3:
+                sizes["lora_in_out"] -= int(dims_of[name][2]) * int(dims_of[name][0])
     except Exception:  # noqa: BLE001 -- unreadable header or unknown quant type: plan without a size
         sizes = None
     if sizes is not None and not sizes["elements"]:
@@ -611,14 +644,107 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     return sizes
 
 
-def gguf_required_gb(gguf_file: str, batch_size: int, max_seq_length: int) -> Optional[float]:
+def gguf_required_gb(
+    gguf_file: str,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
+) -> Optional[float]:
     """GiB a GGUF LoRA run needs on the card, from the file's own header; None when it cannot be read."""
-    return _gguf_facts(gguf_file, batch_size, max_seq_length)["required_gb"]
+    return _gguf_facts(
+        gguf_file, batch_size, max_seq_length, lora_rank, optimizer, gradient_checkpointing
+    )["required_gb"]
 
 
-def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
-    """Packed weights plus LoRA, activations and CUDA overhead as estimate_required_model_memory_gb's
-    config-less LoRA estimate charges them (a GGUF has no config.json)."""
+@functools.lru_cache(maxsize = 1)
+def _zoo_training_reserve():
+    """unsloth_zoo's reserve estimate, as offload_layers = "auto" plans with, so the GGUF price matches the planner."""
+    previous = os.environ.get("UNSLOTH_IS_PRESENT")
+    os.environ["UNSLOTH_IS_PRESENT"] = "1"
+    try:
+        from unsloth_zoo.block_swap import estimate_training_reserve_bytes
+        from unsloth_zoo.device_map_planner import _lora_training_bytes
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if previous is None:
+            os.environ.pop("UNSLOTH_IS_PRESENT", None)
+        else:
+            os.environ["UNSLOTH_IS_PRESENT"] = previous
+    return estimate_training_reserve_bytes, _lora_training_bytes
+
+
+def _gguf_reserve_bytes(
+    gguf_file: str,
+    sizes: dict,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
+):
+    zoo = _zoo_training_reserve()
+    if zoo is None:
+        return None
+    estimate, lora_bytes = zoo
+    from utils.models.gguf_metadata import _parse_gguf_arch_uints
+
+    dims = (
+        _parse_gguf_arch_uints(
+            gguf_file,
+            frozenset(
+                {
+                    "embedding_length",
+                    "attention.head_count",
+                    "attention.key_length",
+                    "hyper_connection.count",
+                    "hyper_connection.sinkhorn_iterations",
+                    "hyper_connection.low_rank",
+                    "block_count",
+                }
+            ),
+        )
+        or {}
+    )
+    hidden = dims.get("embedding_length")
+    if not hidden:
+        return None
+    config = types.SimpleNamespace(
+        hidden_size = hidden,
+        vocab_size = sizes.get("vocab") or 0,
+        num_attention_heads = dims.get("attention.head_count") or 0,
+        head_dim = dims.get("attention.key_length"),
+        # As the packed loader sets them, so the zoo's residual_streams sees the hyper-connection streams.
+        hc_count = dims.get("hyper_connection.count"),
+        hc_mult = dims.get("hyper_connection.count"),
+        hc_sinkhorn_iters = dims.get("hyper_connection.sinkhorn_iterations"),
+        hc_lowrank = dims.get("hyper_connection.low_rank"),
+    )
+    params = lora_rank * sizes.get("lora_in_out", 0)
+    # 32-bit AdamW: fp32 weight + grad + two fp32 moments + the foreach temp (unsloth's _optimizer_state_bytes_per_param).
+    extra = lora_bytes(params) if "8bit" in str(optimizer or "adamw_8bit").lower() else params * 20
+    if checkpointing_is_off(gradient_checkpointing):
+        # Every layer keeps its activations: 34 B per token x hidden per layer at 16 bit (flash attention, no s^2 term).
+        extra += (
+            int(batch_size) * int(max_seq_length) * hidden * 34 * int(dims.get("block_count") or 0)
+        )
+    try:
+        # No GPU picked yet: price sm80+ attention; a zoo predating that term raises TypeError, caught below.
+        return estimate(config, max_seq_length, batch_size, extra_bytes = extra, flash_attention = True)
+    except TypeError:
+        return estimate(config, max_seq_length, batch_size, extra_bytes = extra)
+
+
+def _gguf_facts(
+    gguf_file: str,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
+) -> dict:
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
@@ -638,15 +764,22 @@ def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     sizes = gguf_packed_sizes(gguf_file)
     if sizes is None:
         return facts
+    facts["is_moe"] = sizes["is_moe"]
+    reserve = _gguf_reserve_bytes(
+        gguf_file,
+        sizes,
+        batch_size,
+        max_seq_length,
+        int(lora_rank or 16),
+        optimizer,
+        gradient_checkpointing,
+    )
+    if reserve is None:
+        dense = sizes["elements"] * 2
+        reserve = dense * 0.04 + dense * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
-    gib = 1024**3
-    dense_gb = sizes["elements"] * 2 / gib
-    lora_gb = dense_gb * 0.04
-    act_gb = dense_gb * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
-    required = sizes["held_bytes"] / gib + lora_gb + act_gb + CUDA_OVERHEAD_BYTES / gib
-    facts["required_gb"] = round(required, 2)
-    facts["is_moe"] = sizes["is_moe"]
+    facts["required_gb"] = round((sizes["held_bytes"] + reserve + CUDA_OVERHEAD_BYTES) / 1024**3, 2)
     return facts
 
 
@@ -699,9 +832,21 @@ def _offload_layers(request: dict):
     return offload
 
 
-def _offload_explicitly_off(request: dict) -> bool:
-    """True only when the request says offload_layers 0; an absent value is left to the run's default."""
-    return request.get("offload_layers") in (0, "0", False)
+def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
+    """True when the run trains without Offload layers, unset included where offload_default resolves to 0."""
+    offload = request.get("offload_layers")
+    if offload is not None:
+        return _offload_layers(request) is None
+    return bool(
+        model.get("mode") == "full"
+        or checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+        or request.get("is_dataset_audio")
+        or request.get("is_decision")
+        or request.get("is_embedding")
+        or request.get("batch_members")
+        # Auto block swap needs a discrete NVIDIA card; ROCm and XPU default to off.
+        or host.get("device") != "cuda"
+    )
 
 
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
@@ -1342,7 +1487,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         if (
             mode == SINGLE
             and need is not None
-            and _offload_explicitly_off(request)
+            and _offload_resolves_off(request, host, model)
             and host.get("device") in ("cuda", "rocm", "xpu")
         ):
             pool = chosen[:1] or gpus
@@ -1351,7 +1496,12 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 fix = (
                     "lower the batch size, LoRA rank or sequence length"
                     if model.get("mode") == "full"
-                    else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
+                    else (
+                        "turn on gradient checkpointing and set Offload layers to Auto, or lower the batch "
+                        "size, LoRA rank or sequence length"
+                        if checkpointing_is_off(request.get("gradient_checkpointing", "unsloth"))
+                        else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
+                    )
                 )
                 warnings.append(
                     f"This run needs about {need:.1f} GB and the GPU has {best['free_gb']:.1f} GB free. "
@@ -1494,6 +1644,24 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 )
             except ParallelPlanError:
                 ep_size = None
+                optim = str(request.get("optim") or "").lower()
+                if "muon" in optim:
+                    # Blame Muon only when AdamW 8-bit passes the same check.
+                    try:
+                        _core_check(
+                            _sizes_for(EP, world, experts, min_per_rank),
+                            model,
+                            host,
+                            {**request, "parallel_mode": EP, "optim": "adamw_8bit"},
+                            gpus,
+                        )
+                    except ParallelPlanError:
+                        pass
+                    else:
+                        notes.append(
+                            f"Expert parallel is off because {optim} cannot train routed experts split across "
+                            "GPUs. AdamW 8-bit would train this model expert parallel, which is faster for a MoE."
+                        )
             if ep_size:
                 if ep_size < world:
                     notes.append(

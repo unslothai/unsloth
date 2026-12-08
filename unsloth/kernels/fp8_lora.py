@@ -47,6 +47,7 @@ _ROCM = is_rocm_torch(torch)
 
 __all__ = [
     "FP8_LORA_STATS",
+    "FP8_LORA_STATS_VERSION",
     "Fp8LoRABaseState",
     "fp8_lora_fwd",
     "fp8_lora_dgrad",
@@ -64,6 +65,8 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
+# Bump when counter meanings change; 2 = every 16-bit fallback path counts both GEMMs.
+FP8_LORA_STATS_VERSION = 2
 FP8_LORA_STATS = {
     "fwd": 0,
     "dgrad": 0,
@@ -72,6 +75,12 @@ FP8_LORA_STATS = {
     "quantize": 0,
     "transpose_opaque": 0,
 }
+
+
+def _count_dgrad_16bit(grad):
+    _count(
+        "dgrad_16bit"
+    )  # compiled autograd traces hooks: a raw increment would recompile every step
 
 
 def reset_fp8_lora_stats():
@@ -881,7 +890,7 @@ class Fp8LoRABaseState:
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
         if not self._use_fp8(X2):
-            _count("fwd_16bit")
+            _count("dgrad_16bit" if _is_transposed(W) else "fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
         elif _is_transposed(W):
             result = self.dgrad(X2, W.t())
@@ -901,6 +910,7 @@ class Fp8LoRABaseState:
     ):
         backward = _is_transposed(W)
         if not self._use_fp8(X) or (backward and _DGRAD_DTYPE is None):
+            _count("dgrad_16bit" if backward else "fwd_16bit")
             delta = X.new_empty((X.shape[0], Bt.shape[1]))
             delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))
@@ -914,6 +924,7 @@ class Fp8LoRABaseState:
 
     def dgrad_accum(self, dY, W, delta):
         if _DGRAD_DTYPE is None or not self._use_fp8(dY):
+            _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
         w8, transposed = self._dgrad_weight()
         return fp8_lora_accum(
@@ -992,12 +1003,26 @@ def _fp8_base_forward(self, x):
     if dtype is not None and x.dtype != dtype:
         x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
-        _count("fwd_16bit")
         if state is not None and state.offloaded:
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
             else:
                 weight = state._dense(weight)
+        counting = not _compiling()
+        if (
+            counting
+            and x.requires_grad
+            and torch.is_grad_enabled()
+            and not x.is_inference()
+            and not torch.jit.is_tracing()
+        ):
+            # Hook fires only if autograd runs the input-gradient GEMM (not bias-only grads or discarded recomputes)
+            x = x.view_as(x)
+            x.register_hook(_count_dgrad_16bit)
+        if counting:
+            FP8_LORA_STATS["fwd_16bit"] += (
+                1  # before the GEMM: checkpoint recompute may stop right after it
+            )
         return torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
     state.refresh(weight)
     # Tensorwise: one scale serves both GEMMs (Dynamo rejects the same tensor passed twice to apply).

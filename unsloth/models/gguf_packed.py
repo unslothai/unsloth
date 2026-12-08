@@ -145,6 +145,7 @@ def _resolve_ops(eager = False):
         return reference
     zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
     zoo_types = None if zoo_types is None else frozenset(int(t) for t in zoo_types)
+    traced = bool(getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False))
 
     forced = choice == "zoo"
 
@@ -206,6 +207,8 @@ def _resolve_ops(eager = False):
         linear_backward_input = linear_backward_input,
         grouped_mm = grouped_mm,
         supports = lambda t: zoo_types is None or int(t) in zoo_types or _ref.is_supported(t),
+        # Compiled, `linear` never puts the decoded weight in the graph, so autograd cannot save it.
+        fused_linear = lambda t, packed: traced and _zoo_has(t, packed),
     )
 
 
@@ -323,6 +326,36 @@ def _reuse_recompute_weight():
     return _RECOMPUTE_REUSE and _IN_CHECKPOINT_RECOMPUTE[0]
 
 
+# Decoded-weight bytes that recomputes have saved for their backward, per CUDA device, ever. A device tensor added to
+# in place: a Python int is a constant to dynamo, so a compiled layer would recompile for each new value.
+_RECOMPUTE_KEPT_BYTES = {}
+
+
+def _make_kept_byte_counter():
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        index = torch.cuda.current_device()
+        if index not in _RECOMPUTE_KEPT_BYTES:
+            _RECOMPUTE_KEPT_BYTES[index] = torch.zeros(
+                (), dtype = torch.int64, device = torch.device("cuda", index)
+            )
+
+
+def _count_kept_weight(device, nbytes):
+    """A recompute keeps a decoded weight for its backward. Not counted while the dequant cache holds anything: the
+    weight may then be a cache entry, allocated before the planner measured (undercounting is the safe side)."""
+    counter = _RECOMPUTE_KEPT_BYTES.get(device.index) if device.type == "cuda" else None
+    if counter is not None and (torch.compiler.is_compiling() or not _dequant_cache.cached_count()):
+        counter.add_(nbytes)
+
+
+def recompute_kept_bytes(device):
+    if not _RECOMPUTE_KEPT_BYTES:
+        return 0
+    index = torch.device(device).index
+    counter = _RECOMPUTE_KEPT_BYTES.get(torch.cuda.current_device() if index is None else index)
+    return 0 if counter is None else int(counter.item())
+
+
 # CPU backend: torch's non-reentrant checkpoint drops the forward's saved tensors and runs backward on the
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
@@ -400,6 +433,7 @@ def _mirror_checkpoint_recompute():
 
     @contextlib.contextmanager
     def marker(*args, **kwargs):
+        _make_kept_byte_counter()
         with _RECOMPUTE_LOCK:
             _RECOMPUTE_DEPTH[0] += 1
             _IN_CHECKPOINT_RECOMPUTE[0] = True
@@ -780,13 +814,26 @@ class UnslothGGUFLinear(nn.Linear):
                     and (x.requires_grad or (bias is not None and bias.requires_grad))
                     and _reuse_recompute_weight()
                 ):
-                    # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does.
+                    # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does. A kept
+                    # layer's `_shared_matmul` is one opaque op that saves only the blocks.
                     weight = _shared_weight(shared, dtype, _rows(x))
+                    _count_kept_weight(x.device, weight.numel() * weight.element_size())
                     return torch.nn.functional.linear(x, weight, bias)
                 return _shared_matmul(shared, x, bias, False)
         if torch.is_grad_enabled() and (
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
+            keep_weight = _reuse_recompute_weight()
+            # Saved in x's dtype. Compiled, a decode inside the graph (reference ops, a permuted weight, a type or tracing
+            # the zoo lacks) is saved for the backward whether recomputed or not, so a kept layer holds it too.
+            fused = getattr(gguf_ops(), "fused_linear", None)
+            if keep_weight and (
+                not torch.compiler.is_compiling()
+                or (inverse is None and fused is not None and fused(self.ggml_type, packed))
+            ):
+                _count_kept_weight(
+                    x.device, self.out_features * self.in_features * x.element_size()
+                )
             return _GGUFLinearFunction.apply(
                 x,
                 packed,
@@ -794,7 +841,7 @@ class UnslothGGUFLinear(nn.Linear):
                 self.ggml_type,
                 self.shape,
                 inverse,
-                _reuse_recompute_weight(),
+                keep_weight,
             )
         return _cached_matmul(x, packed, self.ggml_type, self.shape, inverse, bias, False)
 
@@ -971,6 +1018,7 @@ class GgufPackedState:
                 self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
             )
             self.__dict__["_unsloth_recompute_weight"] = weight
+            _count_kept_weight(X.device, weight.numel() * weight.element_size())
             y = torch.matmul(X, weight.t())
         else:
             y = _cached_matmul(
@@ -2214,6 +2262,20 @@ def gguf_dense_load_goes_packed(
 
 
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
+# Open model loads in this context (a depth: overlapping loads may end out of order). Only they scan, or fetch,
+# split GGUF shards: a tokenizer read in any thread never does.
+_SCAN_GGUF_SPLITS = contextvars.ContextVar("_unsloth_scan_gguf_splits", default = 0)
+
+
+@contextlib.contextmanager
+def _scanning_gguf_splits():
+    _SCAN_GGUF_SPLITS.set(_SCAN_GGUF_SPLITS.get() + 1)
+    try:
+        yield
+    finally:
+        _SCAN_GGUF_SPLITS.set(max(0, _SCAN_GGUF_SPLITS.get() - 1))
+
+
 _AUTOCONFIG_HOOKED = []
 
 
@@ -2469,6 +2531,8 @@ def gguf_packed_config_scope(fn):
         if base:
             names.add(base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
+        scan = _scanning_gguf_splits()
+        scan.__enter__()
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
                 with _extra_gguf_config_archs():
@@ -2500,6 +2564,7 @@ def gguf_packed_config_scope(fn):
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
         finally:
+            scan.__exit__(None, None, None)
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
@@ -2840,6 +2905,8 @@ def _split_aware_gguf_metadata():
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
+        if not _SCAN_GGUF_SPLITS.get():
+            return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
         except Exception:
@@ -4317,7 +4384,7 @@ def gguf_packed_load(gguf_path = None):
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
-    with _gguf_packed_patches():
+    with _scanning_gguf_splits(), _gguf_packed_patches():
         if gguf_path is not None:
             import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
             _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
