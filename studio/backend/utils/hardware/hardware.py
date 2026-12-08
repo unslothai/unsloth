@@ -7758,7 +7758,91 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; absent from an older probe.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
+        **({} if row.get("type_known", True) else {"type_known": False}),
     }
+
+
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
+    """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
+    proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
+    otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
+    its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
+    one. Else a card name (driver tag dropped) proves a match when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and nothing filters the Vulkan list
+    (_vulkan_list_filtered); a mismatch proves nothing, as two APIs may name one card differently.
+    An iGPU is never a displayed card; a device of unread type is never proven one by name, but
+    still counts as a possible match for the others."""
+    devices = inference_info.get("devices") or []
+    for dev in devices:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") else None
+    candidates = [dev for dev in devices if not dev.get("shared_memory")]
+    if not gpu_info.get("available"):
+        for dev in candidates:
+            if dev.get("type_known") is not False:
+                dev["is_displayed_gpu"] = True
+        return
+    displayed = [
+        d
+        for d in gpu_info.get("devices") or []
+        if not d.get("shared_memory") and not d.get("unified_memory")
+    ]
+    if not displayed or not candidates:
+        return
+
+    from . import nvidia
+
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in candidates):
+        # Bus ids are keyed by nvidia-smi row, which only a physical index names.
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus = {
+            bus_ids.get(d.get("index")) if d.get("index_kind", "physical") == "physical" else None
+            for d in displayed
+        }
+        if None not in displayed_bus:
+            for dev in candidates:
+                if dev.get("pci_id"):
+                    dev["is_displayed_gpu"] = (
+                        nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    )
+            return
+    names = [_real_card_name(d) for d in displayed]
+    vulkan_names = [_real_card_name(dev) for dev in candidates]
+    if not all(names) or not all(vulkan_names):
+        return
+    if _vulkan_list_filtered():
+        return
+    for dev, name in zip(candidates, vulkan_names):
+        if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
+            dev["is_displayed_gpu"] = True
+
+
+def _vulkan_list_filtered() -> bool:
+    """Whether the Vulkan list may leave out cards, so a filtered list can hold another physical card
+    of a displayed card's model: GGML_VK_VISIBLE_DEVICES, MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE,
+    or a Mesa selector ending in "!" (DRI_PRIME, MESA_VK_DEVICE_SELECT), which keeps only the device
+    it names. Without "!" Mesa only reorders."""
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    # A Mesa boolean: "0", "n", "no", "f" and "false" leave every device exposed.
+    force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
+    if force not in ("", "0", "n", "no", "f", "false"):
+        return True
+    return any(
+        "!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT")
+    )
+
+
+def _real_card_name(device: Dict[str, Any]) -> str:
+    """The card-name key, empty when there is no real name: the Vulkan probe labels an unnamed
+    device ``Vulkan<i>`` (vulkan_device_inventory), which identifies nothing."""
+    from utils.card_names import card_name_key
+
+    name = str(device.get("name") or "")
+    if re.fullmatch(r"\s*Vulkan\d+\s*", name, re.IGNORECASE):
+        return ""
+    return card_name_key(name)
 
 
 def get_mixed_vulkan_inference_gpu_info(
