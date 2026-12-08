@@ -220,7 +220,7 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
             for c in ast.walk(n)
         )
     )
-    assert "== 'int8'" in ast.unparse(kick_if.test) and "kind == 'pipeline'" in ast.unparse(
+    assert "== 'int8'" in _kick_guards(kick_if) and "kind == 'pipeline'" in ast.unparse(
         kick_if.test
     )
     # After every pre-download refusal (gated repo, incompatible pick, footprint): a refused load compiles nothing.
@@ -243,7 +243,7 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
     ]
     assert refusals and raises and min(kicks) > max(refusals + raises)
     # Only for a live load: a load unload() cancelled during the Hub calls starts nothing afterwards.
-    test = ast.unparse(kick_if.test)
+    test = _kick_guards(kick_if)
     assert "self._load_token == token" in test and "cancel_event.is_set()" in test
 
 
@@ -261,14 +261,14 @@ def test_unload_joins_the_early_warm_up():
     )
     calls = [n for n in ast.walk(unload) if isinstance(n, ast.Call)]
     teardown = [c.lineno for c in calls if ast.unparse(c.func) == "self._unload_locked"]
-    joins = [c.lineno for c in calls if ast.unparse(c.func) == "join_early_probe_prewarm"]
+    joins = [c.lineno for c in calls if ast.unparse(c.func).endswith("join_early_probe_prewarm")]
     assert teardown and joins and min(joins) > max(teardown)
     # Not in _unload_locked: load_pipeline calls it too, and a join there would end the overlap with the weight read.
     locked = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_unload_locked"
     )
     assert not any(
-        isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+        isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
         for c in ast.walk(locked)
     )
 
@@ -377,7 +377,7 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
             for c in ast.walk(n)
         )
     )
-    test = ast.unparse(kick_if.test)
+    test = _kick_guards(kick_if)
     assert "self._state is None" in test and "self._active_generate_cancel is None" in test
     outer = next(
         t
@@ -399,7 +399,7 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
     # The handler flags the failure and stamps the error without waiting on the compiles.
     assert ast.unparse(handler.body[0]) == "load_failed = True"
     assert not any(
-        isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+        isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
         for c in ast.walk(handler)
     )
     # The join runs afterwards in finally (also after a superseded load's early return), only for a failed load.
@@ -409,7 +409,7 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
         if isinstance(n, ast.If)
         and ast.unparse(n.test) == "load_failed"
         and any(
-            isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+            isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
             for c in ast.walk(n)
         )
     ]
@@ -427,7 +427,7 @@ def test_every_other_load_joins_a_leftover_warm_up_before_its_teardown():
         for n in ast.walk(load)
         if isinstance(n, ast.If)
         and any(
-            isinstance(c, ast.Call) and ast.unparse(c.func) == "join_early_probe_prewarm"
+            isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
             for c in ast.walk(n)
         )
     )
@@ -441,3 +441,56 @@ def test_every_other_load_joins_a_leftover_warm_up_before_its_teardown():
         if isinstance(c, ast.Call) and ast.unparse(c.func) == "self._unload_locked"
     )
     assert gate.lineno < teardown
+
+
+def _kick_guards(kick_if) -> str:
+    """Every condition between the load and the early kick (the cheap pre-check and the locked liveness re-check)."""
+    return " and ".join(
+        ast.unparse(n.test)
+        for n in ast.walk(kick_if)
+        if isinstance(n, ast.If)
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "_kick_early_probe_prewarm"
+            for c in ast.walk(n)
+        )
+    )
+
+
+def test_the_kick_rechecks_the_load_under_the_cancel_lock():
+    # unload() bumps the token under _load_cancel_lock, then joins: the kick must not slip in between.
+    tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
+    run_load = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
+    )
+    locked = [
+        w
+        for w in ast.walk(run_load)
+        if isinstance(w, ast.With)
+        and any(ast.unparse(i.context_expr) == "self._load_cancel_lock" for i in w.items)
+        and any(
+            isinstance(c, ast.Call) and ast.unparse(c.func) == "_kick_early_probe_prewarm"
+            for c in ast.walk(w)
+        )
+    ]
+    assert len(locked) == 1
+    inner = next(n for n in locked[0].body if isinstance(n, ast.If))
+    test = ast.unparse(inner.test)
+    for cond in (
+        "self._load_token == token",
+        "cancel_event.is_set()",
+        "self._unload_waiters",
+        "self._state is None",
+    ):
+        assert cond in test
+
+
+def test_join_with_nothing_started_touches_no_cuda(monkeypatch):
+    # join never raises, so record instead: an idle unload() must not probe CUDA (or import torch) for nothing.
+    seen = []
+    monkeypatch.setattr(g8, "_EARLY_PREWARM", {})
+    monkeypatch.setattr(
+        torch.cuda, "is_current_stream_capturing", lambda: seen.append("capture") or False
+    )
+    monkeypatch.setattr(g8, "_thread_compiling", lambda: seen.append("compiling") or False)
+    g8.join_early_probe_prewarm()
+    assert seen == []
