@@ -3288,6 +3288,18 @@ def _cancel_int8_defer_of_this_load() -> None:
         pass
 
 
+def _drop_tp2_compile_marks(pipe: Any, speed_applied: dict) -> None:
+    """TP-2 stages that stayed eager: the load-time compiled flag and markers are stale. A helper, not inline in
+    ``load_pipeline``: a local there would pin the transformer of an aborted load past its ``clear_gpu_cache``."""
+    from .diffusion_tp2 import stages_uncompiled
+
+    transformer = getattr(pipe, "transformer", None)
+    if speed_applied.get("compiled") and stages_uncompiled(transformer):
+        speed_applied["compiled"] = False
+        for mark in ("_unsloth_regional_compile_kwargs", "_unsloth_compile_guard"):
+            transformer.__dict__.pop(mark, None)
+
+
 def _drop_measured_reserve_for_layer_split(pipe: Any, plan: Any) -> bool:
     """A layer split replaced the one-card plan whose partial residency the measured reserve priced. Left in place, a
     conditioned request past it would give the split denoiser on-demand offload hooks onto the primary
@@ -14304,13 +14316,7 @@ class DiffusionBackend:
                         ),
                         logger,
                     )
-                    from .diffusion_tp2 import stages_uncompiled as _tp2_uncompiled
-
-                    _tp_tr = getattr(pipe, "transformer", None)
-                    if speed_applied.get("compiled") and _tp2_uncompiled(_tp_tr):
-                        speed_applied["compiled"] = False
-                        for _mark in ("_unsloth_regional_compile_kwargs", "_unsloth_compile_guard"):
-                            _tp_tr.__dict__.pop(_mark, None)
+                    _drop_tp2_compile_marks(pipe, speed_applied)
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
                     plan = applied_plan(pipe, plan)
