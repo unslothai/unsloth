@@ -107,9 +107,10 @@ def _ref(X, dY, m_sizes, gather, topk, mode, E, N, K):
     return out
 
 
-# Ragged counts: empty experts, 1 row, BLOCK_SIZE_M +/- 1, and a poisoned expert after each partial tile.
-M_SIZES = [5, 0, 63, 1, 65, 64, 37, 22]
-POISONED = (2, 4, 7)
+# Ragged counts: an empty expert, 1 row, BLOCK_SIZE_M and +/- 1 (65 = a full tile then a partial one) clean,
+# each partial tail followed by a poisoned expert.
+M_SIZES = [5, 0, 13, 63, 17, 1, 65, 19, 64, 37, 22]
+POISONED = (2, 4, 7, 10)
 
 
 def _inputs(
