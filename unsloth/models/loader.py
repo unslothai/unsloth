@@ -99,7 +99,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, re, sys
+import os, contextlib, contextvars, functools, re, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -1274,67 +1274,85 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-_patch_from_pretrained_rope_fix()
-
-
 # transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
 # package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
 # offline (local_files_only, Studio's GGUF runs, or HF_HUB_OFFLINE) with the kernel not cached, or online when the
 # publisher trust lookup cannot complete (rate limited, unauthenticated). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
     r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
-    r"|Kernel repository '[^']+' could not verify publisher trust status"
 )
+_KERNEL_TRUST_FAILURE = re.compile(
+    r"Kernel repository '[^']+' could not verify publisher trust status"
+)
+# True inside a from_pretrained whose caller left use_kernels and kernel_config unset.
+_DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
 def _offline_kernel_miss(error):
+    """The exception in error's chain that says a Hub kernel could not be resolved, else None."""
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        if _OFFLINE_KERNEL_MISS.search(str(error)):
-            return True
+        text = str(error)
+        if _OFFLINE_KERNEL_MISS.search(text) or _KERNEL_TRUST_FAILURE.search(text):
+            return error
         error = error.__cause__ or error.__context__
-    return False
+    return None
 
 
-def _from_pretrained_without_offline_kernels(original, cls, args, kwargs):
-    """original(cls, *args, **kwargs); a Hub kernel that cannot be resolved (offline miss, trust lookup failure)
-    under the default use_kernels retries the load once with use_kernels = False. An explicit use_kernels is the
-    caller's and is never overridden."""
+def _set_use_kernels_or_skip(original, model, args, kwargs):
+    """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
+    the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
+    An explicit use_kernels or kernel_config is the caller's and is never overridden."""
     try:
-        return original(cls, *args, **kwargs)
+        return original(model, *args, **kwargs)
     except Exception as error:
-        if "use_kernels" in kwargs or not _offline_kernel_miss(error):
+        use_kernels = args[0] if args else kwargs.get("use_kernels")
+        miss = _offline_kernel_miss(error) if use_kernels and _DEFAULT_HUB_KERNELS.get() else None
+        if miss is None:
             raise
-        print(
-            f"Unsloth: {str(error).split('. ')[0]}; loading without Hub kernels (use_kernels = False). "
-            "Load once online, or pass use_kernels = False, to skip this retry."
-        )
-    import gc
-
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    return original(cls, *args, **dict(kwargs, use_kernels = False))
+        message = str(miss).split(". ")[0]
+        offline = _OFFLINE_KERNEL_MISS.search(message) is not None
+    # Outside the except block, so the failed kernelize's frames are released first.
+    model.reset_kernels()
+    print(
+        f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
+        + ("Load once online, or pass" if offline else "Pass")
+        + " use_kernels = False to skip this."
+    )
+    return None
 
 
 def _patch_from_pretrained_offline_kernels():
     import functools
     from transformers import PreTrainedModel
 
+    set_use_kernels = getattr(PreTrainedModel, "set_use_kernels", None)
     original = PreTrainedModel.from_pretrained.__func__
-    if getattr(original, "_unsloth_offline_kernels", False):
+    if set_use_kernels is None or getattr(original, "_unsloth_offline_kernels", False):
         return
+
+    @functools.wraps(set_use_kernels)
+    def set_use_kernels_or_skip(self, *args, **kwargs):
+        return _set_use_kernels_or_skip(set_use_kernels, self, args, kwargs)
 
     @functools.wraps(original)
     def wrapped(cls, *args, **kwargs):
-        return _from_pretrained_without_offline_kernels(original, cls, args, kwargs)
+        default = "use_kernels" not in kwargs and kwargs.get("kernel_config") is None
+        token = _DEFAULT_HUB_KERNELS.set(default)
+        try:
+            return original(cls, *args, **kwargs)
+        finally:
+            _DEFAULT_HUB_KERNELS.reset(token)
 
     wrapped._unsloth_offline_kernels = True
+    PreTrainedModel.set_use_kernels = set_use_kernels_or_skip
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
 _patch_from_pretrained_offline_kernels()
+# After the kernels patch: the rope fix wrapper stays outermost (tests read it as from_pretrained.__func__).
+_patch_from_pretrained_rope_fix()
 patch_heap_walkers()
 
 

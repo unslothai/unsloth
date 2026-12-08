@@ -5,7 +5,10 @@
 the kernels package raised and the whole load failed (Inkling 2 / Qwen4 GGUF runs on transformers 5.27)."""
 
 import ast
+import contextvars
+import functools
 import re
+import sys
 import types
 from pathlib import Path
 
@@ -14,65 +17,103 @@ import pytest
 LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py"
 _NAMES = {
     "_OFFLINE_KERNEL_MISS",
+    "_KERNEL_TRUST_FAILURE",
+    "_DEFAULT_HUB_KERNELS",
     "_offline_kernel_miss",
-    "_from_pretrained_without_offline_kernels",
+    "_set_use_kernels_or_skip",
+    "_patch_from_pretrained_offline_kernels",
 }
 _MISS = (
     "Version 7 of 'kernels-community/mamba-ssm' is not available in the local cache and Hugging Face Hub is in "
     "offline mode. Download the kernel while online first, or pass an explicit `revision=<commit>`."
 )
+_TRUST = (
+    "Kernel repository 'kernels-community/activation' could not verify publisher trust status. Set "
+    "trust_remote_code=True or add the repository ID to the trust_remote_code allowlist to allow loading "
+    "kernels from untrusted sources."
+)
 
 
-def _helpers():
-    """The real helpers compiled from loader.py source, without importing unsloth."""
-    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
-    nodes = [
-        n
-        for n in tree.body
-        if (isinstance(n, ast.FunctionDef) and n.name in _NAMES)
-        or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) in _NAMES for t in n.targets))
-    ]
-    assert len(nodes) == 3
-    fake_torch = types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: False))
-    ns = {"re": re, "torch": fake_torch}
-    exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
-    return ns["_from_pretrained_without_offline_kernels"]
+def _fake_pretrained_model(error):
+    class PreTrainedModel:
+        """from_pretrained's tail as in transformers 5.27: weights in, then set_use_kernels."""
+
+        def __init__(self):
+            self.resets, self._use_kernels = 0, False
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            use_kernels = kwargs.pop("use_kernels", None)
+            model = cls()
+            model.set_use_kernels(
+                True if use_kernels is None else use_kernels, kwargs.get("kernel_config")
+            )
+            return model
+
+        def set_use_kernels(
+            self,
+            use_kernels,
+            kernel_config = None,
+            mode = None,
+            device_map = None,
+        ):
+            if use_kernels:
+                self._use_kernels = True
+                if error is not None:
+                    raise error
+
+        def reset_kernels(self):
+            self.resets += 1
+            self._use_kernels = False
+
+    return PreTrainedModel
 
 
-class _Loads:
-    def __init__(self, error = None):
-        self.calls, self.error = [], error
+@pytest.fixture
+def patched(monkeypatch):
+    """The real helpers compiled from loader.py source, installed on a fake transformers."""
 
-    def __call__(self, cls, *args, **kwargs):
-        self.calls.append(kwargs)
-        if kwargs.get("use_kernels", None) is not False and self.error is not None:
-            raise self.error
-        return "model"
+    def install(error):
+        cls = _fake_pretrained_model(error)
+        monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = cls))
+        tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+        nodes = [
+            n
+            for n in tree.body
+            if (isinstance(n, ast.FunctionDef) and n.name in _NAMES)
+            or (
+                isinstance(n, ast.Assign)
+                and any(getattr(t, "id", None) in _NAMES for t in n.targets)
+            )
+        ]
+        assert len(nodes) == len(_NAMES)
+        ns = {"re": re, "contextvars": contextvars, "functools": functools}
+        exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
+        ns["_patch_from_pretrained_offline_kernels"]()
+        return cls
+
+    return install
 
 
-def test_offline_kernel_miss_retries_without_kernels():
-    load = _Loads(ValueError(_MISS))
-    out = _helpers()(load, object, ("repo",), {"local_files_only": True})
-    assert out == "model"
-    assert load.calls == [
-        {"local_files_only": True},
-        {"local_files_only": True, "use_kernels": False},
-    ]
+def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
+    cls = patched(ValueError(_MISS))
+    model = cls.from_pretrained("repo", local_files_only = True)
+    assert model.resets == 1 and not model._use_kernels
+    out = capsys.readouterr().out
+    assert "'kernels-community/mamba-ssm' is not available" in out
+    assert "Load once online" in out
 
 
-def test_trust_lookup_failure_retries_without_kernels():
+def test_trust_lookup_failure_keeps_the_loaded_model(patched, capsys):
     # Seen online on Windows (transformers 5.27) when the Hub refused unauthenticated requests.
-    trust = (
-        "Kernel repository 'kernels-community/activation' could not verify publisher trust status. Set "
-        "trust_remote_code=True or add the repository ID to the trust_remote_code allowlist to allow loading "
-        "kernels from untrusted sources."
-    )
-    load = _Loads(ValueError(trust))
-    assert _helpers()(load, object, (), {}) == "model"
-    assert load.calls == [{}, {"use_kernels": False}]
+    model = patched(ValueError(_TRUST)).from_pretrained("repo")
+    assert model.resets == 1
+    out = capsys.readouterr().out
+    assert "could not verify publisher trust status" in out
+    assert "Load once online" not in out
 
 
-def test_chained_miss_is_found():
+def test_chained_miss_is_found_and_named(patched, capsys):
     try:
         try:
             raise ValueError(_MISS)
@@ -80,26 +121,48 @@ def test_chained_miss_is_found():
             raise RuntimeError("kernelize failed") from inner
     except RuntimeError as outer:
         error = outer
-    load = _Loads(error)
-    assert _helpers()(load, object, (), {}) == "model"
-    assert len(load.calls) == 2
+    assert patched(error).from_pretrained("repo").resets == 1
+    assert "mamba-ssm" in capsys.readouterr().out
 
 
-def test_explicit_use_kernels_is_not_overridden():
-    load = _Loads(ValueError(_MISS))
+@pytest.mark.parametrize("kwargs", [{"use_kernels": True}, {"kernel_config": object()}])
+def test_explicit_kernel_request_is_not_overridden(patched, kwargs):
     with pytest.raises(ValueError, match = "offline mode"):
-        _helpers()(load, object, (), {"use_kernels": True})
-    assert len(load.calls) == 1
+        patched(ValueError(_MISS)).from_pretrained("repo", **kwargs)
 
 
-def test_other_errors_propagate_once():
-    load = _Loads(ValueError("something else"))
+def test_other_errors_propagate(patched):
     with pytest.raises(ValueError, match = "something else"):
-        _helpers()(load, object, (), {})
-    assert len(load.calls) == 1
+        patched(ValueError("something else")).from_pretrained("repo")
 
 
-def test_patch_installed_on_import():
+def test_rekernelize_outside_a_load_still_raises(patched):
+    # model.train() re-kernelizes through set_use_kernels; only a default load may skip kernels.
+    model = patched(ValueError(_MISS))()
+    with pytest.raises(ValueError, match = "offline mode"):
+        model.set_use_kernels(True)
+    assert model.resets == 0
+
+
+def test_patch_is_idempotent_and_skipped_without_set_use_kernels(patched, monkeypatch):
+    cls = patched(None)
+    first = cls.from_pretrained.__func__
+    exec_ns = cls.set_use_kernels.__globals__
+    exec_ns["_patch_from_pretrained_offline_kernels"]()
+    assert cls.from_pretrained.__func__ is first
+
+    class Old:
+        @classmethod
+        def from_pretrained(cls):
+            return cls()
+
+    original = Old.from_pretrained.__func__
+    monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(PreTrainedModel = Old))
+    exec_ns["_patch_from_pretrained_offline_kernels"]()
+    assert Old.from_pretrained.__func__ is original
+
+
+def test_patches_installed_on_import_rope_fix_outermost():
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
     calls = [
         n.value.func.id
@@ -108,4 +171,5 @@ def test_patch_installed_on_import():
         and isinstance(n.value, ast.Call)
         and isinstance(n.value.func, ast.Name)
     ]
-    assert "_patch_from_pretrained_offline_kernels" in calls
+    kernels = calls.index("_patch_from_pretrained_offline_kernels")
+    assert kernels < calls.index("_patch_from_pretrained_rope_fix")
