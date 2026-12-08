@@ -5337,6 +5337,7 @@ class FastBaseModel:
             )
         _embedding_needed = None
         _ddp_auto_swap = False
+        _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
                 gguf_packed_auto_offload_plan(
@@ -6487,7 +6488,10 @@ class FastBaseModel:
             _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
-            model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)
+            model,
+            _block_swap_state,
+            planned_prefetch_depth(device_map_planner_kwargs),
+            auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
 

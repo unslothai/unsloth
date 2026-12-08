@@ -12925,6 +12925,10 @@ class DiffusionBackend:
                                     fp8_widen_chosen = self._fp8_widen_for(
                                         single_file_path, target, loras
                                     ),
+                                    # a LoRA needs dense Linears: full-precision layers keep their runtime then
+                                    full_precision_storage = comfy_fp8_storage(
+                                        target, lora = _has_active_lora(loras)
+                                    ),
                                 )
                                 comfy_compile = comfy_torchao_quantized(transformer)
                                 if _comfy_fp8_plan is not None and comfy_compile:
@@ -20839,8 +20843,17 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             "UNSLOTH_DIFFUSION_COMFY_MXFP8=0, or name the LoRA in the API load request (Unsloth then dequantizes "
             "those layers)."
         )
+    from .diffusion_comfy_quant import FULL_PRECISION_MM_ENV, full_precision_layers
     from .diffusion_grouped_int8 import GROUPED_PACKED_ENV, grouped_packed_layers
     from .diffusion_packed_block import PACKED_BLOCK_ENV, packed_block_layers
+
+    if full_precision_layers(getattr(pipe, "transformer", None)):
+        return (
+            "LoRA is not available on this load: the file declares full-precision matmuls for its quantized "
+            "layers and they are kept compact and widened per layer, which cannot carry adapters. Unset "
+            f"{FULL_PRECISION_MM_ENV}, or name the LoRA in the API load request (Unsloth then keeps those layers "
+            "on the quantized runtime)."
+        )
 
     if grouped_packed_layers(getattr(pipe, "transformer", None)):
         return (

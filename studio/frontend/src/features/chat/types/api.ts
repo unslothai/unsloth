@@ -424,6 +424,8 @@ export interface InferenceStatusResponse {
   serving_quants?: (string | null)[];
   resident_mib?: number | null;
   resident_on_gpu?: boolean | null;
+  /** A Vulkan llama.cpp's buffers, MiB by Vulkan ordinal. */
+  resident_vulkan_mib?: Record<string, number> | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
   multi_model_mode?: "off" | "fit" | "always";
   inference?: {

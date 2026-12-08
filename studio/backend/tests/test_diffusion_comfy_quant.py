@@ -495,8 +495,8 @@ def _fp8_file(
     fmt = "float8_e4m3fn",
     per_row = False,
     record = None,
+    full_precision = (),
 ):
-    """A ComfyUI fp8 file of ``_Tiny`` (fused qkv, per-tensor or per-row ``weight_scale``) and its dense source."""
     torch.manual_seed(2)
     dense = _Tiny()
     tensors = {}
@@ -521,7 +521,10 @@ def _fp8_file(
             tensors[f"{name}.weight_scale"] = scale.float()
             tensors[f"{name}.input_scale"] = torch.tensor(1.0)
             tensors[f"{name}.bias"] = bias.detach().clone()
-            tensors[f"{name}.comfy_quant"] = _conf(format = fmt, full_precision_matrix_mult = True)
+            conf = {"format": fmt}
+            if name.split(".", 2)[2] in full_precision:
+                conf["full_precision_matrix_mult"] = True
+            tensors[f"{name}.comfy_quant"] = _conf(**conf)
     tensors["norm.weight"] = dense.norm.weight.detach().clone()
     tensors["norm.bias"] = dense.norm.bias.detach().clone()
     meta = {cq.CONVERSION_RECORD_KEY: json.dumps(record)} if record else None
@@ -1805,6 +1808,172 @@ def test_int8_storage_stays_off_under_a_lora(monkeypatch):
     )
 
 
+def _fp8_layer(
+    tmp_path,
+    name,
+    *,
+    marker = None,
+    conf = None,
+    table = None,
+):
+    w8 = torch.randn(8, 8).to(torch.float8_e4m3fn)
+    tensors = {"a.weight": w8, "b.weight": w8.clone()}
+    if marker is not None:
+        tensors["scaled_fp8"] = torch.zeros(marker, dtype = torch.float8_e4m3fn)
+        tensors.update(
+            {"a.scale_weight": torch.tensor([0.5]), "b.scale_weight": torch.tensor([0.5])}
+        )
+    else:
+        tensors.update({"a.weight_scale": torch.tensor(0.5), "b.weight_scale": torch.tensor(0.5)})
+    if conf is not None:
+        tensors["a.comfy_quant"] = _conf(**conf)
+        tensors["b.comfy_quant"] = _conf(format = "float8_e4m3fn")
+    meta = {cq.QUANT_METADATA_KEY: json.dumps({"layers": table})} if table is not None else None
+    return _save(tmp_path / f"{name}.safetensors", tensors, meta)
+
+
+def test_full_precision_matrix_mult_is_read_per_layer_and_from_the_legacy_marker(tmp_path):
+    flag = {"format": "float8_e4m3fn", "full_precision_matrix_mult": True}
+    per_layer = _fp8_layer(tmp_path, "c", conf = flag)
+    header = _fp8_layer(tmp_path, "t", table = {"a": flag, "b": {"format": "float8_e4m3fn"}})
+    for path in (per_layer, header):
+        layers = cq.refuse_comfy_quant(path).layers
+        assert layers["a"].full_precision_mm and not layers["b"].full_precision_mm
+    two = cq.refuse_comfy_quant(_fp8_layer(tmp_path, "l2", marker = 2)).layers
+    assert two["a"].full_precision_mm and two["b"].full_precision_mm
+    for n in (0, 1):
+        layers = cq.refuse_comfy_quant(_fp8_layer(tmp_path, f"l{n}", marker = n)).layers
+        assert not layers["a"].full_precision_mm and not layers["b"].full_precision_mm
+
+
+def _widened_twin(path):
+    return _load_bf16(path, fp8_backend = None, fp8_storage = False)
+
+
+def test_full_precision_fp8_layers_stay_compact_and_run_a_bf16_matmul(tmp_path, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("qkv",))
+    model = _load_bf16(path, fp8_backend = "torchao")
+    info = model._unsloth_comfy_quant
+    assert info["fp8"] == 4 and info["dequantized"] == 0
+    assert info["full_precision_mm"] == 6 and info["fp8_stored"] == 6
+    widened = _widened_twin(path)
+    x = torch.randn(3, 7, DIM, dtype = torch.bfloat16)
+    for b, block in enumerate(model.blocks):
+        for leaf in ("to_q", "to_k", "to_v"):
+            layer = getattr(block, leaf)
+            assert type(layer).__name__ == "NativeWeightOnlyLinear"
+            assert layer.weight_q.dtype is torch.uint8
+            assert torch.equal(layer(x), getattr(widened.blocks[b], leaf)(x))
+        assert type(block.to_out.weight).__name__ == "Float8Tensor"
+        assert type(block.adaLN_modulation[0].weight).__name__ == "Float8Tensor"
+
+
+def test_a_legacy_full_precision_file_never_takes_the_fp8_runtime(tmp_path, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    model = _load_bf16(path, fp8_backend = "torchao")
+    info = model._unsloth_comfy_quant
+    assert info["fp8"] == 0 and info["dequantized"] == 0
+    assert info["full_precision_mm"] == 10 and info["fp8_stored"] == 10
+    assert not any(type(p).__name__ == "Float8Tensor" for p in model.parameters())
+    # LoRA load: no full-precision storage, so the layers keep the fp8 runtime
+    model = _load_bf16(path, fp8_backend = "torchao", full_precision_storage = False)
+    assert model._unsloth_comfy_quant["fp8"] == 10
+    assert "full_precision_mm" not in model._unsloth_comfy_quant
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "0")
+    model = _load_bf16(path, fp8_backend = "torchao")
+    assert model._unsloth_comfy_quant["fp8"] == 10
+    assert "full_precision_mm" not in model._unsloth_comfy_quant
+
+
+def test_full_precision_fp8_layers_stay_stored_under_fp8_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("out",))
+    model = _load_bf16(path, fp8_backend = "torchao", fp8_storage = True)
+    for block in model.blocks:
+        assert type(block.to_out).__name__ == "NativeWeightOnlyLinear"
+        assert type(block.to_q.weight).__name__ == "Float8Tensor"
+    assert cq.fp8_stored_layers(model) == 2
+
+
+def test_full_precision_layers_are_priced_at_their_compact_size(tmp_path):
+    path, _dense, _tensors = _fp8_file(tmp_path)
+    (tmp_path / "marked").mkdir()
+    marked, _dense, _tensors = _fp8_file(
+        tmp_path / "marked", full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    for kw in (
+        dict(keep_int8 = False, keep_fp8 = True),
+        dict(keep_int8 = False, keep_fp8 = False),
+        dict(keep_int8 = False, keep_fp8 = False, fp8_stored = True),
+    ):
+        assert cq.comfy_resident_mib(marked, **kw) == cq.comfy_resident_mib(path, **kw)
+
+
+def test_stored_layers_read_host_memory_once(tmp_path, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    pytest.importorskip("torchao")
+    from core.inference import diffusion_single_file_converters as sfc
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    charges = []
+    real = sfc.charge_host_ram
+
+    def counting(n):
+        if sys._getframe(1).f_code.co_name == "_install_native":
+            charges.append(n)
+        return real(n)
+
+    monkeypatch.setattr(sfc, "charge_host_ram", counting)
+    model = _load_bf16(path, fp8_backend = "torchao")
+    assert model._unsloth_comfy_quant["fp8_stored"] == 10
+    rows = sum(
+        int(m.out_features) for m in model.modules() if type(m).__name__ == "NativeWeightOnlyLinear"
+    )
+    assert charges == [4 * rows]
+
+
+def test_full_precision_layers_are_counted_for_the_lora_refusal(tmp_path, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    pytest.importorskip("torchao")
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(tmp_path, full_precision = ("qkv",))
+    model = _load_bf16(path, fp8_backend = "torchao")
+    assert cq.full_precision_layers(model) == 6
+    why = d._lora_load_block_reason(SimpleNamespace(transformer = model))
+    assert cq.FULL_PRECISION_MM_ENV in why and "no fp8 GEMM" not in why
+    # stored only because no fp8 GEMM runs here: the storage text stands
+    (tmp_path / "plain").mkdir()
+    plain, _dense, _tensors = _fp8_file(tmp_path / "plain")
+    model = _load_bf16(plain, fp8_backend = None, fp8_storage = True)
+    assert cq.full_precision_layers(model) == 0
+    assert "no fp8 GEMM" in d._lora_load_block_reason(SimpleNamespace(transformer = model))
+
+
+def test_widen_prewarm_only_compiles_for_cuda(monkeypatch):
+    from core.inference import diffusion_fp8_dequant as dq
+
+    assert not dq.prewarm_triton("cpu", torch.bfloat16, {"float8_e4m3fn"})
+    monkeypatch.setenv(dq.FP8_DEQUANT_FUSED_ENV, "0")
+    assert not dq.prewarm_triton("cuda", torch.bfloat16, {"float8_e4m3fn"})
+
+
 # ------------------------------------------------------------------------------------- fp8 unit-scale route
 _ROWWISE_REFUSAL = "Rowwise scaling is not currently supported on your device"
 
@@ -1930,3 +2099,34 @@ def test_hosted_fp8_comfy_file_installs_the_fp8_route_once(tmp_path, monkeypatch
     assert model is not None, pq.last_prequant_failure()
     assert model._unsloth_runtime_quant == "fp8"
     assert calls == [True]
+
+
+def test_a_fully_marked_fp8_prequant_keeps_the_fp8_runtime(tmp_path, monkeypatch):
+    """A fully marked prequant file keeps the fp8 runtime and is not refused as 'no layer could be rebuilt'."""
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    model = cq.load_comfy_prequant(
+        _Tiny, path, scheme = "fp8", base = "base/repo", family = "z-image", dtype = torch.bfloat16
+    )
+    assert model._unsloth_comfy_quant["fp8"] == 10
+    assert cq.full_precision_layers(model) == 0
+
+
+def test_a_default_load_keeps_the_fp8_runtime_on_marked_layers(tmp_path, monkeypatch):
+    """Honoring full_precision_matrix_mult is opt-in: by default every marked layer keeps the fp8 runtime, as
+    before the flag was read."""
+    pytest.importorskip("torchao")
+    monkeypatch.delenv(cq.FULL_PRECISION_MM_ENV, raising = False)
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    path, _dense, _tensors = _fp8_file(
+        tmp_path, full_precision = ("qkv", "out", "adaLN_modulation.0")
+    )
+    assert all(layer.full_precision_mm for layer in cq.refuse_comfy_quant(path).layers.values())
+    model = _load_bf16(path, fp8_backend = "torchao")
+    info = model._unsloth_comfy_quant
+    assert info["fp8"] == 10 and "full_precision_mm" not in info and "fp8_stored" not in info
+    assert cq.full_precision_layers(model) == 0
+    assert not any(type(m).__name__ == "NativeWeightOnlyLinear" for m in model.modules())
