@@ -99,7 +99,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, contextvars, functools, re, sys
+import os, contextlib, contextvars, functools, re, sys, threading
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -1283,6 +1283,7 @@ _OFFLINE_KERNEL_MISS = re.compile(
     # Offline with only an older version of the kernel cached.
     r"|Version \d+ not found, available versions: "
     r"|no numbered versions are available in the local cache"
+    r"|Cannot find a local snapshot for \S+ \(revision: "
 )
 _KERNEL_TRUST_FAILURE = re.compile(
     r"Kernel repository '[^']+' could not verify publisher trust status"
@@ -1294,21 +1295,33 @@ _KERNEL_TRUST_FAILURE = re.compile(
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
 
 
+_CACHE_ONLY_LOCK = threading.Lock()
+# [loads inside _kernels_cache_only, HF_HUB_OFFLINE before the first of them]
+_CACHE_ONLY_STATE = [0, None]
+
+
 @contextlib.contextmanager
 def _kernels_cache_only():
     """kernels picks its cache-only resolver from huggingface_hub's HF_HUB_OFFLINE alone, not a load's
-    local_files_only; a local_files_only load must not reach the Hub for its kernels either."""
+    local_files_only; a local_files_only load must not reach the Hub for its kernels either. Counted, so
+    overlapping loads restore the flag only when the last one leaves."""
     try:
         from huggingface_hub import constants
     except ImportError:
         yield
         return
-    previous = constants.HF_HUB_OFFLINE
-    constants.HF_HUB_OFFLINE = True
+    with _CACHE_ONLY_LOCK:
+        if _CACHE_ONLY_STATE[0] == 0:
+            _CACHE_ONLY_STATE[1] = constants.HF_HUB_OFFLINE
+            constants.HF_HUB_OFFLINE = True
+        _CACHE_ONLY_STATE[0] += 1
     try:
         yield
     finally:
-        constants.HF_HUB_OFFLINE = previous
+        with _CACHE_ONLY_LOCK:
+            _CACHE_ONLY_STATE[0] -= 1
+            if _CACHE_ONLY_STATE[0] == 0:
+                constants.HF_HUB_OFFLINE = _CACHE_ONLY_STATE[1]
 
 
 def _offline_kernel_miss(error, stop = None):

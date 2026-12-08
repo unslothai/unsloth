@@ -10,6 +10,7 @@ import contextvars
 import functools
 import re
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -21,6 +22,8 @@ _NAMES = {
     "_KERNEL_TRUST_FAILURE",
     "_DEFAULT_HUB_KERNELS",
     "_kernels_cache_only",
+    "_CACHE_ONLY_LOCK",
+    "_CACHE_ONLY_STATE",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
     "_patch_from_pretrained_offline_kernels",
@@ -103,6 +106,7 @@ def patched(monkeypatch):
         ]
         assert len(nodes) == len(_NAMES)
         ns = {
+            "threading": threading,
             "sys": sys,
             "contextlib": contextlib,
             "re": re,
@@ -188,6 +192,26 @@ def test_local_files_only_resolves_kernels_from_the_cache_only(patched, local):
     model = patched(None).from_pretrained("repo", local_files_only = local)
     assert model.offline_seen is local
     assert sys.modules["huggingface_hub"].constants.HF_HUB_OFFLINE is False
+
+
+def test_overlapping_local_loads_restore_the_flag_last(patched):
+    cache_only = patched(None)().set_use_kernels.__globals__["_kernels_cache_only"]
+    constants = sys.modules["huggingface_hub"].constants
+    first, second = cache_only(), cache_only()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert constants.HF_HUB_OFFLINE is True
+    second.__exit__(None, None, None)
+    assert constants.HF_HUB_OFFLINE is False
+
+
+def test_uncached_named_revision(patched):
+    error = ValueError(
+        "Cannot find a local snapshot for kernels-community/rotary (revision: main). When Hugging Face Hub is in "
+        "offline mode the kernel must already be present in the local cache."
+    )
+    assert patched(error).from_pretrained("repo", local_files_only = True).resets == 1
 
 
 def test_explicit_none_is_the_default(patched):
