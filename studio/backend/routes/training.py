@@ -1499,7 +1499,6 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
     ):
         reason = "runs on NVIDIA GPUs only (the int8 kernels are CUDA Triton)"
     elif precision == "fp8_lora" and (refusal := _core_lora_precision_refusal("fp8_lora")):
-        # Core refuses it only after the worker has loaded the model; its verdict is known up front.
         reason = f"cannot run on this GPU: {refusal}"
     elif training_kwargs.get("gguf_file"):
         reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
@@ -1513,8 +1512,12 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
 
 
 def _core_lora_precision_refusal(choice: str) -> Optional[str]:
-    """Core's refusal text for a LoRA precision choice on this GPU, else None (also while Core has not answered)."""
+    """Core's refusal text on this GPU, else None (also while Core has not answered)."""
     from core.training.low_precision import lora_precision_support
+    from utils.hardware import hardware
+
+    if hardware.DEVICE != hardware.DeviceType.CUDA:
+        return None
 
     entry = (lora_precision_support() or {}).get(choice) or {}
     if entry.get("supported", True):

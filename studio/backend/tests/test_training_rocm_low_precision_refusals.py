@@ -154,3 +154,13 @@ def test_start_route_runs_both_checks():
         "_validate_low_precision_platform(request, training_kwargs)\n"
         "    _validate_gguf_int8_base(request, training_kwargs)"
     ) in source
+
+
+def test_no_core_verdict_read_off_cuda(monkeypatch):
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.XPU)
+
+    def _no_probe(start = True):
+        raise AssertionError("no probe off CUDA / ROCm")
+
+    monkeypatch.setattr(lp, "lora_precision_support", _no_probe)
+    _validate_low_precision_platform(_request(lora_base_precision = "fp8_lora"), {})

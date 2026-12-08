@@ -85,7 +85,6 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
     return dict(counts)
 
 
-# LoRA precision choices whose support Core decides per GPU: Core's verdict, and its reason when it cannot run.
 LORA_PRECISION_CHOICES = ("fp8_lora", "gguf_int8_base")
 _PROBE_MARKER = "STUDIO_LORA_PRECISION "
 _PROBE_TIMEOUT_S = 300.0
@@ -103,10 +102,8 @@ def _verdict(ok: Any, reason: Any) -> dict[str, Any]:
 def core_lora_precision_verdicts(
     precision: Any, legacy_fp8: Any, legacy_int8: Any
 ) -> dict[str, dict[str, Any]]:
-    """Core's own answer per choice. ``precision`` is unsloth.precision: its fp8_lora_available /
-    int8_lora_available (device = None) -> (ok, reason) when this Core ships them; otherwise ``legacy_fp8()``
-    (raises Core's refusal, a ValueError) and ``legacy_int8()`` (kernels.int8_lora.int8_lora_supported on the
-    current device: None or why not) answer, as Core decides at load time."""
+    """unsloth.precision's fp8_lora_available / int8_lora_available when Core ships them, else Core's load-time
+    checks: ``legacy_fp8()`` raises its ValueError refusal, ``legacy_int8()`` returns None or why not."""
     out: dict[str, dict[str, Any]] = {}
     fp8 = getattr(precision, "fp8_lora_available", None)
     if callable(fp8):
@@ -127,7 +124,7 @@ def core_lora_precision_verdicts(
 
 
 def _probe_main() -> None:
-    """Runs in a child process (python -c): imports Core there, never in the server, and prints its verdicts."""
+    """Child process entry: Core is imported here, never in the server."""
     import json
 
     result: dict = {}
@@ -152,7 +149,7 @@ def _probe_main() -> None:
 
 
 def parse_probe_output(stdout: str) -> dict[str, dict[str, Any]]:
-    """The verdicts a probe printed; empty (unknown) when it printed none, failed, or answered malformed."""
+    """Empty (unknown) when the probe printed no verdict, failed, or printed garbage."""
     import json
 
     for line in reversed((stdout or "").splitlines()):
@@ -187,6 +184,7 @@ def _run_probe() -> dict[str, dict[str, Any]]:
             errors = "replace",
             timeout = _PROBE_TIMEOUT_S,
             env = {**os.environ, "UNSLOTH_DISABLE_STATISTICS": "1"},
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -194,8 +192,7 @@ def _run_probe() -> dict[str, dict[str, Any]]:
 
 
 def lora_precision_support(start: bool = True) -> Optional[dict[str, dict[str, Any]]]:
-    """{choice: {"supported", "reason"}} from Core on this machine, or None while unknown. The first call starts a
-    background probe (a child process imports Core; the server never does) when ``start``; later calls read it."""
+    """{choice: {"supported", "reason"}} from Core, or None until the background probe answers."""
     global _probe_thread, _probe_result
     if _probe_result is not None or not start:
         return _probe_result

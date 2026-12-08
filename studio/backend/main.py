@@ -3219,8 +3219,7 @@ def _checkpoint_quant_formats() -> list[str]:
 
 
 def _lora_precision_support() -> Optional[dict]:
-    """Core's verdict per LoRA precision choice on this GPU (fp8_lora, gguf_int8_base) with its reason when it cannot
-    run. A child process asks Core once after detection settles on a CUDA / ROCm GPU; None until it has answered."""
+    """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None until its child-process probe answers."""
     try:
         from utils.hardware import hardware
 
@@ -3459,7 +3458,6 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
-        # LoRA precision choices Core gates per GPU class, with its reason when refused. Additive key, null until known.
         "lora_precision_support": _lora_precision_support(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
