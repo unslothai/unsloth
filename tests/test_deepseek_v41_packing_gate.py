@@ -247,21 +247,21 @@ def test_packed_row_logps_and_grads_equal_per_document_runs():
 def test_relayout_groups_never_pad_past_the_input_size():
     # One long document among many short ones: a single relayout would pad all 33 to 64 (2112 tokens for 128).
     lengths = [64] + [2] * 32
-    groups = dsv41.relayout_groups(lengths, budget = 128)
+    groups = packing.relayout_groups(lengths, budget = 128)
     assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
     for group in groups:
         width = max(lengths[k] for k in group)
         assert len(group) == 1 or len(group) * width <= 128
     assert sum(len(g) * max(lengths[k] for k in g) for g in groups) <= 2 * 128
     # Left-padded or plain batches (one sequence per row, none longer than the row) stay one forward.
-    assert dsv41.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[2, 3, 0, 1]]
+    assert packing.relayout_groups([7, 3, 9, 9], budget = 4 * 9) == [[2, 3, 0, 1]]
 
 
 @needs_native
 def test_packed_row_split_into_several_relayout_forwards_matches_per_document_runs():
     model = _tiny_native().train()
     lengths = [30, 2, 3, 1, 2, 4, 2, 3]
-    assert len(dsv41.relayout_groups(lengths, sum(lengths))) > 1
+    assert len(packing.relayout_groups(lengths, sum(lengths))) > 1
     gen = torch.Generator().manual_seed(7)
     docs = [torch.randint(0, 512, (n,), generator = gen) for n in lengths]
     starts = [sum(lengths[:k]) for k in range(len(lengths))]
@@ -284,3 +284,10 @@ def test_packed_row_split_into_several_relayout_forwards_matches_per_document_ru
     for doc, lo in zip(docs, starts):
         alone = model(input_ids = doc.unsqueeze(0)).logits[0]
         torch.testing.assert_close(out.logits[0, lo : lo + len(doc)], alone, rtol = 1e-5, atol = 1e-5)
+
+
+def test_relayout_grouping_lives_outside_the_compiled_modeling_module():
+    # Unsloth's compiler swaps module-level helpers of modeling.py for fullgraph compiled copies; the grouping sorts
+    # Python ints, which Dynamo traces as symbolic and cannot sort.
+    assert not hasattr(dsv41, "relayout_groups")
+    assert callable(packing.relayout_groups)

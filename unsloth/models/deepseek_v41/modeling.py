@@ -1715,23 +1715,6 @@ def pipeline_handoff_keys(config, cut):
     return sorted(keys)
 
 
-def relayout_groups(lengths, budget):
-    """Segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
-    `budget` tokens (a longer segment runs alone). Left-padded and plain batches stay one group."""
-    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
-    groups, group, width = [], [], 0
-    for k in order:
-        if group and width * (len(group) + 1) > budget:
-            groups.append(group)
-            group = []
-        if not group:
-            width = lengths[k]
-        group.append(k)
-    if group:
-        groups.append(group)
-    return groups
-
-
 def _forward_segments_call(model, *args, **kwargs):
     return model._forward_segments(*args, **kwargs)
 
@@ -2337,6 +2320,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         dsts, lasts, layers = [], [], None
         # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
+        # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
+        # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
+        from unsloth.utils.packing import relayout_groups
+
         for group in relayout_groups([length for _, _, length in segments], bsz * seqlen):
             longest = max(segments[k][2] for k in group)
             idx = torch.full((len(group), longest), -1, dtype = torch.long)

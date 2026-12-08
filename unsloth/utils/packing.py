@@ -576,6 +576,23 @@ def _native_deepseek_v41_loads() -> bool:
         return False
 
 
+def relayout_groups(lengths, budget):
+    """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
+    `budget` tokens (a longer segment runs alone). Left-padded and plain batches stay one group."""
+    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
+    groups, group, width = [], [], 0
+    for k in order:
+        if group and width * (len(group) + 1) > budget:
+            groups.append(group)
+            group = []
+        if not group:
+            width = lengths[k]
+        group.append(k)
+    if group:
+        groups.append(group)
+    return groups
+
+
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     modules = getattr(model, "modules", None)
     instance = callable(modules) and not isinstance(model, str)
@@ -2534,4 +2551,5 @@ __all__ = [
     "clear_packed_caches",
     "packing_boundary_blocker",
     "packs_rows_per_document",
+    "relayout_groups",
 ]
