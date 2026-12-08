@@ -89,3 +89,17 @@ def test_kill_switch_still_refuses(_no_head_dim_preference, monkeypatch):
         requested_attn_implementation = "flex_attention",
     )
     assert "_supports_flex_attn" not in vars(modeling.Qwen3_5PreTrainedModel)
+
+
+def test_explicit_request_does_not_opt_in_other_architectures(_no_head_dim_preference):
+    # GIT carries the interface markers but its decoder only takes eager; the class flag would
+    # outlive the failed load and route later default loads to flex.
+    git = pytest.importorskip("transformers.models.git.modeling_git")
+    from transformers import GitConfig
+
+    anchor = git.GitPreTrainedModel
+    assert "_supports_flex_attn" not in vars(anchor)
+    u.resolve_attention_implementation(
+        git.GitForCausalLM, GitConfig(), requested_attn_implementation = "flex_attention"
+    )
+    assert "_supports_flex_attn" not in vars(anchor)
