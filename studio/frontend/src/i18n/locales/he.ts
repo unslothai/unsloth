@@ -4948,7 +4948,7 @@ export const he = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "עומק טעינה מוקדמת",
       offloadPanelPinned: "נעול בזיכרון",
-      offloadPanelRunning: "רץ",
+      offloadPanelRunning: "פועלת",
       offloadPanelLayer: "שכבה {index}",
       gradCheckpoint: "נקודות ביקורת לגרדיאנט",
       gradCheckpointTooltip:

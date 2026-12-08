@@ -4891,7 +4891,7 @@ export const hi = {
       offloadPanelDepth: "प्रीफ़ेच गहराई",
       offloadPanelPinned: "पिन की गई",
       offloadPanelRunning: "चल रही है",
-      offloadPanelLayer: "लेयर {index}",
+      offloadPanelLayer: "परत {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "अज्ञात कार्ड",
       gradCheckpoint: "ग्रेडिएंट चेकपॉइंट",

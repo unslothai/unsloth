@@ -108,13 +108,10 @@ function useSweep(count: number): number {
 
 type Cell = ReturnType<typeof layerPlacement>[number];
 
-// Neutral by default: only layers that are doing something carry colour. A layer is a column with two
-// slots, GPU above and system RAM below, and an offloaded layer lifts from the lower slot to the upper one.
 const GPU_SLOT: Record<Cell, string> = {
   resident: "bg-foreground/15",
-  running:
-    "bg-control-accent shadow-[0_0_10px_color-mix(in_oklab,var(--control-accent)_55%,transparent)]",
-  copying: "bg-amber-500/80 motion-safe:animate-pulse",
+  running: "bg-control-accent ring-2 ring-control-accent/40",
+  copying: "bg-amber-500/80",
   host: "border border-dashed border-foreground/10",
 };
 const RAM_SLOT: Record<Cell, string> = {
@@ -179,39 +176,59 @@ function LayerStrip({
   label: string;
   cellName: (cell: Cell) => string;
   layerName: (layer: number) => string;
-}): ReactElement {
-  const columns = {
-    gridTemplateColumns: `auto repeat(${layers.length}, minmax(0, 1fr))`,
-  };
+}): ReactElement | null {
+  if (layers.length === 0) {
+    return null;
+  }
+
   return (
-    <div className="flex flex-col gap-1.5" role="img" aria-label={label}>
-      <div className="grid items-center gap-x-[3px] gap-y-1" style={columns}>
-        <span className="pr-2 font-mono text-ui-10 text-muted-foreground">
-          GPU
-        </span>
-        {layers.map((layer) => (
-          <div
-            key={layer}
-            title={`${layerName(layer)} · ${cellName(cells[layer])}`}
-            className={cn(SLOT, GPU_SLOT[cells[layer]])}
-          />
-        ))}
-        <span className="pr-2 font-mono text-ui-10 text-muted-foreground">
-          RAM
-        </span>
-        {layers.map((layer) => (
-          <div key={layer} className={cn(SLOT, RAM_SLOT[cells[layer]])} />
-        ))}
-      </div>
-      {layers.length > 0 && (
-        <div className="flex items-center gap-2 pl-9 text-ui-10 text-muted-foreground">
-          <span>{layerName(layers[0])}</span>
-          <span aria-hidden="true" className="h-px flex-1 bg-border" />
-          <span aria-hidden="true">→</span>
-          <span>{layerName(layers[layers.length - 1])}</span>
+    <section
+      className="min-w-0 overflow-x-auto px-0.5 py-1 focus-visible:outline focus-visible:-outline-offset-1"
+      aria-label={label}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the strip needs keyboard scrolling.
+      tabIndex={0}
+    >
+      <div
+        className="grid gap-x-[3px] gap-y-1.5"
+        style={{
+          gridTemplateColumns: `auto repeat(${layers.length}, minmax(0.5rem, 1fr))`,
+        }}
+      >
+        <div className="grid gap-1 pe-2 font-mono text-ui-10 text-muted-foreground">
+          <span className="flex h-4 items-center">GPU</span>
+          <span className="flex h-4 items-center">RAM</span>
         </div>
-      )}
-    </div>
+        {layers.map((layer) => {
+          const cell = cells[layer];
+          const name = `${layerName(layer)} · ${cellName(cell)}`;
+          return (
+            <div key={layer} className="grid gap-1" role="img" title={name}>
+              <div
+                className={cn(
+                  SLOT,
+                  GPU_SLOT[cell],
+                  cell === "copying" &&
+                    "motion-safe:animate-in fade-in-60 animation-duration-500 repeat-infinite direction-alternate",
+                )}
+              />
+              <div className={cn(SLOT, RAM_SLOT[cell])} />
+            </div>
+          );
+        })}
+        <div className="col-[2/-1] flex items-center gap-2 text-ui-10 text-muted-foreground">
+          <span>{layerName(layers[0])}</span>
+          {layers.length > 1 && (
+            <>
+              <span aria-hidden="true" className="h-px flex-1 bg-border" />
+              <span aria-hidden="true" className="rtl:-scale-x-100">
+                →
+              </span>
+              <span>{layerName(layers[layers.length - 1])}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -234,6 +251,11 @@ export function OffloadPanel({
   const vramTotal = s.vram_total_bytes ?? 0;
   const cards = s.vram_devices ?? [];
   const multi = cards.length > 1;
+  const unassignedName = t(
+    multi
+      ? "studio.params.offloadPanelCardUnknown"
+      : "studio.params.offloadPanelTitle",
+  );
   const ms = (v: number | null) => (v == null ? "--" : `${v.toFixed(1)} ms`);
   const cellLabel: Record<Cell, string> = {
     resident: t("studio.params.offloadPanelGpu"),
@@ -242,15 +264,9 @@ export function OffloadPanel({
     running: t("studio.params.offloadPanelRunning"),
   };
   const cellName = (cell: Cell) => cellLabel[cell];
-  // Numbered from 1 on screen; the placement arrays index from 0.
   const layerName = (layer: number) =>
     t("studio.params.offloadPanelLayer", { index: layer + 1 });
-  const legend: { cell: Cell; swatch: string }[] = [
-    { cell: "resident", swatch: "bg-foreground/15" },
-    { cell: "host", swatch: "border border-dashed border-foreground/30" },
-    { cell: "copying", swatch: "bg-amber-500/80" },
-    { cell: "running", swatch: "bg-control-accent" },
-  ];
+  const legend: Cell[] = ["resident", "host", "copying", "running"];
 
   return (
     <SectionCard
@@ -272,14 +288,12 @@ export function OffloadPanel({
               ? t("studio.params.offloadPanelCard", {
                   index: card.gpu_id ?? card.index,
                 })
-              : t("studio.params.offloadPanelTitle");
+              : unassignedName;
             return (
               <div key={card?.index ?? "all"} className="flex flex-col gap-2">
                 {multi && (
                   <div className="flex items-baseline gap-1.5 text-ui-11">
-                    <span className="font-medium">
-                      {card ? name : t("studio.params.offloadPanelCardUnknown")}
-                    </span>
+                    <span className="font-medium">{name}</span>
                     {card?.name && (
                       <span
                         className="truncate text-muted-foreground"
@@ -313,9 +327,12 @@ export function OffloadPanel({
           })}
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-ui-11 text-muted-foreground">
-          {legend.map(({ cell, swatch }) => (
+          {legend.map((cell) => (
             <span key={cell} className="flex items-center gap-1.5">
-              <span className={cn("size-2.5 rounded-[2px]", swatch)} />
+              <span aria-hidden="true" className="grid gap-0.5">
+                <span className={cn("h-2 w-3 rounded-[2px]", GPU_SLOT[cell])} />
+                <span className={cn("h-2 w-3 rounded-[2px]", RAM_SLOT[cell])} />
+              </span>
               {cellName(cell)}
             </span>
           ))}
