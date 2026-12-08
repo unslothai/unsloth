@@ -122,39 +122,6 @@ def _variant_bytes_on_disk(
     return _materialized_bytes(snapshot_dir, variant_file_matcher)
 
 
-def _metadata_verified_bytes(
-    files: "Sequence[download_manifest.ExpectedFile]",
-    snapshot_dir: Path,
-    expected_hashes: "frozenset[str]",
-    active_partial_hashes: "frozenset[str]" = frozenset(),
-) -> int:
-    """Bytes of the target revision's files in ``snapshot_dir``, crediting each file only on evidence it is that revision's. A symlink names its blob, so it counts when the blob is one of the revision's and never when a hashed file links elsewhere. A copied file, or a hashless file whose link names no expected blob, has nothing to compare: it counts only in a snapshot refs/main still names, and a hashless one only at its declared size."""
-    total = 0
-    current: Optional[bool] = None
-    for expected in files:
-        if not download_manifest.expected_path_is_safe(expected.path):
-            continue
-        if expected.sha256 and expected.sha256 in active_partial_hashes:
-            # The live partial is counted from blobs/; a previous generation's file here is not.
-            continue
-        path = snapshot_dir / expected.path
-        try:
-            if path.is_symlink():
-                if os.path.basename(os.readlink(path)) in expected_hashes:
-                    total += path.stat().st_size
-                    continue
-                if expected.sha256:
-                    continue
-            size = path.stat().st_size
-        except OSError:
-            continue
-        if current is None:
-            current = not _snapshot_is_stale_copy(snapshot_dir, None)
-        if current and (expected.sha256 or size == expected.size):
-            total += size
-    return total
-
-
 def _walk_files(root: Path) -> "tuple[list[Path], bool]":
     """Every file under ``root``, and whether the traversal saw all of it. Not ``rglob``: it suppresses every OSError raised while scanning (documented behaviour since 3.13), so an unreadable subtree comes back as a SHORT list indistinguishable from an empty one, and a caller asking "is the variant here?" then answers a confident no about a directory it could not read. ``os.scandir`` reports the failure, and a subtree that is genuinely missing is not one."""
     files: list[Path] = []
@@ -405,8 +372,9 @@ def compute_snapshot_progress(
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
-    """Synchronous: call it via ``asyncio.to_thread``."""
+    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer`` is the caller's word that this job's worker writes its manifest before fetching anything, so a running job without one has not started."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty
@@ -537,25 +505,16 @@ def compute_snapshot_progress(
             if manifest_matches_download(raw_manifest.get(), metadata)
             else None
         )
-        if variant is not None:
+        manifest = entry_manifest.get() if variant is not None else None
+        # Before the worker writes its manifest nothing dates the snapshots: refs/main names the old revision until an update is verified, so its same-named files would read as the whole download. The hash-filtered blob tally alone stands until the manifest lands.
+        awaiting_manifest = (
+            manifest_before_transfer and force_active and manifest is None and bool(expected_hashes)
+        )
+        if variant is not None and not awaiting_manifest:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
-            manifest = entry_manifest.get()
-            # Without a manifest (a new job before its worker writes one, or a cache Studio never manifested) the fallback counts files by name and dates snapshots by refs/main, which names the old revision until an update is verified: the old revision's files then read as the whole download. The metadata names this revision's files, so credit those whose identity the cache shows instead.
-            metadata_expected = (
-                tuple(metadata_files.get())
-                if manifest is None and expected_hashes and variant_file_matcher is not None
-                else ()
-            )
             on_disk = max(
                 (
-                    _metadata_verified_bytes(
-                        metadata_expected,
-                        snap,
-                        expected_hashes,
-                        frozenset(partial_bytes),
-                    )
-                    if metadata_expected
-                    else _variant_bytes_on_disk(
+                    _variant_bytes_on_disk(
                         manifest,
                         snap,
                         variant_file_matcher,
@@ -565,9 +524,7 @@ def compute_snapshot_progress(
                     # A rejected manifest means an old pick: its same-named snapshot files are not ours.
                     if manifest_matches_download(raw_manifest.get(), metadata)
                     and (
-                        # The metadata reading checks each file's identity itself.
-                        metadata_expected
-                        or not expected_hashes
+                        not expected_hashes
                         or _snapshot_resolves_to(manifest, snap, expected_hashes)
                     )
                 ),
@@ -723,6 +680,7 @@ async def snapshot_progress_response(
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
     """Async wrapper: offloads the blocking cache walk and never raises."""
     try:
@@ -739,6 +697,7 @@ async def snapshot_progress_response(
             variant_file_matcher = variant_file_matcher,
             expected_files_resolver = expected_files_resolver,
             manifest_accepts = manifest_accepts,
+            manifest_before_transfer = manifest_before_transfer,
         )
     except Exception as e:
         logger.warning(
