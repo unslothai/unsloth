@@ -814,20 +814,20 @@ fn backend_update_confirmed(
     }
 }
 
-/// Asked before the app stops the server it attached to on `port` in order to update. The attachment
-/// is cached and the stop sends the desktop secret, so the port must still serve a backend of this
-/// install; then the update's conflict check runs with that port ignored, so the server is not
-/// interrupted for an update another server would block.
+/// Asked before the app stops the server it attached to on `port` in order to update. First the
+/// update's conflict check with that port ignored, so the server is not interrupted for an update
+/// another server would block. Last, right before the stop, a check that the port still serves a
+/// backend of this install: the attachment is cached and the stop sends the desktop secret.
 #[tauri::command]
 pub async fn attached_update_blocker(port: u16) -> Option<String> {
-    if !crate::preflight::attachable_backend_on(port).await {
-        return Some(format!(
-            "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
-        ));
+    if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
+        return Some(external_conflict_message(&conflict));
     }
-    crate::preflight::mutation_blocking_backend_ignoring(&[port])
-        .await
-        .map(|conflict| external_conflict_message(&conflict))
+    (!crate::preflight::attachable_backend_on(port).await).then(|| {
+        format!(
+            "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
+        )
+    })
 }
 
 #[tauri::command]
