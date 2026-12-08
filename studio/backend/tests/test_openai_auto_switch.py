@@ -13559,6 +13559,106 @@ def test_a_saved_managed_engine_target_skips_the_default_image_preflight(
     assert calls and calls[0].engine == "vllm"
 
 
+_STRATA_REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
+_STRATA_SNAPSHOT = "/cache/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/abc"
+
+
+class _ServerEngine:
+    def __init__(self, alive = True):
+        self._alive = alive
+
+    def alive(self):
+        return self._alive
+
+
+class _StrataOrchestrator:
+    """A resident GGUF served by a server engine: the orchestrator holds it, llama.cpp is empty."""
+
+    _loaded_by_user_action = True
+
+    def __init__(
+        self,
+        active = _STRATA_REPO,
+        variant = "UD-Q4_K_XL",
+        alive = True,
+    ):
+        self.active_model_name = active
+        self._openai_advertised_id = None
+        self._managed_engine = _ServerEngine(alive)
+        self.models = {
+            active: {"engine": "strata", "gguf_variant": variant, "gguf_hf_repo": _STRATA_REPO}
+        }
+
+
+def _wire_strata(monkeypatch, orchestrator):
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend(None), (_STRATA_SNAPSHOT, "UD-Q4_K_XL", _STRATA_REPO)
+    )
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(inference_route, "_peek_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *_a, **_kw: True)
+    return rec
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_a_gguf_a_server_engine_serves_is_not_reloaded_per_request(monkeypatch, name):
+    # #22186: Strata was stopped and restarted on every /v1/chat/completions call.
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    _run_hook(name)
+    _run_hook(name)
+    assert rec.calls == []
+
+
+def test_a_server_engine_gguf_loaded_by_path_answers_its_repo_and_quant(monkeypatch):
+    # An earlier switch loads by snapshot path; the next request names the repo and quant.
+    orchestrator = _StrataOrchestrator(active = _STRATA_SNAPSHOT)
+    rec = _wire_strata(monkeypatch, orchestrator)
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert rec.calls == []
+    # The alias is recorded where the model lives, so a bare id is then answered at once.
+    assert orchestrator._openai_advertised_id == _STRATA_REPO
+    assert inference_route._loaded_identity_satisfies(_STRATA_REPO)
+    assert inference_route._loaded_identity_satisfies(_STRATA_REPO + ":UD-Q4_K_XL")
+
+
+def test_another_quant_than_the_server_engine_serves_still_switches(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "Q8_0"))
+    assert not inference_route._loaded_satisfies(_STRATA_REPO + ":UD-Q4_K_XL")
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+def test_a_dead_server_engine_does_not_count_as_serving(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(alive = False))
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(monkeypatch):
+    # The load runs through the orchestrator, so the alias must not land on the empty llama.cpp backend.
+    orchestrator = _StrataOrchestrator()
+    orchestrator.active_model_name = None
+    orchestrator.models = {}
+    rec = _wire_strata(monkeypatch, orchestrator)
+
+    async def _load(request, *_args, **_kwargs):
+        rec.calls.append(request)
+        orchestrator.active_model_name = request.model_path
+        orchestrator.models = {
+            request.model_path: {"engine": "strata", "gguf_variant": "UD-Q4_K_XL"}
+        }
+
+    monkeypatch.setattr(inference_route, "_load_model_impl", _load)
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+    assert orchestrator._openai_advertised_id == _STRATA_REPO
+    assert orchestrator._loaded_by_user_action is False
+    assert rec.backend._openai_advertised_id is None
+    # The next call is answered by the resident engine.
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
 def test_the_legacy_bare_delete_clears_a_managed_engine_choice(override_store):
     settings.set_model_override("org/Model", engine = "vllm", engine_precision = "int4")
 
