@@ -91,7 +91,12 @@ def coalesced_full_tensors(tensors, fallback = None):
         if not isinstance(t, DTensor):
             out[i] = t
             continue
-        plan = _plan(t, orders) if enabled else None
+        # Autograd through the gather needs full_tensor(); the byte packing is not differentiable.
+        plan = (
+            _plan(t, orders)
+            if enabled and not (t.requires_grad and torch.is_grad_enabled())
+            else None
+        )
         if plan is None:
             slow.append(i)
             continue
@@ -136,8 +141,8 @@ def coalesced_full_tensors(tensors, fallback = None):
         for open_ in buckets.values():
             for bucket in open_:
                 _gather_bucket(dist, bucket, out)
-        for i in slow:
-            out[i] = tensors[i].full_tensor() if fallback is None else fallback(tensors[i])
+    for i in slow:
+        out[i] = tensors[i].full_tensor() if fallback is None else fallback(tensors[i])
     return out
 
 
