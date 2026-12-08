@@ -353,3 +353,112 @@ def test_hosted_int8_file_never_reads_the_tail(tmp_path, monkeypatch):
         again = getattr(short, preload.RELOAD_ATTR)()
     for encoder in (reloaded, again):
         assert not any(is_passthrough(m) for m in encoder.model.language_model.layers)
+
+
+def test_a_direct_build_in_a_scope_stays_whole(family):
+    """ComfyUI component files and cast-cache source names build ``cls(config)`` and fit a full checkpoint to it."""
+    config = _qwen3().config
+    with preload.tail_skipped(family):
+        built = transformers.Qwen3ForCausalLM(config)
+    assert preload.preloaded(built) is None and not preload.built_short(built)
+    assert not any(is_passthrough(m) for m in built.model.layers)
+    assert built.lm_head is not None and "lm_head.weight" in built.state_dict()
+
+
+def test_a_direct_build_keeps_its_head_and_skips_only_a_dropped_tail(family):
+    """The hosted reader opens ``direct_build`` only when its checkpoint already lacks the tail, and never drops a
+    head its own ``trim_lm_head`` keeps."""
+    config = _qwen3().config
+    with preload.tail_skipped(family), preload.direct_build(False):
+        whole = transformers.Qwen3ForCausalLM(config)
+    with preload.tail_skipped(family), preload.direct_build(True):
+        short = transformers.Qwen3ForCausalLM(config)
+    assert preload.preloaded(whole) is None
+    assert preload.preloaded(short)["kept_layers"] == max(READ)
+    assert "lm_head.weight" in short.state_dict()
+
+
+def test_the_top_level_model_ignores_the_skipped_keys(family, saved):
+    """transformers 4.x reads the ignore list of the outer model only: no tail key may come back unexpected."""
+    _, path = saved
+    with preload.tail_skipped(family):
+        encoder, info = transformers.Qwen3ForCausalLM.from_pretrained(
+            path, dtype = torch.float32, output_loading_info = True
+        )
+    assert preload.preloaded(encoder)["kept_layers"] == max(READ)
+    assert not info["unexpected_keys"] and not info["missing_keys"], info
+    assert encoder._keys_to_ignore_on_load_unexpected == sorted(
+        encoder._keys_to_ignore_on_load_unexpected
+    )
+
+
+def test_a_short_encoder_is_never_written_to_the_cast_cache(family, saved):
+    from core.inference import diffusion_cast_cache as cast_cache
+
+    _, path = saved
+
+    class _Cand:
+        component = "text_encoder"
+        class_name = "Qwen3ForCausalLM"
+        names = None
+
+    short = _Pipe(_load(path, family))
+    whole = _Pipe(_load(path))
+    assert cast_cache.capture(short, [_Cand()]) == []
+    assert len(cast_cache.capture(whole, [_Cand()])) == 1
+
+
+def test_the_reload_closure_keeps_the_probe_cache_keyable(family, saved):
+    from core.inference import diffusion_te_truncate_cache as verdicts
+
+    _, path = saved
+    pipe = _Pipe(_load(path, family))
+    assert callable(getattr(pipe.text_encoder, preload.RELOAD_ATTR, None))
+    assert verdicts.fingerprint(pipe, family = family, encoder_attrs = ("text_encoder",)) is not None
+    # The hosted reader's closure wraps a functools.partial, which has no digestible code.
+    import functools
+
+    setattr(pipe.text_encoder, preload.RELOAD_ATTR, functools.partial(print, "reload"))
+    assert verdicts.fingerprint(pipe, family = family, encoder_attrs = ("text_encoder",)) is not None
+    truncate_text_encoders(pipe)
+    # Confirmed: the closure (and the load arguments it holds) is gone.
+    assert preload.RELOAD_ATTR not in vars(pipe.text_encoder)
+
+
+def test_a_subfolder_load_reloads_from_the_same_subfolder(family, tmp_path, monkeypatch):
+    """FLUX.3 loads ``from_pretrained(root, subfolder="text_encoder")``: the whole reload replays exactly that."""
+    model = _qwen3()
+    model.save_pretrained(tmp_path / "root" / "text_encoder", safe_serialization = True)
+    monkeypatch.setitem(
+        preload.FAMILY_TE_READ_DEPTH, FAMILY, {"text_encoder": (LAYERS, max(READ) - 1)}
+    )
+    reference = _encode_all(_Pipe(copy.deepcopy(model)))
+    with preload.tail_skipped(family):
+        short = transformers.Qwen3ForCausalLM.from_pretrained(
+            str(tmp_path / "root"), subfolder = "text_encoder", dtype = torch.float32
+        ).eval()
+    pipe = _Pipe(short)
+    truncate_text_encoders(pipe)
+    assert pipe.text_encoder is not short and preload.preloaded(pipe.text_encoder) is None
+    assert _same(reference, _encode_all(pipe))
+
+
+def test_the_format_hook_removes_itself(family, saved):
+    _, path = saved
+    encoder = _load(path, family)
+    live = encoder.model.layers[max(READ) - 1]
+    ours = [h for h in live._forward_hooks.values() if getattr(h, "__name__", "") == "record"]
+    assert len(ours) == 1
+    with torch.inference_mode():
+        encoder(input_ids = _ids("x"), output_hidden_states = True)
+    assert ours[0] not in live._forward_hooks.values()
+
+
+def test_nested_scopes_pop_their_own_frame():
+    with preload.tail_skipped(None) as outer:
+        with preload.tail_skipped(None) as inner:
+            assert preload._active() is inner
+        assert preload._active() is outer
+        preload.bind_family("x")
+        assert outer["family"] == "x"
+    assert preload._active() is None

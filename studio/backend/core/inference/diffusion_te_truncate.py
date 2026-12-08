@@ -597,6 +597,11 @@ def truncate_text_encoders(
         if logger is not None:
             logger.warning("diffusion.text_encoder: dead-tail truncation failed (%s)", exc)
         return {"skipped": f"apply: {exc}", "plan": plan}
+    for attr in report:
+        # Confirmed by the probe: the whole-reload closure (and the load arguments it holds) is no longer needed.
+        encoder = getattr(pipe, attr, None)
+        if encoder is not None and "_unsloth_te_full_reload" in vars(encoder):
+            delattr(encoder, "_unsloth_te_full_reload")
     if logger is not None:
         for attr in plan:
             if attr not in report:

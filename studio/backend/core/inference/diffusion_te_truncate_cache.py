@@ -284,6 +284,8 @@ def fingerprint(
                         "_load_state_dict_post_hooks",
                         "_non_persistent_buffers_set",
                         "config",
+                        # The whole-reload closure of a load-time tail skip (diffusion_te_preload).
+                        "_unsloth_te_full_reload",
                     ),
                 )
             weights_h = hashlib.sha256()

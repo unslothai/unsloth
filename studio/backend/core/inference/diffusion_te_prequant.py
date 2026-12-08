@@ -1486,10 +1486,11 @@ def load_prequant_text_encoder(
             vision_tower_skipped,
         )
 
-        from .diffusion_te_preload import tail_checkpoint_names
+        from .diffusion_te_preload import direct_build, tail_checkpoint_names
 
         te_class = None
         skip = ()
+        tail: set = set()
         if is_safetensors_checkpoint(path):
             if trim_lm_head:
                 te_class = _safetensors_te_class(path)
@@ -1507,7 +1508,8 @@ def load_prequant_text_encoder(
                 for key in [k for k in ckpt["state_dict"] if is_vision_tower_key(k)]:
                     del ckpt["state_dict"][key]
             if isinstance(ckpt, dict) and isinstance(ckpt.get("state_dict"), dict):
-                for key in tail_checkpoint_names(list(ckpt["state_dict"]), None, component):
+                tail = tail_checkpoint_names(list(ckpt["state_dict"]), None, component)
+                for key in tail:
                     del ckpt["state_dict"][key]
         # By format tag: an int8 request accepts its fp8 fallback; an fp8 request never accepts an int8 file.
         file_scheme = (
@@ -1558,9 +1560,11 @@ def load_prequant_text_encoder(
         for key, value in (config_overrides or {}).items():
             setattr(config, key, value)
         if file_scheme == "int8":
-            encoder = _build_int8_convrot_encoder(
-                encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
-            )
+            # The module skips its tail slots exactly when the checkpoint read above dropped their tensors.
+            with direct_build(bool(tail)):
+                encoder = _build_int8_convrot_encoder(
+                    encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
+                )
             setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "int8")
             _tag_weight_files(encoder, path)
             _tag_full_reload(encoder, reload_whole)
@@ -1582,7 +1586,7 @@ def load_prequant_text_encoder(
             state_dict.pop(LM_HEAD_KEY, None)
         from accelerate import init_empty_weights
 
-        with init_empty_weights():
+        with init_empty_weights(), direct_build(bool(tail)):
             encoder = encoder_cls(config)
         if trim:
             trim_text_encoder(encoder)
@@ -1592,7 +1596,7 @@ def load_prequant_text_encoder(
         encoder.load_state_dict(state_dict, strict = True, assign = True)
         if _has_meta_tensors(encoder):
             # Non-persistent buffers stay on meta: rebuild on CPU, then re-assign cast weights.
-            with vision_tower_skipped(drop_vision):
+            with vision_tower_skipped(drop_vision), direct_build(bool(tail)):
                 encoder = encoder_cls(config)
             if trim:
                 trim_text_encoder(encoder)

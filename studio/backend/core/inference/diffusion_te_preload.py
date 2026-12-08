@@ -93,7 +93,10 @@ def tail_skipped(family: Optional[str] = None) -> Iterator[dict]:
         _install()
         yield frame
     finally:
-        frames.remove(frame)
+        for i in range(len(frames) - 1, -1, -1):
+            if frames[i] is frame:
+                del frames[i]
+                break
 
 
 def scoped_load(fn: Any) -> Any:
@@ -113,6 +116,23 @@ def bind_family(family: Optional[str]) -> None:
     frame = _active()
     if frame is not None:
         frame["family"] = family
+
+
+@contextmanager
+def direct_build(tail: bool) -> Iterator[None]:
+    """A direct ``encoder_cls(config)`` build (the hosted INT8 / FP8 reader) whose checkpoint already lacks the tail:
+    skip the tail slots only when ``tail``. Outside it (and outside ``from_pretrained``) a build is always whole, so a
+    caller that fits a full checkpoint to the module (ComfyUI files, cast-cache source names) never sees a short one."""
+    frame = _active()
+    if frame is None:
+        yield
+        return
+    saved = frame.get("direct")
+    frame["direct"] = bool(tail)
+    try:
+        yield
+    finally:
+        frame["direct"] = saved
 
 
 @contextmanager
@@ -150,6 +170,8 @@ def _skip_tail(model: Any, layers: int, depth: int) -> Optional[dict]:
         return None
     # The dead slots learn the layer output format (tensor or tuple) from the last live layer, which always runs first.
     fmt: dict = {"tuple_len": None, "seen": False}
+    replacements = [_make_passthrough(stack[i], fmt) for i in range(depth, layers)]
+    handle: list = []
 
     def record(
         _m: Any,
@@ -159,18 +181,31 @@ def _skip_tail(model: Any, layers: int, depth: int) -> Optional[dict]:
     ) -> None:
         fmt["tuple_len"] = len(output) if isinstance(output, tuple) else None
         fmt["seen"] = True
+        # The format never changes, so one call is enough.
+        while handle:
+            handle.pop().remove()
 
-    stack[depth - 1].register_forward_hook(record)
-    for i in range(depth, layers):
-        stack[i] = _make_passthrough(stack[i], fmt)
     tail = "|".join(str(i) for i in range(depth, layers))
     pattern = rf"(^|\.){re.escape(name)}\.(?:{tail})\."
-    ignore = set(getattr(model, "_keys_to_ignore_on_load_unexpected", None) or ())
-    ignore.add(pattern)
-    model._keys_to_ignore_on_load_unexpected = list(ignore)
-    entry = {"layers": layers, "kept_layers": depth, "skipped_layers": layers - depth}
+    handle.append(stack[depth - 1].register_forward_hook(record))
+    for i, slot in zip(range(depth, layers), replacements):
+        stack[i] = slot
+    _add_ignore(model, pattern)
+    entry = {
+        "layers": layers,
+        "kept_layers": depth,
+        "skipped_layers": layers - depth,
+        "ignore": pattern,
+    }
     setattr(model, PRELOAD_ATTR, entry)
     return entry
+
+
+def _add_ignore(model: Any, *patterns: str) -> None:
+    # Sorted: the encoder fingerprint (diffusion_te_truncate_cache) digests this list.
+    ignore = set(getattr(model, "_keys_to_ignore_on_load_unexpected", None) or ())
+    ignore.update(patterns)
+    model._keys_to_ignore_on_load_unexpected = sorted(ignore)
 
 
 def _skip_head(model: Any, family: str) -> bool:
@@ -180,9 +215,7 @@ def _skip_head(model: Any, family: str) -> bool:
         return False
     if trim_text_encoder(model).get("lm_head") != "dropped":
         return False
-    ignore = set(getattr(model, "_keys_to_ignore_on_load_unexpected", None) or ())
-    ignore.add(r"(^|\.)lm_head\.weight$")
-    model._keys_to_ignore_on_load_unexpected = list(ignore)
+    _add_ignore(model, r"(^|\.)lm_head\.weight$")
     setattr(model, PRELOAD_ATTR, {**(getattr(model, PRELOAD_ATTR, None) or {}), "lm_head": True})
     return True
 
@@ -192,18 +225,50 @@ def _on_build(model: Any) -> None:
     family = (frame or {}).get("family")
     if not family or not preload_enabled():
         return
+    # Only builds whose weights skip the tail too: a from_pretrained load, or a direct build of a checkpoint that
+    # already dropped it (direct_build). A direct build elsewhere fits a full checkpoint and stays whole.
+    in_load = frame.get("loads", 0) > 0
+    if not in_load and not frame.get("direct"):
+        return
     entry = FAMILY_TE_READ_DEPTH.get(str(family).strip().lower(), {}).get("text_encoder")
     if entry is not None:
         _skip_tail(model, *entry)
+        # transformers 4.x reads the ignore list of the top-level model only: lift the inner stack's pattern.
+        lifted = [
+            e["ignore"]
+            for m in model.modules()
+            if m is not model
+            for e in (getattr(m, PRELOAD_ATTR, None),)
+            if isinstance(e, dict) and e.get("ignore")
+        ]
+        if lifted:
+            _add_ignore(model, *lifted)
     head_class = FAMILY_TE_HEAD_CLASS.get(str(family).strip().lower())
-    if head_class is not None and type(model).__name__ == head_class:
+    if in_load and head_class is not None and type(model).__name__ == head_class:
         _skip_head(model, family)
 
 
+def _replay(cls: Any, raw: Any, args: tuple, kwargs: dict, model: Any) -> Any:
+    """The same ``from_pretrained`` call (path, subfolder, dtype, device map, token ...) without the tail skip."""
+    from .diffusion_te_vision import drop_vision_tower, has_vision_tower, vision_tower_skipped
+
+    drop = not has_vision_tower(model)
+    kwargs = {k: v for k, v in kwargs.items() if k != "output_loading_info"}
+
+    def reload() -> Any:
+        with suspended(), vision_tower_skipped(drop):
+            full = raw(cls, *args, **kwargs)
+        if drop:
+            drop_vision_tower(full)
+        return full.eval()
+
+    return reload
+
+
 def _install() -> bool:
-    """Wrap ``PreTrainedModel.post_init`` once: inside a scope a matching model is trimmed right before its own
-    post_init, so the parent's post_init collects the ignore patterns and every load sees the trimmed structure.
-    Outside a scope it is the original method."""
+    """Wrap ``PreTrainedModel.post_init`` and ``from_pretrained`` once: inside a scope a matching model built by
+    ``from_pretrained`` is trimmed right before its own post_init, so the load skips its tail keys, and the loaded
+    model carries a whole-reload replay of the call. Outside a scope both are the original methods."""
     try:
         from transformers import PreTrainedModel
     except Exception:  # noqa: BLE001 - no transformers: nothing to build
@@ -222,7 +287,29 @@ def _install() -> bool:
             return original(self, *args, **kwargs)
 
         post_init.__wrapped__ = original  # type: ignore[attr-defined]
+        raw = PreTrainedModel.__dict__["from_pretrained"].__func__
+
+        def from_pretrained(cls: Any, *args: Any, **kwargs: Any) -> Any:
+            frame = _active()
+            if frame is None:
+                return raw(cls, *args, **kwargs)
+            frame["loads"] = frame.get("loads", 0) + 1
+            try:
+                out = raw(cls, *args, **kwargs)
+            finally:
+                frame["loads"] -= 1
+            model = out[0] if isinstance(out, tuple) else out
+            if (
+                frame.get("loads", 0) == 0
+                and preloaded(model) is not None
+                and getattr(model, RELOAD_ATTR, None) is None
+            ):
+                setattr(model, RELOAD_ATTR, _replay(cls, raw, args, kwargs, model))
+            return out
+
+        from_pretrained.__wrapped__ = raw  # type: ignore[attr-defined]
         PreTrainedModel.post_init = post_init
+        PreTrainedModel.from_pretrained = classmethod(from_pretrained)
         _PATCHED.append(original)
     return True
 
@@ -257,6 +344,15 @@ def tail_checkpoint_names(
     return {name for i in range(depth, layers) for name in by_index[i]}
 
 
+def built_short(module: Any) -> bool:
+    """Whether a scope built ``module`` (or a submodule) without its dead tail or its untied ``lm_head``."""
+    import torch
+
+    if not isinstance(module, torch.nn.Module):
+        return False
+    return any(getattr(m, PRELOAD_ATTR, None) for m in module.modules())
+
+
 def preloaded(encoder: Any) -> Optional[dict]:
     """The tail-skip entry of an encoder built in a scope (on it or its language model), else None."""
     import torch
@@ -270,28 +366,6 @@ def preloaded(encoder: Any) -> Optional[dict]:
     return None
 
 
-def default_reloader(encoder: Any) -> Any:
-    """Whole reload of a ``from_pretrained`` encoder from where it was read (a local snapshot folder)."""
-    path = getattr(getattr(encoder, "config", None), "_name_or_path", None) or getattr(
-        encoder, "name_or_path", None
-    )
-    if not path or not os.path.isdir(str(path)):
-        return None
-    cls, dtype = type(encoder), getattr(encoder, "dtype", None)
-
-    def reload() -> Any:
-        from .diffusion_te_vision import drop_vision_tower, has_vision_tower, vision_tower_skipped
-
-        drop = not has_vision_tower(encoder)
-        with suspended(), vision_tower_skipped(drop):
-            full = cls.from_pretrained(str(path), dtype = dtype)
-        if drop:
-            drop_vision_tower(full)
-        return full.eval()
-
-    return reload
-
-
 def restore_full(
     pipe: Any,
     attr: str,
@@ -300,10 +374,21 @@ def restore_full(
 ) -> bool:
     """Swap ``pipe.<attr>`` for a whole reload of it. Raises when it cannot: a short encoder never encodes."""
     encoder = getattr(pipe, attr, None)
-    reload = getattr(encoder, RELOAD_ATTR, None) or default_reloader(encoder)
+    reload = getattr(encoder, RELOAD_ATTR, None)
     if reload is None:
         raise RuntimeError(
             f"{attr} was built without its dead tail and cannot be reloaded whole ({reason}); "
+            f"set {PRELOAD_ENV}=0"
+        )
+    try:
+        from .diffusion_small_host import engaged_on
+        prepared = attr in ((engaged_on(pipe) or {}).get("components") or {})
+    except Exception:  # noqa: BLE001
+        prepared = False
+    if prepared:
+        # The small-host route already cast / mapped this encoder; a plain reload would bypass it.
+        raise RuntimeError(
+            f"{attr} was built without its dead tail and the small-host route already prepared it ({reason}); "
             f"set {PRELOAD_ENV}=0"
         )
     with suspended():
@@ -331,7 +416,9 @@ __all__ = [
     "bind_family",
     "scoped_load",
     "suspended",
+    "direct_build",
     "tail_checkpoint_names",
     "preloaded",
+    "built_short",
     "restore_full",
 ]
