@@ -1275,6 +1275,63 @@ def _patch_from_pretrained_rope_fix():
 
 
 _patch_from_pretrained_rope_fix()
+
+
+# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
+# package, which resolves each Hub kernel's version on the Hub. With local_files_only (Studio's GGUF runs) or
+# HF_HUB_OFFLINE and that kernel not cached, the load dies after the weights are in. The model runs without it.
+_OFFLINE_KERNEL_MISS = re.compile(
+    r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
+)
+
+
+def _offline_kernel_miss(error):
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if _OFFLINE_KERNEL_MISS.search(str(error)):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _from_pretrained_without_offline_kernels(original, cls, args, kwargs):
+    """original(cls, *args, **kwargs); an offline Hub kernel miss under the default use_kernels retries the load
+    once with use_kernels = False. An explicit use_kernels is the caller's and is never overridden."""
+    try:
+        return original(cls, *args, **kwargs)
+    except Exception as error:
+        if "use_kernels" in kwargs or not _offline_kernel_miss(error):
+            raise
+        print(
+            f"Unsloth: {str(error).split('. ')[0]}; loading without Hub kernels (use_kernels = False). "
+            "Load once online, or pass use_kernels = False, to skip this retry."
+        )
+    import gc
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return original(cls, *args, **dict(kwargs, use_kernels = False))
+
+
+def _patch_from_pretrained_offline_kernels():
+    import functools
+    from transformers import PreTrainedModel
+
+    original = PreTrainedModel.from_pretrained.__func__
+    if getattr(original, "_unsloth_offline_kernels", False):
+        return
+
+    @functools.wraps(original)
+    def wrapped(cls, *args, **kwargs):
+        return _from_pretrained_without_offline_kernels(original, cls, args, kwargs)
+
+    wrapped._unsloth_offline_kernels = True
+    PreTrainedModel.from_pretrained = classmethod(wrapped)
+
+
+_patch_from_pretrained_offline_kernels()
 patch_heap_walkers()
 
 
