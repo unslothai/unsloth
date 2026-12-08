@@ -415,3 +415,69 @@ def test_offload_credit_check_prices_8bit_embedding_state(monkeypatch):
     P._check_load_offload_credit(args, None)  # flat 4-bit rate: fits exactly
     with pytest.raises(ValueError, match = "does not fit"):
         P._check_load_offload_credit(args, None, model)
+
+
+def _stepped_8bit_state(dtype = torch.float32):
+    torch.manual_seed(3)
+    p = torch.nn.Parameter(torch.randn(64, 256, dtype = dtype))
+    opt = _make(p, (p.numel(),))
+    opt._use_triton = False
+    for _ in range(2):
+        p.grad = torch.randn_like(p)
+        opt.step()
+    st = opt.state[p]
+    m = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float()).view(p.shape)
+    v = A._dequantize_8bit(st["state2"], st["absmax2"], st["qmap2"].float()).view(p.shape)
+    return p, opt, m, v
+
+
+def test_cpu_optimizer_step_resumes_8bit_embedding_state(monkeypatch):
+    """Saved without UNSLOTH_CPU_OPTIMIZER_STEP, resumed with it: the host slot gets the moments."""
+    zoo = pytest.importorskip("unsloth_zoo.cpu.stochastic_rounding")
+    import threading
+
+    from unsloth.optimizers import cpu_offload_step as C
+
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "")
+    p, opt, m, v = _stepped_8bit_state(torch.bfloat16)
+    e = object.__new__(C.CpuStepEngine)
+    e._zoo, e.slots, e.acc_dtype, e.seed = zoo, {}, None, 3407
+    e._zoo_shim, e._cond, e._error = C._ZooOptimizer(), threading.Condition(), None
+    e.moment_dtype = C._moment_dtype(zoo)
+    e.sr_native_updates = e.sr_eager_updates = e.updates = e.lowmem_updates = 0
+    s = e.slot(p.detach().clone(), copy.deepcopy(opt.state[p]))
+    assert float(s.step) == 2
+    dense = C.float_moments(e.state_of(s), tuple(p.shape))
+    assert torch.equal(dense["exp_avg"].float(), m) and torch.equal(dense["exp_avg_sq"].float(), v)
+
+
+def test_portable_resume_into_adamw_subclass_reads_8bit_embedding_state(tmp_path, monkeypatch):
+    """An AdamW subclass from the user's own module reads exp_avg: the 8-bit state is decoded for it."""
+    import inspect
+
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models import portable_resume as pr
+
+    monkeypatch.setattr(
+        transformers.Trainer, "__init__", inspect.unwrap(transformers.Trainer.__init__)
+    )
+    p, opt, m, v = _stepped_8bit_state()
+    torch.save(opt.state_dict(), tmp_path / "optimizer.pt")
+    model = torch.nn.Embedding(64, 256)
+    with torch.no_grad():
+        model.weight.copy_(p)
+    UserAdamW = type("UserAdamW", (torch.optim.AdamW,), {"__module__": "my_project.optim"})
+    optimizer = UserAdamW(model.parameters(), lr = 1e-3)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
+    torch.save(scheduler.state_dict(), tmp_path / "scheduler.pt")  # transformers needs both files
+    trainer = transformers.Trainer(
+        model = model,
+        args = transformers.TrainingArguments(output_dir = str(tmp_path), use_cpu = True, report_to = []),
+        optimizers = (optimizer, scheduler),
+    )
+    assert pr.install_portable_resume(trainer)
+    trainer._load_optimizer_and_scheduler(str(tmp_path))
+    st = optimizer.state[model.weight]
+    assert torch.equal(st["exp_avg"], m) and torch.equal(st["exp_avg_sq"], v)
+    model.weight.grad = torch.randn_like(model.weight)
+    optimizer.step()

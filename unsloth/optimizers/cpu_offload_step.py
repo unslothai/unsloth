@@ -870,6 +870,9 @@ class CpuStepEngine:
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
         shape = s.master.shape
+        if _is_q8_blockwise_entry(state):
+            # AdamW4bit's 8-bit embedding state, saved without the CPU step
+            state = _q8_blockwise_dense(state, shape)
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
         if isinstance(s.exp_avg, _Q4):
@@ -1933,7 +1936,12 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
-        state = float_moments_of(self.optimizer, state_dict, state)
+        state = float_moments_of(
+            self.optimizer,
+            state_dict,
+            state,
+            dense_8bit = isinstance(self.optimizer, (torch.optim.Adam, torch.optim.AdamW)),
+        )
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":
