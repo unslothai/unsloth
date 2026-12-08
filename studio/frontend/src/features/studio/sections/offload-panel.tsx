@@ -109,16 +109,16 @@ function useSweep(count: number): number {
 type Cell = ReturnType<typeof layerPlacement>[number];
 
 const GPU_SLOT: Record<Cell, string> = {
-  resident: "bg-foreground/15",
+  resident: "bg-wash-15",
   running: "bg-control-accent ring-2 ring-control-accent/40",
   copying: "bg-amber-500/80",
-  host: "border border-dashed border-foreground/10",
+  host: "border border-dashed border-wash-10",
 };
 const RAM_SLOT: Record<Cell, string> = {
   resident: "",
-  running: "border border-dashed border-foreground/25",
-  copying: "border border-dashed border-foreground/25",
-  host: "bg-foreground/15",
+  running: "border border-dashed border-wash-25",
+  copying: "border border-dashed border-wash-25",
+  host: "bg-wash-15",
 };
 const SLOT = "h-4 rounded-[3px] transition-colors duration-200";
 
