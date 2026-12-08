@@ -13084,6 +13084,35 @@ async def _maybe_auto_switch_model(
             else True
         )
 
+        def _managed_engine_serves_target() -> bool:
+            # A server engine (Strata) serving this GGUF build: llama.cpp holds nothing, so look there.
+            if ollama_target or _alias_reload_due(fastapi_request):
+                return False
+            orchestrator = _peek_inference_backend()
+            entry = _managed_engine_gguf_entry(orchestrator)
+            if entry is None:
+                return False
+            loaded_keys = [
+                orchestrator.active_model_name,
+                getattr(orchestrator, "_openai_advertised_id", None),
+                entry.get("gguf_hf_repo"),
+            ]
+            if not _matches_any(target_id, loaded_keys) and not _matches_any(
+                override_id, loaded_keys
+            ):
+                return False
+            if bare or not variant:
+                return True
+            return (entry.get("gguf_variant") or "").lower() == variant.lower()
+
+        def _serving_backend():
+            # Where the resident GGUF lives: llama.cpp, or the orchestrator when a server engine serves it.
+            if target_is_gguf and not getattr(target_backend, "is_loaded", False):
+                orchestrator = _peek_inference_backend()
+                if _managed_engine_gguf_entry(orchestrator) is not None:
+                    return orchestrator
+            return target_backend
+
         def _already_serving() -> bool:
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
@@ -13099,7 +13128,7 @@ async def _maybe_auto_switch_model(
                     return False
                 return _matches_any(override_id, loaded_keys)
             if not backend.is_loaded or not backend.model_identifier:
-                return False
+                return _managed_engine_serves_target()
             if _alias_reload_due(fastapi_request):
                 return False
             loaded_keys = {backend.model_identifier.lower()}
@@ -13133,8 +13162,9 @@ async def _maybe_auto_switch_model(
             # Record the alias as public id, resolver branch only (a stash override_id can be a bare path). Lock-free: the busy guard blocks concurrent swaps.
             if resolved is None or not override_id:
                 return
-            if getattr(target_backend, "_openai_advertised_id", None) != override_id:
-                target_backend._openai_advertised_id = override_id
+            serving = _serving_backend()
+            if getattr(serving, "_openai_advertised_id", None) != override_id:
+                serving._openai_advertised_id = override_id
 
         if _already_serving():
             # Claiming it stops a later preview swapping it out from under an active OpenAI caller.
@@ -13574,8 +13604,9 @@ async def _maybe_auto_switch_model(
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
-                            target_backend._openai_advertised_id = override_id
-                            target_backend._loaded_by_user_action = False
+                            serving_backend = _serving_backend()
+                            serving_backend._openai_advertised_id = override_id
+                            serving_backend._loaded_by_user_action = False
                             _raise_if_generation_cancelled()
                         finally:
                             if not claim_resident:
