@@ -60,6 +60,8 @@ function withHubAuth(
     const target = getApiTarget();
     token = readProfileSession(
       target.kind === "remote" ? target.profileId : null,
+      undefined,
+      target.kind === "remote" ? target.baseUrl : undefined,
     ).accessToken;
   } catch {
     token = null;
