@@ -177,6 +177,13 @@ def _case_compute_loss(rank, world, tmp, loss_types, use_weighting):
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
     assert "_unsloth_dpo_loss_stats" in new
+    # Shared (adapter-off) reference: refuses a LoRA head; a separate ref_model does not.
+    assert '_unsloth_dpo_chunked_head(self, self.model, inputs, "_compute_loss", ' in new
+    for line in new.splitlines():
+        if "_unsloth_dpo_chunked_head(self, self.model," in line:
+            assert line.rstrip().endswith("True, True) if _unsloth_dpo_hidden else None"), line
+        if "_unsloth_dpo_chunked_head(self, self.ref_model," in line:
+            assert line.rstrip().endswith("True, False) if _unsloth_dpo_hidden else None"), line
     out = {}
     for side, body, sharded in (("ref", source, False), ("tp", new, True)):
         model, ref = _models(world, sharded)
@@ -210,6 +217,12 @@ def _case_concatenated(rank, world, tmp):
         trainer, tp_model, None, "concatenated_forward", True, True
     )
     out["admitted"] = chunked is not None and tpn.vocab_parallel_active(chunked[1])
+    # The policy's own reference pass projects after TRL restores the adapter: a LoRA head must not be admitted.
+    out["shared_ref_refused"] = (
+        rl._unsloth_dpo_chunked_head(trainer, tp_model, None, "_compute_loss", True, True, True)
+        is None
+    )
+    out["shared_ref_fallbacks"] = dict(trainer._unsloth_dpo_chunked_fallbacks)
     batch = _inputs(tp_model.config.vocab_size)
     labels, mask = batch["input_ids"][:, 1:], batch["completion_mask"][:, 1:].bool()
     start = dict(tpn.VOCAB_PARALLEL_CALLS)
@@ -338,6 +351,10 @@ def test_dpo_concatenated_forward_scores_vocab_slices():
         assert res["kto_refused"], res["kto_fallbacks"]
         assert "output head is not a dense nn.Linear" in res["kto_fallbacks"], res["kto_fallbacks"]
         assert res["admitted"]
+        assert res["shared_ref_refused"]
+        assert (
+            "vocab-parallel LoRA head on the shared reference pass" in res["shared_ref_fallbacks"]
+        )
         assert res["calls"]["gather"] == 0 and res["calls"]["log_probs"] == 1, res["calls"]
         for i, name in enumerate(("logps", "mean_logits", "log_sum_sq_probs")):
             _close(res["tp"][i], res["ref"][i], f"rank {rank} {name}")

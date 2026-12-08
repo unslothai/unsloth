@@ -11104,12 +11104,15 @@ def _unsloth_dpo_chunked_head(
     method = "concatenated_forward",
     weighting_ok = False,
     vocab_parallel_ok = False,
+    shared_reference = False,
 ):
     """``(unwrapped_model, head, (multiply, divide, softcap))`` when concatenated_forward can score from hidden
     states, else ``None``. Decided before the forward, which then skips the logits.
     ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel.
     ``vocab_parallel_ok``: the caller scores through ``_unsloth_dpo_loss_stats`` / ``_unsloth_dpo_hidden_logps``,
-    which handle a vocab-parallel (tensor parallel) lm_head."""
+    which handle a vocab-parallel (tensor parallel) lm_head.
+    ``shared_reference``: the reference pass of the policy itself, adapter switched off or to ``ref`` only
+    around the forward."""
     reason = None
     if _unsloth_masked_logprobs is None:
         reason = "unsloth_zoo has no chunked_logprob"
@@ -11192,6 +11195,9 @@ def _unsloth_dpo_chunked_head(
                 for _holder in (_config, getattr(_config, "text_config", None))
             ):
                 reason = "vocab-parallel head padded past unpadded_vocab_size"
+            elif shared_reference and "lora_A" in head._modules:
+                # The projection runs after TRL restores the policy adapter: it would score with the policy head.
+                reason = "vocab-parallel LoRA head on the shared reference pass"
         elif head is None:
             reason = "output head is not a dense nn.Linear"
         # The kernel reads weight/bias directly; a hooked head (accelerate, forward/backward,
@@ -11737,9 +11743,11 @@ def dpo_trainer_compute_loss_chunked(function_name, function):
 
     def _ref_forward(m):
         i, model, kw = m.group("i"), m.group("model"), m.group("kw")
+        shared = model == "self.model"
         return (
             f"{i}_unsloth_dpo_ref = (\n"
-            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}, True) if _unsloth_dpo_hidden else None\n'
+            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}, True, {shared})'
+            f" if _unsloth_dpo_hidden else None\n"
             f"{i})\n"
             f"{i}ref_outputs = _unsloth_dpo_forward({model}, {kw}, _unsloth_dpo_ref is not None)\n"
             f"{i}_unsloth_dpo_ref_hidden = _unsloth_dpo_returns_hidden_states(self, _unsloth_dpo_ref, ref_outputs.logits)\n"
