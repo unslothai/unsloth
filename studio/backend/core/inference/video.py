@@ -8736,6 +8736,12 @@ class VideoBackend:
                 family = fam,
             )
 
+            # A repo-id tokenizer load asks the Hub whether it is a Mistral base (transformers < the upstream guard); a
+            # 429 / offline answer there must not fail a load whose files are all cached. See tokenizer_hub_probe.
+            from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+            _guard_tokenizer_hub_probe()
+
             def _load(offline: bool) -> None:
                 if forced_offline:
                     kwargs["local_files_only"] = offline
@@ -8794,7 +8800,10 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
                 return
-            logger.error("video.load_failed: %s", exc)
+            try:
+                logger.error("video.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 from .gpu_arbiter import VIDEO, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata

@@ -7990,6 +7990,12 @@ class DiffusionBackend:
                 )
                 forced_offline = True
 
+            # A repo-id tokenizer load asks the Hub whether it is a Mistral base (transformers < the upstream guard); a
+            # 429 / offline answer there must not fail a load whose files are all cached. See tokenizer_hub_probe.
+            from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+            _guard_tokenizer_hub_probe()
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 kwargs["_base_local_dir"] = (
@@ -8031,8 +8037,12 @@ class DiffusionBackend:
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
-            # exc_info: clients only get str(exc), so the traceback is only available here.
-            logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            try:
+                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            except Exception:  # noqa: BLE001
+                pass
             if self._state is not None:
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata

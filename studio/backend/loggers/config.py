@@ -366,7 +366,12 @@ class _CurrentStdoutLogger:
         if stream is None:
             return
         with _STDOUT_LOCK:
-            stream.write(message + "\n")
+            try:
+                stream.write(message + "\n")
+            except UnicodeEncodeError:
+                # A stream that kept the strict handler (no reconfigure) on a non-UTF console: escape, do not raise.
+                from .stream_encoding import encodable
+                stream.write(encodable(message, stream) + "\n")
             stream.flush()
 
     log = debug = info = warn = warning = msg

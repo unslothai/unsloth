@@ -44,6 +44,26 @@ def connection_failed(exc: BaseException) -> bool:
     return isinstance(exc, (OSError, TimeoutError)) and not hasattr(exc, "response")
 
 
+def _status(exc: BaseException) -> Optional[int]:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def hub_unanswered(exc: BaseException) -> bool:
+    """The Hub said nothing about the repo: no connection, a timeout, offline mode, a rate limit (429) or a server
+    error (5xx). A fully cached copy is as good as its answer then; 401 / 403 / 404 are real answers and stay fatal."""
+    if connection_failed(exc):
+        return True
+    try:
+        from huggingface_hub.errors import OfflineModeIsEnabled
+        if isinstance(exc, OfflineModeIsEnabled):
+            return True
+    except ImportError:
+        pass
+    status = _status(exc)
+    return status is not None and (status == 429 or 500 <= status < 600)
+
+
 def endpoint() -> str:
     try:
         from huggingface_hub import constants
