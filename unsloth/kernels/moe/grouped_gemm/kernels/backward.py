@@ -263,26 +263,10 @@ def _grouped_gemm_dW_kernel(
     # an fp32 dW adds at the end, the same single fp32 add autograd would do.
 ) -> None:
     TOTAL_TOKENS = NUM_TOKENS * TOPK
-    TMA_LOAD_BOTH: tl.constexpr = USE_TMA_LOAD_X and USE_TMA_LOAD_dY
 
     tidx = tl.program_id(0)
     output_dtype = dW_ptr.dtype.element_ty
 
-    if USE_TMA_LOAD_dY and not TMA_LOAD_BOTH:
-        dY_desc = tl.make_tensor_descriptor(
-            dY_ptr,
-            shape = [TOTAL_TOKENS, N],
-            strides = [N, 1],
-            block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_N],
-        )
-
-    if USE_TMA_LOAD_X and not TMA_LOAD_BOTH:
-        x_desc = tl.make_tensor_descriptor(
-            x_ptr,
-            shape = [TOTAL_TOKENS, K],
-            strides = [K, 1],
-            block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_K],
-        )
     num_n_tiles = tl.cdiv(N, BLOCK_SIZE_N)
     num_k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
     output_tiles_per_expert = num_n_tiles * num_k_tiles
@@ -324,14 +308,17 @@ def _grouped_gemm_dW_kernel(
             store_row_offs = n_start + n_offset + block_range_n
 
             if m_size > 0:
-                if TMA_LOAD_BOTH:
+                # Descriptors end at this expert's last row, so a partial M tile reads zeros past it
+                # instead of the next expert's rows (an Inf / NaN there would turn 0 * Inf into NaN
+                # here). This holds when only one operand is TMA loaded too (permute_x / permute_y).
+                if USE_TMA_LOAD_dY:
                     dY_desc = tl.make_tensor_descriptor(
                         dY_ptr,
                         shape = [m_end, N],
                         strides = [N, 1],
                         block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_N],
                     )
-
+                if USE_TMA_LOAD_X:
                     x_desc = tl.make_tensor_descriptor(
                         x_ptr,
                         shape = [m_end, K],
@@ -382,6 +369,7 @@ def _grouped_gemm_dW_kernel(
                             x = tl.load(
                                 x_ptr + x_row_load_idx + (k_offset + block_range_k)[None, :],
                                 mask = mk_mask,
+                                other = 0.0,
                             )
 
                         if USE_TMA_LOAD_dY:
@@ -390,6 +378,7 @@ def _grouped_gemm_dW_kernel(
                             dY = tl.load(
                                 dY_ptr + dY_row_load_idx + (n_offset + block_range_n)[None, :],
                                 mask = mn_mask,
+                                other = 0.0,
                             )
 
                         # float32: IEEE, not Triton's TF32 default.
