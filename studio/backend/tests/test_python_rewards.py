@@ -1340,3 +1340,25 @@ def test_a_fifo_the_reward_left_is_refused_not_waited_on(tmp_path):
     os.mkfifo(log)
     with pytest.raises(OSError, match = "not a regular file"):
         io.read_text(str(log))
+
+
+def test_a_reward_that_fills_its_folder_stops_the_worker(worker_factory, monkeypatch):
+    # RLIMIT_FSIZE caps one file only (and Windows has none): many small files must stop too.
+    monkeypatch.setattr(python_rewards, "REWARD_WORKDIR_BYTES", 1024 * 1024)
+    monkeypatch.setattr(python_rewards, "_QUOTA_CHECK_SECONDS", 0.05)
+    code = (
+        "import os, time\n"
+        "def reward(completions, **kw):\n"
+        "    for i in range(64):\n"
+        "        with open(f'fill-{i}.bin', 'wb') as f:\n"
+        "            f.write(b'x' * 65536)\n"
+        "    time.sleep(30)\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("filler", code)], batch_timeout = 20)
+    started = time.monotonic()
+    with pytest.raises(python_rewards.PythonRewardError, match = "wrote more than 1 MB"):
+        worker.score(["filler"], ["p"], ["c"], {})
+    assert time.monotonic() - started < 15
+    with pytest.raises(python_rewards.PythonRewardError, match = "wrote more than"):
+        worker.score(["filler"], ["p"], ["c"], {})

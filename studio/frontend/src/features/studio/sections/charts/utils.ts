@@ -208,14 +208,16 @@ export function applyOutlierCap(values: number[], mode: OutlierMode): number[] {
 
 /** Training Loss's EMA over one series; rows without the key stay undefined. */
 export function smoothSeries(
-  rows: Record<string, number>[],
+  rows: Record<string, number | null>[],
   key: string,
   alpha: number,
 ): (number | undefined)[] {
   const out: (number | undefined)[] = rows.map(() => undefined);
-  const points = rows.flatMap((row, index) =>
-    row[key] === undefined ? [] : [{ step: index, loss: row[key] }],
-  );
+  // null is a step with no score: no point for the trend, not a 0.
+  const points = rows.flatMap((row, index) => {
+    const value = row[key];
+    return typeof value === "number" ? [{ step: index, loss: value }] : [];
+  });
   for (const point of ema(points, alpha)) {
     out[point.step] = point.smoothed;
   }
