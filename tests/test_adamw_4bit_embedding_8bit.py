@@ -218,7 +218,8 @@ def test_8bit_triton_matches_torch_path_and_oracle(dtype):
         for g in grads:
             p.grad = g.to(dtype)
             opt.step()
-        assert opt.kernel_8bit_calls == (len(grads) if triton else 0)
+        engaged = triton and A._triton_dtype_ok(p)  # bf16 needs sm80+ (a T4 takes the torch path)
+        assert opt.kernel_8bit_calls == (len(grads) if engaged else 0)
         out[triton] = p.detach().clone()
     tol = 0.03 if dtype is torch.float32 else 0.15
     assert _update_err(out[True], ref, p0) < tol
