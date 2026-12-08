@@ -5842,10 +5842,13 @@ class DiffusionBackend:
         # The INDEXED string, so _resolve_device_target can rebuild a selection an override would erase.
         return target.torch_device, target.dtype
 
-    def _stop_load_prefetch(self) -> None:
-        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone."""
+    def _stop_load_prefetch(self, join_probes: bool = True) -> None:
+        """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone.
+        ``join_probes=False`` only where a new prefetch starts and no timing follows (the warm-up keeps compiling)."""
         stop_prefetch(getattr(self, "_load_prefetch", None))
         self._load_prefetch = None
+        if not join_probes:
+            return
         from .diffusion_int8_gemm import join_early_probe_prewarm
 
         join_early_probe_prewarm()
@@ -7611,6 +7614,7 @@ class DiffusionBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
+        load_failed = False
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -7947,6 +7951,36 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
+            if kind == "pipeline" and kwargs.get("_pipeline_prequant_planned") == "int8":
+                # The probe compiles need only the card and the family: start them beside the downloads and the
+                # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
+                # read) then finds them running. Only on an idle engine and a live load: a resident model may still
+                # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                try:
+                    target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    # The slow cold imports first, outside the lock the cancel path takes.
+                    import torch  # noqa: F401
+                    from . import (  # noqa: F401
+                        diffusion_convrot_quant,
+                        diffusion_cuda_graph,
+                        diffusion_flux_convrot_fused,
+                        diffusion_int8_gemm,
+                        diffusion_probe_cache,
+                    )
+
+                    # Checked and started under the lock unload() bumps the token under: unload() then either stops
+                    # the kick or finds the thread registered and joins it.
+                    with self._load_cancel_lock:
+                        if (
+                            self._state is None
+                            and self._active_generate_cancel is None
+                            and self._load_token == token
+                            and not self._unload_waiters
+                            and not (cancel_event is not None and cancel_event.is_set())
+                        ):
+                            _kick_early_probe_prewarm(fam, target)
+                except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
+                    pass
             # Outside the lock: a disk scan, and nothing of ours has written to the artifact repo yet.
             asset_baseline = self._cache_bytes(dit_prequant[0]) if skip_transformer_weights else 0
             planned_files = _planned_progress_files(
@@ -8068,6 +8102,7 @@ class DiffusionBackend:
                 if self._load_token == token:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
+            load_failed = True
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
@@ -8109,6 +8144,16 @@ class DiffusionBackend:
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
                 self._draining_repos.pop(token, None)
+            if load_failed:
+                # A load that failed or was cancelled before load_pipeline's own stop leaves no warm-up compiling
+                # beside whatever runs next. Joined after the error is stamped: a download failure is not held
+                # back by the probe compiles the load started beside it.
+                try:
+                    int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                    if int8_gemm_mod is not None:
+                        int8_gemm_mod.join_early_probe_prewarm()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def load_progress(self) -> dict[str, Any]:
         """Phase + downloaded/total bytes for the in-flight load (cache-scan based)."""
@@ -11073,6 +11118,13 @@ class DiffusionBackend:
             with self._lock:
                 try:
                     self._raise_if_load_cancelled(_load_token)
+                    if not (kind == "pipeline" and _pipeline_prequant_planned == "int8"):
+                        # A failed int8 load stamps its error before joining its early warm-up, so a GGUF /
+                        # single-file / H3 / other load can start beside it: none runs a probe or a GPU plan beside
+                        # it. An int8 pipeline load keeps compiling beside its own weight reads.
+                        int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                        if int8_gemm_mod is not None:
+                            int8_gemm_mod.join_early_probe_prewarm()
 
                     self._unload_locked()
                 finally:
@@ -12264,7 +12316,9 @@ class DiffusionBackend:
                                     base = base,
                                     skip = tuple(_te_replaced or ()),
                                 )
-                                self._stop_load_prefetch()
+                                # No timing follows: the warm-up kicked when the load started keeps compiling
+                                # beside the denoiser read (joined at the next stop, before any timed probe).
+                                self._stop_load_prefetch(join_probes = False)
                                 self._stop_te_prefetch()
                                 if pipeline_seed_scheme == "int8":
                                     _kick_early_probe_prewarm(fam, target)
@@ -20542,6 +20596,14 @@ class DiffusionBackend:
                     finally:
                         # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
                         self._release_teardown_locked()
+            # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
+            # probe kernels compiling or launching on the card it hands back.
+            try:
+                int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                if int8_gemm_mod is not None:
+                    int8_gemm_mod.join_early_probe_prewarm()
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             if fenced:
                 with self._load_cancel_lock:
