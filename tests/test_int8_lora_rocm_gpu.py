@@ -21,7 +21,10 @@ pytestmark = [
 
 IL = pytest.importorskip("unsloth.kernels.int8_lora")
 if IL.triton is None or not hasattr(torch, "_int_mm"):
-    pytest.skip("needs Triton and torch._int_mm", allow_module_level = True)
+    pytest.skip(
+        "the ROCm int8 route needs Triton and torch._int_mm (hipBLASLt), absent from this build",
+        allow_module_level = True,
+    )
 
 
 def _h(device):

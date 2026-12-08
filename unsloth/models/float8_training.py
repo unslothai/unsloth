@@ -862,7 +862,9 @@ def int8_lora_auto_expected(
             return False
         index = torch.cuda.current_device() if device is None else int(device)
         if int8_lora_requested():
-            gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+            gpu = _precision.gpu_class(
+                tuple(torch.cuda.get_device_capability(index)), hip = _is_rocm_torch(torch)
+            )
             return int8_lora_unavailable(gpu, device = torch.device("cuda", index)) is None
         if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return False

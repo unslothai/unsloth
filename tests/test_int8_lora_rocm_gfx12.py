@@ -121,3 +121,19 @@ def test_rocm_min_hidden_is_measured_wider(monkeypatch):
     assert i8.min_hidden(torch.device("cpu")) == 2048 and i8.min_hidden(None) == 2048
     monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
     assert i8.min_hidden(torch.device("cuda", 0)) == 2048
+
+
+def test_explicit_request_reads_the_amd_gpu_class(monkeypatch):
+    # UNSLOTH_LORA_BASE_INT8=1 on gfx12 (capability 12.0): the gate is read for rocm_gfx12, never as an NVIDIA sm120.
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: True)
+    seen = []
+    real = f8t.int8_lora_unavailable
+    monkeypatch.setattr(
+        f8t,
+        "int8_lora_unavailable",
+        lambda gpu = "current", device = None: seen.append(gpu) or real(gpu, device = device),
+    )
+    assert f8t.int8_lora_auto_expected(device = 0) is True
+    assert seen == ["rocm_gfx12"]
