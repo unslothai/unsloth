@@ -56,10 +56,19 @@ async function runEnhance(
   // The composer client follows whichever chat is shown, so every write checks it is still this one.
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
-  const write = (text: string) => {
-    if (sameChat()) composer.setText(text);
-  };
   const controller = new AbortController();
+  // The composer's state can trail setText, so any text this run wrote counts as its own.
+  const ours = new Set([before]);
+  // Anything else writing the draft (dictation, a saved prompt) wins: stop and leave its text.
+  const write = (text: string) => {
+    if (!sameChat()) return;
+    if (!ours.has(composer.getState().text)) {
+      controller.abort();
+      return;
+    }
+    ours.add(text);
+    composer.setText(text);
+  };
   // Fires before the runtime switches chats, so the original draft is restored in its own chat.
   const stopOnSwitch = useChatRuntimeStore.subscribe((state, prev) => {
     if (
@@ -88,7 +97,12 @@ async function runEnhance(
       id,
       duration: 8000,
       cancel: undefined,
-      action: { label: "Undo", onClick: () => write(before) },
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (sameChat()) composer.setText(before);
+        },
+      },
     });
   } catch (error) {
     write(before);

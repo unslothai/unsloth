@@ -5806,6 +5806,11 @@ const Composer: FC<{
   // Keep the mic clickable: if the engine cannot run, explain and point to the local model.
   const startDictation = useCallback(() => {
     if (audioUpload.busy || dictationEntryDisabled) return;
+    // Rewrite chunks would overwrite the transcript.
+    if (usePromptEnhanceRun.getState().running) {
+      toast.error("Wait for the prompt rewrite to finish");
+      return;
+    }
     if (currentDictationEntryMode() === "recording-file") {
       if (micRecordsForModel()) {
         pickAudioForModel((file) => aui.composer().addAttachment(file));

@@ -18,12 +18,12 @@ test("every composer write is gated on the chat the rewrite started in", () => {
     run,
     /const sameChat = \(\) => mainThreadId\(\) === threadAtStart;/,
   );
-  assert.match(run, /if \(sameChat\(\)\) composer\.setText\(text\);/);
-  // Only the gated writer touches the composer.
-  assert.equal(run.match(/composer\.setText\(/g)?.length, 1);
+  // Both writers check the chat; the streaming one also yields to any other writer.
+  assert.equal(run.match(/composer\.setText\(/g)?.length, 2);
+  assert.equal(run.match(/sameChat\(\)/g)?.length, 2);
   assert.match(
     run,
-    /action: \{ label: "Undo", onClick: \(\) => write\(before\) \}/,
+    /if \(!ours\.has\(composer\.getState\(\)\.text\)\) \{\n\s+controller\.abort\(\);/,
   );
 });
 
@@ -44,4 +44,14 @@ test("sending waits for a running rewrite", () => {
   const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
   assert.match(THREAD, /hasPendingAttachments \|\|\n\s+enhanceRunning;/);
+});
+
+test("dictation waits for a running rewrite", () => {
+  const start = THREAD.slice(
+    THREAD.indexOf("const startDictation = useCallback("),
+  );
+  const guard = start.indexOf("usePromptEnhanceRun.getState().running");
+  assert.ok(
+    guard > 0 && guard < start.indexOf("aui.composer().startDictation()"),
+  );
 });
