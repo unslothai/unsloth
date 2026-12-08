@@ -19,7 +19,8 @@ __all__ = [
 DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
-_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
+# match_rms_adamw_unit (RMS 1.0, 5x match_rms_adamw): short LoRA runs measured AdamW 8-bit adapter updates at RMS 0.25-0.85.
+_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "match_rms_adamw_unit", "spectral_unclamped")
 _MAX_STACK_BYTES = 128 << 20
 
 
@@ -29,6 +30,8 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
         ratio = math.sqrt(max(1, A / B))
     elif adjust_lr_fn == "match_rms_adamw":
         ratio = 0.2 * math.sqrt(max(A, B))
+    elif adjust_lr_fn == "match_rms_adamw_unit":
+        ratio = math.sqrt(max(A, B))
     elif adjust_lr_fn == "spectral_unclamped":
         ratio = math.sqrt(A / B)
     else:
@@ -1040,6 +1043,15 @@ def _block_views(t, spec):
     return out
 
 
+def _spec_covers(spec, shape):
+    """The blocks tile the axis exactly (a stale spec from a replaced or resized weight would skip rows)."""
+    axis, slices = spec
+    if axis >= len(shape):
+        return False
+    n = shape[axis]
+    return sum(len(range(*s.indices(n))) for s in slices) == n
+
+
 class UnslothMuon(torch.optim.Optimizer):
     _unsloth_muon_sr = True
 
@@ -1522,28 +1534,45 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
-        cache = self.__dict__.setdefault("_fused_views", {})
+        cache = self.__dict__.get("_fused_views")
+        if cache is None:
+            cache = self.__dict__["_fused_views"] = {}
+        compiling = _compiling()
         out = ([], [], [], [], [])
         for p, g, buf in zip(params, grads, bufs):
             spec = self.fused_blocks.get(id(p))
             views = None
-            if spec is not None and _foreach_ok([p, g, buf]) and g.shape == p.shape == buf.shape:
-                hit = cache.get(id(p))
-                if hit is None or hit[0] is not p or hit[1] != (p.data_ptr(), p.shape, p.stride()):
-                    hit = cache[id(p)] = (
-                        p,
-                        (p.data_ptr(), p.shape, p.stride()),
-                        _block_views(p, spec),
-                    )
-                views = hit[2]
+            if (
+                spec is not None
+                and _foreach_ok([p, g, buf])
+                and g.shape == p.shape == buf.shape
+                and _spec_covers(spec, p.shape)
+            ):
+                if compiling:
+                    views = _block_views(p, spec)  # no data_ptr: it breaks the graph
+                else:
+                    hit = cache.get(id(p))
+                    if (
+                        hit is None
+                        or hit[0] is not p
+                        or hit[1] != (p.data_ptr(), p.shape, p.stride())
+                    ):
+                        hit = cache[id(p)] = (
+                            p,
+                            (p.data_ptr(), p.shape, p.stride()),
+                            _block_views(p, spec),
+                        )
+                    views = hit[2]
                 if id(p) in sr_steps and not all(v.is_contiguous() for v in views):
                     views = None  # stochastic rounding needs contiguous spans
             if views is None:
                 for row, t in zip(out, (p, g, buf, p, 0)):
                     row.append(t)
                 continue
-            for v, gv, bv in zip(views, _block_views(g, spec), _block_views(buf, spec)):
-                for row, t in zip(out, (v, gv, bv, p, v.storage_offset() - p.storage_offset())):
+            axis, slices = spec
+            n, stride = p.shape[axis], p.stride(axis)
+            for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
+                for row, t in zip(out, (v, gv, bv, p, s.indices(n)[0] * stride)):
                     row.append(t)
         return out
 
@@ -2901,6 +2930,75 @@ _MUON_MARKER = "unsloth_muon"
 _TRUE_VALUES = ("1", "true", "yes")
 _FALSE_VALUES = ("0", "false", "no")
 _announced = False
+_MUON_8BIT_DEFAULT_ENV = "UNSLOTH_MUON_8BIT_DEFAULT"
+
+
+def _distributed_world():
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized():
+            return dist.get_world_size()
+    except Exception:
+        pass
+    try:
+        return int(os.environ.get("WORLD_SIZE", "1") or 1)
+    except ValueError:
+        return 1
+
+
+def default_momentum_8bit(args, model):
+    """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
+    if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES + ("off",):
+        return False
+    if model is None or getattr(model, "peft_config", None):
+        return False
+    if _distributed_world() > 1 or _sharded_launch(args):
+        return False
+    try:
+        trainable = [p for p in model.parameters() if p.requires_grad]
+    except Exception:
+        return False
+    # 8-bit momentum needs whole matrices: DTensor weights stay float32, even on one rank.
+    if any(_is_dtensor(p) for p in trainable):
+        return False
+    if len({p.device for p in trainable}) != 1:
+        return False
+    floor = _muon_8bit_min_numel()
+    adamw_ids = adamw_param_ids_for(model)
+    large = [
+        p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
+    ]
+    # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
+    fused = fused_blocks_for(model) if _split_fused_on() else {}
+    if any(id(p) in fused for p in large):
+        return False
+    return any(_on_gpu(p) for p in large)
+
+
+def _sharded_launch(args):
+    if getattr(args, "fsdp", None) or getattr(args, "deepspeed", None):
+        return True
+    return any(
+        os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+        for name in ("ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED")
+    )
+
+
+def _on_gpu(p):
+    return p.is_cuda
+
+
+def resolve_momentum_8bit(
+    args,
+    model,
+    explicit = None,
+    sharded = False,
+):
+    if explicit is not None:
+        return bool(explicit)
+    if sharded:
+        return False
+    return default_momentum_8bit(args, model)
 
 
 def is_muon(optim):
@@ -3026,7 +3124,7 @@ def _parse_optim_args(optim_args):
             if value not in _ADJUST_LR_FNS:
                 raise ValueError(
                     f"Unsloth: optim = 'muon' optim_args adjust_lr_fn={value!r} is not one of "
-                    "original, match_rms_adamw, spectral_unclamped."
+                    "original, match_rms_adamw, match_rms_adamw_unit, spectral_unclamped."
                 )
             parsed[key] = value
         else:
@@ -3061,6 +3159,13 @@ def get_muon_cls_and_kwargs(args, model):
         "fused_blocks": fused_blocks_for(model),
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
+    if "momentum_8bit" not in kwargs and default_momentum_8bit(args, model):
+        kwargs["momentum_8bit"] = True
+        print(
+            "Unsloth: Muon keeps 8-bit momentum for hidden weights of at least "
+            f"{_muon_8bit_min_numel()} elements (full finetuning, one process). "
+            "Set optim_args = 'momentum_8bit=false' or UNSLOTH_MUON_8BIT_DEFAULT=0 for float32 momentum."
+        )
     if not _announced:
         _announced = True
         print(

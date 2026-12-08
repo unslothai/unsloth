@@ -5518,11 +5518,11 @@ export function ChatPage({
                           // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
                           liveThreadKey={activeThreadId ?? "__default"}
                           key={JSON.stringify([activeThreadId, inferenceCheckpoint])}
-                          renderPanel={(usage) => (
-                            <Suspense fallback={usage}>
+                          renderPanel={(renderUsage) => (
+                            <Suspense fallback={renderUsage()}>
                               <ContextPanel
                                 cloud={isExternalModel}
-                                usage={usage}
+                                renderUsage={renderUsage}
                                 memoryContextLength={(isExternalModel ? cloudCompactionThreshold : loadedContextLength) ?? 4096}
                               />
                             </Suspense>

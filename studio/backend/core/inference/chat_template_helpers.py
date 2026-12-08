@@ -1331,6 +1331,52 @@ def renderer_reasoning_flags(target) -> Optional[dict]:
     return flags
 
 
+_RENDERER_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "studio_probe",
+        "description": "probe",
+        "parameters": {"type": "object", "properties": {"arg": {"type": "string"}}},
+    },
+}
+_RENDERER_PROBE_TOOL_TURNS = (
+    {"role": "user", "content": "hi"},
+    {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "probe_thought",
+        "tool_calls": [
+            {
+                "id": "probe_call",
+                "type": "function",
+                "function": {"name": "studio_probe", "arguments": {"arg": "probe_value"}},
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "probe_call", "content": "probe_result"},
+)
+
+
+def renderer_tool_flags(target) -> Optional[dict]:
+    """Tool support of a renderer with no template text; only the XML call format the loop parses counts."""
+    try:
+        out = target.apply_chat_template(
+            [dict(m) for m in _RENDERER_PROBE_TOOL_TURNS],
+            tools = [_RENDERER_PROBE_TOOL],
+            tokenize = False,
+            add_generation_prompt = True,
+        )
+    except Exception:
+        return None
+    if not isinstance(out, str):
+        return None
+    call = "<tool_call>\n<function=studio_probe>\n<parameter=arg>\nprobe_value\n</parameter>"
+    if call not in out or '"studio_probe"' not in out or "probe_result" not in out:
+        return None
+    # Thoughts the renderer reads from the field; in content they render as a second think block.
+    return {"supports_tools": True, "replays_reasoning_content": "probe_thought" in out}
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):
@@ -1871,9 +1917,14 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
-    if template is None and tokenizer is None and isinstance(model_info, dict):
-        template = (model_info.get("chat_template_info") or {}).get("template")
+    """Inkling's thought, and a Python renderer's, replays as a field; read the rendering template, not the cached native one an override hides."""
+    info = (model_info.get("chat_template_info") or {}) if isinstance(model_info, dict) else {}
+    if template is None and tokenizer is None:
+        template = info.get("template")
+    if template is None and info.get("template") is None:
+        # A Python renderer has no template text; the worker probed its tool turns.
+        if (info.get("renderer_tools") or {}).get("replays_reasoning_content") is True:
+            return True
     if template is not None:
         markers = detect_reasoning_channel_markers_from_template(template, tools)
     else:

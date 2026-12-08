@@ -65,6 +65,7 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   return (
     // awaitingApproval overrides the preference: the trigger shows only 60 characters.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >

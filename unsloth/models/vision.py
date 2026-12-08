@@ -5337,6 +5337,7 @@ class FastBaseModel:
             )
         _embedding_needed = None
         _ddp_auto_swap = False
+        _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
                 gguf_packed_auto_offload_plan(
@@ -5969,13 +5970,17 @@ class FastBaseModel:
                     is_vision_model = is_vlm_config,
                     load_in_fp8 = load_in_fp8,
                 )
-                model = convert_vllm_to_huggingface(
-                    quant_state_dict,
-                    model_config,
-                    dtype,
-                    bnb_config,
-                    is_vision_model = is_vlm_config,
-                )
+                from .inkling2_packed import inkling2_vllm_training_copy_packed
+
+                # Inkling 2: keep the training copy's experts packed like vLLM's, not dequantized to 16 bit.
+                with inkling2_vllm_training_copy_packed(model_config):
+                    model = convert_vllm_to_huggingface(
+                        quant_state_dict,
+                        model_config,
+                        dtype,
+                        bnb_config,
+                        is_vision_model = is_vlm_config,
+                    )
                 if getattr(model, "_unsloth_vllm_nvfp4_layers", 0):
                     # NVFP4 layers hold vLLM's kept compressed-tensors tensors: run them W4A16 like a plain load.
                     _prepare_compressed_tensors_model(model)
@@ -6483,7 +6488,10 @@ class FastBaseModel:
             _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
-            model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)
+            model,
+            _block_swap_state,
+            planned_prefetch_depth(device_map_planner_kwargs),
+            auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
 

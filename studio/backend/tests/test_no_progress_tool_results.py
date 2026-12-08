@@ -334,7 +334,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "contents")
 
     rescued: list[int] = []
-    real_compact = llama_cpp_module.compact_completed_tool_arguments
+    real_compact = llama_cpp_module.compact_newest_tool_arguments
 
     def spy_compact(messages, *args, **kwargs):
         fitted, n = real_compact(messages, *args, **kwargs)
@@ -342,7 +342,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
             rescued.append(n)
         return fitted, n
 
-    monkeypatch.setattr(llama_cpp_module, "compact_completed_tool_arguments", spy_compact)
+    monkeypatch.setattr(llama_cpp_module, "compact_newest_tool_arguments", spy_compact)
 
     # Two calls: the rescue protects the newest, so one call leaves nothing to compact.
     _thread = _thread_with_a_big_completed_call()
@@ -369,6 +369,108 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     assert (
         not ends_on_the_call
     ), "a prompt was priced with the pending call's own arguments rendered away"
+
+
+def _thread_with_completed_calls(count: int, body_chars: int = 12000) -> list[dict]:
+    thread: list[dict] = [{"role": "user", "content": "Build the site"}]
+    for index in range(count):
+        thread.append(
+            {
+                "role": "assistant",
+                "content": f"Writing page {index}.",
+                "tool_calls": [
+                    {
+                        "id": f"c{index}",
+                        "type": "function",
+                        "function": {
+                            "name": "edit_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": f"page-{index}.html",
+                                    "edits": [{"old_string": "", "new_string": "y" * body_chars}],
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+        thread.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"c{index}",
+                "name": "edit_file",
+                "content": f"Wrote {body_chars} chars to page-{index}.html",
+            }
+        )
+    thread.append({"role": "user", "content": "Now look it up"})
+    return thread
+
+
+def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(monkeypatch):
+    def fake_count(messages, *_args, **_kwargs):
+        return len(json.dumps(messages)) // 4
+
+    limit = 12_000
+
+    def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
+        return max(0, limit - int(prompt_tokens or 0))
+
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[_call("read it"), _done()], [_sse({"content": "Here it is."}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 65536
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
+    received: list[object] = []
+
+    def _record(*_args, **kwargs):
+        received.append(kwargs.get("result_budget_tokens"))
+        return "the page"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", _record)
+    thread = _thread_with_completed_calls(4)
+    assert fake_count(thread) > limit, "the fixture no longer starves the result"
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = thread,
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+            context_overflow = "truncate_oldest",
+        )
+    )
+
+    assert received and received[0] >= _lc._MIN_USEFUL_RESULT_TOKENS, received
+    sent = {
+        call["id"]: call["function"]["arguments"]
+        for message in payloads[-1]["messages"]
+        for call in message.get("tool_calls") or []
+    }
+    originals = {
+        call["id"]: call["function"]["arguments"]
+        for message in thread
+        for call in message.get("tool_calls") or []
+    }
+    assert [sent[f"c{i}"] == originals[f"c{i}"] for i in range(4)] == [True, True, True, False]
+
+
+def test_the_compaction_log_names_where_the_prompt_first_changes():
+    before = _thread_with_completed_calls(2)
+    after = [*before[:3], dict(before[3]), *before[4:]]
+    note = _lc._compaction_change_note(before, after, lambda prefix: 100 * len(prefix))
+    assert note == "; the prompt now changes from message 3 of 6, about token 300"
+    assert _lc._compaction_change_note(before, list(before), lambda _p: 1) == ""
+
+    def broken(_prefix):
+        raise RuntimeError("no tokenizer")
+
+    assert _lc._compaction_change_note(before, after, broken) == (
+        "; the prompt now changes from message 3 of 6"
+    )
 
 
 def test_the_zero_room_stub_counts_as_a_window_notice(monkeypatch):
