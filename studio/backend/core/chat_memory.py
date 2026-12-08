@@ -232,36 +232,36 @@ def execute(arguments, thread_id):
         return "Error: Choose personal or the current project memory."
     if "value" not in arguments:
         return "Error: Supply value, or null to forget a fact."
+    key = arguments.get("key")
+    value = arguments["value"]
+    revisions, forgotten = snapshot[2:]
+    previous_revision = revisions[scope]
     try:
         revision = update(
             snapshot[1] if scope == "project" else None,
-            arguments.get("key"),
-            arguments["value"],
-            snapshot[2][scope],
+            key,
+            value,
+            previous_revision,
             thread_id,
         )
-        if revision == snapshot[2][scope]:
-            name = scope + "." + arguments["key"]
-            if arguments["value"] is None and name not in snapshot[3]:
+        name = f"{scope}.{key}"
+        if revision == previous_revision:
+            if value is None and name not in forgotten:
                 return (
-                    f"Memory unchanged: no {scope} memory has the key {arguments['key']}, "
-                    "so nothing was forgotten. Tell the user no saved memory matched and that "
-                    "Settings > Personalization > Memory lists every saved memory; answer "
-                    "without calling update_memory again."
+                    f"Memory unchanged: no {scope} memory has the key {key}, "
+                    "so nothing was forgotten. Tell the user you couldn't identify the saved "
+                    "memory to forget and direct them to Settings > Personalization > Memory. "
+                    "Answer without calling update_memory again."
                 )
             return (
-                "Memory unchanged: "
-                + scope
-                + "."
-                + arguments["key"]
-                + ". Requested state already holds; answer the user without repeating this call."
+                f"Memory unchanged: {name}. Requested state already holds; "
+                "answer the user without repeating this call."
             )
-        if arguments["value"] is None:
-            snapshot[3].add(scope + "." + arguments["key"])
-        _snapshot.set((snapshot[0], snapshot[1], {**snapshot[2], scope: revision}, snapshot[3]))
-        # Worker threads have copied context, so share the run's revision map as well.
-        snapshot[2][scope] = revision
-        return "Memory updated: " + scope + "." + arguments["key"]
+        # Copied worker contexts share these containers.
+        if value is None:
+            forgotten.add(name)
+        revisions[scope] = revision
+        return f"Memory updated: {name}"
     except ValueError as exc:
         return "Error: " + str(exc)
 
@@ -281,7 +281,14 @@ TOOL = {
                 },
                 "key": {
                     "type": "string",
-                    "description": "A short lowercase snake_case key naming the specific subject, e.g. programming_language, reply_language or release_codename. Reuse a key only to correct the same subject. Never replace a different preference: a reply language does not replace a programming language, even if an existing key is named preferred_language.",
+                    "description": (
+                        "A short lowercase snake_case key naming the specific subject, e.g. "
+                        "programming_language, reply_language or release_codename. Reuse a key "
+                        "only to correct the same subject. Never replace a different preference: "
+                        "a reply language does not replace a programming language, even if an "
+                        "existing key is named preferred_language. To forget, use the exact "
+                        "scope and key shown in remembered_facts and never guess."
+                    ),
                     "pattern": "^[a-z][a-z0-9_]{0,63}$",
                 },
                 "value": {
