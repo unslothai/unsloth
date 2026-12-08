@@ -1614,11 +1614,11 @@ test("an open on-device quant list asks the Hub for updates, as the header picke
   );
   assert.match(
     picker,
-    /quantsOpenFor\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/,
+    /quantsOpenFor\(row\.key\) &&\s*pickerUpdates\.canScan\(row\.id\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== updateEpoch[\s\S]*?await scanRowUpdates\(row, \(\) => live, \{/,
   );
   assert.match(
     picker,
-    /const \{ quants \} = await rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,\s*\}\);/,
+    /return rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,?\s*\}\)\.then\(/,
   );
 });
 
@@ -1666,7 +1666,7 @@ test("a pinned-quant row reads its repo's disk state, opens its own Run settings
   );
   assert.match(
     picker,
-    /\}, \[\s*open,\s*shownRows,\s*deviceQuants,\s*expandQuantizations,\s*quantsOpenByRow,\s*quantsEpoch,\s*\]\);/,
+    /\}, \[\s*open,\s*shownRows,\s*diskQuants,\s*devicePartials,\s*expandQuantizations,\s*quantsOpenByRow,\s*online,\s*updateEpoch,\s*\]\);/,
   );
 });
 

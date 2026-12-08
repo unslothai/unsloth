@@ -170,7 +170,7 @@ def test_engage_for_plan(monkeypatch):
 
     plan, pipe = Plan(), SimpleNamespace(transformer = _tiny(layers = 1))
     monkeypatch.delenv(tp2.TP_ENV, raising = False)
-    assert tp2.engage_for_plan(pipe, plan) is plan  # off by default
+    assert tp2.engage_for_plan(pipe, plan) is plan
     monkeypatch.setenv(tp2.TP_ENV, "1")
     monkeypatch.setattr(mg, "current_selection", lambda: None)
     assert tp2.engage_for_plan(pipe, plan) is plan  # one card

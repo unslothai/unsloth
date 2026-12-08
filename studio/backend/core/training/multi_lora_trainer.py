@@ -1473,7 +1473,7 @@ def _build_sft_trainer(
                     # _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
-                    self.optimizer = UnslothMuon(groups)
+                    self.optimizer = UnslothMuon(groups, adjust_lr_fn = "match_rms_adamw_unit")
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer

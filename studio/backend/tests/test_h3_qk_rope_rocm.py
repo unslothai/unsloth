@@ -28,6 +28,7 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(Q, "STATS", dict.fromkeys(Q.STATS, 0))
     for env in (Q.QK_ROPE_MODE_ENV, "UNSLOTH_H3_QK_ROPE_ROCM", Q.QK_ROPE_ENV):
         monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
 
 
 def _rocm(monkeypatch, on: bool):

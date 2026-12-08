@@ -1032,8 +1032,10 @@ export const uk = {
       "Для стиснення потрібна модель GGUF або MLX з підтримкою інструментів",
   },
   chatFiles: {
+    search: "Пошук за назвами файлів або запитами",
+    otherFiles: "Інші файли",
+    preview: "Попередній перегляд {name}",
     title: "Файли в цьому чаті",
-    code: "Фрагменти коду",
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
@@ -2581,18 +2583,19 @@ export const uk = {
         timeFormatDescription: "Показувати час у 12- або 24-годинному форматі.",
         timeFormatSystem: "Як у системі",
         timeFormat12: "12-годинний",
-        timeFormat24: "24-годинний",
+        timeFormat24: "24-годинний формат",
         timeZone: "Часовий пояс",
         timeZoneDescription: "Показувати час у вибраному часовому поясі.",
+        time: "Час",
+        timeDescription: "Формат годинника й часовий пояс для всього часу в Unsloth.",
         timeZoneSystem: "Як у системі",
         timeZoneSearch: "Шукати часові пояси",
         timeZoneNoResults: "Немає відповідних часових поясів",
       },
       notifications: {
         sectionTitle: "Сповіщення",
-        showLoadedModels: "Картка завантажених моделей",
-        showLoadedModelsDescription:
-          "Картка в кутку з усіма завантаженими моделями, щоб вивантажити будь-яку одним клацанням.",
+        showLoadedModels: "Показувати картку завантажених моделей",
+        showLoadedModelsDescription: "Невелика картка в кутку зі списком моделей у пам’яті, щоб вивантажити будь-яку одним клацанням.",
         updateReminders: "Нагадування про оновлення",
         updateRemindersDescription:
           "Як часто пропонувати нову версію, коли вона доступна.",
@@ -2624,6 +2627,12 @@ export const uk = {
           "Не вдалося оновити параметр піктограми в рядку меню.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
+      },
+      desktopApp: {
+        sectionTitle: "Застосунок для комп’ютера",
+      },
+      transfers: {
+        sectionTitle: "Завантаження та вивантаження",
       },
       power: {
         sectionTitle: "Живлення",
@@ -4181,6 +4190,10 @@ export const uk = {
         "Отримуйте доступ до цього Unsloth з інших своїх пристроїв через локальну мережу або тимчасову загальнодоступну URL-адресу.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Повідомляти про використання токенів",
+        description: "Запитує в ендпоінта точну кількість токенів, щоб панель контексту показувала реальне використання. Вимкніть, якщо ендпоінт відхиляє запити.",
+      },
       title: "API",
       description:
         "Доступ до Unsloth через API, сумісний з OpenAI та Anthropic.",
@@ -5240,10 +5253,12 @@ export const uk = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "глибина попередньої вибірки",
       offloadPanelPinned: "закріплено",
-      offloadPanelSweepNote:
-        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Невідома карта",
+      offloadPanelSweepNote:
+        "Рухоме вікно показує порядок отримання шарів, сповільнений для наочності; числа виміряно на останньому кроці.",
+      offloadPanelRunning: "Виконується",
+      offloadPanelLayer: "Шар {index}",
       gradCheckpoint: "Контрольні точки градієнта",
       gradCheckpointTooltip:
         "Економить пам’ять ціною обчислень, повторно обчислюючи активації.",
@@ -6705,6 +6720,7 @@ export const uk = {
   },
   desktopUpdate: {
     updatingBackend: "Оновлення серверної частини...",
+    updatingUnslothAndBackend: "Оновлення Unsloth і серверної частини...",
     downloadingApp: "Завантаження оновлення застосунку...",
     installing: "Інсталяція оновлення...",
     failed: "Не вдалося оновити",

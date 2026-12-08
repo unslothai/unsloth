@@ -110,6 +110,32 @@ def test_existing_provider_rows_migrate_to_unset_override(isolated_providers_db:
     row = providers_db.get_provider("existing")
     assert row is not None
     assert row["max_output_tokens"] is None
+    assert row["request_usage"] is False
+
+
+def test_custom_request_usage_round_trip(isolated_providers_db: Path):
+    providers_db.create_provider(
+        id = "custom1",
+        provider_type = "custom",
+        display_name = "Custom",
+        base_url = "https://example.com/v1",
+    )
+    assert providers_db.get_provider("custom1")["request_usage"] is False
+    providers_db.create_provider(
+        id = "custom2",
+        provider_type = "custom",
+        display_name = "Custom",
+        base_url = "https://example.com/v1",
+        request_usage = True,
+    )
+    assert providers_db.get_provider("custom2")["request_usage"] is True
+
+    assert providers_db.update_provider(id = "custom1", request_usage = True)
+    assert providers_db.get_provider("custom1")["request_usage"] is True
+    assert providers_db.update_provider(id = "custom1", display_name = "Renamed")
+    assert providers_db.get_provider("custom1")["request_usage"] is True
+    assert providers_db.update_provider(id = "custom1", request_usage = False)
+    assert providers_db.get_provider("custom1")["request_usage"] is False
 
 
 def test_typed_model_ids_round_trip(isolated_providers_db: Path):
