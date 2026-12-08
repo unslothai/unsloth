@@ -481,6 +481,25 @@ def test_forward_runs_int8_with_an_int8_input_gradient(fake):
     assert fake.calls == ["fwd"]
 
 
+def test_forward_output_takes_an_in_place_update(fake):
+    # PEFT's mixed adapter batches add the LoRA term into the base output in place.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(2, 4, 256, requires_grad = True)
+    y = m(X)
+    y.add_(1.0)
+    y.backward(torch.ones_like(y))
+    torch.testing.assert_close(X.grad, torch.ones(2, 4, 256) @ w)
+    assert fake.calls == ["quantize", "fwd", "dgrad"]
+
+
+def test_forward_of_a_wrong_width_never_reaches_the_kernels(fake):
+    m = _packed_linear()
+    with pytest.raises(RuntimeError):
+        m(torch.randn(8, 128))
+    assert "fwd" not in fake.calls
+
+
 def test_forward_under_the_row_floor_or_unprepared_stays_packed(fake):
     m = _packed_linear()
     w = m.dequantize_weight(torch.float32)

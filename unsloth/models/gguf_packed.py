@@ -854,17 +854,22 @@ class UnslothGGUFLinear(nn.Linear):
     def _int8_forward(self, x, bias):
         """x @ W.T (+ bias) on the int8 codes, input gradient on them too; None when the int8 kernels decline x."""
         state = self.mxfp4_quant_state()
-        if not isinstance(state, GgufInt8PackedState) or not state._int8(
-            x.reshape(-1, x.shape[-1])
+        shape = x.shape
+        x2 = x.reshape(-1, shape[-1])
+        # A width the weight does not have keeps the packed path's shape error (the kernels would misread wq).
+        if (
+            shape[-1] != self.shape[1]
+            or not isinstance(state, GgufInt8PackedState)
+            or not state._int8(x2)
         ):
             return None
         wq, ws = state._codes()
         if torch.is_grad_enabled() and x.requires_grad:
-            y = _GGUFInt8LinearFunction.apply(x, wq, ws)
+            y = _GGUFInt8LinearFunction.apply(x2, wq, ws)
         else:
-            shape = x.shape
-            y = _int8_kernels().int8_lora_fwd(x.reshape(-1, shape[-1]), wq, ws)
-            y = y.view(*shape[:-1], y.shape[-1])
+            y = _int8_kernels().int8_lora_fwd(x2, wq, ws)
+        # Viewed outside the Function: callers (PEFT mixed adapter batches) update the output in place.
+        y = y.view(*shape[:-1], y.shape[-1])
         return y if bias is None else y + bias.to(y.dtype)
 
     def mxfp4_quant_state(self):
@@ -1648,21 +1653,17 @@ def _drop_gguf_int8(bases):
 
 
 class _GGUFInt8LinearFunction(torch.autograd.Function):
-    """Frozen GGUF base on its int8 codes: int8 forward, int8 input gradient, no weight gradient."""
+    """Frozen GGUF base on its int8 codes, x [M, K]: int8 forward, int8 input gradient, no weight gradient."""
 
     @staticmethod
     def forward(ctx, x, wq, ws):
         ctx.save_for_backward(wq, ws)
-        shape = x.shape
-        y = _int8_kernels().int8_lora_fwd(x.reshape(-1, shape[-1]), wq, ws)
-        return y.view(*shape[:-1], y.shape[-1])
+        return _int8_kernels().int8_lora_fwd(x, wq, ws)
 
     @staticmethod
     def backward(ctx, dy):
         wq, ws = ctx.saved_tensors
-        shape = dy.shape
-        dx = _int8_kernels().int8_lora_dgrad(dy.reshape(-1, shape[-1]), wq, ws, None, None)
-        return dx.view(*shape[:-1], dx.shape[-1]), None, None
+        return _int8_kernels().int8_lora_dgrad(dy, wq, ws, None, None), None, None
 
 
 class GgufInt8PackedState(GgufPackedState):
