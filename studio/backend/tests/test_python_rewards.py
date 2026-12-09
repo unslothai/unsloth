@@ -402,7 +402,8 @@ def test_an_orphaned_worker_exits_when_the_host_goes_quiet(worker_factory):
 
     worker = worker_factory([_spec("t", "def reward(completions, **kw):\n    return []\n")])
     worker._closed.set()  # the host "dies": no more heartbeats
-    stale = time.time() - 3600
+    # Past the idle loop's limit but short of the watchdog's, which would SIGKILL the group.
+    stale = time.time() - 62
     os.utime(os.path.join(worker._workdir, "alive"), (stale, stale))
     worker._proc.wait(timeout = 10)
     assert worker._proc.returncode == 0
@@ -1474,7 +1475,8 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
     (tmp_path / "req-0.json").write_text(json.dumps({"rewards": ["hang"], "completions": ["x"]}))
     proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
     try:
-        assert proc.wait(timeout = 30) == 0
+        # The watchdog SIGKILLs its own group, which can land before its os._exit(0).
+        assert proc.wait(timeout = 30) in (0, -signal.SIGKILL)
     finally:
         proc.kill()
     assert not tmp_path.exists()
@@ -1499,7 +1501,8 @@ def test_a_reward_stuck_at_import_goes_when_its_host_does(tmp_path):
     )
     proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
     try:
-        assert proc.wait(timeout = 30) == 0
+        # The watchdog SIGKILLs its own group, which can land before its os._exit(0).
+        assert proc.wait(timeout = 30) in (0, -signal.SIGKILL)
     finally:
         proc.kill()
     assert not tmp_path.exists()
