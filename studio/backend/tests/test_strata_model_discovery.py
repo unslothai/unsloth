@@ -257,3 +257,95 @@ def test_strata_engine_accepts_strata_format_and_other_engines_refuse(tmp_path):
     )
     assert "--model-path" in cmd.argv
     assert cmd.argv[cmd.argv.index("--model-path") + 1] == str(strata_file)
+
+
+def test_remote_strata_variant_resolution_preserves_identity_and_skips_llama_preflight(monkeypatch):
+    from routes import inference as inference_routes
+
+    siblings = _qwen4_strata_siblings()
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info",
+        lambda repo_id, hf_token, timeout = None: fake_info,
+    )
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda repo_id, variant: None)
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+
+    def _boom_no_llama():
+        raise RuntimeError("llama-server is not installed")
+
+    monkeypatch.setattr(model_config, "_require_llama_server_for_remote_gguf", _boom_no_llama)
+
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub,
+        "list_repo_files",
+        lambda repo_id, token = None: [s.rfilename for s in siblings],
+    )
+
+    cfg = model_config.ModelConfig.from_identifier(
+        "strata-engine/Qwen4-35B-A3B-Strata",
+        gguf_variant = "Balanced",
+        require_llama_server = True,
+    )
+    assert cfg is not None
+    assert cfg.is_strata is True
+    assert cfg.is_gguf is True
+    assert cfg.gguf_file is None
+    assert cfg.gguf_variant == "Balanced"
+    assert inference_routes._is_strata_config(cfg) is True
+
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    opts = managed_engine._validate_server_model(strata, cfg, hf_token = None)
+    assert opts["model_format"] == "strata"
+    assert opts["gguf_file"] == "Qwen4-35B-A3B-Balanced.strata"
+
+    # Unknown variant raises cleanly
+    with pytest.raises(ValueError, match = "Strata pack 'Nonexistent' not found"):
+        model_config.ModelConfig.from_identifier(
+            "strata-engine/Qwen4-35B-A3B-Strata",
+            gguf_variant = "Nonexistent",
+            require_llama_server = True,
+        )
+
+
+def test_offline_hf_cache_detection_finds_cached_strata_pack(monkeypatch, tmp_path):
+    snap = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    balanced = snap / "Qwen4-35B-A3B-Balanced.strata"
+    balanced.write_bytes(b"STRATA" * 16)
+    (snap / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+
+    monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(
+        model_config,
+        "_require_llama_server_for_remote_gguf",
+        lambda: (_ for _ in ()).throw(RuntimeError("llama-server is not installed")),
+    )
+
+    assert (
+        model_config._detect_gguf_from_hf_cache("strata-engine/Qwen4-35B-A3B-Strata")
+        == "Qwen4-35B-A3B-Balanced.strata"
+    )
+    assert (
+        model_config.detect_gguf_model_remote("strata-engine/Qwen4-35B-A3B-Strata")
+        == "Qwen4-35B-A3B-Balanced.strata"
+    )
+
+    cfg = model_config.ModelConfig.from_identifier(
+        "strata-engine/Qwen4-35B-A3B-Strata",
+        gguf_variant = "Balanced",
+        require_llama_server = True,
+    )
+    assert cfg is not None
+    assert cfg.is_strata is True
+    assert cfg.gguf_file == str(balanced)
+    assert cfg.gguf_variant == "Balanced"

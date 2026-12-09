@@ -21277,7 +21277,8 @@ def _managed_engine_unsupported_controls(payload, model_info = None) -> bool:
 def _is_strata_config(config) -> bool:
     from utils.gguf_names import is_strata_filename
     return bool(
-        is_strata_filename(getattr(config, "gguf_file", None) or "")
+        getattr(config, "is_strata", False)
+        or is_strata_filename(getattr(config, "gguf_file", None) or "")
         or is_strata_filename(getattr(config, "path", None) or "")
     )
 

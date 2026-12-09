@@ -273,9 +273,14 @@ def _hub_gguf_filename(config, hf_token) -> str:
     for variant in variants:
         if not wanted or variant.quant.lower() == wanted:
             return variant.filename
+    from utils.models.model_config import _strata_files_for_variant
+
     matches = _gguf_files_for_variant((variant.filename for variant in variants), wanted)
     if len(matches) == 1:
         return matches[0]
+    strata_matches = _strata_files_for_variant((variant.filename for variant in variants), wanted)
+    if len(strata_matches) == 1:
+        return strata_matches[0]
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
@@ -284,8 +289,12 @@ def _validate_server_model(server, config, hf_token) -> dict:
 
     local = Path(config.path) if getattr(config, "is_local", False) else None
     gguf_file_attr = getattr(config, "gguf_file", None)
-    found = model_format(
-        local, str(gguf_file_attr or getattr(config, "path", None) or config.identifier)
+    found = (
+        "strata"
+        if getattr(config, "is_strata", False)
+        else model_format(
+            local, str(gguf_file_attr or getattr(config, "path", None) or config.identifier)
+        )
     )
     gguf_file = None
     if getattr(config, "is_gguf", False) and not gguf_file_attr:

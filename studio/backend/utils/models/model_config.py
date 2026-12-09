@@ -3619,10 +3619,89 @@ def _find_local_gguf_by_variant(
     return None
 
 
+def _pick_best_strata(files: Iterable[str]) -> Optional[str]:
+    candidates = [f for f in files if _is_main_strata_filename(f)]
+    if not candidates:
+        return None
+    candidates.sort(
+        key = lambda name: (
+            0
+            if "balanced" in name.lower()
+            else 1
+            if "compact" in name.lower()
+            else 2
+            if "ultra" in name.lower()
+            else 3,
+            name,
+        )
+    )
+    return candidates[0]
+
+
+def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
+    """Match a Strata pack selector (label, variant key, stem, or filename) against repo files."""
+    from hub.utils.gguf import drop_shadowed_appledouble_names
+
+    main_files = [
+        f
+        for f in drop_shadowed_appledouble_names(list(files))
+        if _is_main_strata_filename(f)
+    ]
+    wanted = (variant or "").strip()
+    if not wanted:
+        return sorted(main_files)
+    matched = []
+    for rel in main_files:
+        base_rel = _gguf_names.strata_base_filename(rel)
+        name = rel.rsplit("/", 1)[-1]
+        label = _extract_strata_variant_label(rel)
+        stem = base_rel.rsplit(".", 1)[0]
+        vkey = _gguf_variant_key(rel)
+        if _variant_matches(wanted, rel, base_rel, name, label, stem, vkey):
+            matched.append(rel)
+    return sorted(matched)
+
+
+def _cached_strata_for_load(repo_id: str, variant: Optional[str]) -> Optional[str]:
+    """Return a cached main .strata file for *repo_id* matching *variant*, if present in HF cache."""
+    if not variant:
+        return None
+    for snap in _iter_hf_cache_snapshots(repo_id):
+        found = _find_local_gguf_by_variant(str(snap), variant)
+        if found and _is_main_strata_filename(found):
+            try:
+                if Path(found).is_file() and Path(found).stat().st_size > 0:
+                    return found
+            except OSError:
+                continue
+    return None
+
+
+def _main_strata_rel_files(folder: Path) -> list[str]:
+    rel_files = []
+    for f in _iter_strata_files(folder, recursive = True):
+        rel = f.relative_to(folder).as_posix()
+        if not _is_main_strata_filename(rel):
+            continue
+        rel_files.append(rel)
+    return rel_files
+
+
+def _hf_cache_main_strata_files(repo_id: str) -> list[str]:
+    for snap in _iter_hf_cache_snapshots(repo_id):
+        rel_files = _main_strata_rel_files(snap)
+        if rel_files:
+            return rel_files
+    return []
+
+
 def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
-    """Excludes mmproj files, so a cache holding only the projector cannot route it as the main model."""
+    """Excludes mmproj/PLE files; falls back to cached main .strata packs when no main GGUF exists."""
     rel_files = _hf_cache_main_gguf_files(repo_id)
-    return _pick_best_gguf(rel_files) if rel_files else None
+    if rel_files:
+        return _pick_best_gguf(rel_files)
+    strata_files = _hf_cache_main_strata_files(repo_id)
+    return _pick_best_strata(strata_files) if strata_files else None
 
 
 def _main_gguf_rel_files(folder: Path) -> list[str]:
@@ -3633,6 +3712,7 @@ def _main_gguf_rel_files(folder: Path) -> list[str]:
             _is_mmproj(f.name)
             or _is_mtp_drafter(rel)
             or _is_imatrix_path(f.name)
+            or _is_ple_table_filename(f.name)
             or _is_big_endian_gguf_path(rel, _extract_quant_label(rel))
         ):
             continue
@@ -3842,20 +3922,7 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
             if repo_files:
                 return _pick_best_gguf(repo_files)
             if strata_files:
-                # Prefer Balanced -> Compact -> Ultra -> lexicographical first
-                strata_files.sort(
-                    key = lambda name: (
-                        0
-                        if "balanced" in name.lower()
-                        else 1
-                        if "compact" in name.lower()
-                        else 2
-                        if "ultra" in name.lower()
-                        else 3,
-                        name,
-                    )
-                )
-                return strata_files[0]
+                return _pick_best_strata(strata_files)
             return None
         except Exception as e:
             last_err = e
@@ -4654,6 +4721,7 @@ class ModelConfig:
     is_vision: bool  # Vision model?
     is_lora: bool  # LoRA adapter?
     is_gguf: bool = False  # GGUF model?
+    is_strata: bool = False  # Strata (.strata) pack?
     is_audio: bool = False  # TTS audio model?
     audio_type: Optional[str] = None  # Codec or native audio generation architecture.
     has_audio_input: bool = False  # Accepts audio input (ASR/speech understanding)
@@ -4967,6 +5035,7 @@ class ModelConfig:
                     is_vision = gguf_is_vision,
                     is_lora = False,
                     is_gguf = True,
+                    is_strata = _is_strata_filename(gguf_file),
                     gguf_file = gguf_file,
                     # Carry the caller's variant through, or /status and the deletion guard see the bare label.
                     gguf_variant = gguf_variant,
@@ -5010,7 +5079,7 @@ class ModelConfig:
                         mmproj_accept = mmproj_accept,
                     )
                     if local_config is not None and local_config.is_gguf:
-                        if require_llama_server:
+                        if require_llama_server and not local_config.is_strata:
                             _require_llama_server_for_remote_gguf()
                         token_rejections.served_from_cache.append(identifier)
                         return _dataclass_replace(
@@ -5033,13 +5102,15 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                is_strata_remote = _is_strata_filename(gguf_filename)
                 # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
-                audio_cpp_config = cls._from_audio_cpp_identifier(
-                    identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
-                )
-                if audio_cpp_config is not None:
-                    return audio_cpp_config
-                if require_llama_server:
+                if not is_strata_remote:
+                    audio_cpp_config = cls._from_audio_cpp_identifier(
+                        identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
+                    )
+                    if audio_cpp_config is not None:
+                        return audio_cpp_config
+                if require_llama_server and not is_strata_remote:
                     _require_llama_server_for_remote_gguf()
 
                 # list_gguf_variants() detects vision & resolves the variant
@@ -5053,8 +5124,12 @@ class ModelConfig:
                     )
 
                     # A verified cached file also proves that the requested variant exists.
-                    verified_file = cached_gguf_for_load(
-                        identifier, variant, verify_sizes = True, hf_token = hf_token
+                    verified_file = (
+                        _cached_strata_for_load(identifier, variant)
+                        if is_strata_remote
+                        else cached_gguf_for_load(
+                            identifier, variant, verify_sizes = True, hf_token = hf_token
+                        )
                     )
                     if verified_file is None:
                         # Only a complete live listing proves absence; reject before unloading.
@@ -5065,39 +5140,51 @@ class ModelConfig:
                             )
                         except Exception:
                             repo_files = None
-                        if repo_files and not _gguf_files_for_variant(repo_files, variant):
-                            available = ", ".join(v.quant for v in variants)
-                            raise ValueError(
-                                f"GGUF variant '{variant}' not found in {identifier}. "
-                                f"Available variants: {available}"
+                        if repo_files:
+                            matched_remote = (
+                                _strata_files_for_variant(repo_files, variant)
+                                if is_strata_remote
+                                else _gguf_files_for_variant(repo_files, variant)
                             )
-                if not variant:  # auto-select best quant
-                    # _pick_best_gguf is order-sensitive: use the scope every resolver uses.
-                    from hub.utils.gguf import default_gguf_scope
-
-                    variant_filenames = [
-                        v.filename
-                        for v in default_gguf_scope(
-                            variants,
-                            identifier,
-                            key = lambda v: _qualified_variant_name(v.filename, v.quant),
-                        )
-                    ]
-                    best = _pick_best_gguf(variant_filenames)
-                    if best:
-                        # Use the same qualified identity the lister advertised; a bare label is ambiguous.
-                        variant = _qualified_variant_name(best, _extract_quant_label(best))
+                            if not matched_remote:
+                                available = ", ".join(v.quant for v in variants)
+                                kind_label = "Strata pack" if is_strata_remote else "GGUF variant"
+                                raise ValueError(
+                                    f"{kind_label} '{variant}' not found in {identifier}. "
+                                    f"Available variants: {available}"
+                                )
+                if not variant:  # auto-select best quant/pack
+                    if is_strata_remote:
+                        best = _pick_best_strata([v.filename for v in variants]) or gguf_filename
+                        variant = _gguf_variant_key(best)
+                        verified_file = _cached_strata_for_load(identifier, variant)
                     else:
-                        variant = "Q4_K_M"  # Fallback — llama-server's own default
+                        # _pick_best_gguf is order-sensitive: use the scope every resolver uses.
+                        from hub.utils.gguf import default_gguf_scope
 
-                    from core.inference.llama_cpp import cached_gguf_for_load
+                        variant_filenames = [
+                            v.filename
+                            for v in default_gguf_scope(
+                                variants,
+                                identifier,
+                                key = lambda v: _qualified_variant_name(v.filename, v.quant),
+                            )
+                        ]
+                        best = _pick_best_gguf(variant_filenames)
+                        if best:
+                            # Use the same qualified identity the lister advertised; a bare label is ambiguous.
+                            variant = _qualified_variant_name(best, _extract_quant_label(best))
+                        else:
+                            variant = "Q4_K_M"  # Fallback — llama-server's own default
 
-                    verified_file = cached_gguf_for_load(
-                        identifier, variant, verify_sizes = True, hf_token = hf_token
-                    )
+                        from core.inference.llama_cpp import cached_gguf_for_load
+
+                        verified_file = cached_gguf_for_load(
+                            identifier, variant, verify_sizes = True, hf_token = hf_token
+                        )
 
                 verified_gguf = None
-                if verified_file:
+                if verified_file and not is_strata_remote:
                     from core.inference.llama_cpp import (
                         _cached_variant_sizes,
                         _resolve_repo_id_casing,
@@ -5112,14 +5199,14 @@ class ModelConfig:
 
                 # A projector hand-added beside the cached weight (#9286).
                 local_mmproj: Optional[str] = None
-                if not has_vision and verified_file:
+                if not is_strata_remote and not has_vision and verified_file:
                     local_mmproj = _hf_cached_local_mmproj(verified_file)
                     has_vision = local_mmproj is not None
 
                 display_name = f"{identifier.split('/')[-1]} ({variant})"
                 # Debug: re-resolved on every validate/estimate/load; the load path announces the model.
                 logger.debug(
-                    f"Detected remote GGUF repo '{identifier}', "
+                    f"Detected remote {'Strata' if is_strata_remote else 'GGUF'} repo '{identifier}', "
                     f"variant={variant}, vision={has_vision}"
                 )
                 return cls(
@@ -5127,11 +5214,12 @@ class ModelConfig:
                     display_name = display_name,
                     path = identifier,
                     is_local = False,
-                    is_cached = False,
+                    is_cached = bool(verified_file) if is_strata_remote else False,
                     is_vision = has_vision,
                     is_lora = False,
                     is_gguf = True,
-                    gguf_file = None,
+                    is_strata = is_strata_remote,
+                    gguf_file = verified_file if is_strata_remote else None,
                     gguf_verified = verified_gguf,
                     gguf_local_mmproj_file = local_mmproj,
                     gguf_hf_repo = identifier,
