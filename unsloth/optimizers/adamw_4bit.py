@@ -45,6 +45,7 @@ BLOCK_8BIT = (
     256  # elements per absmax of the 8-bit (embedding) state, as kernels/adam8bit_blockwise.py
 )
 _EMBEDDING_BITS = (4, 8, 32)
+_BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # bitsandbytes >= 0.48 Optimizer8bit.state_dict()
 _CHUNK_8BIT = BLOCK_8BIT * 4096
 _MAPS_8BIT = {}
 
@@ -82,6 +83,18 @@ def embedding_numels(model):
         except Exception:
             pass
     return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
+
+
+def _on_cuda(params):
+    return any(_local(p).is_cuda for p in params)
+
+
+def cpu_keeps_4bit(params):
+    """Default (unasked) embedding precision off CUDA: the 8-bit step has no native CPU kernel (its torch path is
+    ~7x slower than the native 4-bit one), so CPU embeddings keep 4-bit state."""
+    return not os.environ.get("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", "").strip() and not _on_cuda(
+        params
+    )
 
 
 def default_embedding_bits():
@@ -973,6 +986,8 @@ class AdamW4bit(torch.optim.Optimizer):
         light = dict(state_dict)
         light["state"] = {}
         for key, st in state_dict["state"].items():
+            if isinstance(st, dict) and isinstance(st.get(_BNB_WRAPPED), dict):
+                st = {**{k: v for k, v in st.items() if k != _BNB_WRAPPED}, **st[_BNB_WRAPPED]}
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
@@ -1010,7 +1025,7 @@ class AdamW4bit(torch.optim.Optimizer):
             for n, hooks in held.items():
                 setattr(self, n, hooks)
         for group, value in zip(self.param_groups, live_bits):
-            group.pop("optim_bits", None)
+            # an unset live precision keeps the saved one, as torch does for every group option
             if value is not None:
                 group["optim_bits"] = value
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
@@ -1141,6 +1156,10 @@ class AdamW4bitFromTrainer(AdamW4bit):
                     moved.append({**group, "params": emb, "optim_bits": bits})
             params = [g for g in params if not isinstance(g, dict) or g["params"]] + moved
         super().__init__(params, **kwargs)
+        if bits == 8 and not embedding_32bit and embedding_bits is None:
+            emb = [p for p, _ in self._slots() if p.numel() in self._embedding_numels]
+            if emb and cpu_keeps_4bit(emb):
+                bits = self.embedding_bits = 4
         if bits == 8:
             self._numels_8bit = frozenset(self._embedding_numels)
 

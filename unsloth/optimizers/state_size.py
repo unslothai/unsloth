@@ -146,6 +146,10 @@ def _adamw_4bit_options(
     if bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
         embeddings = set(module.embedding_numels(model))
+    if bits == 8 and not explicit and embeddings and not torch.cuda.is_available():
+        params = [p for p in model.parameters() if p.numel() in embeddings]
+        if params and module.cpu_keeps_4bit(params):
+            bits, embeddings = 4, set()
     return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings, bits
 
 

@@ -36,7 +36,14 @@ def _oracle(
     return p
 
 
-def _make(p, embedding_numels, **kwargs):
+def _make(
+    p,
+    embedding_numels,
+    raw = False,
+    **kwargs,
+):
+    if not raw and "embedding_bits" not in kwargs and "embedding_32bit" not in kwargs:
+        kwargs["embedding_bits"] = 8  # unasked, CPU embeddings keep 4-bit state
     A.AdamW4bitFromTrainer._embedding_numels = embedding_numels
     try:
         return A.AdamW4bitFromTrainer(
@@ -75,9 +82,10 @@ def test_embedding_bits_routing(monkeypatch, kwargs, env, bits):
         monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", env)
+    monkeypatch.setattr(A, "_on_cuda", lambda params: True)  # the default on CUDA weights
     emb = torch.nn.Parameter(torch.randn(100, 128))
     lin = torch.nn.Parameter(torch.randn(64, 128))
-    opt = _make([emb, lin], (emb.numel(),), **kwargs)
+    opt = _make([emb, lin], (emb.numel(),), raw = True, **kwargs)
     assert opt.embedding_bits == bits
     emb.grad, lin.grad = torch.randn_like(emb), torch.randn_like(lin)
     opt.step()
@@ -301,8 +309,10 @@ def test_resume_8bit_checkpoint_at_4bit_requantizes():
     assert ((m4 - m8).norm() / m8.norm()).item() < 0.2  # 4-bit NF4 m: ~10%
 
 
-def test_parallel_planner_prices_8bit_embedding_state():
+def test_parallel_planner_prices_8bit_embedding_state(monkeypatch):
     from types import SimpleNamespace
+
+    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)  # priced as on CUDA
 
     from unsloth import parallel_auto as P
 
@@ -399,6 +409,8 @@ def test_torch_adam_resumes_8bit_embedding_state():
 
 def test_offload_credit_check_prices_8bit_embedding_state(monkeypatch):
     from types import SimpleNamespace
+
+    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)  # priced as on CUDA
 
     from unsloth import parallel_auto as P
 
@@ -532,3 +544,70 @@ def test_bitsandbytes_32bit_state_loads_as_dense_moments():
     p.grad = torch.randn_like(p)
     opt.step()
     assert torch.isfinite(p).all()
+
+
+@pytest.mark.parametrize(
+    "kwargs, env, bits", [({}, None, 4), ({}, "8", 8), ({"embedding_bits": 8}, None, 8)]
+)
+def test_cpu_embeddings_keep_4bit_state_unless_asked(monkeypatch, kwargs, env, bits):
+    """No native CPU 8-bit step: only an explicit request gives CPU embeddings 8-bit state."""
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", env)
+    emb = torch.nn.Parameter(torch.randn(100, 128))
+    opt = _make(emb, (emb.numel(),), raw = True, **kwargs)
+    assert opt.embedding_bits == bits
+    emb.grad = torch.randn_like(emb)
+    opt.step()
+    assert ("state1" if bits == 8 else "m_codes") in opt.state[emb]
+
+
+def test_load_keeps_the_saved_group_state_bits_when_unset():
+    torch.manual_seed(5)
+    p = torch.nn.Parameter(torch.randn(32, 256))
+    opt = A.AdamW4bit([{"params": [p], "optim_bits": 32}], lr = 1e-3)
+    p.grad = torch.randn_like(p)
+    opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([{"params": [q]}], lr = 1e-3)
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
+    assert opt2.param_groups[0]["optim_bits"] == 32
+    assert torch.equal(opt2.state[q]["exp_avg"], opt.state[p]["exp_avg"])
+
+
+def test_bitsandbytes_wrapped_state_loads():
+    """bitsandbytes >= 0.48 nests each entry's state under __bnb_optimizer_quant_state__."""
+    p, opt, m, v = _stepped_8bit_state()
+    bias = torch.nn.Parameter(torch.randn(128))
+    sd = opt.state_dict()
+    entry = sd["state"][0]
+    sd["state"] = {
+        0: {"step": entry["step"], A._BNB_WRAPPED: {k: t for k, t in entry.items() if k != "step"}},
+        1: {
+            "step": entry["step"],
+            A._BNB_WRAPPED: {"state1": torch.randn(128) * 1e-3, "state2": torch.rand(128) * 1e-6},
+        },
+    }
+    sd["param_groups"][0]["params"] = [0, 1]
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = _make([q, bias], (q.numel(),))
+    opt2._use_triton = False
+    opt2.load_state_dict(sd)
+    assert torch.equal(opt2.state[q]["state1"], opt.state[p]["state1"])
+    assert "exp_avg" in opt2.state[bias]
+    q.grad, bias.grad = torch.randn_like(q), torch.randn_like(bias)
+    opt2.step()
+    assert torch.isfinite(q).all() and torch.isfinite(bias).all()
+
+
+def test_planner_prices_cpu_embeddings_at_4bit_without_cuda(monkeypatch):
+    from unsloth.optimizers.state_size import _adamw_4bit_options
+
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    model = torch.nn.Module()
+    model.emb = torch.nn.Embedding(100, 128)
+    model.get_input_embeddings = lambda: model.emb
+    assert _adamw_4bit_options(None, model, None)[2] == 4
+    assert _adamw_4bit_options(None, model, {"embedding_bits": 8})[2] == 8
