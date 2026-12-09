@@ -2578,6 +2578,22 @@ def test_mlx_vlm_image_injection_reuses_media_aliases(monkeypatch):
     assert captured[0][0]["content"] == [{"type": "image_url"}]
 
 
+def test_mlx_audio_turns_start_at_the_first_user_turn():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, captured = MLXInferenceBackend(), []
+    backend._model, backend._is_vlm, backend._reads_audio = object(), True, lambda: True
+    backend._generate_vlm = lambda messages, *_a, **_kw: captured.append(messages) or iter(())
+    clip = {"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}
+    sent = [{"role": "system", "content": "s"}, {"role": "assistant", "content": "Hello"}, clip]
+    list(backend.generate_chat_response(sent, audios = [[0.0]]))
+    assert captured == [[sent[0], clip]]
+    backend._reads_vision, backend._processor = True, None  # with a picture, and when counting
+    list(backend.generate_chat_response(sent, image = object(), audios = [[0.0]]))
+    assert [m["role"] for m in captured[-1]] == ["system", "user"]
+    assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
+
+
 def test_mlx_vlm_model_config_prefers_config_with_model_type():
     from core.inference.mlx_inference import _mlx_vlm_model_config
 
@@ -10757,6 +10773,8 @@ def test_a_text_load_whose_engine_cannot_batch_says_so_before_it_commits(monkeyp
         {"images_base64": ["AAAA"]},
         {"videos": ["AAAAGGZ0eXBtcDQy"]},
         {"videos_base64": ["AAAAGGZ0eXBtcDQy"]},
+        {"audios": [object()]},
+        {"audio_clips": [b"\0\0\0\0"]},
     ),
 )
 def test_a_reply_the_batch_cannot_serve_decodes_alone(monkeypatch, extra):
@@ -13334,6 +13352,12 @@ def test_mlx_vlm_a_video_turn_releases_retained_snapshots(monkeypatch):
 
     assert list(backend._generate_vlm(*args, _adapter_state = False, videos = [_CLIP_B64])) == ["ok"]
     assert released == [True]
+    backend._reads_vision = False  # an audio model without vision: mlx-vlm must see the clip
+    heard = [{"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}]
+    assert list(backend._generate_vlm(heard, *args[1:], _adapter_state = False, audios = [[0.0]]))
+    assert "input_ids" not in streams[-1][1] and streams[-1][1]["audio"] == [[0.0]]
+    backend._count_media_prompt_tokens = lambda *_a: 99  # clips expand past their placeholder
+    assert backend._count_prompt_tokens("p", audio = [[0.0]]) == 99
 
 
 def test_mlx_vlm_an_unset_budget_is_capped_for_a_video_turn(monkeypatch):
@@ -13847,6 +13871,19 @@ def test_a_string_only_template_renders_image_turns_with_the_image_token():
     backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE, image_token = None)
     with pytest.raises(TypeError):
         backend._render_vlm_prompt(turns, [object()])
+
+    # A clip flattens to the model's audio token, on its own turn, one per clip.
+    backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE)
+    backend._processor.audio_token = "<|audio|>"
+    heard = [{"role": "user", "content": [{"type": "text", "text": "Hear"}, {"type": "audio"}]}]
+    prompt, _, _ = backend._render_vlm_prompt([*heard, *turns[1:]], None, audios = [object()])
+    assert prompt == "[INST] Hear\n<|audio|> [/INST]Red.</s>[INST] Sure? [/INST]"
+    assert backend._renders_chat_audio()
+    backend._processor.audio_token = None
+    assert not backend._renders_chat_audio()
+    backend._processor.audio_token = "<|audio|>"
+    with pytest.raises(RuntimeError, match = "1 structured audio item"):
+        backend._render_vlm_prompt(heard, None)
 
 
 def _sampling_release(monkeypatch, **utils_fields):

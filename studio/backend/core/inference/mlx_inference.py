@@ -46,6 +46,7 @@ from core.inference.chat_template_helpers import (
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
     coalesce_consecutive_user_turns,
+    count_structured_audios as _count_vlm_audios,
     count_structured_images as _count_vlm_images,
     count_structured_videos as _count_vlm_videos,
     detect_reasoning_channel_markers,
@@ -2445,6 +2446,9 @@ def _render_registered_vlm_prompt(
 # Rate the chat route decodes uploads to; mlx-vlm does not resample arrays.
 _AUDIO_INPUT_SAMPLE_RATE = 16000
 _AUDIO_PROBE_MESSAGES = [{"role": "user", "content": "audio"}]
+_CHAT_AUDIO_PROBE = [
+    {"role": "user", "content": [{"type": "text", "text": "audio"}, {"type": "audio"}]}
+]
 # Same turn with and without an image part, so a diff isolates the image marker.
 _IMAGE_PROBE_MESSAGES = [
     {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "hi"}]}
@@ -3975,10 +3979,14 @@ def _audio_marker_survives(processor, model):
         return False
 
 
-def _image_placeholder(tokenizer, processor):
-    """The model's own image placeholder, when it names one."""
+def _image_placeholder(
+    tokenizer,
+    processor,
+    attr = "image_token",
+):
+    """The model's own image (or ``attr``) placeholder, when it names one."""
     for source in (processor, tokenizer):
-        token = getattr(source, "image_token", None)
+        token = getattr(source, attr, None)
         if isinstance(token, str) and token:
             return token
     return None
@@ -5699,6 +5707,8 @@ def _request_batch_gap(request):
     """What a reply asks for that only the one-at-a-time decode serves, or None."""
     if request.get("images") or request.get("images_base64"):
         return "a reply replays tool images"
+    if request.get("audios") or request.get("audio_clips"):
+        return "a reply carries an audio clip"
     if request.get("n_probs"):
         return "a reply reports token probabilities"
     if request.get("forced_tools"):
@@ -6604,6 +6614,12 @@ class _VisionBatchSession:
             self._held.close()
 
 
+def _from_first_user_turn(messages):
+    # Strict templates (Gemma 3n) refuse an assistant first; the audio-input path dropped it too.
+    first = next((i for i, m in enumerate(messages) if m.get("role") == "user"), 0)
+    return [m for i, m in enumerate(messages) if i >= first or m.get("role") == "system"]
+
+
 class MLXInferenceBackend:
     def __init__(self):
         self.models = {}
@@ -7190,6 +7206,18 @@ class MLXInferenceBackend:
                 release(self._model)
         self._inference_only = False
 
+    def _reads_audio(self):
+        # Set at load only for a verified tower whose chat template has a place for a clip.
+        entry = self.models.get(self.active_model_name) or {}
+        return self._is_vlm and bool(entry.get("chat_audio"))
+
+    def _renders_chat_audio(self):
+        # mlx-vlm's audio probe renders with its own renderer; chat renders with the model's template.
+        try:
+            return bool(self._render_vlm_prompt(_CHAT_AUDIO_PROBE, None, audios = [None])[0])
+        except Exception:
+            return False
+
     def _generation_scopes(self, *call):
         """Zoo's scopes for a generation of this load, under its Int8 Prefill decision. Nested in
         _prefill_decision_scopes, which stays outermost."""
@@ -7446,7 +7474,7 @@ class MLXInferenceBackend:
         videos = None,
     ):
         """Prompt length as generation tokenizes it; vision models follow mlx_vlm's marker rule."""
-        if not self._reads_vision_input():
+        if not self._reads_vision_input() and not (audio or videos):
             return len(self._encode_prompt(prompt))
         expanded = self._count_media_prompt_tokens(prompt, images, audio, videos)
         if expanded is not None:
@@ -8208,6 +8236,9 @@ class MLXInferenceBackend:
         }
         # Capture chat_template_info for the worker IPC reply and route capability classification.
         self._populate_chat_template_info(model_name, native_template, renderer_flags)
+        self.models[model_name]["chat_audio"] = (
+            _audio_type == "audio_vlm" and self._renders_chat_audio()
+        )
 
         # The worker owns fixed base weights until unload; adapter requests stay scoped.
         if not is_lora:
@@ -8591,8 +8622,10 @@ class MLXInferenceBackend:
         image,
         video = 0,
         images = (),
+        audios = None,
     ):
         """The turns this request renders, whichever way its reply is decoded."""
+        messages = _from_first_user_turn(messages) if audios else messages
         if (self._is_vlm or self._reads_vision_input()) and (image is not None or video):
             from core.inference.chat_template_helpers import (
                 chat_render_target as _chat_render_target,
@@ -8614,6 +8647,8 @@ class MLXInferenceBackend:
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
+            if audios:
+                full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         return full_messages
 
     def count_chat_tokens(
@@ -8627,14 +8662,17 @@ class MLXInferenceBackend:
         preserve_thinking = None,
         images = None,
         computer_use = False,
+        audios = None,
     ) -> int:
         """Prompt tokens this model would receive for these messages. Renders and tokenizes exactly
-        as generation does."""
+        as generation does. ``audios`` are the clips the messages' audio parts carry, in order."""
         if self._model is None:
             raise RuntimeError("No model loaded")
+        if audios and not self._reads_audio():
+            raise RuntimeError("The loaded model does not read audio.")
         images = list(images or ())
         full_messages = self._conversation_to_render(
-            messages, system_prompt, images or None, images = images
+            messages, system_prompt, images or None, images = images, audios = audios
         )
 
         if self._is_vlm:
@@ -8642,13 +8680,14 @@ class MLXInferenceBackend:
             prompt, _target, _markers = self._render_vlm_prompt(
                 full_messages,
                 images or None,
+                audios = audios,
                 tools = tools,
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
             )
             with self._screenshot_processor(computer_use):
-                return self._count_prompt_tokens(prompt, images)
+                return self._count_prompt_tokens(prompt, images, audio = audios or None)
 
         render_result = self._render_text_prompt(
             full_messages,
@@ -8728,7 +8767,9 @@ class MLXInferenceBackend:
         videos = None,
         computer_use = False,
         forced_tools = None,
+        audios = None,
     ) -> Generator[str, None, None]:
+        """``audios`` are 16 kHz clips for the messages' ``{"type": "audio"}`` parts, in order."""
         if self._model is None:
             raise RuntimeError("No model loaded")
         if forced_tools:
@@ -8738,6 +8779,8 @@ class MLXInferenceBackend:
             response_format = pick_forced_tools(
                 forced_tools.get("names"), tools, forced_tools.get("parallel", True)
             )
+        if audios and not self._reads_audio():
+            raise RuntimeError("The loaded model does not read audio.")
         if videos:
             if not _mlx_vlm_decodes_video():
                 raise RuntimeError("The installed mlx-vlm does not read video.")
@@ -8747,6 +8790,7 @@ class MLXInferenceBackend:
         # Reset so a failed run cannot surface stale stats.
         self.last_generation_stats = None
 
+        messages = _from_first_user_turn(messages) if audios else messages
         full_messages = self._with_system_prompt(messages, system_prompt)
 
         # History first, the attachment last: MLX binds pixels to markers in order.
@@ -8793,6 +8837,9 @@ class MLXInferenceBackend:
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
+        elif audios:
+            # As above: strict templates (Gemma 3n) refuse two user turns in a row, and a clip has no fallback render.
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
             stream = self._generate_vlm(
@@ -8820,6 +8867,7 @@ class MLXInferenceBackend:
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
                 videos = videos,
+                audios = audios,
             )
         else:
             stream = self._generate_text(
@@ -9555,6 +9603,7 @@ class MLXInferenceBackend:
         images,
         *,
         videos = None,
+        audios = None,
         tools = None,
         enable_thinking = None,
         reasoning_effort = None,
@@ -9596,6 +9645,18 @@ class MLXInferenceBackend:
                 f"VLM conversation contains {structured_videos} structured video "
                 f"item(s) for {attached_videos} attached video(s)."
             )
+        attached_audios = len(audios or ())
+        structured_audios = sum(
+            _count_vlm_audios(message.get("content"))
+            for message in messages
+            if isinstance(message, dict)
+        )
+        if structured_audios != attached_audios:
+            raise RuntimeError(
+                f"VLM conversation contains {structured_audios} structured audio "
+                f"item(s) for {attached_audios} attached clip(s)."
+            )
+        audio_marker = _image_placeholder(self._tokenizer, self._processor, "audio_token")
         prompt = None
         has_tool_history = _vlm_messages_have_tool_history(messages)
         prompt_error = None
@@ -9609,6 +9670,7 @@ class MLXInferenceBackend:
                 preserve_thinking = preserve_thinking,
                 continue_final_message = continue_final_message,
                 image_marker = _image_placeholder(self._tokenizer, self._processor),
+                audio_marker = audio_marker,
             )
         except Exception as exc:
             if images is None or has_tool_history:
@@ -9622,12 +9684,18 @@ class MLXInferenceBackend:
                 f"VLM chat template returned {prompt_issue} and cannot be recovered "
                 "without dropping tool-call history."
             ) from prompt_error
-        if prompt_issue and attached_videos:
-            # mlx-vlm's registered renderers take image and audio counts only.
+        if prompt_issue and (attached_videos or attached_audios):
+            # mlx-vlm's registered renderers place clips on the newest turn, not where they were sent.
             raise RuntimeError(
                 f"VLM chat template returned {prompt_issue} and cannot be recovered "
-                "for a video turn."
+                f"for {'a video' if attached_videos else 'an audio'} turn."
             ) from prompt_error
+        # The processor binds each clip to one placeholder, in order.
+        if attached_audios and audio_marker and prompt.count(audio_marker) != attached_audios:
+            raise RuntimeError(
+                f"VLM chat template marked {prompt.count(audio_marker)} clip(s) for "
+                f"{attached_audios} attached."
+            )
 
         if images is not None and prompt_issue:
             if tools or any(
@@ -9706,7 +9774,15 @@ class MLXInferenceBackend:
             prompt, markers = recovered.prompt, recovered.reasoning_channel_markers
         return prompt, chat_target, markers
 
-    def _media_sized_generation(self, prompt, max_new_tokens, prompt_ids, images, videos):
+    def _media_sized_generation(
+        self,
+        prompt,
+        max_new_tokens,
+        prompt_ids,
+        images,
+        videos,
+        audios = None,
+    ):
         # Counted from a temp file (base64 is unreadable to the processor), discarded here.
         counted_clips = []
         try:
@@ -9718,8 +9794,9 @@ class MLXInferenceBackend:
                 max_new_tokens,
                 prompt_ids,
                 images = images,
+                audio = audios or None,
                 videos = counted_clips or None,
-                cap = UNSET_GENERATION_BUDGET if images or videos else None,
+                cap = UNSET_GENERATION_BUDGET if images or videos or audios else None,
             )
         finally:
             for counted_clip in counted_clips:
@@ -9976,6 +10053,7 @@ class MLXInferenceBackend:
         penalty_window = None,
         grammar = None,
         n_probs = 0,
+        audios = None,
     ):
         from mlx_vlm import stream_generate as vlm_stream
 
@@ -9989,6 +10067,7 @@ class MLXInferenceBackend:
                 messages,
                 images,
                 videos = videos or None,
+                audios = audios,
                 tools = tools,
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
@@ -10022,19 +10101,22 @@ class MLXInferenceBackend:
         )
         prepared_image_inputs = None
         sizing_ids = prompt_ids
-        if prompt_ids is None and images and not videos and self._expanded_image_context():
+        # A clip, like a video, is keyed by nothing its token ids show: no cache reuse, no expanded ids.
+        clips = bool(videos or audios)
+        if prompt_ids is None and images and not clips and self._expanded_image_context():
             prepared_image_inputs = _vlm_prepared_inputs(
                 self._model, self._processor, prompt, images
             )
             sizing_ids = range(int(prepared_image_inputs["input_ids"].shape[-1]))
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, sizing_ids, images, videos
+            prompt, max_new_tokens, sizing_ids, images, videos, audios
         )
         logger.info(
-            "VLM generating: prompt_len=%d, images=%d, videos=%d",
+            "VLM generating: prompt_len=%d, images=%d, videos=%d, audios=%d",
             len(prompt),
             len(images or ()),
             len(videos or ()),
+            len(audios or ()),
         )
         # generate_step expects temperature=; temp= is silently ignored (stuck at greedy)
         vlm_kwargs = dict(
@@ -10172,7 +10254,7 @@ class MLXInferenceBackend:
             vlm_kwargs["input_ids"] = mx.array([list(prompt_ids)])
             # As the text path and llama-server: control tokens are not reply text.
             vlm_kwargs["skip_special_tokens"] = True
-        elif not self._reads_vision_input():
+        elif not self._reads_vision_input() and not clips:
             # mlx-vlm adds special tokens by family, doubling a BOS the template already emitted.
             import mlx.core as mx
             vlm_kwargs["input_ids"] = mx.array([self._encode_prompt(prompt)])
@@ -10184,13 +10266,14 @@ class MLXInferenceBackend:
                 for processor in processors
             )
             or _vlm_generation_is_diffusion(self._model)
+            or audios
         ):
             draft = None
         session = self._vlm_prompt_cache_session(
             _adapter_state,
             images,
             prompt,
-            has_video = bool(videos),
+            has_video = clips,
             drafting = draft is not None,
             max_new_tokens = max_new_tokens,
             prepared_image_inputs = prepared_image_inputs,
@@ -10207,7 +10290,7 @@ class MLXInferenceBackend:
             vlm_kwargs.update(self._kv_quant_generate_kwargs())
             vlm_kwargs.update(self._prefill_step_kwargs())
         session_scope = session if session is not None else nullcontext()
-        if "input_ids" not in vlm_kwargs and not videos:
+        if "input_ids" not in vlm_kwargs and not clips:
             if prepared_image_inputs is not None:
                 vlm_kwargs.update(_vlm_generate_kwargs(prepared_image_inputs))
             elif draft is not None:
@@ -10230,13 +10313,17 @@ class MLXInferenceBackend:
                 ExitStack() as generation_scope,
                 session_scope,
             ):
-                if session is None and (images or videos):
+                if session is None and (images or clips):
                     # Free headroom for the vision pass under the lock; a video turn resumes no snapshot, so retained ones are pure occupancy
                     self._release_vlm_snapshots()
                 elif session is None:
                     self._release_held_vlm_snapshots()
                 generation_scope.enter_context(
-                    self._generation_scopes("vision", *(() if draft is None else ("speculative",)))
+                    self._generation_scopes(
+                        "vision",
+                        *(("audio",) if audios else ()),
+                        *(() if draft is None else ("speculative",)),
+                    )
                 )
                 spliced = generation_scope.enter_context(_spliced_columns(self._model))
                 final_response = None
@@ -10287,6 +10374,7 @@ class MLXInferenceBackend:
                                     self._processor,
                                     prompt,
                                     images,
+                                    **({"audio": list(audios)} if audios else {}),
                                     **vlm_kwargs,
                                 )
                             )

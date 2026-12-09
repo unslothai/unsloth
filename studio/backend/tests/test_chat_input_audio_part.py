@@ -542,7 +542,9 @@ def test_the_text_only_checkpoint_refusal_precedes_the_branch_that_consumes_audi
     """The text-only audio refusal must sit before the audio branch, which auto-switch-off skips."""
     source = Path(inference_route.__file__).read_text(encoding = "utf-8")
     branch = source.index('if payload.audio_base64 and not model_info.get("has_audio_input"):')
-    consume = source.index('if payload.audio_base64 and model_info.get("has_audio_input"):')
+    consume = source.index(
+        "# ── Audio INPUT path: decode WAV and route to audio input generation ──"
+    )
 
     assert branch < consume
     assert "cannot read audio input" in source[branch:consume]
@@ -1271,3 +1273,52 @@ def _fresh_prepared_audio_cache():
     inference_route._clear_prepared_audio_cache()
     yield
     inference_route._clear_prepared_audio_cache()
+
+
+def test_a_replayed_recording_is_marked_after_the_text_of_its_own_turn():
+    greeting = ({"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"})
+    replay = [m.model_dump() for m in _replay_request().messages]
+    payload = _request(*greeting, *replay)
+    _, chat, _ = inference_route._extract_content_parts(payload.messages)
+    marked = inference_route._mark_chat_audio(payload, chat)
+
+    listen, heard = {"type": "text", "text": "listen"}, {"type": "audio"}
+    assert marked[2]["content"] == [listen, heard]
+    assert marked[:2] + marked[3:] == chat[:2] + chat[3:]
+    # The picture owner turn keeps its marker once a clip has made it a part list.
+    owner = inference_route._mark_image_owner_turn(marked, 1)[2]["content"]
+    assert owner == [{"type": "image"}, listen, heard]
+    # Part lists keep their parts, and each recording on a turn gets its own marker.
+    replay[0]["content"].append(replay[0]["content"][1])
+    twice = _request(*greeting, *replay)
+    parted = [*chat[:2], {"role": "user", "content": [listen]}, *chat[3:]]
+    assert inference_route._mark_chat_audio(twice, parted)[2]["content"] == [
+        listen,
+        heard,
+        heard,
+    ]
+
+
+@pytest.mark.parametrize("mlx_chat", [True, False])
+def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, mlx_chat):
+    import numpy as np
+    from core.inference import local_model_resolver
+
+    monkeypatch.setattr(local_model_resolver, "_host_serves_mlx", lambda: True)
+    monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda clip: np.zeros(16000))
+    preflight = {
+        "clips": ["a", "b"],
+        "has_video": True,
+        "has_image": True,
+        "continue_final": True,
+        "mlx_chat": mlx_chat,
+    }
+    run = inference_route._preflight_audio_for_switch(preflight, target_is_gguf = False)
+    if mlx_chat:
+        asyncio.run(run)
+        assert len(preflight["decoded"]) == 2
+    else:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(run)
+        assert refused.value.detail == inference_route._AUDIO_VIDEO_INPUT_DETAIL

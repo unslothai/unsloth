@@ -13286,6 +13286,16 @@ def test_a_prior_turn_image_does_not_block_a_non_gguf_audio_switch(monkeypatch):
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda _b64: "pcm")
 
+    # On MLX a replay rides the chat, which reads every turn's picture: it is checked before the load.
+    monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
+    kw = {"audio_preflight": {"clips": ["ok"], "mlx_chat": True}, "require_audio_input": True}
+    bad = {"b64": "bm90IGFuIGltYWdl", "multiple": False}
+    switch = inference_route._maybe_auto_switch_model(
+        "org/Whisper", object(), "t", image_preflight = bad, **kw
+    )
+    with pytest.raises(HTTPException):
+        asyncio.run(switch)
+    assert calls == []
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/Whisper",
