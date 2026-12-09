@@ -239,6 +239,34 @@ def test_chunk_layout_stacks_experts_for_the_gram_path(monkeypatch):
     assert max(c[1] for c in M._chunk_layout(grads, None, gram = False)) == 2
 
 
+def test_gram_stack_cap_only_where_the_gram_path_can_run(monkeypatch):
+    """No kernel or fp16 accumulation: the usual cap. DDP replicas: the step lays out with the usual cap."""
+    M = _load()
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    cuda = torch.device("cuda", 0)
+    assert M._gram_stack_bytes(cuda, 768, 2048, torch.bfloat16) == M._GRAM_GPU_STACK_BYTES
+    matmul = torch.backends.cuda.matmul
+    monkeypatch.setattr(
+        torch.backends.cuda, "matmul", types.SimpleNamespace(allow_fp16_accumulation = True)
+    )
+    assert M._gram_stack_bytes(cuda, 768, 2048, torch.bfloat16) == 0
+    monkeypatch.setattr(torch.backends.cuda, "matmul", matmul)
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: None)
+    assert M._gram_stack_bytes(cuda, 768, 2048, torch.bfloat16) == 0
+    seen = []
+    monkeypatch.setattr(
+        M, "_chunk_layout", lambda grads, ns_dtype, gram = True: seen.append(gram) or []
+    )
+    monkeypatch.setattr(M, "_replica_ranks", lambda: True)
+    p = torch.nn.Parameter(torch.zeros(4, 8))
+    p.grad = torch.ones(4, 8)
+    M.UnslothMuon([p], lr = 1e-3).step()
+    assert seen and not any(seen), seen
+
+
 def test_planner_prices_work_gated_shapes(monkeypatch):
     """Memory planners price the Gram-space path down to _GRAM_GPU_MIN_SIDE rows on a work-gate card only."""
     M = _load()

@@ -647,9 +647,13 @@ def _gram_stack_bytes(device, m, n, dtype):
         return 0
     if os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return 0
+    if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+        return 0
     try:
         listed = _gram_gpu_min_work(device) is not None
         rows = _half_gram_rows(device)
+        if listed and _half_gram_kernel() is None:
+            return 0
     except Exception:
         return 0
     # Shapes already past the row gate keep their cap: bigger stacks of them measured slower (L4 2048 x 6144 +3%).
@@ -1733,7 +1737,11 @@ class UnslothMuon(torch.optim.Optimizer):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
 
         chunks = []
-        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(grads, self.ns_dtype):
+        # DDP replicas never take the Gram-space path (_use_gram_gpu), so they keep the usual cap.
+        layout_gram = not _replica_ranks()
+        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(
+            grads, self.ns_dtype, gram = layout_gram
+        ):
             alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
             chunk = []
             for i, e, k in layout:
@@ -2014,7 +2022,7 @@ class UnslothMuon(torch.optim.Optimizer):
             if mine:
                 placeholders = [_Matrix(shapes[i], device) for i in mine]
                 layout = (
-                    _chunk_layout(placeholders, self.ns_dtype)
+                    _chunk_layout(placeholders, self.ns_dtype, gram = not replicated)
                     if self.batched
                     else [
                         ([(j, None, 1)], 1, *shapes[i], device, dtype, stack_dtype)
