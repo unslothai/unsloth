@@ -181,7 +181,7 @@ def _gguf_packed_module():
     return _import_without_triton("models.gguf_packed")
 
 
-def _cpu_gguf_packed_load(kwargs):
+def _cpu_gguf_packed_load(kwargs, model_name = None):
     if not kwargs.get("gguf_packed"):
         kwargs.pop("gguf_packed", None)
         return None
@@ -192,6 +192,8 @@ def _cpu_gguf_packed_load(kwargs):
         load_in_fp8 = kwargs.get("load_in_fp8", False),
         qat_scheme = kwargs.get("qat_scheme"),
         token = kwargs.get("token"),
+        model_name = model_name,
+        revision = kwargs.get("revision"),
     )
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
@@ -332,7 +334,7 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
-    packed_load = _cpu_gguf_packed_load(kwargs)
+    packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")

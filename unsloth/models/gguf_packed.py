@@ -2125,6 +2125,8 @@ def check_gguf_packed_request(
     load_in_fp8 = False,
     qat_scheme = None,
     token = None,
+    model_name = None,
+    revision = None,
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
@@ -2168,11 +2170,70 @@ def check_gguf_packed_request(
         )
     reason = gguf_packed_supported()
     if reason is not None:
+        arch = _gguf_header_arch(
+            model_name, kwargs["gguf_file"], token, revision, kwargs.get("cache_dir")
+        )
+        if arch in ("inkling2", "inkling2_loop"):  # 5.18 cannot load it either, dense or packed
+            from ._transformers_minimum import transformers_minimum_error
+            raise transformers_minimum_error("Inkling 2", "5.24.0")
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
     return True
+
+
+def _read_gguf_arch(file):
+    # general.architecture from the header alone (older transformers lack a GGUF reader); converters write it first.
+    import struct
+
+    if file.read(4) != b"GGUF" or struct.unpack("<I", file.read(4))[0] < 2:
+        return None
+    _, kv_count = struct.unpack("<QQ", file.read(16))
+    scalar = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    for _ in range(min(kv_count, 16)):
+        key = file.read(struct.unpack("<Q", file.read(8))[0]).decode("utf-8", "replace")
+        kind = struct.unpack("<I", file.read(4))[0]
+        if kind == 8:
+            value = file.read(struct.unpack("<Q", file.read(8))[0])
+            if key == "general.architecture":
+                return value.decode("utf-8", "replace")
+        elif kind in scalar:
+            file.read(scalar[kind])
+        else:
+            return None  # an array before the architecture: give up
+    return None
+
+
+def _gguf_header_arch(
+    model_name,
+    gguf_file,
+    token = None,
+    revision = None,
+    cache_dir = None,
+):
+    """The GGUF's general.architecture, or None when it cannot be read cheaply (fails open)."""
+    if not isinstance(model_name, (str, os.PathLike)) or not isinstance(gguf_file, str):
+        return None
+    try:
+        name = os.fspath(model_name)
+        path = os.path.join(name, gguf_file)
+        if not os.path.isfile(path):
+            from huggingface_hub import try_to_load_from_cache
+            path = try_to_load_from_cache(name, gguf_file, cache_dir = cache_dir, revision = revision)
+        if isinstance(path, str) and os.path.isfile(path):
+            with open(path, "rb") as file:
+                return _read_gguf_arch(file)
+        if os.path.isdir(name):
+            return None
+        from huggingface_hub import HfFileSystem
+
+        # Ranged reads: only the header leaves the Hub.
+        remote = f"{name}@{revision}/{gguf_file}" if revision else f"{name}/{gguf_file}"
+        with HfFileSystem(token = token).open(remote, "rb", block_size = 1 << 16) as file:
+            return _read_gguf_arch(file)
+    except Exception:
+        return None
 
 
 # A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU.

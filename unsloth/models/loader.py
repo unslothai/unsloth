@@ -1677,6 +1677,8 @@ class FastLanguageModel(FastLlamaModel):
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
             token = token,
+            model_name = model_name,
+            revision = revision,
         )
         # The dense / packed choice is made: a FastModel delegation must not redo the host-fit switch.
         _gguf_dense = {"gguf_packed": False} if kwargs.get("gguf_file") and not _gguf_packed else {}
@@ -2805,6 +2807,8 @@ class FastModel(FastBaseModel):
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
             token = token,
+            model_name = model_name,
+            revision = revision,
         )
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
