@@ -30,12 +30,12 @@ test("a failed probe keeps the choice instead of hiding it", async () => {
   assert.equal(await anySandboxHasFiles(["thread-1"], probe), true);
 });
 
-test("the sidebar and the landing page hide the switch only once a chat is known file-less", async () => {
+test("both dialogs probe every pane deletion removes and hide the switch only once a chat is known file-less", async () => {
   const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
   const sidebar = await read("../src/components/app-sidebar.tsx");
-  assert.match(sidebar, /chatHasSandboxFiles\(/);
+  assert.match(sidebar, /collectItemThreadIds\([\s\S]{0,120}\.then\(chatHasSandboxFiles\)/);
   assert.match(sidebar, /kind === "chat" \|\|[\s\S]{0,80}deleteHasFiles !== false/);
   const landing = await read("../src/features/chat/chat-page.tsx");
-  assert.match(landing, /chatHasSandboxFiles\(/);
+  assert.match(landing, /collectItemThreadIds\([\s\S]{0,120}\.then\(chatHasSandboxFiles\)/);
   assert.match(landing, /deleteHasFiles !== false \? \(/);
 });

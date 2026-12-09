@@ -93,10 +93,7 @@ import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-ident
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
-import {
-  chatHasSandboxFiles,
-  getSidebarItemThreadIds,
-} from "./components/chat-row-menu";
+import { chatHasSandboxFiles } from "./components/chat-row-menu";
 import { chatLocalModelOptions } from "./local-model-options";
 import {
   type NativeIntent,
@@ -249,6 +246,7 @@ import {
 import {
   type SidebarItem,
   archiveChatItem,
+  collectItemThreadIds,
   deleteChatItem,
   renameChatItem,
   useChatSidebarItems,
@@ -2373,10 +2371,8 @@ function ProjectLanding({
         setConfirmingDelete(item);
         const probe = ++deleteProbeRef.current;
         setDeleteHasFiles(null);
-        const threadIds = getSidebarItemThreadIds(item);
-        void chatHasSandboxFiles(
-          threadIds.length > 0 ? threadIds : [item.id],
-        )
+        void collectItemThreadIds([item])
+          .then(chatHasSandboxFiles)
           .then((hasFiles) => {
             if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
           })

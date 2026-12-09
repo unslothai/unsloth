@@ -222,7 +222,7 @@ export async function renameChatItem(
   );
 }
 
-async function collectItemThreadIds(
+export async function collectItemThreadIds(
   items: SidebarItem[],
   args: { includeArchived?: boolean } = {},
 ): Promise<string[]> {

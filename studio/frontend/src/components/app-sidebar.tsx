@@ -173,6 +173,7 @@ import {
 import {
   archiveChatItem,
   type ChatSleepTarget,
+  collectItemThreadIds,
   deleteChatItem,
   renameChatItem,
   type SidebarItem,
@@ -4161,17 +4162,9 @@ export function AppSidebar() {
     const probe = ++deleteProbeRef.current;
     setDeleteHasFiles(null);
     if (target.kind !== "chat" && target.kind !== "chats") return;
-    let ids: string[];
-    if (target.kind === "chat") {
-      const threadIds = getSidebarItemThreadIds(target.item);
-      ids = threadIds.length > 0 ? threadIds : [target.item.id];
-    } else {
-      ids = target.items.flatMap((item) => {
-        const threadIds = getSidebarItemThreadIds(item);
-        return threadIds.length > 0 ? threadIds : [item.id];
-      });
-    }
-    void chatHasSandboxFiles(ids)
+    // The same membership deletion uses, so archived compare panes are probed too.
+    void collectItemThreadIds(target.kind === "chat" ? [target.item] : target.items)
+      .then(chatHasSandboxFiles)
       .then((hasFiles) => {
         if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
       })
