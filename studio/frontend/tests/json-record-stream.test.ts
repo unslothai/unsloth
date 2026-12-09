@@ -509,3 +509,26 @@ test("a Studio backup parses the same at every chunk size, and a cut one is repo
   assert.deepEqual(records, []);
   assert.equal(malformed, 1);
 });
+
+test("the file is closed when an import stops early or a backup is damaged", async () => {
+  const backup = JSON.stringify({ exportedAt: "x", version: 1, threads: [] }, null, 2);
+  for (const [text, stopEarly] of [
+    [`${backup}\n{"a":1}\n{"b":2}`, true],
+    [backup.slice(0, -5), false],
+    ['{"a":1}\n{"b":2}', true],
+  ] as const) {
+    let closed = false;
+    async function* source() {
+      try {
+        for (let i = 0; i < text.length; i += 4) yield { text: text.slice(i, i + 4), bytes: 4 };
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const record of streamJsonRecords(source())) {
+      assert.ok(record);
+      if (stopEarly) break;
+    }
+    assert.ok(closed, text);
+  }
+});

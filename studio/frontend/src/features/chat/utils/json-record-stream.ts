@@ -129,9 +129,14 @@ async function* replay(
   head: TextChunk[],
   rest: AsyncIterator<TextChunk>,
 ): AsyncGenerator<TextChunk> {
-  yield* head;
-  for (let next = await rest.next(); !next.done; next = await rest.next()) {
-    yield next.value;
+  try {
+    yield* head;
+    for (let next = await rest.next(); !next.done; next = await rest.next()) {
+      yield next.value;
+    }
+  } finally {
+    // Closing the file's reader is what for-await did before the head was peeked.
+    await rest.return?.();
   }
 }
 
@@ -262,7 +267,12 @@ export async function* streamJsonRecords(
     opening += next.value.text;
   }
   if (STUDIO_BACKUP_START.test(opening)) {
-    yield* studioBackupRecords(replay(head, source), options);
+    const rest = replay(head, source);
+    try {
+      yield* studioBackupRecords(rest, options);
+    } finally {
+      await rest.return(undefined);
+    }
     return;
   }
   chunks = replay(head, source);
