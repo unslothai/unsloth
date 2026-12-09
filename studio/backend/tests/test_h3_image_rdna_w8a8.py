@@ -165,7 +165,6 @@ def test_explicit_int8_on_a_windows_rocm_card_needs_no_torchao(monkeypatch):
         "int8 requested",
     )
     assert h3i.explicit_scheme_refusal("int8", "cuda") is None
-    # fp8 still needs torchao there; Auto without a reachable hosted file keeps bf16
     assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 100.0)[0] is None
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0)[0] is None
     assert h3i.explicit_scheme_refusal("fp8", "cuda") is not None
@@ -191,8 +190,6 @@ def test_preflight_never_runs_the_allocating_probe(monkeypatch):
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 @pytest.mark.parametrize("vram", [120.0, 107.1])
 def test_auto_takes_int8_w8a8_by_default_on_gfx1151(monkeypatch, stubbed, vram):
-    """gfx1151 2048x2048: the bf16 DiT runs 8.3 s/step against 6.6 for the RDNA W8A8 route, so Auto takes int8 even
-    where bf16 fits, on Linux and under the Windows torchao stub."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, stubbed)
     assert R.RDNA_H3_IMAGE_AUTO_MEASURED is True
@@ -201,7 +198,6 @@ def test_auto_takes_int8_w8a8_by_default_on_gfx1151(monkeypatch, stubbed, vram):
     assert (
         h3i.resolve_dit_scheme("auto", device = "cuda", vram_gb = vram, hosted_int8 = True)[0] == "int8"
     )
-    # explicit requests are untouched
     assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = vram) == ("int8", "int8 requested")
     assert h3i.resolve_dit_scheme("bf16", device = "cuda", vram_gb = vram, hosted_int8 = True)[0] is None
 
@@ -217,7 +213,6 @@ def test_auto_opt_out_keeps_the_bf16_pick_on_gfx1151(monkeypatch, stubbed):
 
 
 def test_auto_under_the_stub_without_the_route_keeps_bf16(monkeypatch):
-    """A failed kernel probe or a kill switch under the Windows stub: Auto keeps bf16, never int8 it cannot read."""
     _fake_rocm(monkeypatch, probe = False)
     _stub_torchao(monkeypatch, True)
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
@@ -258,7 +253,6 @@ def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch, arch, s
         assert (
             h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 16.0, hosted_int8 = True)[0] == "int8"
         )
-    # no Hub lookup for the hosted file on a card the route never takes
     assert h3i._rdna_auto_may_apply(None, "cuda") is False
     assert calls == []
 
@@ -829,7 +823,6 @@ def test_the_download_plan_never_runs_the_allocating_probe(monkeypatch):
 
 
 def test_the_torchao_stub_looks_up_the_hosted_int8_file_for_auto(monkeypatch):
-    """Under the Windows stub Auto reads the hosted file natively, so the lookup runs there too, without a probe."""
     calls = []
     _fake_rocm(monkeypatch, calls = calls)
     _stub_torchao(monkeypatch, True)
@@ -891,8 +884,6 @@ def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_
 def test_an_auto_pick_whose_hosted_read_fails_keeps_the_fit_pick(
     monkeypatch, release, tmp_path, torchao
 ):
-    """Auto took int8 for the native read only: an unreadable hosted file loads the bf16 DiT, not the torchao build
-    (24.5 s/step on gfx1151) and, under the Windows stub, no refusal."""
     monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
     monkeypatch.setattr(h3i, "_auto_scheme_by_fit", lambda *a, **k: (None, "auto: bf16 fits"))
     torchao_loads: list = []
@@ -915,7 +906,6 @@ def test_an_auto_pick_whose_hosted_read_fails_keeps_the_fit_pick(
 def test_an_explicit_int8_whose_hosted_read_fails_keeps_the_torchao_build(
     monkeypatch, release, tmp_path
 ):
-    """Only an Auto pick falls back: an explicit int8 request keeps its torchao int8 load as before."""
     monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
     torchao_loads: list = []
     try:
@@ -934,8 +924,7 @@ def test_an_explicit_int8_whose_hosted_read_fails_keeps_the_torchao_build(
 
 
 def test_other_families_keep_their_rocm_auto_tables():
-    """The H3-Image Auto rung is family-local: the shared ROCm AUTO W8A8 table (and the explicit one) is unchanged,
-    and the shared hosted int8 route still never changes AUTO for any family."""
+    """The H3-Image Auto rung is family-local: the shared ROCm AUTO and explicit W8A8 tables stay as they are."""
     from core.inference import diffusion_transformer_quant as dtq
     from core.inference.diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 

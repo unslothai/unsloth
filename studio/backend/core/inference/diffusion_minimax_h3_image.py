@@ -4412,9 +4412,7 @@ def _rdna_auto_reason_text() -> str:
 
 
 def _rdna_auto_may_apply(requested: Optional[str], device: Any = None) -> bool:
-    """Auto on ROCm with the RDNA route on (Linux or the Windows torchao stub): only then is the hosted int8 Hub
-    lookup worth making. ``device``: also require the route on that card (a measured arch, no kill switch; no probe),
-    so an unmeasured ROCm card makes no lookup."""
+    """Auto on ROCm with the route on; with ``device``, also a measured card (no probe): gates the Hub lookup."""
     if (requested or "auto").strip().lower() in (*QUANT_SCHEMES, "bf16", "none", "off", "dense"):
         return False
     try:
@@ -6882,8 +6880,7 @@ def load_minimax_h3_image_pipeline(
                     "bytes_read": 0,
                 }
             elif scheme_reason == _rdna_auto_reason_text():
-                # Auto took int8 for this read only: an unreadable file keeps the fit pick, not the torchao build
-                # (24.5 s/step on gfx1151) nor, under the Windows stub, a refusal
+                # Auto's int8 was for the native read only: keep the fit pick, not the torchao build (24.5 s/step).
                 te_gb_now = (
                     te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
                 )
