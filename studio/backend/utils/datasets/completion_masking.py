@@ -85,13 +85,7 @@ _SPLITS = ("train_dataset", "eval_dataset")
 
 
 def _forged_marker_finder(inner, instruction, response):
-    """Positions of marker openers that sit inside message content, else None when markers are text.
-
-    A chat template opens a turn at the row start or right after a special token (the previous turn's
-    end, bos, a tool block); text a message brings along, e.g. a tool output quoting
-    ``<|turn>user``, tokenizes to the same special id but follows ordinary text or sits inside a
-    closed tool result, and must not split turns.
-    """
+    """Return find(ids) for openers in message text (after ordinary text or in a tool response), else None."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
     openers = set()
@@ -147,8 +141,6 @@ def _forged_marker_finder(inner, instruction, response):
 
 
 def _ignore_forged_markers(train_fn, processor, inner, get_probe):
-    """Relabel rows whose message text holds marker tokens as if that text were plain."""
-
     def wrapped(trainer, **kwargs):
         labelled = {n for n in _SPLITS if "labels" in _split_columns(getattr(trainer, n, None))}
         masked = train_fn(trainer, **kwargs)
