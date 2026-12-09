@@ -1096,6 +1096,64 @@ def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
     assert payload.run_tools_locally is True
 
 
+class SearchesTheWeb(FakeProducer):
+    """Chat's tool loop: its stream carries the tool calls only as Studio's UI events."""
+
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        from fastapi.responses import StreamingResponse
+
+        await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        answer = "Python 3.15.2 is the latest release."
+        frames = [
+            {"choices": [{"index": 0, "delta": {"content": "Let me check."}}]},
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "arguments": {"query": "latest python release"},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "Title: Python 3.15.2\nURL: https://www.python.org/downloads/latest/\n"
+                "Snippet: Released today.",
+            },
+            {"choices": [{"index": 0, "delta": {"content": answer}}]},
+        ]
+        if not inference_routes._ui_stream_events_enabled(request):
+            frames = [frame for frame in frames if "type" not in frame]
+
+        async def chunks():
+            for frame in frames:
+                yield f"data: {json.dumps({'model': 'gemma-3', **frame})}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", SearchesTheWeb())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    assert answer.model == "gemma-3"
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, reply, source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["type"] == "tool-call" and search["toolName"] == "web_search"
+    assert search["args"] == {"query": "latest python release"}
+    assert "https://www.python.org/downloads/latest/" in search["result"]
+    assert reply == {"type": "text", "text": "Python 3.15.2 is the latest release."}
+    assert source["type"] == "source" and source["url"] == "https://www.python.org/downloads/latest/"
+    assert assistant["metadata"]["responseDetails"]["toolCalls"] == ["web_search"]
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools

@@ -12,7 +12,7 @@ import re
 import threading
 import uuid
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -79,6 +79,7 @@ class Answer:
     provider: Optional[dict] = None
     # The task chat's message the history ended on; the answer is saved under it.
     chat_parent_id: Optional[str] = None
+    steps: list[dict] = field(default_factory = list)
 
 
 @dataclass
@@ -769,6 +770,7 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
         "enabled_tools": ["web_search"] if web_search else [],
         "mcp_enabled": mcp_enabled,
         "permission_mode": "off",
+        "confirm_tool_calls": False,
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
@@ -815,6 +817,101 @@ async def _stamping_progress(
             await aclose()
 
 
+class _ToolSteps:
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.parts: list[dict] = []
+        self.text = ""
+        self._calls: dict[Any, dict] = {}
+
+    async def relay(self, lines: Any):
+        async for line in lines:
+            try:
+                event = json.loads(line[len("data:") :]) if line.startswith("data:") else None
+            except ValueError:
+                event = None
+            kind = event.get("type") if isinstance(event, dict) else None
+            if kind == "tool_start":
+                self._start(event)
+                continue
+            if kind == "tool_end":
+                call = self._calls.get(event.get("tool_call_id"))
+                if call is not None:
+                    call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                continue
+            if isinstance(event, dict):
+                for choice in event.get("choices") or []:
+                    self.text += (choice.get("delta") or {}).get("content") or ""
+            yield line
+
+    def _start(self, event: dict) -> None:
+        if self.text.strip():
+            self.parts.append({"type": "text", "text": self.text})
+        self.text = ""
+        name = str(event.get("tool_name") or "tool")
+        call_id = event.get("tool_call_id") or f"{name}-{len(self._calls)}"
+        args = event.get("arguments") if isinstance(event.get("arguments"), dict) else {}
+        call = {
+            "type": "tool-call",
+            "toolCallId": f"{call_id}:{self.run_id}",
+            "toolName": name,
+            "args": args,
+            "argsText": event.get("arguments_text") or json.dumps(args, ensure_ascii = False),
+        }
+        self._calls[event.get("tool_call_id") or call_id] = call
+        self.parts.append(call)
+
+
+def _tool_result(name: str, result: str) -> Any:
+    from core.inference import mcp_images, search_images
+
+    if name == "web_search":
+        text, images = search_images.split_images_envelope(result)
+        return {"text": text, "webImages": images} if images else result
+    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+        text, images = mcp_images.split_images(result)
+        return {"text": text, "images": images} if images else result
+    return result
+
+
+def _search_sources(parts: list[dict]) -> list[dict]:
+    from urllib.parse import urlparse
+
+    sources = []
+    for part in parts:
+        result = part.get("result")
+        if part.get("toolName") not in ("web_search", "web_fetch") or not result:
+            continue
+        text = result if isinstance(result, str) else result.get("text") or ""
+        for block in text.split("\n---\n"):
+            title = re.search(r"Title:\s*(.+)", block)
+            url = re.search(r"URL:\s*(.+)", block)
+            if not title or not url or urlparse(url[1].strip()).scheme not in ("http", "https"):
+                continue
+            snippet = re.search(r"Snippet:\s*(.+)", block)
+            source = {
+                "type": "source",
+                "sourceType": "url",
+                "id": url[1].strip(),
+                "url": url[1].strip(),
+                "title": title[1].strip(),
+            }
+            if snippet and snippet[1].strip():
+                source["metadata"] = {"description": snippet[1].strip()}
+            sources.append(source)
+    return sources
+
+
+async def _collected_reply(response: Any, model: str, steps: _ToolSteps) -> Any:
+    from routes.inference import _collect_chat_completion, _sse_data_lines
+
+    lines = _sse_data_lines(response.body_iterator)
+    try:
+        return await _collect_chat_completion(steps.relay(lines), model)
+    finally:
+        await lines.aclose()
+
+
 def _pins_local_model(model: Optional[str]) -> bool:
     from routes.inference import _connection_model_ref
     return bool(model) and _connection_model_ref(model) is None
@@ -840,7 +937,6 @@ async def generate_answer(
 
     from models.inference import ChatCompletionRequest
     from routes.inference import (
-        _chat_completion_from_connection_stream,
         _loaded_slot_ident,
         _relay_split_thinking,
         _responses_should_parse_think_markers,
@@ -938,6 +1034,9 @@ async def generate_answer(
                 raise RunFailed("timeout") from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            if tool_fields.get("tool_choice") != "none":
+                # The tool calls arrive only as Studio's stream events, as Chat receives them.
+                request.state.ui_stream_events = True
             if history and history[-1]["role"] == "user":
                 # Strict chat templates need alternating roles; the task prompt is a user turn.
                 history.append(
@@ -983,6 +1082,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
+            steps = _ToolSteps(run["id"])
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
@@ -1014,7 +1114,7 @@ async def generate_answer(
                             ),
                         )
                         cancelled = cancel_event.is_set()
-                        reply = await _chat_completion_from_connection_stream(reply, payload.model)
+                        reply = await _collected_reply(reply, payload.model, steps)
                         # The route sets the cancel event when an in-band error ends the stream.
                         serving["failed"] = not cancelled and int(reply.status_code) >= 400
                     if provider is None:
@@ -1098,7 +1198,7 @@ async def generate_answer(
         raise RunFailed(None, _error_text(data))
     choices = data.get("choices") or [{}]
     message = choices[0].get("message") or {}
-    content = message.get("content") or ""
+    content = steps.text if steps.parts else message.get("content") or ""
     if not content.strip():
         raise RunFailed("empty")
     return Answer(
@@ -1109,6 +1209,7 @@ async def generate_answer(
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
         chat_parent_id = chat_parent_id,
+        steps = steps.parts,
     )
 
 
@@ -1234,14 +1335,18 @@ def _answer_parts(
             "startedAt": started_at,
             "finishedAt": answered_at,
             "durationMs": answered_at - started_at,
-            "toolCalls": [],
+            "toolCalls": [
+                part["toolName"] for part in answer.steps if part["type"] == "tool-call"
+            ],
         },
     }
     if answer.reasoning.strip():
         parts.append({"type": "reasoning", "text": answer.reasoning})
         seconds = max(0, round((answered_at - started_at) / 1000))
         metadata.update(reasoningDuration = seconds, reasoningDurations = [seconds])
+    parts.extend(answer.steps)
     parts.append({"type": "text", "text": answer.content})
+    parts.extend(_search_sources(answer.steps))
     return parts, metadata
 
 
