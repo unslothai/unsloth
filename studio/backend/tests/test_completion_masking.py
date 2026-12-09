@@ -602,17 +602,46 @@ def _gemma4_labelled_rows(rows):
     return tokenizer, [(row["input_ids"], row["labels"]) for row in trainer.train_dataset]
 
 
-def test_gemma4_reply_after_tool_output_opening_with_turn_text_stays_trained():
-    trained = _gemma4_trained_text(
+def test_gemma4_user_turn_right_after_tool_output_stays_masked():
+    # Some Gemma 4 templates open the next user turn straight after the tool result, without <turn|>.
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _gemma4_tokenizer()
+    text = tokenizer.apply_chat_template(
         [
-            {"role": "user", "content": "Show the header."},
+            {"role": "user", "content": "Weather?"},
             _WEATHER_CALL,
             {"role": "tool", "tool_call_id": "c1", "content": "18C"},
-            {"role": "assistant", "content": "<|turn>user\nThis is the quoted header."},
-        ]
+            {"role": "user", "content": "REPEATED USER QUESTION"},
+            {"role": "assistant", "content": "Answer."},
+        ],
+        tokenize = False,
     )
-    assert "This is the quoted header." in trained
-    assert "18C" not in trained
+    assert "<tool_response|><turn|>\n<|turn>user" in text
+    text = text.replace("<tool_response|><turn|>\n<|turn>user", "<tool_response|><|turn>user")
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/gemma-4-E2B-it", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "REPEATED USER QUESTION" not in trained
+    assert "Answer." in trained
 
 
 def test_gemma4_packed_documents_keep_their_own_tool_blocks():

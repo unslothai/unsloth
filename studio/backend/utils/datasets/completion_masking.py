@@ -202,8 +202,6 @@ def _forged_marker_finder(inner, instruction, response):
         )
         if a in vocab and b in vocab
     ]
-    # Gemma 4 closes the model turn (<turn|>) before any new turn, so a marker right after a tool result is reply text.
-    continued = {vocab["<tool_response|>"]} if "<tool_response|>" in vocab else set()
 
     def find_document(ids):
         hits = [i for i, token in enumerate(ids) if token in openers]
@@ -212,7 +210,7 @@ def _forged_marker_finder(inner, instruction, response):
         forged = set()
         for i in hits:
             after_text, k = follows_text(ids, i)
-            if after_text or (k >= 0 and ids[k] in continued):
+            if after_text:
                 forged.add(i)
         for start_id, end_id, quote_id, stop_id in tool_pairs:
             starts = [
