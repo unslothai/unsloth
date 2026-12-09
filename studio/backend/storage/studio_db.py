@@ -1592,6 +1592,7 @@ _CONTENDED_BUSY_TIMEOUT_SECONDS = 30.0
 def reset_schema_state_for_tests() -> None:
     with _schema_lock:
         _schema_ready.clear()
+    sqlite_gate.forget_setup_state()
     close_settings_readers()
 
 
@@ -1621,7 +1622,10 @@ def get_connection(
                 except Exception:
                     conn.close()
                     raise
-    _apply_wal_synchronous(conn)
+    # Keyed on the file's inode: the journal_mode probe runs once per DB file per process.
+    _apply_wal_synchronous(
+        conn, sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None
+    )
     # main.py only keeps the owner's DB open, so a managed account would checkpoint on every close.
     if (
         _manage_keeper
