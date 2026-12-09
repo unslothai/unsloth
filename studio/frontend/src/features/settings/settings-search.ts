@@ -246,6 +246,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.library.cardSize",
     "settings.library.imageLayout",
     "settings.library.showCardDates",
+    "settings.library.showGalleryMetadata",
     "settings.library.imageInfoStamp",
     "settings.library.startTab",
     "settings.library.sort",

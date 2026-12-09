@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -18,11 +19,13 @@ export function VariationGroupRow({
   clips,
   open,
   selected,
+  showMetadata = true,
   onToggle,
 }: {
   clips: readonly AudioGalleryClip[];
   open: boolean;
   selected: boolean;
+  showMetadata?: boolean;
   onToggle: () => void;
 }) {
   const first = clips[0];
@@ -50,9 +53,14 @@ export function VariationGroupRow({
           <span title={first.prompt} className="truncate text-ui-13">
             {first.prompt}
           </span>
-          <span title={first.model} className="truncate text-ui-11p5 text-muted-foreground">
-            {variationLabel(clips.length)} · {audioModelLabel(first.model)}
-          </span>
+          <GalleryItemMetadata
+            layout="inline"
+            prefix={variationLabel(clips.length)}
+            model={first.model}
+            modelLabel={audioModelLabel(first.model)}
+            createdAt={first.created_at}
+            visible={showMetadata}
+          />
         </span>
         {/* Plain, not CLIP_ROW_DURATION: this row has no menu to make room for. */}
         <span className="shrink-0 font-mono text-ui-11p5 tabular-nums text-muted-foreground">

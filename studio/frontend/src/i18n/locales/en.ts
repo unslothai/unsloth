@@ -1403,6 +1403,8 @@ export const en = {
       square: "Square",
       showCardDates: "Show dates on cards",
       showCardDatesDescription: "Show when each file last changed.",
+      showGalleryMetadata: "Show model and time in galleries",
+      showGalleryMetadataDescription: "Show the model name and creation time on items in the Images, Video and Audio galleries.",
       browsingSection: "Browsing",
       startTab: "Open on",
       startTabDescription: "The tab the Library opens to.",
