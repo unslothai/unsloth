@@ -479,7 +479,6 @@ def test_windows_runs_the_logical_cpus_on_a_small_non_hybrid_smt_host(monkeypatc
     assert bk._default_threads() == 4
     _host(monkeypatch, cpus = 8, platform = "win32", windows = (4, False))
     assert bk._default_threads() == 8
-    # hybrid (P + E cores), no SMT, or more than 4 cores: one per core
     _host(monkeypatch, cpus = 16, platform = "win32", windows = (8, False))
     assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 20, platform = "win32", windows = (14, True))
@@ -590,9 +589,7 @@ def test_cpu_renders_keep_an_explicit_torch_thread_pool(monkeypatch, name):
     assert dd.apply_cpu_render_threads("cpu") == torch.get_num_threads() + 3
 
 
-# (platform, logical CPUs, physical cores, hybrid, affinity, cgroup quota, macOS fast cores) -> sd.cpp threads
 _TOPOLOGY_CASES = {
-    # SMT siblings pay only up to SD_CPP_CPU_SMT_MAX_CORES cores; larger parts run one thread per core
     "amd_16c32t_linux": (("linux", 32, 16, False, None, None, None), 16),
     "amd_16c32t_windows": (("win32", 32, 16, False, None, None, None), 16),
     "8c16t_linux": (("linux", 16, 8, False, None, None, None), 8),
@@ -601,19 +598,13 @@ _TOPOLOGY_CASES = {
     "4c8t_windows": (("win32", 8, 4, False, None, None, None), 8),
     "2c4t_linux": (("linux", 4, 2, False, None, None, None), 4),
     "1c2t_linux": (("linux", 2, 1, False, None, None, None), 2),
-    # Intel hybrid 8P (SMT) + 16E: one per core, as before (sd.cpp counts every core too)
     "intel_8p16e_linux": (("linux", 32, 24, True, None, None, None), 24),
     "intel_8p16e_windows": (("win32", 32, 24, True, None, None, None), 24),
-    # Apple M-series: the performance cores
     "apple_m3_max": (("darwin", 16, None, False, None, None, 12), 12),
     "apple_m4": (("darwin", 10, None, False, None, None, 4), 4),
-    # a 4-CPU cgroup quota on a 32 core / 64 thread host: the quota
     "quota4_of_64": (("linux", 64, 32, False, None, 4, None), 4),
-    # a taskset of 4 whole cores (8 CPUs) on that host: SMT inside the mask, as before
     "taskset_4c8t_of_64": (("linux", 64, 4, False, 8, None, None), 8),
-    # a taskset of 8 whole cores (16 CPUs) on that host: one per core
     "taskset_8c16t_of_64": (("linux", 64, 8, False, 16, None, None), 8),
-    # a 30.7-CPU quota on a 128 core / 256 thread host: never more than the quota
     "quota30_of_256": (("linux", 256, 128, False, None, 31, None), 31),
 }
 
@@ -633,6 +624,5 @@ def test_default_threads_per_topology(monkeypatch, case):
     )
     monkeypatch.setattr(bk, "_apple_performance_cores", lambda: fast)
     assert bk._default_threads() == expected
-    # UNSLOTH_CPU_THREADS stays the override everywhere
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "7")
     assert bk._default_threads() == 7
