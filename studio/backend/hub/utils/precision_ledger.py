@@ -103,17 +103,15 @@ def record_verified_folders(
     """Record the folders one verified job fetched at ``commit``. The caller holds the repo's
     ``studio-main.lock``; the latest-started job (highest ``sequence``) owns each folder.
 
-    When this publication moves ``refs/main`` off ``previous``, each folder there that readers
-    admitted a moment ago and no entry covers is recorded as it is on disk, so it stays readable."""
-    from hub.utils.mlx_variants import admitted_main_folders, is_complete_precision_checkpoint
-    from utils.paths.path_utils import is_appledouble_metadata
+    When this publication moves ``refs/main`` off ``previous``, each folder readers admitted
+    there a moment ago is recorded as it is on disk (see ``_bootstrap``), so it stays readable."""
+    from hub.utils.mlx_variants import is_complete_precision_checkpoint
 
     if not _COMMIT_SHA.fullmatch(commit or ""):
         return
     ledger = read_ledger(repo_dir)
-    changed = False
-    fetched = folder_files(expected_files)
-    for folder, files in fetched.items():
+    recorded = set()
+    for folder, files in folder_files(expected_files).items():
         # A Hub folder short of a shard verifies against its own plan but cannot load.
         if not is_complete_precision_checkpoint(repo_dir / "snapshots" / commit / folder):
             continue
@@ -125,24 +123,74 @@ def record_verified_folders(
             or (next_sequence is not None and current["sequence"] >= next_sequence)
         ):
             ledger[folder] = {"commit": commit, "sequence": sequence, "files": files}
-            changed = True
+            recorded.add(folder)
+    changed = bool(recorded)
     if previous and _COMMIT_SHA.fullmatch(previous) and repo_id:
-        old = repo_dir / "snapshots" / previous
-        for folder, path in admitted_main_folders(repo_id, repo_dir, old).items():
-            if folder in ledger and recorded_copy(repo_dir, folder, ledger[folder]) is not None:
-                continue
-            try:
-                files = sorted(
-                    [f"{folder}/{child.name}", child.stat().st_size, None]
-                    for child in path.iterdir()
-                    if child.is_file() and not is_appledouble_metadata(child)
-                )
-            except OSError:
-                continue
-            ledger[folder] = {"commit": previous, "sequence": 0, "files": files}
-            changed = True
-    if not changed:
+        changed = _bootstrap(ledger, repo_dir, previous, repo_id, skip = recorded) or changed
+    if changed:
+        _write_ledger(repo_dir, ledger)
+
+
+def _bootstrap(
+    ledger: dict,
+    repo_dir: Path,
+    previous: str,
+    repo_id: str,
+    skip = (),
+) -> bool:
+    """Record, as it stands, each folder readers admit at ``previous``: readers rank refs/main's copy
+    above an older entry, so the entry follows it (keeping its sequence for job ordering)."""
+    from hub.utils.mlx_variants import admitted_main_folders
+    from utils.paths.path_utils import is_appledouble_metadata
+
+    changed = False
+    old = repo_dir / "snapshots" / previous
+    for folder, path in admitted_main_folders(repo_id, repo_dir, old).items():
+        current = ledger.get(folder)
+        if folder in skip or (
+            current is not None
+            and current["commit"] == previous
+            and recorded_copy(repo_dir, folder, current) is not None
+        ):
+            continue
+        try:
+            files = sorted(
+                [f"{folder}/{child.name}", child.stat().st_size, None]
+                for child in path.iterdir()
+                if child.is_file() and not is_appledouble_metadata(child)
+            )
+        except OSError:
+            continue
+        sequence = current["sequence"] if current is not None else 0
+        ledger[folder] = {"commit": previous, "sequence": sequence, "files": files}
+        changed = True
+    return changed
+
+
+def preserve_main_folders(repo_dir: Path, repo_id: str) -> None:
+    """Before a move of ``refs/main`` outside the publication journal (a load-time fetch),
+    record the folders readers admit there so they stay readable once it moves."""
+    from huggingface_hub.utils import WeakFileLock
+
+    ref = repo_dir / "refs" / "main"
+    try:
+        if not _COMMIT_SHA.fullmatch(ref.read_text(encoding = "utf-8").strip()):
+            return
+    except (OSError, UnicodeError):
         return
+    lock_dir = repo_dir.parent / ".locks" / repo_dir.name
+    lock_dir.mkdir(parents = True, exist_ok = True)
+    with WeakFileLock(lock_dir / "studio-main.lock"):
+        try:
+            previous = ref.read_text(encoding = "utf-8").strip()
+        except (OSError, UnicodeError):
+            return
+        ledger = read_ledger(repo_dir)
+        if _COMMIT_SHA.fullmatch(previous) and _bootstrap(ledger, repo_dir, previous, repo_id):
+            _write_ledger(repo_dir, ledger)
+
+
+def _write_ledger(repo_dir: Path, ledger: dict) -> None:
     path = ledger_path(repo_dir)
     path.parent.mkdir(parents = True, exist_ok = True)
     tmp = path.parent / f".{LEDGER_NAME}.{uuid.uuid4().hex}.tmp"

@@ -229,6 +229,7 @@ def test_gguf_listing_is_answered_without_asking_for_mlx_folders(monkeypatch):
 
 def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
     from hub.utils import mlx_variants
+    from hub.utils.download_manifest import ExpectedFile, write_manifest
 
     snapshot = tmp_path / "snapshots" / "abc"
     calls = []
@@ -248,6 +249,7 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mlx_variants, "cached_precision_folder", lambda repo, folder: None)
     monkeypatch.setattr("huggingface_hub.snapshot_download", _snapshot_download)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")  # offline, a fetch still loads an index-less copy
     path = mlx_variants.download_precision_folder(_REPO, "6-bit", None)
     assert path == str(snapshot / "6-bit")
     assert calls == [(_REPO, ["6-bit/*"])]
@@ -256,12 +258,17 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
     monkeypatch.setattr("huggingface_hub.snapshot_download", lambda *a, **k: str(snapshot))
     with pytest.raises(FileNotFoundError):
         mlx_variants.download_precision_folder(_REPO, "6-bit", None)
+    meta = dict(hub_cache = tmp_path.parent, commit_hash = "abc", metadata_derived = True)
+    write_manifest("model", _REPO, "6-bit", [ExpectedFile("6-bit/tokenizer.json", 9)], **meta)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", _snapshot_download)
+    with pytest.raises(FileNotFoundError):
+        mlx_variants.download_precision_folder(_REPO, "6-bit", None)
 
     monkeypatch.setattr(
         mlx_variants, "cached_precision_folder", lambda repo, folder: snapshot / folder
     )
     assert mlx_variants.download_precision_folder(_REPO, "6-bit", None) == str(snapshot / "6-bit")
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
@@ -820,11 +827,13 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
             metadata_derived = True,
         )
     assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
-    # An entry whose copy is gone must not keep the refs/main copy from being recorded.
+    # An older entry, even one whose copy still verifies, yields to the refs/main copy.
+    (old.parents[1] / ("c" * 40) / "6-bit").mkdir(parents = True)
+    (old.parents[1] / ("c" * 40) / "6-bit" / "config.json").write_text("{}")
     ledger = old.parents[3] / ".locks" / old.parents[2].name / "studio-folders.json"
     ledger.parent.mkdir(parents = True, exist_ok = True)
-    gone = {"commit": "c" * 40, "sequence": 0, "files": [["6-bit/config.json", 2, None]]}
-    ledger.write_text(json.dumps({"6-bit": gone}))
+    older = {"commit": "c" * 40, "sequence": 0, "files": [["6-bit/config.json", 2, None]]}
+    ledger.write_text(json.dumps({"6-bit": older}))
 
     def transfer(**kwargs):
         folder = old.parents[1] / ("b" * 40) / "8-bit"
@@ -878,7 +887,7 @@ def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
     lock_dir.mkdir(parents = True)
     files = [ExpectedFile("8-bit/config.json", 2), ExpectedFile("8-bit/model.safetensors", 1)]
     locks, sequences = [], {}
-    for commit in ("9" * 40, "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40, "f" * 40):
+    for commit in (c * 40 for c in "90abcdef"):
         folder = repo_dir / "snapshots" / commit / ("6-bit" if commit[0] == "9" else "8-bit")
         folder.mkdir(parents = True)
         (folder / "config.json").write_text("{}")
@@ -892,6 +901,7 @@ def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
             sequence = sequences[commit * 40],
             verified = True,
             expected_files = files,
+            repo_id = "o/m",  # refs/main's older 8-bit never displaces a job's own
             records_folders = True,
         )
         assert read_ledger(repo_dir)["8-bit"]["commit"] == holder * 40
@@ -923,3 +933,29 @@ def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
     assert read_ledger(repo_dir)["6-bit"]["commit"] == "9" * 40
     for lock in locks:
         lock.release()
+
+
+@pytest.mark.parametrize("mover", ["fetch", "probe"])
+def test_a_load_time_fetch_keeps_the_folders_refs_main_held(monkeypatch, tmp_path, mover):
+    from hub.utils import mlx_variants as v
+
+    def ckpt(folder):
+        folder.mkdir(parents = True, exist_ok = True)
+        for name in ("config.json", "model.safetensors"):
+            (folder / name).write_text("{}")
+        return folder
+
+    old = ckpt(_cached_repo(monkeypatch, tmp_path, _REPO, "4-bit"))
+    new = ckpt(old.parents[1] / ("b" * 40) / "8-bit")
+
+    def move(*args, **kwargs):
+        (old.parents[2] / "refs" / "main").write_text("b" * 40)
+        return str(new / "config.json") if mover == "probe" else str(new.parent)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", move)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", move)
+    load = v.download_precision_folder if mover == "fetch" else v.precision_folder_config_dir
+    assert Path(load(_REPO, "8-bit", None)) == new
+    assert v.cached_precision_folders(_REPO) == {"4-bit": old, "8-bit": new}
+    fresh = ckpt(new.parent / "4-bit")  # refs/main's copy outranks the entry
+    assert v.cached_precision_folder(_REPO, "4-bit") == fresh

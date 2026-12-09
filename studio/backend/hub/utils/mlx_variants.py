@@ -17,6 +17,9 @@ from hub.utils.snapshot_filters import (
     resolve_snapshot_ignore_patterns_for_files,
     sibling_matches_ignore,
 )
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 
 def looks_like_mlx_repo(model_id: str) -> bool:
@@ -60,21 +63,21 @@ def _refs_main_copy_unfinished(repo_id: str, repo_dir: Path, snapshot: Path, fol
 def _cached_folder_copies(repo_id: str) -> Iterator[tuple[str, Path]]:
     """Trusted (folder, path) copies, best first and lazily, so a lookup stops at its folder.
 
-    Per cache, the active one first: a folder's own verified publication (the folder ledger),
-    since a later one-folder download leaves it in an older snapshot; then refs/main's copy,
-    unless a Studio fetch of that folder at the same commit never finished."""
+    Per cache, the active one first: refs/main's copy, unless a Studio fetch of that folder at
+    the same commit never finished; then the folder ledger, for a folder a later one-folder
+    download left in an older snapshot."""
     from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
     from hub.utils.precision_ledger import read_ledger, recorded_copy
     from hub.utils.snapshot_reuse import repo_cache_dir
     from utils.hf_cache_settings import active_hf_hub_cache
 
     def _copies(repo_dir: Path, main: Optional[Path]) -> Iterator[tuple[str, Path]]:
+        if main is not None:
+            yield from admitted_main_folders(repo_id, repo_dir, main).items()
         for folder, entry in read_ledger(repo_dir).items():
             path = recorded_copy(repo_dir, folder, entry)
             if path is not None and is_complete_precision_checkpoint(path):
                 yield folder, path
-        if main is not None:
-            yield from admitted_main_folders(repo_id, repo_dir, main).items()
 
     seen: set[str] = set()
     active = repo_cache_dir("model", repo_id, active_hf_hub_cache())
@@ -164,6 +167,7 @@ def precision_folder_config_dir(
 
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
+    _preserve_main_folders(repo_id)
     try:
         config_path = call_with_anonymous_retry(
             lambda token: hf_hub_download(
@@ -270,6 +274,18 @@ def root_checkpoint_update_available(
     )
 
 
+def _preserve_main_folders(repo_id: str) -> None:
+    """An unpinned Hub call moves refs/main: keep the folders it holds now reachable first."""
+    from hub.utils.precision_ledger import preserve_main_folders
+    from hub.utils.snapshot_reuse import repo_cache_dir
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    try:
+        preserve_main_folders(repo_cache_dir("model", repo_id, active_hf_hub_cache()), repo_id)
+    except Exception as exc:  # noqa: BLE001 - readers fall back to refs/main, as before the ledger
+        logger.warning("Could not record cached precision folders of %s: %s", repo_id, exc)
+
+
 def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]) -> str:
     cached = cached_precision_folder(repo_id, folder)
     if cached is not None:
@@ -279,6 +295,7 @@ def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]
     from hub.utils.hf_tokens import call_with_anonymous_retry
     from utils.hf_cache_settings import active_hf_hub_cache
 
+    _preserve_main_folders(repo_id)
     snapshot = call_with_anonymous_retry(
         lambda token: snapshot_download(
             repo_id,
@@ -289,7 +306,11 @@ def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]
         hf_token,
     )
     path = os.path.join(snapshot, folder)
-    # Offline, snapshot_download hands back whatever the cache holds, even a config.json alone.
-    if not _has_config_and_weights(Path(path)):
+    # Unreachable, snapshot_download hands back whatever the cache holds, even a config.json alone
+    # or a copy a Studio fetch left unfinished.
+    snapshot = Path(snapshot)
+    if not _has_config_and_weights(Path(path)) or _refs_main_copy_unfinished(
+        repo_id, snapshot.parent.parent, snapshot, folder.strip()
+    ):
         raise FileNotFoundError(f"{repo_id} has no checkpoint in its '{folder}' folder.")
     return path
