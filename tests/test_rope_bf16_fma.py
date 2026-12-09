@@ -66,10 +66,11 @@ def _compile(
     constexprs = dict(_CONSTEXPR, CAST_TO_SIN = cast, BACKWARD_PASS = backward, BF16_FMA_FP32 = xpu)
     missing = [p.name for p in fn.params if p.is_constexpr and p.name not in constexprs]
     assert not missing, missing
-    out = triton_compile(
-        ASTSource(fn, signature = signature, constexprs = constexprs),
-        target = GPUTarget("cuda", 80, 32),
-    )
+    try:
+        src = ASTSource(fn, signature = signature, constexprs = constexprs)
+    except TypeError:  # Triton <= 3.2 names it `constants`
+        src = ASTSource(fn, signature = signature, constants = constexprs)
+    out = triton_compile(src, target = GPUTarget("cuda", 80, 32))
     return out.asm["ttir"], out.asm["llir"]
 
 
