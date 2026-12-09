@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A saved Studio thread as the messages the chat UI would replay to a local model."""
+"""One saved Studio thread as the messages the chat UI would replay to a local model."""
 
 from __future__ import annotations
 
@@ -159,7 +159,7 @@ def _branch(
 
 
 def _legacy_load(chain: list[dict], messages: list[dict]) -> list[dict]:
-    """No parentId anywhere: the UI loads via fromArray, which drops blank or non-data-URL parts."""
+    """No parentId anywhere: the UI uses fromArray, which drops blank or non-data-URL assistant parts."""
     if any(m.get("parentId") is not None for m in messages):
         return chain
     return [
@@ -273,6 +273,7 @@ def _close_call_group(
     pending_round: Optional[str],
     out: list[TraceMessage],
 ) -> tuple[bool, Optional[str]]:
+    """Flush pending tool messages this part ends; flush_pair: the call's own result flushes next."""
     round_id = _local_round_id(part) if kind == "tool-call" else None
     flush_pair = kind == "tool-call" and round_id is None and _flushes_local_pair(part)
     if pending and (
@@ -325,7 +326,7 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
 
 
 def _tool_text(result: object, name: str) -> str:
-    """serializeToolResultPart (chat-adapter.ts) without the image envelope."""
+    """serializeToolResultPart (chat-adapter.ts) minus the image envelope the trace leaves out."""
     if isinstance(result, str):
         return result or _EMPTY_TOOL_RESULT
     mcp = name.startswith("mcp__")
@@ -447,7 +448,8 @@ def _abandoned(message: dict) -> bool:
 
 
 def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
-    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts)."""
+    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts). Dropped abandoned turns
+    keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
     meta = [_as_dict(m.get("metadata")) for m in chain]
     assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
@@ -540,7 +542,8 @@ def _reject_constant(text: str) -> None:
 
 
 def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
-    """Fill systemVariables as the UI does; $date, $time, $now and unknown keys stay as written."""
+    """Fill custom systemVariables as resolveSystemPromptVariables does, and say if any placeholder
+    stays as written: unknown, unprintable, or $date, $time or $now (the send-time clock)."""
     try:
         values = (
             json.loads(raw, parse_int = float, parse_constant = _reject_constant)
@@ -584,7 +587,7 @@ def _system_message(
     global_prompt: Optional[dict],
     warnings: list[TraceWarning],
 ) -> Optional[TraceMessage]:
-    """composeChatInstructions (agents-md.ts) from stored fields."""
+    """The system turn as composeChatInstructions (agents-md.ts) builds it from stored fields."""
     settings = _as_dict(thread.get("settings"))
     prompt = settings.get("systemPrompt")
     if not isinstance(prompt, str):
@@ -623,7 +626,8 @@ def session_to_trace(
     head_id: Optional[str] = None,
     global_prompt: Optional[dict] = None,
 ) -> ChatTrace:
-    """A saved thread branch as a coding trace; project and global prompts are current, not as sent."""
+    """One branch of a saved thread as a coding trace. Unlike the UI, an unsaved head_id raises
+    ChatTraceError. Project instructions and global_prompt are current, not as each send used them."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []
