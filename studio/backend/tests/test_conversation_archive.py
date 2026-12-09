@@ -4841,11 +4841,19 @@ def test_plain_pair_reconciliation_stays_linear_in_a_long_chat():
             {"role": "assistant", "content": f"Answer {turn}."},
         ]
 
-    started = time.perf_counter()
-    groups = list(conversation_archive._evicted_groups(branch, branch))
+    expected = [branch[index : index + 2] for index in range(0, len(branch), 2)]
+    # Best of three: a worker descheduled for a second on a shared four-vCPU runner cannot fail it,
+    # while a quadratic reconciliation (several seconds at this size, every attempt) still does.
+    best = float("inf")
+    for _ in range(3):
+        started = time.perf_counter()
+        groups = list(conversation_archive._evicted_groups(branch, branch))
+        best = min(best, time.perf_counter() - started)
+        assert groups == expected
+        if best < 1.0:
+            break
 
-    assert time.perf_counter() - started < 1.0
-    assert groups == [branch[index : index + 2] for index in range(0, len(branch), 2)]
+    assert best < 1.0, f"best of three reconciliations of 9600 plain pairs took {best:.2f}s"
 
 
 @pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
