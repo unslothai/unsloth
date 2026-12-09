@@ -7,8 +7,9 @@ a child process on another card serves the next queued request while the primary
 It engages only when Automatic placement left the denoiser on one card (one card, or a companion split that moves
 only the encoders / VAE) and a measured footprint of the whole model fits every card with the reserve. That measure is
 taken on a normal Automatic load (the first render's peak on every card it used) and stored per model, quant and card
-pair; the next load of that model then runs on one card and keeps the other cards for replicas. A replica starts only
-once a request waits on a busy primary, so one request at a time never starts one. Off:
+pair. The next load of that model keeps Automatic placement unchanged until a request waits on a busy primary; only
+then, between two renders, the primary takes back what Automatic placed on the other card (a companion split's
+encoders / VAE) and a replica starts there. One request at a time never changes the placement. Off:
 ``UNSLOTH_STUDIO_IMAGE_REPLICAS=off``; ``on`` skips the measured verdict (testing)."""
 
 from __future__ import annotations
@@ -372,6 +373,41 @@ def replica_serves(kwargs: Mapping[str, Any]) -> bool:
     return True
 
 
+def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
+    """Move whatever Automatic placement put on ``cuda:<ordinal>`` (a companion split's encoders / VAE) back to the
+    primary and drop the split's boundaries, so the card is free for a replica. Returns the moved component names
+    (empty when nothing of ``pipe`` is on that card). Raises on a failed move."""
+    import torch
+
+    from . import diffusion_multigpu as mg
+
+    try:
+        info = mg._PLACEMENTS.get(pipe) if pipe is not None else None
+    except TypeError:
+        info = None
+    if not info:
+        return []
+    secondary = str(info.get("secondary") or "")
+    if not secondary or int(secondary.split(":")[-1]) != int(ordinal):
+        return []
+    primary = torch.device(str(info.get("primary")))
+    moved = [str(n) for n in info.get("moved") or ()]
+    components = getattr(pipe, "components", {}) or {}
+    mg.undo_split(pipe)
+    from .diffusion_fast_load import fast_upload
+
+    for name in moved:
+        module = components.get(name)
+        if isinstance(module, torch.nn.Module):
+            with fast_upload([module], primary, logger = logger):
+                module.to(primary)
+    torch.cuda.synchronize(primary)
+    with torch.cuda.device(int(ordinal)):
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+    return moved
+
+
 # ---------------------------------------------------------------------------------------------------- child process
 
 
@@ -588,9 +624,15 @@ class ReplicaLaneBackend:
 class _PrimaryOwner:
     """The ReplicaPool owner protocol over a diffusers backend: the primary renders in this process."""
 
-    def __init__(self, primary: Callable[..., Any], load_kwargs: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        primary: Callable[..., Any],
+        load_kwargs: Mapping[str, Any],
+        free_card: Optional[Callable[[int], list[str]]] = None,
+    ) -> None:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
+        self._free_card = free_card
 
     def _generate_impl(self, **kwargs: Any) -> Any:
         return self._primary(**kwargs)
@@ -599,6 +641,26 @@ class _PrimaryOwner:
         server = ReplicaProcess(lane.ordinal)
         if not pool.publish_server(lane, server):
             raise RuntimeError("the load was unloaded before the replica started")
+        if self._free_card is not None:
+            # Between two primary renders: the line is held while Automatic's parts leave this card.
+            with pool.hold_primary():
+                moved = self._free_card(lane.ordinal)
+            if moved:
+                pool.note_collapsed(lane.ordinal, moved)
+                logger.info(
+                    "%s: %s moved from cuda:%s to the primary for the replica",
+                    LOG_NAME,
+                    ", ".join(moved),
+                    lane.ordinal,
+                )
+        need = pool.plan.need_mib
+        if need is not None:
+            from .sd_cpp_multigpu import card_limit_mib
+            limit = card_limit_mib(lane.ordinal)
+            if limit is None or int(need) > int(limit):
+                raise RuntimeError(
+                    f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
+                )
         logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
         started = time.monotonic()
         info = server.start(self._load_kwargs, lambda: pool.closed)
@@ -628,9 +690,45 @@ class ImageReplicaPool(ReplicaPool):
         plan: ReplicaLoadPlan,
         load_kwargs: Mapping[str, Any],
         token: int,
+        free_card: Optional[Callable[[int], list[str]]] = None,
     ) -> None:
-        super().__init__(_PrimaryOwner(primary, load_kwargs), state, plan, token)
+        super().__init__(_PrimaryOwner(primary, load_kwargs, free_card), state, plan, token)
         self.started: dict[int, dict[str, Any]] = {}
+        self.collapsed: dict[int, list[str]] = {}
+
+    def note_collapsed(self, ordinal: int, names: Sequence[str]) -> None:
+        with self._cond:
+            self.collapsed[int(ordinal)] = list(names)
+
+    def hold_primary(self) -> Any:
+        """Context: wait for the running primary render to end and keep the primary from the line meanwhile (a
+        ticket at the head of the line, so waiting requests stay behind it in order)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _hold():
+            ticket = object()
+            with self._cond:
+                self._line.appendleft(ticket)
+                try:
+                    while self._primary_busy or self._line[0] is not ticket:
+                        if self.closed:
+                            raise RuntimeError("the load was unloaded before the replica started")
+                        self._cond.wait(timeout = 0.1)
+                    self._primary_busy = True
+                finally:
+                    try:
+                        self._line.remove(ticket)
+                    except ValueError:
+                        pass
+            try:
+                yield
+            finally:
+                with self._cond:
+                    self._primary_busy = False
+                    self._cond.notify_all()
+
+        return _hold()
 
     def note_started(self, ordinal: int, seconds: float, info: Mapping[str, Any]) -> None:
         with self._cond:
@@ -649,17 +747,9 @@ class ImageReplicaPool(ReplicaPool):
 
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
-        if need is not None:
-            limit = card_limit_mib(lane.ordinal)
-            if limit is None:
-                return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")
-            # card_limit_mib already holds the reserve back; the measured need carries its own context.
-            if int(need) > int(limit):
-                return ReplicaPrice(
-                    lane.ordinal,
-                    False,
-                    reason = f"{card}: {limit} MiB free after the reserve, the copy needs {need} MiB",
-                )
+        # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
+        if need is not None and card_limit_mib(lane.ordinal) is None:
+            return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")
         if host_room is not None and host_room < REPLICA_HOST_MIB:
             return ReplicaPrice(
                 lane.ordinal,
@@ -677,6 +767,7 @@ class ImageReplicaPool(ReplicaPool):
         out = super().describe()
         with self._cond:
             out["started"] = {f"cuda:{o}": dict(v) for o, v in self.started.items()}
+            out["moved_to_primary"] = {f"cuda:{o}": list(v) for o, v in self.collapsed.items()}
             out["renders"] = {
                 f"cuda:{lane.ordinal}": int(getattr(lane.backend, "renders", 0) or 0)
                 for lane in self.lanes

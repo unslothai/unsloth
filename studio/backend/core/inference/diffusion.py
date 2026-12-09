@@ -7604,8 +7604,8 @@ class DiffusionBackend:
     def _plan_card_replicas(
         self, begin_args: dict[str, Any], primary: Optional[int], ordinals: Any
     ) -> tuple[Any, Any]:
-        """(this load's diffusion_card_replicas.LoadReplicas or None, the ``_gpu_ordinals`` to load with): a plan
-        loads the primary on one card (``[]``) and leaves the other cards to one-card copies."""
+        """(this load's diffusion_card_replicas.LoadReplicas or None, the ``_gpu_ordinals`` to load with, always the
+        ones given: a plan never changes the load's placement)."""
         try:
             from . import diffusion_card_replicas as card_replicas
             from .diffusion_multigpu import (
@@ -7641,7 +7641,8 @@ class DiffusionBackend:
             measure_key = key,
             note = note,
         )
-        return record, ([] if plan is not None else ordinals)
+        # Automatic placement stays as it is; a replica takes its card back only when one starts.
+        return record, ordinals
 
     def _live_card_replica_pool(self, primary: Callable[..., Any]) -> Any:
         """This load's replica pool (made on its first request once the load finished), else None."""
@@ -7663,13 +7664,28 @@ class DiffusionBackend:
             ):
                 from .diffusion_card_replicas import ImageReplicaPool
                 pool = ImageReplicaPool(
-                    primary, state, record.plan, record.child_kwargs, record.token
+                    primary,
+                    state,
+                    record.plan,
+                    record.child_kwargs,
+                    record.token,
+                    free_card = self._free_card_for_replica,
                 )
                 self._card_replica_pool = pool
         if stale is not None:
             from .diffusion_card_replicas import stop_pool
             stop_pool(stale)
         return pool
+
+    def _free_card_for_replica(self, ordinal: int) -> list[str]:
+        """Called with the primary held by the replica line: no render runs. Takes back what this load placed on
+        ``cuda:<ordinal>``."""
+        from .diffusion_card_replicas import collapse_split_onto_primary
+        with self._generate_lock, self._lock:
+            state = self._state
+            if state is None:
+                raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
+            return collapse_split_onto_primary(state.pipe, ordinal)
 
     def _note_card_replica_measure(self) -> None:
         """After a render of a measured Automatic load: store whether one card holds this model."""

@@ -234,7 +234,13 @@ class _Rig:
                 self.renders += 1
                 return {"images": [kw["prompt"]], "image_card": "cuda:1"}
 
+        real_start = cr._PrimaryOwner._start_replica
+
         def start(owner, pool, lane, mmap):
+            if owner._free_card is not None:
+                with pool.hold_primary():
+                    moved = owner._free_card(lane.ordinal)
+                pool.note_collapsed(lane.ordinal, moved)
             rig.started += 1
             server = FakeServer()
             assert pool.publish_server(lane, server)
@@ -252,9 +258,15 @@ class _Rig:
         self.gates["primary"].acquire()
         return {"images": [kw["prompt"]], "image_card": "cuda:0"}
 
-    def pool(self):
+    def pool(self, free_card = False):
         plan = self.cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
-        return self.cr.ImageReplicaPool(self.primary, object(), plan, KLEIN, 1)
+        return self.cr.ImageReplicaPool(
+            self.primary, object(), plan, KLEIN, 1, free_card = self.free_card if free_card else None
+        )
+
+    def free_card(self, ordinal):
+        self.entered.append(("free_card", ordinal))
+        return ["text_encoder", "vae"]
 
 
 def _submit(pool, results, **kw):
@@ -401,6 +413,7 @@ def _backend_stub(
         "card_replicas_serving",
         "_multi_gpu_status",
         "_plan_card_replicas",
+        "_free_card_for_replica",
     ):
         setattr(b, name, types.MethodType(getattr(DiffusionBackend, name), b))
     return b
@@ -472,7 +485,7 @@ def test_a_measured_load_stores_its_verdict_once(monkeypatch):
     assert b._multi_gpu_status(object())["replicas"]["measured"]["eligible"]
 
 
-def test_plan_card_replicas_loads_the_primary_on_one_card_only_with_a_plan(monkeypatch):
+def test_an_engaged_plan_keeps_automatic_placement_at_load(monkeypatch):
     from core.inference import diffusion_multigpu as mg
     from core.inference import diffusion as d
 
@@ -491,7 +504,8 @@ def test_plan_card_replicas_loads_the_primary_on_one_card_only_with_a_plan(monke
     assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan is None and record.measure_key
     cr.write_verdict(record.measure_key, cr.Verdict(True, "fits", "companion_split", 13000, 14844))
     record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
-    assert ordinals == [] and record.plan.cards == (1,)
+    # an engaged plan leaves the load's placement to Automatic, exactly as base
+    assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan.cards == (1,)
     monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", "off")
     assert b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS) == (
         None,
@@ -645,3 +659,40 @@ def test_the_replica_process_is_forked_from_the_process_lifetime_thread(monkeypa
     with pytest.raises(RuntimeError, match = "spawned"):
         cr.ReplicaProcess(1).start({}, lambda: False)
     assert len(used) == 1
+
+
+def test_a_lone_request_never_moves_automatics_placement(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch)
+    pool = rig.pool(free_card = True)
+    out: list = []
+    for i in range(3):
+        rig.gates["primary"].release()
+        _submit(pool, out, prompt = f"p{i}").join(5)
+    assert not any(e[0] == "free_card" for e in rig.entered)
+
+
+def test_the_card_is_freed_between_two_primary_renders_before_the_replica_starts(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch)
+    pool = rig.pool(free_card = True)
+    out: list = []
+    a = _submit(pool, out, prompt = "a")
+    assert _until(lambda: ("primary", "a") in rig.entered)
+    b = _submit(pool, out, prompt = "b")
+    time.sleep(0.3)
+    # the primary still renders "a": nothing moves under it, and "b" keeps waiting in the line
+    assert ("free_card", 1) not in rig.entered and len(rig.entered) == 1
+    rig.gates["primary"].release()
+    a.join(5)
+    assert _until(lambda: ("free_card", 1) in rig.entered)
+    # "b" renders after the move, on whichever card is free first; then a third request finds the replica
+    assert _until(lambda: any(e[1] == "b" for e in rig.entered))
+    assert rig.entered.index(("free_card", 1)) < [e[1] for e in rig.entered].index("b")
+    rig.gates["primary"].release()
+    rig.gates["replica"].release()
+    b.join(5)
+    assert _until(lambda: pool.describe()["servers"] == 2)
+    assert pool.describe()["moved_to_primary"] == {"cuda:1": ["text_encoder", "vae"]}
+
+
+def test_collapse_is_a_no_op_when_nothing_is_on_that_card():
+    assert _cr().collapse_split_onto_primary(object(), 1) == []
