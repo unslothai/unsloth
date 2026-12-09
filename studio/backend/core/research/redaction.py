@@ -176,6 +176,8 @@ _CURL_USER = re.compile(
     r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?:--user|--proxy-user)(?:\s+|=))"
     r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:|:\S)"""
     r"|--(?:proxy-)?pass(?:\s+|=)\S"
+    # --cert file:password; a Windows drive ("C:\\certs") is not a password.
+    r"|(?:-E|--cert|--proxy-cert)(?:\s+|=)['\"]?(?![A-Za-z]:[\\/])[^\s:'\"]+:[^\s'\"]"
     r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
     r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
@@ -391,12 +393,11 @@ def _scheme_only(label: str, value: str) -> bool:
 def _has_credential_label(text: str) -> bool:
     for match in _QUERY_LABEL.finditer(text):
         label = match[1].lower()
-        # Same header names as _QUERY_AUTHORIZATION; "pre-authorization" is prose.
-        if re.fullmatch(r"(?:proxy-|x-|http_|x_)?authorization", label):
-            if not _SCHEME_ONLY_VALUE.match(text, match.end()):
+        # An authorization label holds a credential unless only a scheme follows;
+        # "pre-authorization" is prose.
+        if label.endswith("authorization"):
+            if _credential_label(label) and not _SCHEME_ONLY_VALUE.match(text, match.end()):
                 return True
-        elif label.endswith("authorization"):
-            continue
         elif _credential_label(label) or label.endswith("secret"):
             return True
     return bool(_QUERY_SPACED_LABEL.search(text))
