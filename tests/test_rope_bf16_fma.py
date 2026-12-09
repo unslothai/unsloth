@@ -14,6 +14,11 @@ from triton.compiler.compiler import ASTSource  # noqa: E402
 
 from unsloth.kernels import rope_embedding as RE  # noqa: E402
 
+# The IR is built for the CUDA target: Triton wheels without the nvidia backend (ROCm, XPU) skip.
+needs_cuda_backend = pytest.mark.skipif(
+    "nvidia" not in backends, reason = "Triton has no CUDA backend"
+)
+
 
 _CONSTEXPR = dict(
     q_seq_stride = 128,
@@ -72,6 +77,7 @@ def _lines(ttir, op):
     return [line for line in ttir.splitlines() if op in line]
 
 
+@needs_cuda_backend
 @pytest.mark.parametrize("backward", [False, True])
 def test_xpu_bf16_rotation_is_fp32_fma(backward):
     ttir, llir = _compile("*bf16", "*bf16", xpu = True, backward = backward)
@@ -82,6 +88,7 @@ def test_xpu_bf16_rotation_is_fp32_fma(backward):
     assert "llvm.fma.bf16" not in llir and "llvm.fma.f32" in llir
 
 
+@needs_cuda_backend
 @pytest.mark.parametrize("backward", [False, True])
 def test_non_xpu_bf16_rotation_unchanged(backward):
     ttir, _ = _compile("*bf16", "*bf16", xpu = False, backward = backward)
@@ -90,6 +97,7 @@ def test_non_xpu_bf16_rotation_unchanged(backward):
     assert _lines(ttir, "arith.extf") == [] and _lines(ttir, "arith.truncf") == []
 
 
+@needs_cuda_backend
 @pytest.mark.parametrize(
     "q_dtype, cos_dtype, cast",
     [("*bf16", "*fp32", True), ("*fp16", "*fp16", False), ("*fp32", "*fp32", False)],
