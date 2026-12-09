@@ -365,7 +365,7 @@ export const KV_CACHE_DTYPES = [
   "f32",
 ] as const;
 
-/** Storable KV types: null is Auto (f16, or q8_0 when f16 cannot fit the context); "f16" pins f16. */
+/** Storable KV types: null is Auto (normally f16, may pick q8_0 to save VRAM); "f16" pins f16. */
 export const STORABLE_KV_CACHE_DTYPES: ReadonlySet<string> = new Set<string>([
   "f16",
   ...KV_CACHE_DTYPES,

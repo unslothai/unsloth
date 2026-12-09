@@ -311,7 +311,7 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-// Auto (stored as null) lets the loader step an f16 cache that cannot reach the context to q8_0; "f16" pins it.
+// Auto (stored as null) lets the loader pick q8_0 over f16 to save VRAM; "f16" pins it.
 const KV_CACHE_DTYPE_AUTO = "auto";
 
 function kvCacheAutoLabel(inUse: string | null | undefined): string {
@@ -2285,8 +2285,8 @@ function GgufAdvancedSettings({
           <span className={LABEL_CLASS}>KV Cache Dtype</span>
           <InfoHint>
             Lower KV cache precision to save VRAM, at some cost to quality.
-            Auto uses f16, and q8_0 only when f16 cannot fit the context. Pick
-            f16 to always keep it; q8_0 through iq4_nl are quantized.
+            Auto normally uses f16 and may choose q8_0 to save VRAM. Pick f16
+            to always keep it; q8_0 through iq4_nl are quantized.
           </InfoHint>
         </div>
         <Select
