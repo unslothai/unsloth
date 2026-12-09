@@ -332,6 +332,16 @@ def status() -> dict:
     return out
 
 
+def render_active() -> bool:
+    with _COND:
+        return bool(_STATE["active"])
+
+
+def background_busy() -> bool:
+    with _COND:
+        return _busy()
+
+
 def pending(index: Any = None) -> bool:
     with _COND:
         if index is None:
