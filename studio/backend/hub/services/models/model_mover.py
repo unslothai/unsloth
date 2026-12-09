@@ -43,14 +43,16 @@ _HUB_PREFIXES = ("models--", "datasets--", "spaces--")
 _move_paths_lock = threading.Lock()
 _active_move_paths: set[str] = set()
 _move_publish_lock = threading.Lock()
-_NO_HARDLINK_ERRNOS = frozenset({
-    errno.EPERM,
-    errno.EACCES,
-    errno.EOPNOTSUPP,
-    errno.ENOSYS,
-    errno.EMLINK,
-    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
-})
+_NO_HARDLINK_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EACCES,
+        errno.EOPNOTSUPP,
+        errno.ENOSYS,
+        errno.EMLINK,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
 
 
 @dataclass(frozen = True)
@@ -453,7 +455,9 @@ def _prepare_move_plan(
 
     if row.source == "hf_cache":
         if not source_target.is_dir():
-            raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
+            raise HTTPException(
+                status_code = 400, detail = "Hugging Face model path is not a directory"
+            )
         dst_repo = dst_parent / source_target.name
         if dst_repo.exists() or dst_repo.is_symlink():
             raise HTTPException(
@@ -838,9 +842,7 @@ async def move_local_model_response(
                         _stage_dir_blocking, source_target, dst_parent
                     )
                 elif plan.kind == "files" and not use_same_device:
-                    staged_files = await asyncio.to_thread(
-                        _stage_files_blocking, pairs, dst_parent
-                    )
+                    staged_files = await asyncio.to_thread(_stage_files_blocking, pairs, dst_parent)
 
                 try:
                     # Hold inference load gates across the final check, atomic commit, and index invalidation
