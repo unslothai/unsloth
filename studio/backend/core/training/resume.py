@@ -176,12 +176,8 @@ def session_eta_seconds(
 
 
 class SessionEta:
-    """ETA of a training session, timed from its first logged step once a later one is logged.
-
-    The time up to the first step holds one-time work (dataset preparation, torch.compile, Triton autotuning):
-    Qwen4-35B-A3B GGUF on an RTX 5090 takes about 400 s there and about 30 s per later step, so averaging it in
-    read about 0.01 steps/s and an ETA near 4x the real one five steps in. Until a second step is logged the
-    plain session average is all there is."""
+    """Session ETA timed from the first logged step once a later one exists: the time up to that step
+    holds one-time work (dataset prep, compile, autotuning) that would otherwise be extrapolated."""
 
     def __init__(self) -> None:
         self.reset()
