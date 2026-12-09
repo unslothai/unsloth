@@ -14777,7 +14777,7 @@ def _gguf_runtime_bytes(
         ctx_override = _raw_ctx_override or 0
         # Explicit -c 0 requests native context and beats an inherited LLAMA_ARG_CTX_SIZE at the child.
         _extras_ask_for_native_ctx = _raw_ctx_override == 0
-        # Auto stops a pooled embedding model at the ceiling its Studio-sized batch is sized to, as load_model does.
+        # Same pooled Auto ceiling as load_model, so the estimate prices the launched context.
         native_ctx = probe._context_length or 0
         if _raw_ctx_override is None:
             native_ctx = (

@@ -223,7 +223,6 @@ class TestGgufRuntimeBytes:
 
     @pytest.mark.parametrize("ctx_last_wins", [False, True])
     def test_pooled_auto_context_stops_at_the_batch_ceiling(self, tmp_path, ctx_last_wins):
-        # #22358: a 262144 native mean-pooled context priced its one micro-batch at ~294 GiB.
         from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
 
         fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": 1}
@@ -236,14 +235,10 @@ class TestGgufRuntimeBytes:
     @pytest.mark.parametrize(
         "pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx",
         [
-            # A typed context still sizes the batch to itself.
             (1, 32768, None, None, None, 32768),
             (1, 0, ["-c", "32768"], None, None, 32768),
-            # -c 0 asks for the native context.
             (1, 0, ["-c", "0"], None, None, 262144),
-            # A batch the user sized is not Studio's to cap.
             (1, 0, None, 4096, 4096, 262144),
-            # LAST pooling splits micro-batches, so Auto keeps the native context.
             (3, 0, None, None, None, 262144),
         ],
     )

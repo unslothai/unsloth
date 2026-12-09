@@ -8962,9 +8962,7 @@ def _embedding_batch_ubatch(
     return (n_batch if batch_named else n_ctx), (n_ubatch if ubatch_named else n_ctx)
 
 
-# Auto context ceiling for MEAN/CLS pooling with a batch Studio sizes. The batch follows the
-# context, and non-causal attention over one micro-batch grows with its square: a 262144
-# native context priced at ~294 GiB (#22358). A typed context still sizes the batch to itself.
+# MEAN/CLS batches follow the context; non-causal attention cost is quadratic in it (#22358).
 _POOLED_AUTO_MAX_CTX = 8192
 
 
@@ -8976,7 +8974,6 @@ def _pooled_auto_ctx_cap(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> int:
-    """Auto context ceiling for a pooled embedding GGUF whose batch Studio sizes; 0 means none."""
     if pooling_type not in (1, 2) or not native_ctx or native_ctx <= _POOLED_AUTO_MAX_CTX:
         return 0
     _, _, batch_named, ubatch_named = _named_batch_sizes(extra_args, env, n_batch, n_ubatch)
@@ -30246,8 +30243,7 @@ class LlamaCppBackend:
             # Reads user-set n_batch/n_ubatch before raises overwrite them; gates expert-spill.
             _user_named_batch = any(_named_batch_sizes(extra_args, None, n_batch, n_ubatch)[2:])
 
-            # Auto context for MEAN/CLS with a Studio-sized batch stops at the ceiling (0: none);
-            # read before the sizing below names the batch. -c 0 keeps the native context.
+            # Read before sizing overwrites n_batch; an explicit context (-c, n_ctx) disables it.
             _pooled_auto_cap = (
                 _pooled_auto_ctx_cap(
                     self._pooling_type, self._context_length, n_batch, n_ubatch, extra_args
@@ -31294,7 +31290,6 @@ class LlamaCppBackend:
                             extra_args = strip_split_mode_only(extra_args)
                             planned_flash_attn = _replanned_flash_attn(tensor_parallel)
 
-                    # The batch was sized to this ceiling, so Auto plans no context past it.
                     if _pooled_auto_cap and not 0 < effective_ctx <= _pooled_auto_cap:
                         logger.info(
                             "Auto: embedding model context set to %d (native %s); mean and CLS "
@@ -37152,8 +37147,7 @@ class LlamaCppBackend:
                     need_bytes = (
                         max(1, gguf_size - _host_input_embd) + mmproj_size + _kv_bytes(asked_ctx)
                     )
-                    # Price it as the verdict did, compute buffers included, or the copy can
-                    # read "needs 0.5 GB, 16.1 GB free" for a load refused on its compute (#22358).
+                    # Price compute buffers as the verdict does, or the copy understates it (#22358).
                     try:
                         need_bytes = max(
                             need_bytes,
@@ -37162,7 +37156,7 @@ class LlamaCppBackend:
                             + _mtp_bytes(asked_ctx)
                             + _cc_bytes(asked_ctx),
                         )
-                    except Exception:  # noqa: BLE001 - unpriced planner terms keep the file figure
+                    except Exception:  # noqa: BLE001
                         pass
                     need_mib = need_bytes // (1024 * 1024)
                     free_mib = sum(free for _, free in gpus)

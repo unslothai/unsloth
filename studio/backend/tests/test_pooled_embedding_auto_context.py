@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#22358: a mean-pooled embedding GGUF with a 262144 native context, loaded on Auto beside
-other models. Its batch is sized to the context, so Auto must not plan the native one."""
-
 from __future__ import annotations
 
 import io
@@ -23,7 +20,6 @@ from core.inference.llama_cpp import (  # noqa: E402
 
 _NATIVE_CTX = 262144
 _ARCH = "gemma-embedding"
-# 16,453 MiB free on a 24 GB card, as in the report.
 _FREE = [(0, 16_453, 24_463)]
 
 
@@ -35,7 +31,6 @@ def _kv(buf: io.BytesIO, key: str, value, vtype: int) -> None:
     if vtype == 4:
         buf.write(struct.pack("<I", value))
     elif vtype == 9:
-        # Array of strings: the vocabulary.
         buf.write(struct.pack("<I", 8))
         buf.write(struct.pack("<Q", value))
         for i in range(value):
@@ -83,7 +78,6 @@ def _load(
 ):
     backend, _ = _backend(tmp_path, vulkan = False, memory = _FREE if memory is None else memory)
     gguf = _write_embedding_gguf(tmp_path / "embed.gguf", pooling_type)
-    # Real header read and estimators; only the file size is stubbed (0.25 GB of weights).
     backend._read_gguf_metadata = lambda path: LlamaCppBackend._read_gguf_metadata(backend, path)
     backend._can_estimate_kv = lambda: LlamaCppBackend._can_estimate_kv(backend)
     backend._get_gguf_size_bytes = lambda _path: 250 * 1024**2
@@ -96,7 +90,6 @@ def _flag(cmd, name):
 
 @pytest.mark.parametrize("refuse", [True, False])
 def test_auto_context_loads_beside_others_with_the_batch_at_the_context(tmp_path, refuse):
-    # Before: refused "needs 0.4 GB at 8192, 16.1 GB free", or launched -b/-ub 262144 --fit on.
     cmd = _load(tmp_path, n_ctx = 0, refuse_partial_gpu_fit = refuse)["cmd"]
     assert _flag(cmd, "-c") == _POOLED_AUTO_MAX_CTX
     assert _flag(cmd, "--batch-size") == _POOLED_AUTO_MAX_CTX
@@ -139,8 +132,6 @@ def test_metal_auto_context_keeps_the_ceiling(tmp_path, monkeypatch, pooling_typ
 
 
 def test_a_refusal_prices_what_the_verdict_priced(tmp_path):
-    # A typed 32768 context with 3 GB free cannot fit its one 32768-token micro-batch; the copy
-    # must say it needs more than is free, and report a real shortfall.
     with pytest.raises(GpuMemoryShortError) as exc:
         _load(
             tmp_path,
@@ -160,9 +151,7 @@ def test_a_refusal_prices_what_the_verdict_priced(tmp_path):
     [
         (1, _NATIVE_CTX, None, None, None, {}, _POOLED_AUTO_MAX_CTX),
         (2, 32768, None, None, None, {}, _POOLED_AUTO_MAX_CTX),
-        # One side named: Studio still sizes the other to the context.
         (1, _NATIVE_CTX, 4096, None, None, {}, _POOLED_AUTO_MAX_CTX),
-        # Both named: the user's batch, so no ceiling.
         (1, _NATIVE_CTX, 4096, 4096, None, {}, 0),
         (1, _NATIVE_CTX, None, None, ["-b", "4096", "-ub", "4096"], {}, 0),
         (
@@ -174,11 +163,9 @@ def test_a_refusal_prices_what_the_verdict_priced(tmp_path):
             {"LLAMA_ARG_BATCH": "4096", "LLAMA_ARG_UBATCH": "4096"},
             0,
         ),
-        # At or under the ceiling, or unknown: nothing to cap.
         (1, _POOLED_AUTO_MAX_CTX, None, None, None, {}, 0),
         (1, 2048, None, None, None, {}, 0),
         (1, None, None, None, None, {}, 0),
-        # LAST splits micro-batches; NONE and RANK are not sized either.
         (3, _NATIVE_CTX, None, None, None, {}, 0),
         (0, _NATIVE_CTX, None, None, None, {}, 0),
         (None, _NATIVE_CTX, None, None, None, {}, 0),
