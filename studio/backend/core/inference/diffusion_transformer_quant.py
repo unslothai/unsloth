@@ -307,6 +307,11 @@ _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
+# fp8-only PER-FAMILY exclusions (``FamilyProfile.fp8_exclude_tokens``), on top of the all-scheme table above.
+_FP8_FAMILY_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_exclude_tokens", quant = True
+)
+
 _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "fp8_weight_only_tokens", quant = True
 )
@@ -639,7 +644,7 @@ def exclude_tokens_for_scheme(
     ``family=None`` preserves the historical behaviour. Shared by the runtime path and the
     offline prequant builder so they never drift (else an int8 checkpoint bakes the small-M
     projections and crashes at the first denoise on Flux / Qwen). ``FamilyProfile.quant_exclude_tokens`` applies
-    to every scheme. Streamed builds drop runtime tokens; ``baked`` keeps the published-artifact list."""
+    to every scheme, ``FamilyProfile.fp8_exclude_tokens`` to fp8 only. Streamed builds drop runtime tokens; ``baked`` keeps the published-artifact list."""
     key = str(family or "").strip().lower()
     every_scheme = _FAMILY_QUANT_EXCLUDE_NAME_TOKENS.get(key, ())
     if scheme == TQ_INT8:
@@ -648,6 +653,8 @@ def exclude_tokens_for_scheme(
         if runtime:
             family_tokens = tuple(t for t in family_tokens if t not in runtime)
         return _INT8_EXCLUDE_NAME_TOKENS + family_tokens + every_scheme
+    if scheme == TQ_FP8:
+        return every_scheme + _FP8_FAMILY_EXCLUDE_NAME_TOKENS.get(key, ())
     return every_scheme
 
 
