@@ -337,6 +337,7 @@ def float_moments_of(
     state_dict,
     state = None,
     keep_4bit = False,
+    dense_8bit = False,
 ):
     meta = {
         key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
@@ -345,10 +346,38 @@ def float_moments_of(
     }
     state = state_dict["state"] if state is None else state
     # keep_4bit: AdamW4bit loads its packed codes itself (dense moments would take ~8 bytes per element)
+    # dense_8bit: blockwise 8-bit state (AdamW4bit's embeddings) for a torch Adam, which reads exp_avg only
     return {
-        i: v if keep_4bit and _is_q4_entry(v) else float_moments(v, *meta.get(i, (None, 1e-8)))
+        i: _q8_blockwise_dense(v, meta.get(i, (None,))[0])
+        if dense_8bit and _is_q8_blockwise_entry(v)
+        else v
+        if keep_4bit and _is_q4_entry(v)
+        else float_moments(v, *meta.get(i, (None, 1e-8)))
         for i, v in state.items()
     }
+
+
+_Q8_BLOCKWISE_KEYS = ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+
+
+def _is_q8_blockwise_entry(entry):
+    return (
+        isinstance(entry, dict)
+        and all(torch.is_tensor(entry.get(k)) for k in _Q8_BLOCKWISE_KEYS)
+        and entry["state1"].dtype == torch.uint8
+    )
+
+
+def _q8_blockwise_dense(entry, shape = None):
+    from ..models.fsdp2_bnb_optim import _dequantize
+
+    out = {k: v for k, v in entry.items() if k not in _Q8_BLOCKWISE_KEYS}
+    for key, name in (("state1", "exp_avg"), ("state2", "exp_avg_sq")):
+        value = _dequantize(entry, key, entry[key].device)
+        out[name] = (
+            value.view(shape) if shape is not None and math.prod(shape) == value.numel() else value
+        )
+    return out
 
 
 def _load_moment(moment, key, state, shape):
@@ -841,6 +870,9 @@ class CpuStepEngine:
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
         shape = s.master.shape
+        if _is_q8_blockwise_entry(state):
+            # AdamW4bit's 8-bit embedding state, saved without the CPU step
+            state = _q8_blockwise_dense(state, shape)
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
         if isinstance(s.exp_avg, _Q4):
@@ -1860,6 +1892,8 @@ class CpuOptimizerStep:
                             raw[key + "_absmax"] = entry[key + "_absmax"]
                     if _is_q4_entry(entry):
                         raw.update({k: entry[k] for k in _Q4_KEYS if k in entry})
+                    if _is_q8_blockwise_entry(entry):
+                        raw.update({k: entry[k] for k in _Q8_BLOCKWISE_KEYS})
                 if raw:
                     stash[index] = raw
                     entry = {k: v for k, v in entry.items() if k not in raw}
@@ -1878,15 +1912,18 @@ class CpuOptimizerStep:
                 if index in saved:
                     p = params[saved.index(index)]
                     if id(p) not in self.owned:
+                        dense = (
+                            _q8_blockwise_dense(raw, p.shape)
+                            if _is_q8_blockwise_entry(raw)
+                            else float_moments(raw, p.shape, _optimizer_eps(_optimizer, p))
+                        )
                         raw = {
                             k: (
                                 v.to(dtype = p.dtype, device = p.device)
                                 if p.is_floating_point()
                                 else v.to(p.device)
                             )
-                            for k, v in float_moments(
-                                raw, p.shape, _optimizer_eps(_optimizer, p)
-                            ).items()
+                            for k, v in dense.items()
                         }
                     _optimizer.state[p].update(raw)
             stash.clear()
@@ -1904,7 +1941,12 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
-        state = float_moments_of(self.optimizer, state_dict, state)
+        state = float_moments_of(
+            self.optimizer,
+            state_dict,
+            state,
+            dense_8bit = isinstance(self.optimizer, (torch.optim.Adam, torch.optim.AdamW)),
+        )
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":

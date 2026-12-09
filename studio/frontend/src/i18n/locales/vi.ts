@@ -1026,8 +1026,10 @@ export const vi = {
       "Cần mô hình GGUF hoặc MLX có hỗ trợ công cụ để thu gọn",
   },
   chatFiles: {
+    search: "Tìm trong tên tệp hoặc lời nhắc",
+    otherFiles: "Các tệp khác",
+    preview: "Xem trước {name}",
     title: "Tệp trong cuộc trò chuyện này",
-    code: "Đoạn mã",
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
@@ -2565,13 +2567,19 @@ export const vi = {
         timeFormatDescription: "Hiển thị giờ theo định dạng 12 giờ hoặc 24 giờ.",
         timeFormatSystem: "Mặc định hệ thống",
         timeFormat12: "12 giờ",
-        timeFormat24: "24 giờ",
+        timeFormat24: "Định dạng 24 giờ",
+        timeZone: "Múi giờ",
+        timeZoneDescription: "Hiển thị giờ theo múi giờ bạn chọn.",
+        time: "Thời gian",
+        timeDescription: "Định dạng đồng hồ và múi giờ cho mọi thời gian hiển thị trong Unsloth.",
+        timeZoneSystem: "Mặc định hệ thống",
+        timeZoneSearch: "Tìm múi giờ",
+        timeZoneNoResults: "Không có múi giờ phù hợp",
       },
       notifications: {
         sectionTitle: "Thông báo",
-        showLoadedModels: "Thẻ mô hình đã nạp",
-        showLoadedModelsDescription:
-          "Một thẻ ở góc liệt kê mọi mô hình đã nạp, để gỡ mô hình chỉ bằng một cú nhấp.",
+        showLoadedModels: "Hiện thẻ mô hình đã tải",
+        showLoadedModelsDescription: "Một thẻ nhỏ ở góc liệt kê các mô hình trong bộ nhớ để bạn gỡ bất kỳ mô hình nào chỉ với một cú nhấp.",
         updateReminders: "Lời nhắc cập nhật",
         updateRemindersDescription: "Tần suất đề xuất phiên bản mới khi đã có.",
         llamaHint: "Mô hình trò chuyện và GGUF",
@@ -2602,6 +2610,12 @@ export const vi = {
           "Không thể cập nhật cài đặt biểu tượng trên thanh menu.",
         loadError: "Không thể tải cài đặt khởi chạy khi đăng nhập.",
         saveError: "Không thể cập nhật cài đặt khởi chạy khi đăng nhập.",
+      },
+      desktopApp: {
+        sectionTitle: "Ứng dụng máy tính",
+      },
+      transfers: {
+        sectionTitle: "Tải xuống và tải lên",
       },
       power: {
         sectionTitle: "Nguồn điện",
@@ -4146,6 +4160,10 @@ export const vi = {
         "Truy cập Unsloth này từ các thiết bị khác của bạn, qua mạng cục bộ hoặc một URL công khai tạm thời.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Báo cáo mức dùng token",
+        description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
+      },
       title: "API",
       description: "Truy cập Unsloth qua API tương thích OpenAI và Anthropic.",
       readDocs: "Đọc tài liệu API",
@@ -5189,10 +5207,12 @@ export const vi = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "độ sâu tải trước",
       offloadPanelPinned: "đã ghim",
-      offloadPanelSweepNote:
-        "Cửa sổ chuyển động cho thấy thứ tự các lớp được tải, đã làm chậm lại để dễ quan sát; các con số được đo ở bước gần nhất.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Card không xác định",
+      offloadPanelSweepNote:
+        "Cửa sổ chuyển động cho thấy thứ tự các lớp được tải, đã làm chậm lại để dễ quan sát; các con số được đo ở bước gần nhất.",
+      offloadPanelRunning: "Đang chạy",
+      offloadPanelLayer: "Lớp {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Đánh đổi tính toán lấy bộ nhớ bằng cách tính lại các activation.",
@@ -6052,6 +6072,7 @@ export const vi = {
       filter: "Lọc",
       source: "Nguồn",
       fileType: "Loại tệp",
+      unfiledOnly: "Chỉ các mục ngoài thư mục",
       clearFilters: "Xóa bộ lọc",
       workflow: "Tạo bằng",
       uploaded: "Đã tải lên",
@@ -6399,6 +6420,14 @@ export const vi = {
     },
   },
   projectsPage: {
+    newFolder: "Thư mục mới",
+    newSubfolder: "Thư mục con mới",
+    renameFolder: "Đổi tên thư mục",
+    deleteFolder: "Xóa thư mục",
+    folderName: "Tên thư mục",
+    folderOptions: "Tùy chọn thư mục",
+    moveToFolder: "Chuyển vào thư mục",
+    removeFromFolder: "Xóa khỏi thư mục",
     title: "Dự án",
     search: "Tìm dự án",
     importExport: "Nhập / Xuất dự án",
@@ -6658,6 +6687,7 @@ export const vi = {
   },
   desktopUpdate: {
     updatingBackend: "Đang cập nhật backend...",
+    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend...",
     downloadingApp: "Đang tải xuống bản cập nhật ứng dụng...",
     installing: "Đang cài đặt bản cập nhật...",
     failed: "Cập nhật thất bại",

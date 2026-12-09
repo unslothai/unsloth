@@ -37,6 +37,7 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -268,7 +269,8 @@ export function applyActiveModelStatusToStore(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
-          hydratingExistingModel && !options.adoptingExistingServerModel,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
         )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
@@ -540,6 +542,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -802,6 +805,7 @@ export function applyActiveModelStatusToStore(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,

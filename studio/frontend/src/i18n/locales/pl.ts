@@ -1034,8 +1034,10 @@ export const pl = {
       "Kompaktowanie wymaga modelu GGUF lub MLX z obsługą narzędzi",
   },
   chatFiles: {
+    search: "Szukaj w nazwach plików lub promptach",
+    otherFiles: "Inne pliki",
+    preview: "Pokaż podgląd {name}",
     title: "Pliki w tym czacie",
-    code: "Fragmenty kodu",
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
@@ -2588,13 +2590,19 @@ export const pl = {
         timeFormatDescription: "Pokazuj godziny w formacie 12- lub 24-godzinnym.",
         timeFormatSystem: "Domyślny systemowy",
         timeFormat12: "12-godzinny",
-        timeFormat24: "24-godzinny",
+        timeFormat24: "Format 24-godzinny",
+        timeZone: "Strefa czasowa",
+        timeZoneDescription: "Pokazuj godziny w wybranej strefie czasowej.",
+        time: "Czas",
+        timeDescription: "Format zegara i strefa czasowa dla wszystkich godzin wyświetlanych w Unsloth.",
+        timeZoneSystem: "Domyślna systemowa",
+        timeZoneSearch: "Szukaj stref czasowych",
+        timeZoneNoResults: "Brak pasujących stref czasowych",
       },
       notifications: {
         sectionTitle: "Powiadomienia",
-        showLoadedModels: "Karta wczytanych modeli",
-        showLoadedModelsDescription:
-          "Karta w rogu ze wszystkimi wczytanymi modelami, aby zwolnić model jednym kliknięciem.",
+        showLoadedModels: "Pokaż kartę załadowanych modeli",
+        showLoadedModelsDescription: "Mała karta w rogu z listą modeli w pamięci, aby zwolnić dowolny z nich jednym kliknięciem.",
         updateReminders: "Przypomnienia o aktualizacjach",
         updateRemindersDescription:
           "Jak często proponować nową wersję, gdy jest gotowa.",
@@ -2628,6 +2636,12 @@ export const pl = {
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:
           "Nie udało się zaktualizować ustawienia uruchamiania po zalogowaniu.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikacja desktopowa",
+      },
+      transfers: {
+        sectionTitle: "Pobieranie i przesyłanie",
       },
       power: {
         sectionTitle: "Zasilanie",
@@ -4193,6 +4207,10 @@ export const pl = {
         "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub tymczasowy publiczny adres URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Raportuj użycie tokenów",
+        description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
+      },
       title: "API",
       description:
         "Uzyskaj dostęp do Unsloth przez API zgodne z OpenAI i Anthropic.",
@@ -5243,10 +5261,12 @@ export const pl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "głębokość pobierania z wyprzedzeniem",
       offloadPanelPinned: "przypięte",
-      offloadPanelSweepNote:
-        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Nieznana karta",
+      offloadPanelSweepNote:
+        "Przesuwające się okno pokazuje kolejność pobierania warstw, spowolnioną, aby była widoczna; liczby są mierzone w ostatnim kroku.",
+      offloadPanelRunning: "Działa",
+      offloadPanelLayer: "Warstwa {index}",
       gradCheckpoint: "Punkty kontrolne gradientu",
       gradCheckpointTooltip:
         "Wymień moc obliczeniową na pamięć przez ponowne obliczanie aktywacji.",
@@ -6111,6 +6131,7 @@ export const pl = {
       filter: "Filtr",
       source: "Źródło",
       fileType: "Typ pliku",
+      unfiledOnly: "Tylko elementy poza folderami",
       clearFilters: "Wyczyść filtry",
       workflow: "Utworzone za pomocą",
       uploaded: "Przesłane",
@@ -6453,6 +6474,14 @@ export const pl = {
     },
   },
   projectsPage: {
+    newFolder: "Nowy folder",
+    newSubfolder: "Nowy podfolder",
+    renameFolder: "Zmień nazwę folderu",
+    deleteFolder: "Usuń folder",
+    folderName: "Nazwa folderu",
+    folderOptions: "Opcje folderu",
+    moveToFolder: "Przenieś do folderu",
+    removeFromFolder: "Usuń z folderu",
     title: "Projekty",
     search: "Szukaj projektów",
     importExport: "Import / eksport projektów",
@@ -6711,6 +6740,7 @@ export const pl = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizowanie backendu...",
+    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu...",
     downloadingApp: "Pobieranie aktualizacji aplikacji...",
     installing: "Instalowanie aktualizacji...",
     failed: "Aktualizacja nie powiodła się",

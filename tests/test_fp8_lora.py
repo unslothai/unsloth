@@ -174,6 +174,73 @@ def test_decode_rows_use_the_16bit_weight():
     assert FL.FP8_LORA_STATS["fwd"] == 0 and FL.FP8_LORA_STATS["fwd_16bit"] == 1
 
 
+def test_linear_fallback_counts_its_input_gradient_once():
+    from torch.utils.checkpoint import checkpoint
+
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
+    FL.attach_fp8_lora_base(lin, offload = False)
+    x = torch.randn(8, 64, dtype = torch.bfloat16, requires_grad = True)
+    assert x.shape[0] < FL._MIN_ROWS
+    FL.reset_fp8_lora_stats()
+    lin(x).float().sum().backward()
+    assert FL.FP8_LORA_STATS["fwd_16bit"] == 1 and FL.FP8_LORA_STATS["dgrad_16bit"] == 1
+    FL.reset_fp8_lora_stats()
+    checkpoint(lin, x, use_reentrant = False).float().sum().backward()
+    assert FL.FP8_LORA_STATS["dgrad_16bit"] == 1, FL.FP8_LORA_STATS
+    assert FL.FP8_LORA_STATS["fwd_16bit"] == 2, FL.FP8_LORA_STATS
+    FL.reset_fp8_lora_stats()
+    with torch.no_grad():
+        lin(x)
+    assert FL.FP8_LORA_STATS["fwd_16bit"] == 1 and FL.FP8_LORA_STATS["dgrad_16bit"] == 0
+    lin.bias = torch.nn.Parameter(torch.zeros(64, dtype = torch.bfloat16))
+    FL.reset_fp8_lora_stats()
+    torch.autograd.grad(lin(x).float().sum(), lin.bias)
+    assert FL.FP8_LORA_STATS["dgrad_16bit"] == 0, FL.FP8_LORA_STATS
+    with torch.inference_mode():
+        xi = torch.nn.Parameter(torch.randn(8, 64, dtype = torch.bfloat16))
+    assert xi.is_inference() and xi.requires_grad
+    lin(xi).float().sum().backward()
+    assert xi.grad is not None
+    torch.jit.trace(lin, x.detach().requires_grad_())
+
+
+def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):
+    # The fused LoRA kernels call lora_first / dgrad_accum, not matmul / dgrad: a 16-bit fallback there must
+    # show in the engagement counters too, or a run that never touches fp8 reads as fp8 with no fallback.
+    W = _weight()
+    state = FL.Fp8LoRABaseState(W)
+    r = 8
+    A = torch.randn(r, 256).bfloat16()
+    B = torch.randn(384, r).bfloat16()
+    x = torch.randn(1, 256).bfloat16()  # decode rows: under _MIN_ROWS
+    FL.reset_fp8_lora_stats()
+    y = state.lora_first(x, W, x @ A.t(), B.t(), 0.5)
+    torch.testing.assert_close(y, x @ W.t() + 0.5 * (x @ A.t()) @ B.t(), rtol = 2e-2, atol = 2e-2)
+    assert FL.FP8_LORA_STATS["fwd"] == 0 and FL.FP8_LORA_STATS["fwd_16bit"] == 1, FL.FP8_LORA_STATS
+    dy = torch.randn(1, 384).bfloat16()
+    delta = torch.zeros(1, 256).bfloat16()
+    state.dgrad_accum(dy, W, delta)
+    assert (
+        FL.FP8_LORA_STATS["dgrad"] == 0 and FL.FP8_LORA_STATS["dgrad_16bit"] == 1
+    ), FL.FP8_LORA_STATS
+    # UNSLOTH_FP8_LORA_DGRAD=0 keeps the input gradient in 16 bit at any row count.
+    monkeypatch.setattr(FL, "_DGRAD_DTYPE", None)
+    dy = torch.randn(64, 384).bfloat16()
+    state.dgrad_accum(dy, W, torch.zeros(64, 256).bfloat16())
+    state.lora_first(dy, W.t(), dy @ B, A, 0.5)
+    assert (
+        FL.FP8_LORA_STATS["dgrad"] == 0 and FL.FP8_LORA_STATS["dgrad_16bit"] == 3
+    ), FL.FP8_LORA_STATS
+    # matmul on the transposed view is the input gradient: decode-sized rows count as dgrad_16bit too.
+    FL.reset_fp8_lora_stats()
+    dy = torch.randn(1, 384).bfloat16()
+    torch.testing.assert_close(state.matmul(dy, W.t()), dy @ W, rtol = 2e-2, atol = 2e-2)
+    assert (
+        FL.FP8_LORA_STATS["fwd_16bit"] == 0 and FL.FP8_LORA_STATS["dgrad_16bit"] == 1
+    ), FL.FP8_LORA_STATS
+
+
 @needs_cpu_scaled_mm
 def test_quantized_once_and_requantized_after_an_in_place_change(monkeypatch):
     monkeypatch.setattr(FL, "_CACHE_T", True)
@@ -668,7 +735,7 @@ def test_resolve_refusals_and_names():
 @pytest.mark.parametrize("gpu", [None, "sm75", "rocm"])
 def test_loader_refuses_before_any_load(monkeypatch, gpu):
     from unsloth.models import loader
-    monkeypatch.setattr(P, "current_gpu_class", lambda: gpu)
+    monkeypatch.setattr(P, "current_gpu_class", lambda device = None: gpu)
     for cls in (loader.FastLanguageModel, loader.FastModel):
         with pytest.raises(P.PrecisionRefused, match = "load_in_4bit = False"):
             cls.from_pretrained(

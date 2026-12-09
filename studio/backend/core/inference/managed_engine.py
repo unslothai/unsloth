@@ -1463,6 +1463,8 @@ class ManagedEngine:
         preserve_thinking = None,
     ) -> dict:
         """Request fields for the template's thinking controls; without a parser thinking stays off."""
+        from .llama_cpp import _template_off_alias, reasoning_effort_is_off
+
         if not self.reasoning_parser:
             return {"chat_template_kwargs": {"enable_thinking": False}}
         kwargs = {}
@@ -1475,6 +1477,12 @@ class ManagedEngine:
             kwargs["thinking"] = kwargs["enable_thinking"]
         if preserve_thinking is not None:
             kwargs["preserve_thinking"] = bool(preserve_thinking)
+        if enable_thinking is False or (
+            enable_thinking is None and reasoning_effort_is_off(reasoning_effort)
+        ):
+            if off := _template_off_alias(self.served_template or self.thought_template):
+                kwargs["reasoning_effort"] = off
+                reasoning_effort = None
         fields = {"chat_template_kwargs": kwargs}
         if reasoning_effort is not None:
             # vLLM hands it to the template, which owns the accepted levels.
@@ -1561,6 +1569,8 @@ class ManagedEngine:
         system_prompt = "",
         **kwargs,
     ):
+        from .llama_cpp import reasoning_effort_is_off
+
         if not (self.server or self.adapter).exact_token_count:
             raise RuntimeError("Exact prompt token counting is unavailable for this engine.")
         if system_prompt:
@@ -1576,7 +1586,7 @@ class ManagedEngine:
         if effort is not None:
             template_kwargs = fields["chat_template_kwargs"]
             template_kwargs["reasoning_effort"] = effort
-            template_kwargs.setdefault("enable_thinking", effort != "none")
+            template_kwargs.setdefault("enable_thinking", not reasoning_effort_is_off(effort))
         body = {
             "messages": self.replay_reasoning(messages, kwargs.get("preserve_thinking")),
             "add_generation_prompt": True,

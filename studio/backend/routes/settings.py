@@ -253,6 +253,7 @@ from utils.lan_access_settings import (
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
     remote_access_status,
+    set_remote_access_allowed,
     set_remote_access_auto_start,
     start_remote_access,
     stop_remote_access,
@@ -4549,12 +4550,20 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessAllowPayload(BaseModel):
+    tools: Optional[StrictBool] = None
+    mcp: Optional[StrictBool] = None
+
+
 class RemoteAccessResponse(BaseModel):
     state: Literal["off", "starting", "online", "stopping", "error"]
     url: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
     default_auto_start: bool = DEFAULT_REMOTE_ACCESS_AUTO_START
+    # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
+    allow_tools: bool = False
+    allow_mcp: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -4633,6 +4642,23 @@ def update_remote_access_auto_start(
         "settings.remote_access_auto_start_updated subject=%s enabled=%s",
         current_subject,
         payload.enabled,
+    )
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.put("/remote-access/allow", response_model = RemoteAccessResponse)
+def update_remote_access_allow(
+    request: Request,
+    payload: RemoteAccessAllowPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    set_remote_access_allowed(tools = payload.tools, mcp = payload.mcp)
+    logger.info(
+        "settings.remote_access_allow_updated subject=%s tools=%s mcp=%s",
+        current_subject,
+        payload.tools,
+        payload.mcp,
     )
     return _remote_access_response(request)
 

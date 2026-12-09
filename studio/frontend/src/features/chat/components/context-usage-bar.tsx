@@ -8,7 +8,16 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CSSProperties, type FC, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FC,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type ContextUsageBarInput,
   deriveContextUsageBar,
@@ -134,7 +143,8 @@ function useClickPin(enabled: boolean) {
   };
 }
 
-type RenderPanel = (usage: ReactNode) => ReactNode;
+export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
 
 function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
   const t = useT();
@@ -193,7 +203,16 @@ export const ContextUsageBar: FC<
   ...input
 }) => {
   const t = useT();
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelPinned, setPanelPinned] = useState(false);
+  const [panelHovered, setPanelHovered] = useState(false);
+  const panelOpen = panelPinned || panelHovered;
+  const restoreTriggerFocus = useRef(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hoverIntent = (open: boolean) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setPanelHovered(open), open ? 120 : 160);
+  };
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
   const pin = useClickPin(pinOnClick && !renderPanel);
   const state = deriveContextUsageBar(input);
   if (!state) return null;
@@ -222,6 +241,28 @@ export const ContextUsageBar: FC<
     <button
       type="button"
       {...pin?.trigger}
+      {...(renderPanel
+        ? {
+            onClick: (event: MouseEvent<HTMLButtonElement>) => {
+              event.preventDefault();
+              clearTimeout(hoverTimer.current);
+              if (panelPinned) {
+                setPanelPinned(false);
+                setPanelHovered(false);
+              } else {
+                restoreTriggerFocus.current = true;
+                setPanelPinned(true);
+                setPanelHovered(true);
+              }
+            },
+            onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(true);
+            },
+            onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(false);
+            },
+          }
+        : {})}
       aria-label={state.label}
       style={
         fitContent
@@ -289,12 +330,12 @@ export const ContextUsageBar: FC<
     </div>
   );
 
-  const usage = (
+  const renderUsage = (includeTotals = true) => (
     <div className={cn(
       "grid min-w-48",
       renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
     )}>
-      {percent !== null ? (
+      {percent !== null && includeTotals ? (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">
             {input.estimated ? "Estimated context usage" : "Context usage"}
@@ -356,18 +397,18 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between gap-4",
-          (percent !== null || state.hasUsageDetails) && [
-            "mt-0.5 border-t border-border/40",
-            renderPanel ? "pt-3" : "pt-2.5",
-          ],
-        )}
-      >
-        <span className="text-muted-foreground">{state.totalRowName}</span>
-        <span className={detailValueClass}>{state.totalRowValue}</span>
-      </div>
+      {includeTotals && (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-4",
+            (percent !== null || state.hasUsageDetails) &&
+              "mt-0.5 border-t border-border/40 pt-2.5",
+          )}
+        >
+          <span className="text-muted-foreground">{state.totalRowName}</span>
+          <span className={detailValueClass}>{state.totalRowValue}</span>
+        </div>
+      )}
       {input.estimated ? (
         <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
           Estimated from the chat&apos;s text, without attachments. A
@@ -422,22 +463,22 @@ export const ContextUsageBar: FC<
   const control = (
     <Tooltip
       {...pin?.root}
-      open={panelOpen ? false : pin?.root.open}
+      open={renderPanel ? false : pin?.root.open}
       onOpenChange={(open) => {
         pin?.root.onOpenChange(open);
-        if (open && !panelOpen) onOpen?.();
+        if (open && !renderPanel) onOpen?.();
         if (!open) onClose?.();
       }}
     >
       {trigger}
-      {!panelOpen && (
+      {!renderPanel && (
         <TooltipContent
           side="bottom"
           sideOffset={8}
           variant="none"
           className="dropdown-surface grid gap-2 rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
         >
-          {usage}
+          {renderUsage()}
           {breakdown && <ContextBreakdownPreview breakdown={breakdown} />}
         </TooltipContent>
       )}
@@ -449,8 +490,10 @@ export const ContextUsageBar: FC<
     <Popover
       open={panelOpen}
       onOpenChange={(open) => {
-        if (open) onClose?.();
-        setPanelOpen(open);
+        if (open) return;
+        clearTimeout(hoverTimer.current);
+        setPanelPinned(false);
+        setPanelHovered(false);
       }}
     >
       {control}
@@ -460,8 +503,17 @@ export const ContextUsageBar: FC<
         sideOffset={8}
         aria-label={t("context.title")}
         className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+        onPointerEnter={() => clearTimeout(hoverTimer.current)}
+        onPointerLeave={() => hoverIntent(false)}
+        onOpenAutoFocus={(event) => {
+          if (!panelPinned) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreTriggerFocus.current) event.preventDefault();
+          restoreTriggerFocus.current = false;
+        }}
       >
-        {renderPanel(usage)}
+        {renderPanel(renderUsage)}
       </PopoverContent>
     </Popover>
   );

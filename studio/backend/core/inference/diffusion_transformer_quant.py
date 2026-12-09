@@ -307,6 +307,11 @@ _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
+# fp8-only PER-FAMILY exclusions (``FamilyProfile.fp8_exclude_tokens``), on top of the all-scheme table above.
+_FP8_FAMILY_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_exclude_tokens", quant = True
+)
+
 _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "fp8_weight_only_tokens", quant = True
 )
@@ -577,6 +582,9 @@ def guard_contiguous_activations(module: Any, *, logger: Any = None) -> int:
         return 0
     hooked = 0
     for _name, sub in named():
+        if callable(getattr(type(sub), "dequantized_weight", None)):
+            # Packed / stored Linears rebuild ``weight`` on each read (not MX / NVFP4); reading it decodes the layer.
+            continue
         weight = getattr(sub, "weight", None)
         if type(weight).__name__ not in _CONTIGUOUS_INPUT_WEIGHTS or getattr(
             sub, "_unsloth_contig_hook", False
@@ -636,7 +644,7 @@ def exclude_tokens_for_scheme(
     ``family=None`` preserves the historical behaviour. Shared by the runtime path and the
     offline prequant builder so they never drift (else an int8 checkpoint bakes the small-M
     projections and crashes at the first denoise on Flux / Qwen). ``FamilyProfile.quant_exclude_tokens`` applies
-    to every scheme. Streamed builds drop runtime tokens; ``baked`` keeps the published-artifact list."""
+    to every scheme, ``FamilyProfile.fp8_exclude_tokens`` to fp8 only. Streamed builds drop runtime tokens; ``baked`` keeps the published-artifact list."""
     key = str(family or "").strip().lower()
     every_scheme = _FAMILY_QUANT_EXCLUDE_NAME_TOKENS.get(key, ())
     if scheme == TQ_INT8:
@@ -645,7 +653,14 @@ def exclude_tokens_for_scheme(
         if runtime:
             family_tokens = tuple(t for t in family_tokens if t not in runtime)
         return _INT8_EXCLUDE_NAME_TOKENS + family_tokens + every_scheme
+    if scheme == TQ_FP8:
+        return every_scheme + fp8_accuracy_exclude_tokens(family)
     return every_scheme
+
+
+def fp8_accuracy_exclude_tokens(family: Optional[str]) -> tuple[str, ...]:
+    """The family's fp8-only keep-list: accuracy, not crash safety, so a file quantising them still runs."""
+    return _FP8_FAMILY_EXCLUDE_NAME_TOKENS.get(str(family or "").strip().lower(), ())
 
 
 _SCHEME_DIVISIBLE: dict[str, int] = {TQ_FP8: 16, TQ_NVFP4: 16, TQ_MXFP8: 32}
