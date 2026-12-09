@@ -38,9 +38,9 @@ _SOURCES = ("diffusion_rocm_compile.py",)
 _STORE: list = []  # [Namespace or None], built on first use
 # Answers a rerun gives again on the same card and toolchain; an exception (OOM, a dead compile worker) may not.
 _DURABLE = ("compiled block disagrees with eager", "non-finite compiled output")
-# Inductor sizes its compile pool by the visible cores (min(32, affinity)), not a cgroup CPU quota or free RAM, and
-# each worker is its own Python. A host short of either compiles the probe's few kernels in-process instead.
-_WORKER_MIB = 1024
+# Inductor sizes its compile pool by the visible cores (min(32, affinity)), not a cgroup CPU quota: a 4-CPU pod on a
+# many-core host runs up to 32 compile workers on 4 CPUs (952 s for this probe, CPU-bound). Such a host compiles the
+# probe's few kernels in-process instead.
 # The running load's own OOM answers, so one load never re-probes a busy card; another load starts empty.
 _load_oom: contextvars.ContextVar[Optional[dict[Any, tuple[bool, str]]]] = contextvars.ContextVar(
     "rocm_probe_load_oom", default = None
@@ -205,15 +205,6 @@ def _persist(index: Any, slot: Optional[str], ok: bool, why: str) -> None:
         pass
 
 
-def _available_ram_mib() -> Optional[int]:
-    try:
-        from .diffusion_memory import _available_system_memory_mib
-        found = _available_system_memory_mib()
-        return None if found is None else int(found)
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def _cpu_limit() -> Optional[int]:
     try:
         from .cpu_quota import _cgroup_cpu_limit
@@ -234,7 +225,7 @@ def _inductor_compile_threads(inductor_cfg: Any) -> Any:
 
 
 def probe_compile_threads(current: Any) -> Optional[int]:
-    """1 when Inductor's compile pool (``current`` workers) outgrows this host's CPU quota or free RAM, so the probe
+    """1 when Inductor's compile pool (``current`` workers) outgrows this host's cgroup CPU quota, so the probe
     compiles in-process and starts no pool; None leaves Inductor's choice (or a TORCHINDUCTOR_COMPILE_THREADS)."""
     try:
         current = int(current)
@@ -243,10 +234,7 @@ def probe_compile_threads(current: Any) -> Optional[int]:
     if current <= 1 or (os.environ.get("TORCHINDUCTOR_COMPILE_THREADS") or "").strip():
         return None
     cpus = _cpu_limit()
-    ram = _available_ram_mib()
-    if (cpus is not None and cpus < current) or (ram is not None and ram < current * _WORKER_MIB):
-        return 1
-    return None
+    return 1 if cpus is not None and cpus < current else None
 
 
 def _probe(

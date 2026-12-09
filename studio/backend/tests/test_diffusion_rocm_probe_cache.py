@@ -186,18 +186,17 @@ def test_nvidia_fingerprint_keeps_asking_the_nvidia_driver(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(
-    ("cpus", "ram", "env", "expected"),
+    ("cpus", "env", "expected"),
     [
-        (4, 200_000, None, 1),  # cgroup CPU quota below Inductor's pool
-        (None, 6_000, None, 1),  # free RAM below one worker per pool slot
-        (None, 200_000, None, None),  # a roomy host keeps Inductor's choice
-        (64, None, None, None),
-        (4, 1_000, "8", None),  # an explicit TORCHINDUCTOR_COMPILE_THREADS wins
+        (4, None, 1),  # cgroup CPU quota below Inductor's pool
+        (None, None, None),  # no quota keeps Inductor's choice
+        (32, None, None),
+        (64, None, None),
+        (4, "8", None),  # an explicit TORCHINDUCTOR_COMPILE_THREADS wins
     ],
 )
-def test_small_host_caps_the_probe_compile_pool(monkeypatch, cpus, ram, env, expected):
+def test_small_host_caps_the_probe_compile_pool(monkeypatch, cpus, env, expected):
     monkeypatch.setattr(rc, "_cpu_limit", lambda: cpus)
-    monkeypatch.setattr(rc, "_available_ram_mib", lambda: ram)
     if env is None:
         monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising = False)
     else:
@@ -213,7 +212,6 @@ def test_the_probe_compiles_under_the_cap_and_restores_it(monkeypatch, small, ex
     monkeypatch.setattr(cfg, "compile_threads", 32)
     monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising = False)
     monkeypatch.setattr(rc, "_cpu_limit", lambda: 4 if small else 64)
-    monkeypatch.setattr(rc, "_available_ram_mib", lambda: 200_000)
     seen = []
 
     def fake_compile(module, **kwargs):
