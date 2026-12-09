@@ -83,18 +83,20 @@ def qwen4_catalog_build(model, gguf_file):
     return None
 
 
-def _legacy_data_dir(launch: Launch, windows: bool) -> Path:
-    if windows:
-        return launch.env_path / "models"
-    # Older Linux launches passed no --data-dir: Strata's saved setting, else its default.
-    settings = launch.env_path / "config" / "strata" / "settings.json"
+def _saved_data_dir(env_path: Path) -> Path | None:
+    # Strata saves the last --data-dir (APPDATA points at config on Windows too).
+    settings = env_path / "config" / "strata" / "settings.json"
     try:
         saved = json.loads(settings.read_text(encoding = "utf-8")).get("data_dir")
         if isinstance(saved, str) and Path(saved).is_absolute():
             return Path(saved)
     except (AttributeError, OSError, ValueError):
         pass
-    return launch.env_path / "share" / "strata"
+    return None
+
+
+def _original_data_dir(env_path: Path, windows: bool) -> Path:
+    return env_path / "models" if windows else env_path / "share" / "strata"
 
 
 def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
@@ -270,13 +272,15 @@ class Strata(ServerEngine):
             env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
         gguf_file = launch.options.get("gguf_file")
         build = qwen4_catalog_build(launch.served_name, gguf_file)
-        legacy = _legacy_data_dir(launch, windows)
+        saved = _saved_data_dir(launch.env_path)
+        original = _original_data_dir(launch.env_path, windows)
+        # Older Linux launches passed no --data-dir, so Strata used its saved setting.
+        legacy = original if windows else saved or original
         catalog = build and not launch.model_path
         # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
-        # Strata saves the last --data-dir, so the pre-upgrade root stays a candidate.
-        original = launch.env_path / "share" / "strata" if catalog and not windows else None
-        roots = [d for d in dict.fromkeys((legacy, original, linked)) if d]
+        roots = (legacy, saved, original, linked) if catalog else (legacy,)
+        roots = [d for d in dict.fromkeys(roots) if d]
         keep = next(
             (
                 d

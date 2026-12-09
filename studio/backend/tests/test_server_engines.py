@@ -1186,6 +1186,34 @@ def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, mo
     assert argv[argv.index("--data-dir") + 1] == str(original)
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_keeps_the_saved_root_after_the_models_location_moves(tmp_path, monkeypatch, system):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    env = tmp_path / "strata"
+    old = tmp_path / "location A" / "hub" / ".unsloth-strata"
+    (old / "models/qwen4-35b-a3b").mkdir(parents = True)
+    (old / "models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").write_bytes(b"q4")
+    settings = env / "config" / "strata" / "settings.json"
+    settings.parent.mkdir(parents = True)
+    settings.write_text(json.dumps({"data_dir": str(old)}), encoding = "utf-8")
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        model_path = None,
+        hub_cache = tmp_path / "location B" / "hub",
+        model_data_dir = tmp_path / "location B" / "hub" / ".unsloth-strata",
+        options = {"gguf_file": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"},
+    )
+    argv = [str(x) for x in engine_specs.SERVER_ENGINES["strata"].command(launch).argv]
+    if system == "Linux":
+        assert "--data-dir" not in argv
+    else:
+        assert argv[argv.index("--data-dir") + 1] == str(old)
+
+
 def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
     from utils import hf_cache_settings
 
