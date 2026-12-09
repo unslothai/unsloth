@@ -517,9 +517,11 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // would normalize the unknown field straight back out of the record.
 // v2 added nBatch/nUbatch, v3 llamaExtraArgs, v4 disableVision, v5 the llama-server tuning group
 // (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
-// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio. v8 is skipped: nightly builds stamped it for the reverted custom
+// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
+// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto). v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
-const STORAGE_SCHEMA_VERSION = 17;
+const STORAGE_SCHEMA_VERSION = 18;
+const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
 const PRE_ENGRAM_SCHEMA_VERSION = 14;
@@ -1307,8 +1309,11 @@ function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
   // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
-  if (normalized.mlxPreserveDtype) {
+  if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
     return STORAGE_SCHEMA_VERSION;
+  }
+  if (normalized.mlxPreserveDtype) {
+    return PRE_KV_F16_PIN_SCHEMA_VERSION;
   }
   if (
     normalized.npuPowerMode != null ||

@@ -38153,8 +38153,9 @@ class LlamaCppBackend:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    # A stepped type is the fit's pick, not the user's: report the request (Auto).
-                    self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
+                    # Status reports the request: a stepped or extras-supplied type is not the user's pick,
+                    # and a client that saves it back would turn Auto into a pin.
+                    self._cache_type_kv = _requested_kv if _requested_kv in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
                     if _kv_step_chosen is not None and explicit_ctx:
