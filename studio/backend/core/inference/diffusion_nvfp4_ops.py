@@ -525,9 +525,9 @@ def _resolve_backend(device: Any = None) -> tuple[str, str]:
     try:
         import torch
         rocm = is_rocm_torch(torch)
-    except Exception:  # noqa: BLE001 - no torch: the capability check below answers
+    except Exception:  # noqa: BLE001
         rocm = False
-    # ROCm gfx caps can equal an NVFP4 sm (R9700 gfx1201 reads 12.0); not torch.version.hip (unset on AMD SDK wheels).
+    # ROCm gfx caps can equal an NVFP4 sm (gfx1201 reads 12.0); torch.version.hip is unset on AMD SDK wheels.
     if rocm:
         return (
             BACKEND_TORCHAO,

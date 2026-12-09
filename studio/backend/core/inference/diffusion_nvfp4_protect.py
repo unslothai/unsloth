@@ -40,7 +40,6 @@ def default_model_spec(device: Any = None) -> str:
 
         from .rocm_bf16 import is_rocm_torch
 
-        # the default is a Blackwell (sm_10x) measurement; ROCm gfx10xx caps read 10.x (not torch.version.hip: unset on AMD SDK wheels)
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return ""
         major = int(torch.cuda.get_device_capability(device)[0])

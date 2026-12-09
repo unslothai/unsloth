@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""ROCm reports gfx versions as CUDA capabilities (gfx1151 -> 11.5, gfx1201 -> 12.0, gfx1030 -> 10.3): the Blackwell
-gates for MXFP8 / NVFP4 must not read them as sm_100+ / sm_120."""
 
 from __future__ import annotations
 
@@ -17,7 +15,6 @@ import core.inference.diffusion_nvfp4_ops as ops  # noqa: E402
 import core.inference.diffusion_nvfp4_protect as protect  # noqa: E402
 import core.inference.rocm_bf16 as rocm_bf16  # noqa: E402
 
-# (capability, gcnArchName) as ROCm torch reports them
 ROCM_CARDS = [
     ((11, 5), "gfx1151"),
     ((12, 0), "gfx1201:xnack-"),
@@ -88,7 +85,6 @@ def test_mxfp8_probe_never_runs_on_rocm_without_mx_gemm(monkeypatch, capability,
 
 @pytest.mark.skipif(not hasattr(torch, "float8_e8m0fnu"), reason = "torch has no float8_e8m0fnu")
 def test_mxfp8_rocm_mx_arch_keeps_its_probe(monkeypatch):
-    # gfx1250 has torch's ROCm MX GEMM: the on-device probe still decides; gfx950 (9.5) stays below the sm gate
     _fake_gpu(monkeypatch, (12, 5), rocm = True, arch = "gfx1250")
     calls = _count_probe(monkeypatch)
     assert "probe tensor allocated" in cb.mxfp8_runtime_reason(_target()) and calls["randn"] == 1
