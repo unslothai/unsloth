@@ -87,7 +87,6 @@ function isWorkdays(days: readonly number[]): boolean {
   return days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 }
 
-/** Today in `timeZone` as YYYY-MM-DD, else in this browser's zone. */
 function zoneDateKey(now: Date, timeZone?: string): string {
   try {
     return dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
@@ -314,7 +313,6 @@ export function formatClock(time: string, locale: string): string {
   return dateFormat(locale, options).format(Date.UTC(2000, 0, 1, hour, minute));
 }
 
-/** Studio's clock setting for a locale: 12-hour or not, its AM/PM words, and whether they lead the hour. */
 export function clockFace(locale: string): { twelve: boolean; periodFirst: boolean; periods: [string, string] } {
   const format = dateFormat(locale, withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: "UTC" }, locale));
   const parts = (hour: number) => format.formatToParts(Date.UTC(2000, 0, 1, hour));
@@ -444,7 +442,6 @@ export interface ScheduleExtras {
   until?: string;
 }
 
-/** What a summary leaves out: an hourly window and weekdays, and the end date. */
 export function scheduleExtras(schedule: TaskSchedule, locale: string): ScheduleExtras {
   if (schedule.kind === "once") return {};
   const extras: ScheduleExtras = {};

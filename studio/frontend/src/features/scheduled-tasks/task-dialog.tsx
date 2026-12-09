@@ -160,7 +160,6 @@ const NO_ICON = "hidden";
 const SEGMENT =
   "h-9 w-auto gap-0 border-none bg-transparent px-0.5 text-ui-15 text-muted-foreground tabular-nums shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
 
-/** Hour, minute and (on a 12-hour clock) AM/PM, in Studio's clock setting; value stays HH:MM. */
 function ClockPicker({
   id,
   label,
@@ -221,7 +220,6 @@ function ClockPicker({
   );
 }
 
-/** A date input without the browser's calendar icon; a click opens the picker instead. */
 function DateField({ className, ...props }: ComponentProps<typeof Input>) {
   return (
     <Input
