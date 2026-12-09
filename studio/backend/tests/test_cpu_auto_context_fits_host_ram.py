@@ -48,6 +48,7 @@ def _cpu_load(
     cpu_only_build = True,
     vulkan_lists_no_gpu = False,
     total_mib = None,
+    kv_unified = False,
     **load_kwargs,
 ):
     monkeypatch.setattr(
@@ -77,7 +78,11 @@ def _cpu_load(
     backend._get_gguf_size_bytes = lambda _path: WEIGHTS
     backend._estimate_compute_buffer_bytes = lambda **_kw: COMPUTE
     backend._compute_buffer_ctx_bytes = lambda *_a, **_kw: 0
+    if kv_unified:
+        caps = {**backend.probe_server_capabilities(), "supports_kv_unified": True}
+        backend.probe_server_capabilities = lambda _binary = None: caps
     result = _placement._launch(backend, gguf, **load_kwargs)
+    backend._blind_test_last_cmd = list(result["cmd"])
     return backend, int(_placement._launched(result, "-c"))
 
 
@@ -155,12 +160,121 @@ def test_rpc_offload_is_not_sized_against_coordinator_ram(tmp_path, monkeypatch,
     assert ctx == NATIVE
 
 
-def test_an_empty_gpu_probe_on_a_gpu_build_is_not_sized_against_host_ram(tmp_path, monkeypatch):
-    # A failed / unreadable probe, or a non-Vulkan GPU build (SYCL is never probed): keep the unsized launch.
-    _backend, ctx = _cpu_load(
-        tmp_path, monkeypatch, available_mib = 8 * 1024, cpu_only_build = False, n_ctx = 0
+# #21554: a Chat only install (no torch) on a Radeon 780M host without amd-smi lists no GPU on its HIP
+# build. Auto launched the native 1048576 window with 4 slots; the GTT the HIP device reports as VRAM is
+# host RAM, so --fit placed 25 GB of KV there and the OOM killer took the desktop app with it.
+QWEN4_NATIVE = 1048576
+
+
+def _blind_load(
+    tmp_path,
+    monkeypatch,
+    *,
+    reasoning = False,
+    sycl = False,
+    **kwargs,
+):
+    monkeypatch.delenv("LLAMA_ARG_RPC", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_is_sycl_only_backend", staticmethod(lambda *_a, **_kw: sycl)
     )
-    assert ctx == NATIVE
+    if reasoning:
+        read = _qwen3_4b_header
+
+        def _header(backend, native):
+            inner = read(backend, native)
+
+            def _read(path):
+                inner(path)
+                backend._supports_reasoning = True
+
+            return _read
+
+        monkeypatch.setattr(_this_module(), "_qwen3_4b_header", _header)
+    kwargs.setdefault("native", QWEN4_NATIVE)
+    kwargs.setdefault("cpu_only_build", False)
+    return _cpu_load(tmp_path, monkeypatch, **kwargs)
+
+
+def _this_module():
+    import sys
+    return sys.modules[__name__]
+
+
+@pytest.mark.parametrize("available_mib", [8 * 1024, 30 * 1024, 120 * 1024])
+def test_an_empty_gpu_probe_on_a_gpu_build_caps_auto_to_host_ram(
+    tmp_path, monkeypatch, available_mib
+):
+    backend, ctx = _blind_load(
+        tmp_path, monkeypatch, available_mib = available_mib, total_mib = 128 * 1024, n_ctx = 0
+    )
+    # Never the native window, never past the 65536 floor (RAM may not describe where the KV lands).
+    assert _FIT_MIN_CTX <= ctx <= 65536
+    need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
+    assert need <= (available_mib - _HOST_RAM_HEADROOM_MIB) * MIB
+
+
+def test_a_blind_plan_keeps_the_per_slot_floor_of_a_reasoning_model(tmp_path, monkeypatch):
+    backend, ctx = _blind_load(
+        tmp_path,
+        monkeypatch,
+        reasoning = True,
+        kv_unified = True,
+        available_mib = 30 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )
+    assert ctx == 65536
+    result = backend._blind_test_last_cmd
+    assert int(result[result.index("--parallel") + 1]) == 2
+    assert backend._slots_cut_for_host_ram is True
+
+
+def test_a_blind_plan_keeps_slots_the_user_set(tmp_path, monkeypatch):
+    backend, ctx = _blind_load(
+        tmp_path,
+        monkeypatch,
+        reasoning = True,
+        kv_unified = True,
+        available_mib = 30 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = False,
+    )
+    assert ctx == 65536
+    result = backend._blind_test_last_cmd
+    assert int(result[result.index("--parallel") + 1]) == 4
+
+
+@pytest.mark.parametrize("available_mib", [8 * 1024, 64 * 1024])
+def test_a_blind_plan_launches_an_explicit_context_as_asked(tmp_path, monkeypatch, available_mib):
+    _backend, ctx = _blind_load(tmp_path, monkeypatch, available_mib = available_mib, n_ctx = 131072)
+    assert ctx == 131072
+
+
+@pytest.mark.parametrize("value", ["off", "0"])
+def test_the_blind_plan_cap_has_a_kill_switch(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("UNSLOTH_BLIND_PLAN_CTX_CAP", value)
+    _backend, ctx = _blind_load(tmp_path, monkeypatch, available_mib = 8 * 1024, n_ctx = 0)
+    assert ctx == QWEN4_NATIVE
+
+
+def test_a_sycl_build_keeps_the_unsized_launch(tmp_path, monkeypatch):
+    # SYCL is never probed: --fit on sizes the SYCL device itself.
+    _backend, ctx = _blind_load(tmp_path, monkeypatch, sycl = True, available_mib = 8 * 1024, n_ctx = 0)
+    assert ctx == QWEN4_NATIVE
+
+
+def test_a_blind_plan_with_rpc_is_not_sized_against_coordinator_ram(tmp_path, monkeypatch):
+    _backend, ctx = _blind_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = 8 * 1024,
+        n_ctx = 0,
+        extra_args = ["--rpc", "10.0.0.2:50052"],
+    )
+    assert ctx == QWEN4_NATIVE
 
 
 # Intel macOS VMs (GitHub macos-15-intel): the paravirtual Metal pin turns Auto into manual/0, and the CPU-only

@@ -40,6 +40,7 @@ interface BackendTrainingDefaults {
   prefetch_depth?: number | "auto";
   gguf_int8_base?: string;
   lora_base_precision?: string;
+  full_finetuning_precision?: string;
   qat_scheme?: string | null;
   offload_optimizer_state?: boolean;
   async_checkpoint?: boolean;

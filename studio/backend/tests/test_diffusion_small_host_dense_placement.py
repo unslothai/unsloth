@@ -86,12 +86,13 @@ def _place(
     free: int,
     total: int,
     family: str = "qwen-image-2.1",
+    speed_mode: str = "default",
 ):
     """The load's order: the small-host route's own placement, then the measured refinement."""
     log = logging.getLogger("test")
     plan = DiffusionBackend._small_host_plan(None, pipe, _flat(free, total), None, log)
     return plan, dm.refine_plan_from_loaded_weights(
-        pipe, plan, family = family, speed_mode = "default", logger = log
+        pipe, plan, family = family, speed_mode = speed_mode, logger = log
     )
 
 
@@ -265,3 +266,61 @@ def test_an_unmeasured_attention_target_keeps_the_flat_room(pipe):
     flat, placed = _place(pipe, *KAGGLE_T4)
     assert _resident(placed) == _resident(flat) < 7755
     assert not placed.estimates.get("measured_small_host_dense")
+
+
+def test_the_images_page_auto_speed_on_a_t4_resolves_off():
+    from core.inference.diffusion_speed import (
+        SPEED_OFF,
+        fp16_compile_explicit_only,
+        resolve_speed_mode,
+    )
+
+    # the Images page sends no speed_mode for Auto; a dense fp16 load never promotes it (no compile on fp16 unasked)
+    assert resolve_speed_mode(None, is_gguf = False) == SPEED_OFF
+    assert fp16_compile_explicit_only(types.SimpleNamespace(dtype = torch.float16))
+
+
+# learned whole-render peaks per uncompiled tier on a Colab T4 (Qwen-Image-2.1 Turbo fp16, 8 steps, 1024x1024)
+T4_LEARNED = {"off": 3189, "eager": 1846}
+
+
+@pytest.mark.parametrize("speed_mode", sorted(T4_LEARNED))
+def test_the_t4_placement_holds_on_the_uncompiled_tiers(pipe, speed_mode):
+    """Auto on a T4 loads as ``off`` (and Eager as ``eager``): sized from their own seed, not the flat room."""
+    from core.inference import diffusion_measured_peaks as peaks
+
+    flat, placed = _place(pipe, *KAGGLE_T4, speed_mode = speed_mode)
+    assert flat.resident_transformer_mib == MAIN_T4_RESIDENT
+    assert placed.estimates["measured_small_host_dense"] is True
+    seed = dm._small_host_dense_seed_mib("qwen-image-2.1", speed_mode, DIT)
+    assert seed >= T4_LEARNED[speed_mode]  # the seed covers what this tier recorded
+    step = dm._MEASURED_PEAK_ROUND_MIB
+    want = int(-(-(seed * dm._MEASURED_PEAK_MARGIN) // step) * step)
+    headroom = placed.estimates["measured_runtime_headroom_mib"]
+    assert headroom == want
+    slack = dm._resident_dit_slack_mib(placed.device_memory)
+    assert placed.resident_transformer_mib == min(DIT, KAGGLE_T4[0] - slack - OTHER - want)
+    assert placed.resident_transformer_mib >= 2.5 * MAIN_T4_RESIDENT
+    assert (
+        DIT - placed.resident_transformer_mib <= 5183
+    )  # the streamed rest fits the pinnable host RAM
+    # a returning load, after render 1 recorded this tier's peak, keeps the same placement
+    assert peaks.record(
+        family = "qwen-image-2.1",
+        quant = pipe._unsloth_peak_identity[1],
+        speed_mode = speed_mode,
+        width = 1024,
+        height = 1024,
+        peak_mib = T4_LEARNED[speed_mode],
+        device_name = None,
+    )
+    _, again = _place(pipe, *KAGGLE_T4, speed_mode = speed_mode)
+    assert again.resident_transformer_mib == placed.resident_transformer_mib
+    # the request guard reads the same seed on this tier: a 1024x1024 image releases nothing
+    reserve = [None] * (dm.MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX + 1)
+    reserve[:5] = [headroom, "qwen-image-2.1", speed_mode, DIT, 2]
+    reserve[8] = placed.estimates["measured_static_seed"]
+    reserve[dm.MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX] = True
+    pipe._unsloth_measured_reserve = tuple(reserve)
+    assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
+    assert dm.measured_request_extra_mib(pipe, width = 1536, height = 1536) > 0

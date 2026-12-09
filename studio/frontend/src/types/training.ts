@@ -41,6 +41,11 @@ export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
   "nvfp4",
   "mxfp4",
 ];
+export type FullFinetuningPrecision = "default" | "int8";
+export const FULL_FINETUNING_PRECISIONS: readonly FullFinetuningPrecision[] = [
+  "default",
+  "int8",
+];
 export type QatScheme =
   | "none"
   | "int4"

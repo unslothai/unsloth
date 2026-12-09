@@ -468,6 +468,7 @@ def _adam8bit_multi_kernel(
     ROWS: tl.constexpr,  # 256-element blocks per program, as the per-tensor kernel
     BLOCK: tl.constexpr,  # 256
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -527,14 +528,21 @@ def _adam8bit_multi_kernel(
         seed = -1
     p = _write_weight(
         p, p_in, offs, step_size, _div(s1, denom, EXACT), decay, wd, seed, DTYPE, STOCHASTIC, DECAY_FIRST,
-        False, EXACT,
+        OWN, EXACT,
     )  # fmt: skip
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
     q1 = _quantize(Q1, _div(s1, new1[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
-    q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+    flip = code_neg != s1_neg
+    if OWN:
+        flip = flip & (
+            s1 != 0.0
+        )  # a -0.0 moment keeps the zero code (a negative code is momentum with v = 0)
+    q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if OWN:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
 
@@ -1013,16 +1021,16 @@ class MultiTensorPlan:
         tensors = list(params) + [st[k] for st in states for k in keys]
         self.aligned = all(t.data_ptr() % 16 == 0 for t in tensors)
         with torch.cuda.device(device):
-            self.ptrs = torch.tensor(rows, dtype = torch.int64).to(device)
-            numels = torch.tensor([p.numel() for p in params], dtype = torch.int64)
+            self.ptrs = torch.tensor(rows, dtype = torch.int64, device = "cpu").to(device)
+            numels = torch.tensor([p.numel() for p in params], dtype = torch.int64, device = "cpu")
             nblocks = -(numels // -block)
             self.blocks = int(nblocks.sum())
             starts = torch.cumsum(nblocks, 0) - nblocks
             self.numels = numels.to(device)
-            self.groups = torch.tensor(groups, dtype = torch.int32).to(device)
-            self.steps = torch.tensor([int(st["step"]) for st in states], dtype = torch.int32).to(
-                device
-            )
+            self.groups = torch.tensor(groups, dtype = torch.int32, device = "cpu").to(device)
+            self.steps = torch.tensor(
+                [int(st["step"]) for st in states], dtype = torch.int32, device = "cpu"
+            ).to(device)
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
             ids = torch.arange(self.T, dtype = torch.int64, device = device)
@@ -1039,7 +1047,9 @@ class MultiTensorPlan:
         ptrs = [g.data_ptr() for g in grads]
         if ptrs != self.grad_ptrs:
             # pageable host -> device copy, stream ordered; no device sync
-            self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
+            self.ptrs[1].copy_(
+                torch.tensor(ptrs, dtype = torch.int64, device = "cpu"), non_blocking = True
+            )
             self.grad_ptrs = ptrs
             self.aligned_grads = all(p % 16 == 0 for p in ptrs)
 
@@ -1047,16 +1057,21 @@ class MultiTensorPlan:
         """Per weight stochastic rounding seeds for the next launch (-1: round to nearest), or None for none."""
         self.stochastic = seeds is not None and self.dtype is torch.bfloat16
         if self.stochastic:
-            self.seeds.copy_(torch.tensor(seeds, dtype = torch.int64), non_blocking = True)
+            self.seeds.copy_(
+                torch.tensor(seeds, dtype = torch.int64, device = "cpu"), non_blocking = True
+            )
 
     def launch(
         self,
         group_scalars,
         gnorm_scale = 1.0,
         decay_before = None,
+        own = False,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
-        decay_first() (bitsandbytes' installed order), True / False pins it."""
+        decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
+        second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
+        dtype once."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1082,6 +1097,7 @@ class MultiTensorPlan:
                     ROWS = _ROWS,
                     BLOCK = BLOCKSIZE,
                     EXACT = _EXACT,
+                    OWN = bool(own),
                 )  # fmt: skip
             else:
                 _run(

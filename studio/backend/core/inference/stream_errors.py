@@ -99,6 +99,11 @@ def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
     )
 
 
+def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
+    verbose = chunk.get("__verbose") if isinstance(chunk, dict) else None
+    return (verbose.get("stopping_word") or None) if isinstance(verbose, dict) else None
+
+
 def error_message_from_chunk(chunk: Any) -> Optional[str]:
     """An error key of any other shape returns the empty string, not None, since it is still an error."""
     if not isinstance(chunk, dict) or "error" not in chunk:

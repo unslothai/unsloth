@@ -141,6 +141,8 @@ def test_full_finetuning_reduces_once_per_unit_within_the_fp_bound(engine_report
         units = LAYERS + 1 + a["splits"]
         assert [s["reduces"] for s in a["base_per_step"]] == [GA * units] * 2, (rank, a)
         assert [s["reduces"] for s in a["head_per_step"]] == [GA * units, units], (rank, a)
+        # every param of a full fine-tune has a grad: a zero fill means a unit was reduced twice
+        assert [s["zero_fills"] for s in a["head_per_step"]] == [0, 0], (rank, a)
         assert a["bound"] is not None and a["bound"]["within"], (rank, a)
         assert a["max_grad_diff"] > 0 or a["grads_bitwise"], (rank, a)
 

@@ -1679,22 +1679,30 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
-# gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
+# gfx1151 (ROCm): bitsandbytes 0.51 fuses 2 to 512 rows (its own cap) and beats dequantize + GEMM there (Qwen3-4B / 8B
+# projections, bf16 and fp16; 2x+ to 64 rows, 1.8x for 8B at 512, 4B bf16 5% slower at 512 only); 0.50 fuses only up
+# to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
-# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
-# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses;
-# A10 / A40 / RTX A6000 unmeasured.
+# fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
+# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
+# batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
+# small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {
     (7, 5): (16, False, False),
     (8, 6): (16, True, True),
     (8, 9): (64, True, True),
+    (12, 0): (8, True, True),
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
-# gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
+_BNB_GEMM_4BIT_ROCM_RULE = (512, True, True)
+# UNSLOTH_BNB_GEMM_4BIT=1 on any other arch.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
-_BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+_BNB_GEMM_4BIT_MAX_ROWS = max(
+    _BNB_GEMM_4BIT_ROCM_RULE[0], *(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+)
 _BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
@@ -1720,7 +1728,7 @@ def _bnb_gemm_4bit_arch_ok(device, unknown = False):
         if gbs is None:
             return unknown
         return gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
-    if cap == (8, 6):
+    if cap in ((8, 6), (12, 0)):
         return _is_geforce_device(device)
     return True
 
@@ -1776,15 +1784,26 @@ def _bnb_gemm_4bit_device_rule(device):
     if rule is None:
         rule = _BNB_GEMM_4BIT_OTHER_RULE
         try:
-            if not _is_rocm_torch(torch):
+            if _is_rocm_torch(torch):
+                arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+                if arch in _BNB_GEMM_4BIT_ROCM_ARCHS:
+                    rule = _BNB_GEMM_4BIT_ROCM_RULE
+                    # Forced on: every shape up to the rows fused, as on a CUDA table arch.
+                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                        rule = (rule[0], True, False)
+            else:
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
-                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
-                if cap in _BNB_GEMM_4BIT_ARCHS and not (
-                    cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
+                forced = os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64, and a non
+                # GeForce sm86 / sm120 card (A10, RTX PRO 6000) not the GeForce one.
+                if (
+                    cap in _BNB_GEMM_4BIT_ARCHS
+                    and not (cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS))
+                    and not (forced and cap in ((8, 6), (12, 0)) and not _is_geforce_device(device))
                 ):
                     rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
-                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                    if forced:
                         rule = (rule[0], True, False)
         except Exception:
             pass
@@ -1800,8 +1819,13 @@ def _bnb_picks_fused(X, quant_state, rows):
     if take is None:
         try:
             from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+
             N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
-            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+            # gemm_4bit dequantizes itself above its row cap (ROCm: 256 on 0.50, 512 on 0.51).
+            max_m = getattr(_bnb_cuda_ops, "_gemm_4bit_custom_max_m", None)
+            take = (max_m is None or rows <= max_m) and bool(
+                _bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K)
+            )
         except Exception:
             take = False
         if picks is None or len(picks) > 256:
@@ -2361,8 +2385,9 @@ def fast_linear_forward(
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
-        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4).
         and not _bnb_gemm_4bit_device_rule(X.device)[2]
+        and bsz <= _bnb_gemm_4bit_device_rule(X.device)[0]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)
@@ -2425,6 +2450,13 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+# Folded at trace time: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available (fullgraph LoRA fails).
+_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
+    torch._dynamo, "assume_constant_result", lambda fn: fn
+)
+
+
+@_assume_constant_result
 def _autocast_available(device_type):
     check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
     if check is not None:
@@ -2621,10 +2653,20 @@ def _forward_ad_active():
     return getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
 
 
-def _lora_fused_ok(W, W_quant, dtype):
+def _lora_fused_ok(
+    W,
+    W_quant,
+    dtype,
+    allow_fp16 = False,
+):
     # fp16 keeps the old order: a rank-r term rounded on its own can overflow. FP8, INT4 and packed
     # weights have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
-    if not LORA_FUSED_PASSES or dtype not in (torch.bfloat16, torch.float32):
+    # allow_fp16: DoRA, whose PEFT forward already rounds the rank-r term on its own in fp16.
+    if not LORA_FUSED_PASSES or dtype not in (
+        (torch.bfloat16, torch.float32, torch.float16)
+        if allow_fp16
+        else (torch.bfloat16, torch.float32)
+    ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
         return False

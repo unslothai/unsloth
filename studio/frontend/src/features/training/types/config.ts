@@ -5,6 +5,7 @@ import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  FullFinetuningPrecision,
   GgufInt8Base,
   LoraBasePrecision,
   QatScheme,
@@ -155,6 +156,7 @@ export interface TrainingConfigState {
   ggufInt8Base: GgufInt8Base;
   loraBasePrecision: LoraBasePrecision;
   qatScheme: QatScheme;
+  fullFinetuningPrecision: FullFinetuningPrecision;
   offloadOptimizerState: boolean;
   asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
@@ -316,6 +318,7 @@ export interface TrainingConfigActions {
   setGgufInt8Base: (value: GgufInt8Base) => void;
   setLoraBasePrecision: (value: LoraBasePrecision) => void;
   setQatScheme: (value: QatScheme) => void;
+  setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
   setOffloadOptimizerState: (value: boolean) => void;
   setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;

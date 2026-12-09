@@ -630,20 +630,179 @@ def test_a_compiled_low_vram_ltx25_batch_runs_eager(monkeypatch):
     torch = pytest.importorskip("torch")
     if not video_batch.eager_batch_available():
         pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
     compiles = []
 
     def _backend_fn(gm, example_inputs):
         compiles.append(1)
         return gm.forward
 
-    dit = torch.nn.Linear(2, 2)
+    # A module defined here, not torch.nn's own: dynamo skips torch.nn forwards, so a Linear never compiles at all.
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    dit = _Dit()
     dit.compile(backend = _backend_fn)
     dit(torch.ones(1, 2))
     before = len(compiles)
+    assert before > 0
     pipe = types.SimpleNamespace(transformer = dit)
     with video_batch.eager_render(pipe):
-        dit(torch.ones(4, 3, 2))
+        out = dit(torch.ones(4, 3, 2))
     assert len(compiles) == before
+    assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+    # The same new shape outside eager_render compiles: the check above can fail.
+    dit(torch.ones(4, 3, 2))
+    assert len(compiles) > before
+
+
+def _stance():
+    import torch._dynamo.eval_frame as eval_frame
+    return eval_frame._stance.stance
+
+
+def _compiled_pipe(torch):
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    dit = _Dit()
+    dit.compile(backend = "eager")
+    return types.SimpleNamespace(transformer = dit)
+
+
+def test_eager_render_and_an_image_render_exiting_out_of_order_restore_the_stance(monkeypatch):
+    """set_stance is process wide: a video batch and an image render on their own locks may exit in any order, and
+    the stance found before both is the one left after both (it stayed force_eager for good)."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        video = video_batch.eager_render(pipe)
+        image = diffusion_batch_race.dynamo_stance(True)
+        video.__enter__()
+        assert _stance() == "force_eager"
+        image.__enter__()
+        video.__exit__(None, None, None)
+        assert _stance() == "force_eager"  # the image render still holds it
+        image.__exit__(None, None, None)
+        assert _stance() == "default"
+        # An idle race (fail_on_recompile) overlapping a video batch, exits out of order.
+        video = video_batch.eager_render(pipe)
+        race = diffusion_batch_race.dynamo_stance(False, no_compile = True)
+        video.__enter__()
+        race.__enter__()
+        assert _stance() == "force_eager"
+        video.__exit__(None, None, None)
+        assert _stance() == "fail_on_recompile"
+        # the race step ran under force_eager, so it is refused rather than timed as this load's
+        with pytest.raises(diffusion_batch_race.StanceOverridden):
+            race.__exit__(None, None, None)
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_an_idle_race_step_overlapping_a_video_batch_is_refused_not_timed(monkeypatch):
+    """force_eager (a video batch) outranks the idle race's fail_on_recompile: the race's uncompiled batch size ran
+    eager without raising, and its eager-vs-eager timing was persisted as the load's verdict."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race as race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    torch._dynamo.reset()
+    pipe = _compiled_pipe(torch)
+    dit = pipe.transformer
+    torch.compiler.set_stance("default")
+    try:
+        dit(torch.ones(1, 4))  # the solo size is compiled; batch 2 is not
+        with pytest.raises(Exception) as alone:
+            with race.dynamo_stance(False, no_compile = True):
+                dit(torch.ones(2, 3))
+        assert race.would_compile(alone.value)
+        with pytest.raises(race.StanceOverridden) as overlapped:
+            with race.dynamo_stance(False, no_compile = True):
+                with video_batch.eager_render(pipe):
+                    assert _stance() == "force_eager"
+                    dit(torch.ones(2, 3))  # runs eager: nothing raises inside
+        assert race.would_compile(overlapped.value)
+        assert _stance() == "default"
+        # a video batch already running when the race step starts counts the same
+        video = video_batch.eager_render(pipe)
+        video.__enter__()
+        try:
+            with pytest.raises(race.StanceOverridden):
+                with race.dynamo_stance(False, no_compile = True):
+                    pass
+        finally:
+            video.__exit__(None, None, None)
+        # no overlap: the step passes
+        with race.dynamo_stance(False, no_compile = True):
+            dit(torch.ones(1, 4))
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_restores_the_stance_when_the_render_raises(monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with pytest.raises(RuntimeError):
+            with video_batch.eager_render(pipe):
+                assert _stance() == "force_eager"
+                raise RuntimeError("render failed")
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatch):
+    """As the image backend's _batched_dynamo_off: a process-wide force_eager would run a background compile's
+    thread (image or video) eager, so it never compiles."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_any_compiling_sees_every_armed_background_compile():
+    pytest.importorskip("torch")
+    from core.inference import diffusion_bg_compile
+
+    bg = diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+    assert not diffusion_bg_compile.any_compiling()
+    bg.state = "compiling"
+    bg._thread = types.SimpleNamespace(is_alive = lambda: True)
+    assert diffusion_bg_compile.any_compiling()
+    bg.state = "done"
+    assert not diffusion_bg_compile.any_compiling()
 
 
 @pytest.mark.parametrize("two_stage", ["0", "1"])

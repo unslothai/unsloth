@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type {
+  FullFinetuningPrecision,
   GgufInt8Base,
   LoraBasePrecision,
   ModelType,
@@ -142,6 +143,8 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
 /** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
@@ -168,7 +171,7 @@ export const DEFAULT_HYPERPARAMS = {
   lrSchedulerType: "linear",
   loraRank: 16,
   loraAlpha: 32,
-  loraDropout: 0.05,
+  loraDropout: 0,
   loraVariant: "lora" as const,
   batchSize: 4,
   gradientAccumulation: 8,
@@ -193,9 +196,11 @@ export const DEFAULT_HYPERPARAMS = {
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
   qatScheme: "none" as QatScheme,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,
-  offloadLayers: 0 as number | "auto",
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
   prefetchDepth: 2 as number | "auto",

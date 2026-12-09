@@ -34,6 +34,16 @@ def disabled() -> bool:
     )
 
 
+def exact_rounding_ptx() -> bool:
+    if (os.environ.get("TRITON_INTERPRET") or "").strip() == "1":
+        return False
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return not is_rocm_torch(torch)
+
+
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
     if disabled():
         return False
@@ -58,6 +68,19 @@ def _kernel() -> Optional[Callable]:
     except Exception:  # noqa: BLE001
         return None
 
+    # enable_fp_fusion=False is not enough: packed f32x2 mul.rn/add.rn contract to FFMA on sm_120 (Triton 3.5/3.6).
+    @triton.jit
+    def _mul_rn(a, b):
+        return tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+        )
+
+    @triton.jit
+    def _add_rn(a, b):
+        return tl.inline_asm_elementwise(
+            "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+        )
+
     @triton.jit(do_not_specialize = ["S"])
     def _rope_fwd(
         X,
@@ -76,6 +99,7 @@ def _kernel() -> Optional[Callable]:
         soh,
         HALF: tl.constexpr,  # hd // 2
         BLOCK: tl.constexpr,  # block size over heads x pairs
+        RN: tl.constexpr,
     ):
         row = tl.program_id(0)
         b = row // S
@@ -92,8 +116,12 @@ def _kernel() -> Optional[Callable]:
         se = tl.load(SIN + s * sss + 2 * i, mask = mask, other = 0.0).to(tl.float32)
         sd = tl.load(SIN + s * sss + 2 * i + 1, mask = mask, other = 0.0).to(tl.float32)
         # stock: x.float() * cos + stack([-x_odd, x_even]).float() * sin, each product rounded on its own
-        oe = xe * ce + (-xd) * se
-        od = xd * cd + xe * sd
+        if RN:
+            oe = _add_rn(_mul_rn(xe, ce), _mul_rn(-xd, se))
+            od = _add_rn(_mul_rn(xd, cd), _mul_rn(xe, sd))
+        else:
+            oe = xe * ce + (-xd) * se
+            od = xd * cd + xe * sd
         oo = OUT + b * sob + s * sos + h * soh + 2 * i
         tl.store(oo, oe.to(OUT.dtype.element_ty), mask = mask)
         tl.store(oo + 1, od.to(OUT.dtype.element_ty), mask = mask)
@@ -108,6 +136,7 @@ def _kernel() -> Optional[Callable]:
             out = torch.empty((B, S, H, D), dtype = x.dtype, device = x.device)
         half = D // 2
         block = triton.next_power_of_2(H * half)
+        rn = exact_rounding_ptx()
         with torch.cuda.device(x.device):
             _rope_fwd[(B * S,)](
                 x,
@@ -126,6 +155,7 @@ def _kernel() -> Optional[Callable]:
                 out.stride(2),
                 HALF = half,
                 BLOCK = block,
+                RN = rn,
                 num_warps = 4 if block <= 2048 else 8,
                 enable_fp_fusion = False,
             )

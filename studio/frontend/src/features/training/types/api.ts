@@ -4,6 +4,7 @@
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
+  FullFinetuningPrecision,
   GgufInt8Base,
   LoraBasePrecision,
   QatScheme,
@@ -79,6 +80,7 @@ export interface TrainingStartRequest {
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;
   qat_scheme: Exclude<QatScheme, "none"> | null;
+  full_finetuning_precision: FullFinetuningPrecision;
   offload_optimizer_state: boolean;
   async_checkpoint: boolean;
   use_rslora: boolean;

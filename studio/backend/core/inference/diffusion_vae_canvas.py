@@ -378,6 +378,7 @@ class TileGraphs:
             capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         while len(self.replicas) < n and self.failed is None:
@@ -431,6 +432,10 @@ class TileGraphs:
                 # Another thread is recording, or replica work did not drain: nothing recorded, retry later.
                 return None
             except Exception as exc:  # noqa: BLE001 - the decode stays eager
+                if "already recording" not in str(exc):
+                    settle_after_failed_capture(
+                        self.device
+                    )  # before the eager decode, as GraphedForward
                 self.failed = f"{type(exc).__name__}: {exc}"[:200]
                 self.drop()
                 return False

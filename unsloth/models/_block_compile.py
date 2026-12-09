@@ -632,7 +632,8 @@ _SHAPES_NOTE = (
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks."
+    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "compiles them too (faster on small models; can raise peak memory)."
 )
 
 
@@ -1046,6 +1047,32 @@ class _CloneGrad(torch.autograd.Function):
         return grad.clone()
 
 
+# The grad-mode view must carry these dim markings, or a later marked input fails a guard.
+_DIM_MARK_ATTRS = (
+    "_dynamo_dynamic_indices",
+    "_dynamo_weak_dynamic_indices",
+    "_dynamo_unbacked_indices",
+    "_dynamo_strict_unbacked_indices",
+    "_dynamo_static_indices",
+    "_dynamo_dynamic_range",
+    "_dynamo_hint_overrides",
+    "_dynamo_shape_ids",
+    "_dynamo_unbacked_bounds",
+    "_specialize_on",
+    "_has_dynamo_dim_marking",
+)
+
+
+def _clone_grad(x, clone = True):
+    # Always a view: Dynamo guards a view's base, so a plain input after a view recompiles.
+    out = _CloneGrad.apply(x) if clone else x.view_as(x)
+    for name in _DIM_MARK_ATTRS:
+        value = getattr(x, name, None)
+        if value is not None:
+            setattr(out, name, value.copy() if hasattr(value, "copy") else value)
+    return out
+
+
 def _clone_outputs(out):
     import torch.utils._pytree as pytree
     return pytree.tree_map(lambda x: x.clone() if torch.is_tensor(x) else x, out)
@@ -1132,6 +1159,27 @@ def _graphs_unsafe_moe(layer, note = True):
             "Unsloth: block CUDA graphs skip MoE layers; they run compiled without graphs.",
         )
     return moe
+
+
+def _graphs_unsafe_int8(layer, note = True):
+    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
+    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
+    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
+    if int8 is None:
+        # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
+        int8 = any(
+            type(m).__name__ == "Linear8bitLt"
+            or type(m._parameters.get("weight")).__name__ == "Int8Params"
+            for m in layer.modules()
+        )
+        layer.__dict__["_unsloth_block_graphs_int8"] = int8
+    if int8 and note:
+        _rank0_note(
+            "int8",
+            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+        )
+    return int8
 
 
 def _flex_block_mask_call(
@@ -1651,6 +1699,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "non-reentrant checkpointing"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
+    if _graphs_unsafe_int8(layer, note = False):
+        return "8-bit layer"
     if _flex_block_mask_call(args, kwargs, note = False):
         return "flex attention"
     return None
@@ -2356,11 +2406,23 @@ def _route_fla_kernel():
     import gc
 
     # gc.get_referrers skips frozen objects, so thaw before the walk or the op never engages.
+    try:
+        from ._gc_load_scope import gc_thawed
+    except ImportError:  # loaded by file path
+        gc_thawed = _gc_thawed_standalone
+    with gc_thawed():
+        return _route_fla_callers(gc)
+
+
+@contextlib.contextmanager
+def _gc_thawed_standalone():
+    import gc
+
     frozen = gc.get_freeze_count() > 0
     if frozen:
         gc.unfreeze()
     try:
-        return _route_fla_callers(gc)
+        yield
     finally:
         if frozen:
             gc.freeze()
@@ -2447,6 +2509,9 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         weight = named.get("weight", kwargs.get("weight"))
         bias = named.get("bias", kwargs.get("bias"))
         activation = named.get("activation", kwargs.get("activation"))
+        # Qwen4's PLE short conv shares this global and passes dilation = ngram_size; the fused op is dilation 1 only.
+        dilation = kwargs.get("dilation")
+        dilation = 1 if dilation is None else dilation
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -2455,17 +2520,22 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and weight is not None
             and weight.dim() == 2
             and activation in (None, "silu", "swish")
+            and type(dilation) is int
+            and dilation >= 1
             and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if conv_op_ready(hidden_states, weight, bias, activation):
+            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
                 _count_at_trace(_count_conv_op)
                 return torch.ops.unsloth.gdn_causal_conv1d(
                     hidden_states.transpose(1, 2), weight, activation is not None
                 ).transpose(1, 2)
             _count_at_trace(_count_conv_torch)
-            out = depthwise_conv(hidden_states, weight)
+            if dilation == 1:
+                out = depthwise_conv(hidden_states, weight)
+            else:
+                out = depthwise_conv(hidden_states, weight, dilation)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -2938,6 +3008,67 @@ def _sliding_window(layer):
                 break
         layer.__dict__["_unsloth_block_window"] = window
     return window
+
+
+_INTERVALS_ATTR = "_unsloth_block_intervals"
+# Whether the layer's last real mask got intervals: a rebuilt mask (its unpadded stand-in) then
+# takes the causal bounds, keeping the graph its flags were settled to.
+_INTERVALS_SEEN = "_unsloth_block_intervals_seen"
+
+
+def _block_intervals(kwargs):
+    return getattr(kwargs.get(_MASK_KWARG), _INTERVALS_ATTR, None)
+
+
+def _global_interval_mask(layer, hidden_states, kwargs):
+    """Padded Gemma-4 global mask whose rows are each one key interval: a per-call view carries the
+    bounds into the graph for the head_dim 512 kernel; the caller's mask is never tagged."""
+    mask = kwargs.get(_MASK_KWARG)
+    attn = getattr(layer, "self_attn", None)
+    if (
+        mask is None
+        or getattr(mask, _PLAIN_CAUSAL_ATTR, None) is not False
+        or not type(attn).__name__.startswith("Gemma4")
+        or getattr(attn, "head_dim", None) != 512
+        or getattr(attn, "is_sliding", True)
+        or mask.requires_grad
+        or mask.is_inference()
+        # Packed rows reach the kernel through cu_seqlens; a view would also miss its per-step cache.
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
+    ):
+        return kwargs
+    lh = sys.modules.get(_LH_MODULE)
+    # The scan costs a host sync per forward: skip it when the head_dim 512 router cannot read the bounds.
+    impl = getattr(getattr(attn, "config", None), "_attn_implementation", None)
+    if (
+        lh is None
+        or not getattr(lh, "_PATCHED", [False])[0]
+        or impl not in (None, "sdpa")
+        or not lh._enabled()
+        or not lh._SELF_CHECK.get((str(hidden_states.device), hidden_states.dtype), False)
+        or lh._is_capturing(hidden_states.device)
+    ):
+        return kwargs
+    batch, length = hidden_states.shape[:2]
+    if materialised:
+        intervals = lh._dense_intervals(batch, length, True, hidden_states.device)
+    else:
+        rows = max(1, min(1024, (1 << 24) // max(1, mask.shape[0] * length)))
+        try:
+            intervals = lh.intervals_from_mask(mask, batch, length, _rows = rows)
+        except torch.cuda.OutOfMemoryError:
+            return kwargs
+        layer.__dict__[_INTERVALS_SEEN] = intervals is not None
+    if intervals is None:
+        return kwargs
+    prepared = mask.view_as(mask)
+    setattr(prepared, _INTERVALS_ATTR, intervals)
+    return {**kwargs, _MASK_KWARG: prepared}
 
 
 def _precheck_band(
@@ -3753,6 +3884,7 @@ def _wrap(
                     or self.__dict__.get("_unsloth_block_graphs_off", False)
                     or _in_nonreentrant_checkpoint()
                     or _graphs_unsafe_moe(self)
+                    or _graphs_unsafe_int8(self)
                     or flex
                     or side
                 ):
@@ -3792,14 +3924,15 @@ def _wrap(
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
         if _pool_outputs_stay_valid(self, hidden_states):
-            if _input_grad_must_leave_pool(hidden_states):
-                # Leaf .grad outlives the generation; checkpoint backward recomputes first.
-                hidden_states = _CloneGrad.apply(hidden_states)
+            if hidden_states.requires_grad:
+                hidden_states = _clone_grad(
+                    hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
+                )
             return _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )
         if hidden_states.requires_grad and torch.is_grad_enabled():
-            hidden_states = _CloneGrad.apply(hidden_states)
+            hidden_states = _clone_grad(hidden_states)
         return _clone_outputs(
             _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
         )
@@ -3883,17 +4016,20 @@ def _wrap(
             _warm_moe_configs(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
+        trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
-            _mark_seq_dynamic(
-                hidden_states.shape[1], (hidden_states, args, kwargs), hidden_states.shape[0]
-            )
-            if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
-                _mark_batch_dynamic(hidden_states.shape[0], (hidden_states, args, kwargs))
-            _mark_packed_dynamic(kwargs)
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
             _settle_mask_flags(self, kwargs)
+            # The trial re-enters this forward: give it the caller's mask, not the view built below.
+            trial_kwargs = kwargs
+            kwargs = _global_interval_mask(self, hidden_states, kwargs)
+            marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
+            _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
+            if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
+                _mark_batch_dynamic(hidden_states.shape[0], marked)
+            _mark_packed_dynamic(kwargs)
         # Bit 2 runs every op; bit 4 skips the MLP down projection, since a checkpoint replay never
         # reads this layer's output in backward; a no-grad call trials the graph replay uses.
         skip_down = _skip_down_eligible(self, original)
@@ -3936,7 +4072,7 @@ def _wrap(
                         hidden_states.detach().requires_grad_(),
                         *args,
                         _unsloth_skip_trial = not nonreentrant,
-                        **kwargs,
+                        **trial_kwargs,
                     )
                 finally:
                     _IN_TRIAL[0] = False
@@ -4372,6 +4508,51 @@ def _experts_may_move(layer):
     return False
 
 
+def _expert_lora_wrapped(module):
+    """A PEFT ParamWrapper (or MultiLora) on an expert stack: zoo stashes its LoRA on the experts only while the
+    wrapper's forward runs, so the stash is absent before the block call."""
+    while module is not None:
+        if not getattr(module, "disable_adapters", False) and (
+            getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj")
+            or type(module).__name__.startswith("MultiLora")
+        ):
+            return True
+        module = getattr(module, "base_layer", None)
+    return False
+
+
+def _on_experts_interface(interface, experts):
+    """transformers' experts interface forward set to zoo's implementation (unsloth_experts_forward)."""
+    config = getattr(experts, "config", None)
+    return (
+        hasattr(getattr(type(experts), "forward", None), "__wrapped__")
+        and getattr(config, "_experts_implementation", None)
+        == interface.UNSLOTH_EXPERTS_IMPLEMENTATION
+    )
+
+
+def _moe_skips_triton(
+    interface,
+    experts,
+    lora = False,
+):
+    """zoo's experts interface sends dense experts without expert LoRA to transformers' grouped_mm, never Triton."""
+    if interface is None:
+        return False
+    try:
+        return bool(
+            not lora
+            and _on_experts_interface(interface, experts)
+            and interface._TRANSFORMERS_GROUPED_MM is not None
+            and interface._dense_experts_without_expert_lora(experts)
+            and (
+                interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK or interface._grouped_mm_supported()
+            )
+        )
+    except Exception:
+        return False
+
+
 def _warm_moe_configs(layer, hidden_states):
     """Settle zoo's Triton MoE configs with one eager token before the first trace; set inside it, they recompile once per run."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
@@ -4387,8 +4568,13 @@ def _warm_moe_configs(layer, hidden_states):
         interleaved = backend["_gate_up_is_interleaved"]
     except Exception:
         return
+    try:
+        from unsloth_zoo.temporary_patches import moe_experts_interface as interface
+    except Exception:
+        interface = None
     for block in layer.modules():
-        experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
+        wrapped = block.__dict__.get("_modules", {}).get("experts")
+        experts = _experts_of(wrapped)
         if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
             continue
         top_k = getattr(getattr(block, "gate", None), "top_k", None) or getattr(
@@ -4399,7 +4585,11 @@ def _warm_moe_configs(layer, hidden_states):
             continue
         try:
             # Only plain 16 / 32-bit stacks reach the Triton forward as is; quantized ones are dequantized first.
-            if interleaved(experts):
+            lora = _expert_lora_wrapped(wrapped) or any(
+                experts.__dict__.get("_unsloth_lora_" + name) is not None
+                for name in ("gate_up_proj", "down_proj")
+            )
+            if interleaved(experts) or _moe_skips_triton(interface, experts, lora):
                 continue
             weights = [getattr(experts, name, None) for name in ("gate_up_proj", "down_proj")]
             if not all(
@@ -4409,12 +4599,23 @@ def _warm_moe_configs(layer, hidden_states):
             ):
                 continue
             device = weights[0].device
+            dtype = hidden_states.dtype
+            if (
+                interface is not None
+                and lora
+                and _on_experts_interface(interface, experts)
+                and interface._dense_standard_experts(experts)
+                and weights[0].dtype != dtype
+                and torch.is_autocast_enabled(device.type)
+            ):
+                # The expert LoRA route casts activations to the stack dtype under autocast.
+                dtype = weights[0].dtype
             with torch.no_grad():
                 triton_forward(
                     experts,
-                    torch.zeros(1, int(hidden_dim), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(hidden_dim), device = device, dtype = dtype),
                     torch.zeros(1, int(top_k), device = device, dtype = torch.long),
-                    torch.zeros(1, int(top_k), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(top_k), device = device, dtype = dtype),
                 )
         except torch.OutOfMemoryError:
             raise
@@ -4487,15 +4688,21 @@ def _install_router_capture_hooks(model):
     return installed
 
 
+_REPLACED_FORWARDS = {}
+
+
 def _rebind_hooked_instances(model, cls, before):
     """accelerate device-map hooks call the load-time _old_forward; if left, transformers >= 5.23
     runs the stock layer without checkpointing or block; repoint them to installed forward."""
+    stale = _REPLACED_FORWARDS.setdefault(cls, set())
+    if before is not None and before is not cls.forward:
+        stale.add(before)
     rebound = 0
     for module in model.modules():
         if type(module) is not cls:
             continue
         old = module.__dict__.get("_old_forward")
-        if old is not None and getattr(old, "__func__", None) is before:
+        if old is not None and getattr(old, "__func__", None) in stale:
             module._old_forward = types.MethodType(cls.forward, module)
             rebound += 1
     return rebound
@@ -4565,14 +4772,30 @@ def patch_block_compile(model):
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
     # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
     loaded = {cls: cls.forward for cls in classes}
+    inner_loaded = {cls: getattr(cls, "forward", None) for cls in inner if cls not in loaded}
     for cls in inner:
         _rebind_class(cls)
+    # dispatch_model also hooks submodules inside each block; their _old_forward holds the load-time forward
+    # (or one an earlier model's patch replaced: another model may have been hooked before that patch).
+    for cls, before in inner_loaded.items():
+        if before is not None and (
+            getattr(cls, "forward", None) is not before or _REPLACED_FORWARDS.get(cls)
+        ):
+            _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
+        try:
+            import bitsandbytes as bnb
+            nf4, before = bnb.nn.Linear4bit, bnb.nn.Linear4bit.forward
+        except Exception:
+            nf4 = None
         _nf4_in_blocks()
+        if nf4 is not None:
+            # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
+            _rebind_hooked_instances(model, nf4, before)
     kinds = {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))

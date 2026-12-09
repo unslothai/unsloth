@@ -533,10 +533,17 @@ def _tied_keys(module: Any) -> set:
     return keys
 
 
+def _tree_lock() -> Any:
+    """Held while the render swaps a block list (guidance pairing); reads by module path wait for it."""
+    from .diffusion_cfg_pair import SWAP_LOCK
+    return SWAP_LOCK
+
+
 def _resolve_ref(module: Any, name: str) -> Any:
     """The Parameter / buffer itself (offload groups key host copies by it)."""
     parent_name, _, leaf = name.rpartition(".")
-    parent = module.get_submodule(parent_name) if parent_name else module
+    with _tree_lock():
+        parent = module.get_submodule(parent_name) if parent_name else module
     tensor = (
         parent._parameters.get(leaf) if leaf in parent._parameters else parent._buffers.get(leaf)
     )
@@ -574,7 +581,9 @@ def _state_names(module: Any) -> Optional[list]:
     tied = _tied_keys(module)
     seen: dict = {}
     out = []
-    for name, tensor in module.state_dict(keep_vars = True).items():
+    with _tree_lock():
+        state = module.state_dict(keep_vars = True)
+    for name, tensor in state.items():
         if type(tensor) not in (torch.Tensor, torch.nn.Parameter) or tensor.device.type == "meta":
             return None
         ident = (tensor.data_ptr(), tensor.dtype, tuple(tensor.shape), tensor.device)
@@ -597,6 +606,12 @@ def capture(
         try:
             module = getattr(pipe, cand.component, None)
             if module is None or type(module).__name__ != cand.class_name:
+                continue
+            from .diffusion_te_preload import built_short
+
+            if built_short(module):
+                # Built without its dead tail / lm_head: a cached copy would be short for every other load.
+                _log(logger, "info", f"{cand.component}: not cached (built without its dead tail)")
                 continue
             names = _state_names(module)
             if not names:

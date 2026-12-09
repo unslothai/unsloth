@@ -24,6 +24,7 @@ export interface EngineStatus {
   restored?: boolean;
   can_rollback: boolean;
   unsupported_reason: string | null;
+  requires_full_install?: boolean;
   /** Load precisions this host's build of the engine supports; absent from older backends. */
   precisions?: string[];
   /** "rocm": the engine runs on an AMD GPU. */

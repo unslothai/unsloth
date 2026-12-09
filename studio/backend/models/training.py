@@ -157,6 +157,22 @@ class DrafterTrainingConfig(BaseModel):
         return value
 
 
+def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return v
+    # Resolve the handle first so checks below run on the path.
+    v = _resolve_inventory_handle(v.strip())
+    if not v:
+        return None
+    if len(v) > 4096:
+        raise ValueError("local cache path is too long (max 4096 chars)")
+    if "\x00" in v:
+        raise ValueError("local cache path contains invalid characters")
+    if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
+        raise ValueError("local cache path must not contain '..' segments")
+    return v
+
+
 class TrainingStartRequest(BaseModel):
     """Request schema for starting training"""
 
@@ -365,19 +381,7 @@ class TrainingStartRequest(BaseModel):
     )
     @classmethod
     def _check_cache_local_path(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        # Resolve the handle first so checks below run on the path.
-        v = _resolve_inventory_handle(v.strip())
-        if not v:
-            return None
-        if len(v) > 4096:
-            raise ValueError("local cache path is too long (max 4096 chars)")
-        if "\x00" in v:
-            raise ValueError("local cache path contains invalid characters")
-        if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
-            raise ValueError("local cache path must not contain '..' segments")
-        return v
+        return _check_cache_local_path(v)
 
     @field_validator("train_split", "eval_split")
     @classmethod
@@ -643,10 +647,11 @@ class TrainingStartRequest(BaseModel):
     lora_dropout: float = Field(0.0, description = "LoRA dropout")
     target_modules: List[str] = Field(default_factory = list, description = "Target modules for LoRA")
     gradient_checkpointing: str = Field("", description = "Gradient checkpointing setting")
-    offload_layers: Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]] = Field(
-        0,
+    offload_layers: Optional[Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]]] = Field(
+        None,
         description = "Decoder layers kept in host RAM and streamed to the GPU during training "
-        "(0 = off, 'auto' = as few as fit)",
+        "(0 = off, 'auto' = as few as fit). Unset means 'auto' where it can run (one NVIDIA card, "
+        "LoRA, gradient checkpointing on), which swaps nothing when the model fits, and 0 elsewhere.",
     )
     offload_vram_gb: Optional[float] = Field(
         None,
@@ -685,6 +690,15 @@ class TrainingStartRequest(BaseModel):
                 "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
             ),
         )
+    )
+    full_finetuning_precision: Literal["default", "int8"] = Field(
+        "default",
+        description = (
+            "Full Finetuning only. 'int8': float8_training = 'int8', the forward and input-gradient GEMMs of "
+            "every eligible Linear run on Unsloth's rotated int8 kernels (weights re-quantized every step, "
+            "weight gradient and optimizer stay 16-bit). NVIDIA compute capability 8.0+ (bfloat16); measured "
+            "about 1.3x faster per step than bf16 on RTX 3090 and RTX 5090. 'default' trains in 16-bit"
+        ),
     )
     qat_scheme: Optional[
         Literal["int4", "int8", "int8-int4", "fp8-int4", "fp8-fp8", "nvfp4", "mxfp8", "cactus"]
@@ -858,12 +872,26 @@ class TrainingStartRequest(BaseModel):
     def _validate_low_precision(self) -> "TrainingStartRequest":
         precision = getattr(self, "lora_base_precision", "default") or "default"
         qat = getattr(self, "qat_scheme", None)
-        if precision == "default" and qat is None:
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            if getattr(self, "training_type", None) != "Full Finetuning":
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' is for Full Finetuning only; LoRA picks "
+                    "its base precision with lora_base_precision."
+                )
+            if qat is not None:
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
+                    "replace the Linear layers. Pick one."
+                )
+        if precision == "default" and qat is None and full_precision == "default":
             return self
         chosen = (
             f"lora_base_precision '{precision}'"
             if precision != "default"
             else f"qat_scheme '{qat}'"
+            if qat is not None
+            else f"full_finetuning_precision '{full_precision}'"
         )
         if precision != "default" and qat is not None:
             raise ValueError(
@@ -975,6 +1003,11 @@ class TokenPreviewRequest(BaseModel):
 
     model_name: str = Field(..., min_length = 1)
     model_type: Optional[str] = None
+    # A GGUF selection previews with the GGUF's own tokenizer, the file /start would train.
+    model_format: Optional[ModelFormat] = None
+    model_local_path: Optional[str] = None
+    model_known_cached: bool = False
+    gguf_variant: Optional[str] = Field(None, max_length = 512)
     load_in_4bit: bool = True
     dataset_name: Optional[str] = None
     subset: Optional[str] = None
@@ -998,6 +1031,7 @@ class TokenPreviewRequest(BaseModel):
     _normalize_the_chat_template = field_validator("chat_template")(
         _normalize_optional_chat_template
     )
+    _check_the_cache_path = field_validator("model_local_path")(_check_cache_local_path)
 
 
 class TrainingStartRequestStatus(BaseModel):

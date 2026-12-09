@@ -442,3 +442,54 @@ def test_an_unreadable_capture_state_still_ends_the_capture(monkeypatch):
     monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
     assert CG.end_open_capture(Graph(), object()) is True
     assert ended == [True]
+
+
+def test_settle_inside_held_replica_work_does_not_wait_on_a_capture_waiting_for_that_work(
+    monkeypatch,
+):
+    monkeypatch.setattr(CG, "OUTSIDE_WAIT_S", 2.0)
+    monkeypatch.setattr(CG, "RETIRED_FLUSH_WAIT_S", 2.0)
+    monkeypatch.setattr(CG, "_retired_pools_seen", lambda: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
+    real_zeros = torch.zeros
+    monkeypatch.setattr(torch, "zeros", lambda *a, **k: real_zeros(1))
+    in_held = threading.Event()
+    waiting = threading.Event()
+    out: dict = {}
+
+    def replica():
+        CG.capture_hold()
+        try:
+            with CG.held_work():
+                in_held.set()
+                assert waiting.wait(5.0)
+                t0 = time.monotonic()
+                out["settle"] = CG.settle_after_failed_capture(1)
+                out["replica_s"] = time.monotonic() - t0
+        finally:
+            CG.capture_release()
+
+    def primary():
+        assert in_held.wait(5.0)
+
+        def flag():
+            while CG._CAPTURES_WAITING[0] == 0:
+                time.sleep(0.002)
+            waiting.set()
+
+        threading.Thread(target = flag, daemon = True).start()
+        t0 = time.monotonic()
+        try:
+            with CG._capturing(0):
+                out["primary"] = "entered"
+        except CG.CaptureRefused as exc:
+            out["primary"] = f"refused: {exc}"
+        out["primary_s"] = time.monotonic() - t0
+
+    threads = [threading.Thread(target = replica), threading.Thread(target = primary)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert out.get("primary") == "entered", out
+    assert out["settle"] is None and out["replica_s"] < 1.0, out

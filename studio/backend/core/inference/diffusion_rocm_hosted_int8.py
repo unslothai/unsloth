@@ -58,6 +58,20 @@ def _hosted_convrot_file(fam: Any) -> Optional[str]:
     return str(spec.filename)
 
 
+def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
+    try:
+        from .diffusion_native_quant import int8_rotation_group
+        from .diffusion_transformer_quant import int8_convrot_enabled
+        return (
+            fam is not None
+            and _hosted_convrot_file(fam) is not None
+            and int8_convrot_enabled(getattr(fam, "name", None))
+            and int(int8_rotation_group() or 0) > 0
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _is_convrot_safetensors(name: Any) -> bool:
     # The torchao-layout ConvRot build only: not a plain / pickled int8 file, nor its alternate-layout twin.
     return str(name or "").lower().endswith("-convrot.safetensors")
@@ -124,7 +138,6 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
             return None
         from .diffusion_transformer_quant import (
             TQ_INT8,
-            int8_convrot_enabled,
             native_int8_act,
             normalize_transformer_quant,
             rdna_auto_w8a8_reason,
@@ -136,7 +149,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         if normalize_transformer_quant(requested) != TQ_INT8:
             return None
         name = getattr(fam, "name", None)
-        if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
+        if not rocm_image_hosted_int8_family_ok(fam):
             return None
         # An unprobed card tries the eager tier first: asking the compiled one would run the compile probe on an
         # eager load (speed_mode eager). Linux never takes the eager tier, so it still asks the compiled one.
@@ -148,10 +161,6 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         if not compiled and eager is None:
             return None
         if not _target_arch_measured(target):
-            return None
-        from .diffusion_native_quant import int8_rotation_group
-
-        if int(int8_rotation_group() or 0) <= 0:
             return None
         if not compiled:
             return eager

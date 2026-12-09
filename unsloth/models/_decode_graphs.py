@@ -604,9 +604,10 @@ def generate_with_fallback(
     try:
         return attempt(False)
     except torch.cuda.OutOfMemoryError:
+        graphed = graphs and graphable(model)
         if (
-            not graphs
-            or not graphable(model)
+            # Eager: redone only to free int8 GGUF LoRA codes a training-time generate() or rollout kept.
+            not (graphed or _holds_gguf_int8_codes(model))
             or kwargs.get("streamer", None) is not None
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.
@@ -618,7 +619,7 @@ def generate_with_fallback(
             or kwargs.get("logits_processor", None)
         ):
             raise
-    if not _OOM_WARNED:
+    if graphed and not _OOM_WARNED:
         _OOM_WARNED = True
         import warnings
         warnings.warn(
@@ -637,6 +638,14 @@ def generate_with_fallback(
     EAGER_REDOS += 1
     with eager_scope():
         return attempt(True)
+
+
+def _holds_gguf_int8_codes(model):
+    try:
+        from .gguf_packed import holds_gguf_int8_codes
+    except ImportError:
+        return False
+    return holds_gguf_int8_codes(model)
 
 
 def keep_only(model, bsz = None):

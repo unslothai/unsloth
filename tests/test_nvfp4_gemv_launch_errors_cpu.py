@@ -104,7 +104,19 @@ def test_fake_tensors_never_reach_the_raw_launch(N, monkeypatch):
         operands = _fake_cuda_operands(2)
     except Exception as error:
         pytest.skip(f"fake CUDA tensors unavailable: {error!r}")
-    assert N._gemv_ok(*operands) is False
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    require_fake_cuda_ops(FakeTensorMode(allow_non_fake_inputs = True))
+    monkeypatch.setattr(
+        N, "_nvfp4_gemv_rows_kernel", _launch_raising("Triton Error [CUDA]: out of resources")
+    )
+    monkeypatch.setattr(N, "_nvfp4_dequant_kernel", _launch_raising("raw dequant launch"))
+    monkeypatch.setattr(N, "_FLASHINFER", False)
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    make_fx(lambda x: N.nvfp4_linear(x, *operands[1:]), tracing_mode = "fake")(operands[0])
     assert not N._GEMV_BROKEN
 
 
@@ -112,29 +124,8 @@ def test_fake_tensors_never_reach_the_raw_launch(N, monkeypatch):
 def test_spark_default_route_takes_the_gemv_to_8_rows(N, monkeypatch, rows, gemv):
     # Fixed expectation, not read from the routing tables: sm_121 defaults to the GEMV for 1 to 8 rows.
     _spark_default(N, monkeypatch)
-    monkeypatch.setattr(N, "_gemv_declined", lambda *args: False, raising = False)
     try:
         operands = _fake_cuda_operands(rows)
     except Exception as error:
         pytest.skip(f"fake CUDA tensors unavailable: {error!r}")
     assert N._gemv_ok(*operands) is gemv
-
-
-def test_declined_only_for_tensors_without_a_real_pointer(N):
-    from torch._subclasses.fake_tensor import FakeTensorMode
-
-    X, packed, scale, global_scale = (
-        torch.empty(2, 4),
-        torch.empty(4, 2),
-        torch.empty(4, 1),
-        torch.empty(1),
-    )
-    assert not N._gemv_declined(
-        X, torch.nn.Parameter(packed, requires_grad = False), scale, global_scale
-    )
-    with FakeTensorMode() as mode:
-        fake = mode.from_tensor(scale)
-    assert N._gemv_declined(X, packed, fake, global_scale)
-    assert torch.func.vmap(lambda g: torch.tensor(N._gemv_declined(X, packed, scale, g)))(
-        global_scale[None]
-    )

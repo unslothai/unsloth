@@ -72,6 +72,7 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     gguf_int8_base: "auto",
     lora_base_precision: "default",
     qat_scheme: null,
+    full_finetuning_precision: "default",
     offload_optimizer_state: false,
     async_checkpoint: false,
     use_rslora: false,
@@ -163,6 +164,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     gguf_int8_base: "off",
     lora_base_precision: "nvfp4",
     qat_scheme: "int4",
+    full_finetuning_precision: "int8",
     offload_optimizer_state: true,
     async_checkpoint: true,
     use_rslora: true,
@@ -370,7 +372,7 @@ test("the placeholder example and the cancel example render for every language",
   }
 });
 
-test("the Train header leads its page links with the API button, which alone opens the Training example", () => {
+test("the Train header leads its page links with the API button, which opens the Training example filled with the current setup", () => {
   const page = readSrc("features/studio/studio-page.tsx");
   assert.match(page, /<div className="ml-auto flex items-center gap-2">\s*<TrainingApiButton \/>\s*<MediaPageLink\b[^]*?to="\/library"/);
   const button = readSrc("features/studio/training-api-button.tsx");
@@ -384,8 +386,10 @@ test("the Train header leads its page links with the API button, which alone ope
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
-  assert.match(tabs, /current === "training"\s*\?/);
-  assert.match(tabs, /useApiExampleKinds\(kind\)/);
+  // Training is always one of the example chips, not only while the Train page's button has it open.
+  assert.match(tabs, /id: "training",\s*label: "Training"/);
+  assert.doesNotMatch(tabs, /current === "training"/);
+  assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");
   assert.doesNotMatch(monitor, /TrainingApiExamples/);
 });

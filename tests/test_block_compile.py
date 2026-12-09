@@ -235,6 +235,170 @@ def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
     assert warmed == [plain]
 
 
+def _fake_zoo_experts_interface(monkeypatch, has_fallback = True):
+    """zoo's experts interface: dense stacks without expert LoRA take transformers' grouped_mm."""
+    name = "unsloth_zoo.temporary_patches.moe_experts_interface"
+    interface = types.ModuleType(name)
+    stacks = ("gate_up_proj", "down_proj")
+
+    def with_lora(experts):
+        return any(experts.__dict__.get("_unsloth_lora_" + n) is not None for n in stacks)
+
+    interface.UNSLOTH_EXPERTS_IMPLEMENTATION = "unsloth"
+    interface._TRANSFORMERS_GROUPED_MM = lambda *args: None
+    interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK = has_fallback
+    interface._grouped_mm_supported = lambda: False
+    interface._dense_experts_without_expert_lora = lambda experts: not with_lora(experts)
+    interface._dense_standard_with_expert_lora = with_lora
+    interface._dense_standard_experts = lambda experts: True
+    monkeypatch.setitem(sys.modules, name, interface)
+    return interface
+
+
+class _InterfaceExperts(ToyMoeExperts):
+    """An experts class on the transformers experts interface (a wrapped forward), set to zoo's implementation."""
+
+    def __init__(self, dtype = torch.float32):
+        super().__init__()
+        self.config = types.SimpleNamespace(_experts_implementation = "unsloth")
+        self.to(dtype)
+
+    @functools.wraps(ToyMoeExperts.forward)
+    def forward(self, x):
+        return ToyMoeExperts.forward(self, x)
+
+
+def _moe_layer(*experts):
+    layer = torch.nn.Module()
+    for i, module in enumerate(experts):
+        block = torch.nn.Module()
+        block.gate = types.SimpleNamespace(top_k = 2)
+        block.experts = module
+        layer.add_module(f"block{i}", block)
+    return layer
+
+
+@pytest.mark.parametrize("has_fallback", [True, False])
+def test_moe_warmup_skips_dense_experts_without_expert_lora(monkeypatch, has_fallback):
+    """Attention-only LoRA and full finetuning run transformers' grouped_mm on dense experts: the warmup must not
+    autotune the Triton MoE kernels (a cold autotune allocates a full synthetic expert bank) the run never uses."""
+    M = _load()
+    warmed = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
+    _fake_zoo_experts_interface(monkeypatch, has_fallback = has_fallback)
+    dense = _InterfaceExperts()
+    lora = _InterfaceExperts()
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    legacy = ToyMoeExperts()  # not on the experts interface: its own forward may take Triton
+    M._warm_moe_configs(_moe_layer(dense, lora, legacy), torch.randn(2, 4, 8))
+    if has_fallback:
+        assert warmed == [lora, legacy]
+    else:
+        # No grouped_mm on this card and no transformers fallback: the dense experts take Triton as well.
+        assert warmed == [dense, lora, legacy]
+
+
+def test_moe_warmup_settles_the_dtype_the_expert_lora_route_casts_to(monkeypatch):
+    """Under autocast the expert LoRA route casts activations to the expert stack dtype before the Triton forward,
+    and traced calls cannot re-select the configs: the warmup must tune that dtype, not the block input's."""
+    M = _load()
+    seen = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
+    _fake_zoo_experts_interface(monkeypatch)
+    lora = _InterfaceExperts(torch.float32)
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        M._warm_moe_configs(_moe_layer(lora), torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.float32]
+    seen.clear()
+    lora = _InterfaceExperts(torch.float32)
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    M._warm_moe_configs(_moe_layer(lora), torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.bfloat16]  # no autocast: no cast, the input dtype reaches the kernels
+
+
+class PeftStackExperts(torch.nn.Module):
+    """3-D expert stacks on the experts interface, for PEFT target_parameters (ParamWrapper)."""
+
+    def __init__(self, dtype = torch.float32):
+        super().__init__()
+        self.hidden_dim = 8
+        self.config = types.SimpleNamespace(_experts_implementation = "unsloth")
+        self.gate_up_proj = torch.nn.Parameter(torch.randn(2, 16, 8, dtype = dtype))
+        self.down_proj = torch.nn.Parameter(torch.randn(2, 8, 8, dtype = dtype))
+
+    def _forward(self, x):
+        return x
+
+    @functools.wraps(_forward)
+    def forward(self, x):
+        return x
+
+
+def _peft_moe_layer(target_parameters, dtype = torch.float32):
+    peft = pytest.importorskip("peft")
+    block = torch.nn.Module()
+    block.gate = types.SimpleNamespace(top_k = 2)
+    block.experts = PeftStackExperts(dtype)
+    layer = torch.nn.Module()
+    layer.mlp = block
+    layer.q_proj = torch.nn.Linear(8, 8)
+    model = torch.nn.Module()
+    model.layer = layer
+    config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], target_parameters = target_parameters)
+    peft_model = peft.get_peft_model(model, config)
+    layer = peft_model.base_model.model.layer
+    assert (type(layer.mlp.experts).__name__ == "ParamWrapper") == bool(target_parameters)
+    return layer, M_experts(layer)
+
+
+def M_experts(layer):
+    module = layer.mlp.experts
+    while not isinstance(module, PeftStackExperts):
+        module = module.base_layer
+    return module
+
+
+@pytest.mark.parametrize("expert_lora", [True, False])
+def test_moe_warmup_sees_peft_expert_lora_outside_its_forward(monkeypatch, expert_lora):
+    """PEFT's ParamWrapper stashes the expert LoRA on the experts only inside its own forward, so the warmup (before
+    the block call) must read it from the wrapper: expert LoRA runs the Triton kernels and needs its configs set
+    before the first trace (else a graph break, then a recompile), attention-only LoRA runs grouped_mm."""
+    M = _load()
+    warmed = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
+    _fake_zoo_experts_interface(monkeypatch)
+    targets = ["gate_up_proj", "down_proj"] if expert_lora else []
+    layer, experts = _peft_moe_layer(targets)
+    assert "_unsloth_lora_gate_up_proj" not in experts.__dict__
+    M._warm_moe_configs(layer, torch.randn(2, 4, 8))
+    assert warmed == ([experts] if expert_lora else [])
+
+
+def test_moe_warmup_tunes_the_cast_dtype_of_peft_expert_lora(monkeypatch):
+    M = _load()
+    seen = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
+    _fake_zoo_experts_interface(monkeypatch, has_fallback = False)
+    layer, _ = _peft_moe_layer(["gate_up_proj", "down_proj"], torch.float32)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        M._warm_moe_configs(layer, torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.float32]
+
+
+def test_moe_warmup_keeps_the_input_dtype_off_the_experts_interface(monkeypatch):
+    """Experts patched straight to zoo's MoE backend (no interface wrapper) do not cast under autocast."""
+    M = _load()
+    seen = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
+    _fake_zoo_experts_interface(monkeypatch, has_fallback = False)
+    layer, experts = _peft_moe_layer(["gate_up_proj", "down_proj"], torch.float32)
+    experts.config._experts_implementation = "eager"
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        M._warm_moe_configs(layer, torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.bfloat16]
+
+
 class _MaskDecoderLayer(torch.nn.Module):
     """SDPA over a mask that transformers drops (None) for an unpadded micro batch."""
 
@@ -514,6 +678,123 @@ def test_accelerate_hook_follows_a_rebound_decoder_forward(monkeypatch):
         torch.testing.assert_close(layer(torch.arange(3.0)), torch.arange(3.0) * 2 + 1)
     finally:
         sys.modules.pop(name, None)
+
+
+def test_accelerate_hooks_inside_the_block_follow_rebound_forwards(monkeypatch):
+    # dispatch_model hooks every submodule holding weights (attention, MLP, experts, norms), not just the
+    # decoder: their _old_forward holds the load-time forward the rebind replaced.
+    hooks = pytest.importorskip("accelerate.hooks")
+    M = _load()
+    name = "unsloth_test_fake_modeling_hooked_inner"
+    try:
+        forward, _ = _generated_forward(name)
+
+        class HookedInner(torch.nn.Module):
+            pass
+
+        HookedInner.forward = forward
+
+        class InnerHookedDecoderLayer(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.inner = HookedInner()
+
+            def forward(self, x):
+                return self.inner(x)
+
+        layer = InnerHookedDecoderLayer()
+        hooks.add_hook_to_module(layer.inner, hooks.ModelHook())
+        monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(M, "_layers", lambda model: [(model, True)])
+        monkeypatch.setattr(M, "_torch_supported", lambda: True)
+        monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
+        assert M.patch_block_compile(layer) == ["InnerHookedDecoderLayer"]
+        assert HookedInner.forward is not forward
+        stale = layer.inner._old_forward.__func__
+        assert stale is HookedInner.forward
+        torch.testing.assert_close(layer(torch.arange(3.0)), torch.arange(3.0) * 2 + 1)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def _patch_env(monkeypatch, M):
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_layers", lambda model: [(model, True)])
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
+
+
+def test_inner_hooks_of_a_second_model_hooked_before_the_first_patch(monkeypatch):
+    # Two device-map models loaded before either is patched: the second's inner hooks hold the load-time forward
+    # the first patch already replaced, so its own patch sees no change in the class forward.
+    hooks = pytest.importorskip("accelerate.hooks")
+    M = _load()
+    name = "unsloth_test_fake_modeling_hooked_inner_twice"
+    try:
+        forward, _ = _generated_forward(name)
+
+        class TwiceInner(torch.nn.Module):
+            pass
+
+        TwiceInner.forward = forward
+
+        class TwiceDecoderLayer(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.inner = TwiceInner()
+
+            def forward(self, x):
+                return self.inner(x)
+
+        first, second = TwiceDecoderLayer(), TwiceDecoderLayer()
+        for layer in (first, second):
+            hooks.add_hook_to_module(layer.inner, hooks.ModelHook())
+        _patch_env(monkeypatch, M)
+        assert M.patch_block_compile(first) == ["TwiceDecoderLayer"]
+        M.patch_block_compile(second)
+        assert TwiceInner.forward is not forward
+        assert second.inner._old_forward.__func__ is TwiceInner.forward
+        torch.testing.assert_close(second(torch.arange(3.0)), torch.arange(3.0) * 2 + 1)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_hooked_linear4bit_inside_a_block_follows_the_nf4_forward(monkeypatch):
+    # dispatch_model hooks each Linear4bit inside a block; _nf4_in_blocks replaces Linear4bit.forward afterwards.
+    hooks = pytest.importorskip("accelerate.hooks")
+    bnb = pytest.importorskip("bitsandbytes")
+    M = _load()
+    Linear4bit = bnb.nn.Linear4bit
+    monkeypatch.setattr(Linear4bit, "forward", Linear4bit.forward)  # restored after the test
+
+    def nf4_in_blocks():
+        current = Linear4bit.forward
+
+        @functools.wraps(current)
+        def forward(self, x, *args, **kwargs):
+            return current(self, x, *args, **kwargs)
+
+        forward._unsloth_block_nf4 = True
+        Linear4bit.forward = forward
+
+    monkeypatch.setattr(M, "_nf4_in_blocks", nf4_in_blocks)
+
+    class Nf4DecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = Linear4bit(8, 8, bias = False)
+
+        def forward(self, x):
+            return self.proj(x)
+
+    layer = Nf4DecoderLayer()
+    hooks.add_hook_to_module(layer.proj, hooks.ModelHook())
+    _patch_env(monkeypatch, M)
+    assert M.patch_block_compile(layer) == ["Nf4DecoderLayer"]
+    assert getattr(Linear4bit.forward, "_unsloth_block_nf4", False)
+    assert layer.proj._old_forward.__func__ is Linear4bit.forward
 
 
 def test_rebind_keeps_the_compiled_wrapper_of_an_inlined_forward():
@@ -1571,6 +1852,77 @@ def test_gemma4_global_layer_mask_gets_a_causal_verdict(monkeypatch):
     assert scans == [(96, 96), (96, 96)]
     assert plain_causal._unsloth_plain_causal is True and padded._unsloth_plain_causal is False
     assert plain_causal._unsloth_block_long_band is False
+
+
+def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
+    mod = _load()
+
+    class Gemma4TextAttention:
+        head_dim, is_sliding, is_causal = 512, False, True
+
+    layer = types.SimpleNamespace(self_attn = Gemma4TextAttention())
+    hidden = torch.zeros(2, 12, 8)
+    rebuilt = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
+    setattr(rebuilt, mod._PLAIN_CAUSAL_ATTR, False)
+    setattr(rebuilt, mod._MATERIALISED_ATTR, True)
+    mask = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
+    setattr(mask, mod._PLAIN_CAUSAL_ATTR, False)
+    kwargs = {"attention_mask": mask}
+    kernel = types.SimpleNamespace(
+        _PATCHED = [True],
+        _enabled = lambda: True,
+        _SELF_CHECK = {("cpu", hidden.dtype): True},
+        _is_capturing = lambda device: False,
+        intervals_from_mask = lambda mask, batch, length, _rows: (
+            torch.zeros(batch, length, dtype = torch.int32),
+            mask[:, 0].sum(-1, dtype = torch.int32) - 1,
+        ),
+        _dense_intervals = lambda batch, length, causal, device: (
+            torch.zeros(batch, length, dtype = torch.int32),
+            torch.arange(length, dtype = torch.int32).expand(batch, length).contiguous(),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, mod._LH_MODULE, kernel)
+    # A rebuilt (unpadded) mask takes causal bounds only once a real mask of the layer had intervals.
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    read_bounds = torch.compile(
+        lambda view: view._unsloth_block_intervals[1] + 1, backend = counter, fullgraph = True
+    )
+    for valid in (10, 7):
+        mask[1, :, :, valid:] = False
+        prepared = mod._global_interval_mask(layer, hidden, kwargs)["attention_mask"]
+        assert prepared.data_ptr() == mask.data_ptr()
+        assert not hasattr(mask, "_unsloth_block_intervals")
+        torch.testing.assert_close(read_bounds(prepared), mask[:, 0].sum(-1, dtype = torch.int32))
+    assert counter.frame_count == 1
+    prepared = mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})[
+        "attention_mask"
+    ]
+    torch.testing.assert_close(
+        read_bounds(prepared), torch.arange(1, 13).expand(2, 12).to(torch.int32)
+    )
+    assert counter.frame_count == 1
+    packed = {**kwargs, "packed_seq_lengths": torch.tensor([6, 6])}
+    assert mod._global_interval_mask(layer, hidden, packed) is packed
+    # The router is not installed, or the layer does not run SDPA: no scan, the caller's kwargs as is.
+    monkeypatch.setattr(kernel, "_PATCHED", [False])
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    monkeypatch.setattr(kernel, "_PATCHED", [True])
+    layer.self_attn.config = types.SimpleNamespace(_attn_implementation = "eager")
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    del layer.self_attn.config
+    monkeypatch.setattr(kernel, "intervals_from_mask", lambda *args, **kwargs: None)
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
 
 
 def _sliding_layer(window = 64, head_dim = 256):
@@ -2708,6 +3060,63 @@ def test_causal_depthwise_conv_matches_conv1d():
     x, w = torch.randn(2, 6, 37), torch.randn(6, 4)
     want = torch.nn.functional.conv1d(x, w[:, None], groups = 6, padding = 3)[..., :37]
     torch.testing.assert_close(M._causal_depthwise_conv(x, w), want, rtol = 1e-5, atol = 1e-5)
+
+
+def test_causal_depthwise_conv_dilation_matches_conv1d():
+    M = _load("_gdn_op")
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 6, 37), torch.randn(6, 4)
+    for dilation in (1, 2, 3):
+        pad = 3 * dilation
+        want = torch.nn.functional.conv1d(x, w[:, None], groups = 6, padding = pad, dilation = dilation)[
+            ..., :37
+        ]
+        torch.testing.assert_close(
+            M._causal_depthwise_conv(x, w, dilation), want, rtol = 1e-5, atol = 1e-5
+        )
+
+
+def test_causal_conv_adapter_keeps_dilation():
+    """Qwen4's PLE short conv calls the routed causal_conv1d_fn with dilation = ngram_size."""
+    M = _load()
+    G = _load("_gdn_op")
+
+    def reference(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        dilation = 1,
+        **kwargs,
+    ):
+        seq_len = hidden_states.shape[-1]
+        out = torch.nn.functional.conv1d(
+            hidden_states,
+            weight[:, None],
+            bias,
+            groups = hidden_states.shape[1],
+            padding = (weight.shape[-1] - 1) * dilation,
+            dilation = dilation,
+        )[..., :seq_len]
+        return torch.nn.functional.silu(out) if activation else out
+
+    fn = M._causal_conv1d_adapter(reference, G._causal_depthwise_conv)
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 8, 29), torch.randn(8, 4)
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for dilation in (1, 3):
+            want = reference(x, w, None, activation = "silu", dilation = dilation)
+            got = torch.compile(
+                lambda: fn(x, w, None, activation = "silu", dilation = dilation),
+                backend = "eager",
+                fullgraph = True,
+            )()
+            torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
+            torch._dynamo.reset()
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
 
 
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])

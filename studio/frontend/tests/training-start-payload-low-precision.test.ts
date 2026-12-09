@@ -12,7 +12,9 @@ import type { SystemInfoResponse } from "../src/hooks/use-system.ts";
 registerBundlerResolver();
 const {
   buildTrainingStartPayload,
+  int8FullFinetuningSupported,
   lowPrecisionPayload,
+  loraPrecisionRefusal,
   lowPrecisionSupported,
 } = await import("../src/features/training/api/mappers.ts");
 const { initialTrainingConfigState } = await import(
@@ -138,7 +140,11 @@ test("hidden wherever the backend refuses them, and sent as off there", () => {
     assert.equal(lowPrecisionSupported(config, host, cpu), false, name);
     assert.deepEqual(
       lowPrecisionPayload(config, host, cpu),
-      { lora_base_precision: "default", qat_scheme: null },
+      {
+        lora_base_precision: "default",
+        qat_scheme: null,
+        full_finetuning_precision: "default",
+      },
       name,
     );
   }
@@ -150,4 +156,76 @@ test("hidden wherever the backend refuses them, and sent as off there", () => {
     trainingGguf: { model: "unsloth/other", file: "q.gguf", quant: null },
   } as TrainingConfigState;
   assert.equal(lowPrecisionSupported(other, CUDA), true);
+});
+
+const INT8_HOST = {
+  ...system("cuda"),
+  int8_full_finetuning: true,
+} as SystemInfoResponse;
+const FULL = { ...CONFIG, trainingMethod: "full" } as TrainingConfigState;
+
+test("INT8 full finetuning is sent only for a full finetune on a host that reports it", () => {
+  assert.equal(initialTrainingConfigState.fullFinetuningPrecision, "default");
+  assert.equal(
+    buildTrainingStartPayload(FULL, null, INT8_HOST).full_finetuning_precision,
+    "default",
+  );
+  const int8 = { ...FULL, fullFinetuningPrecision: "int8" } as TrainingConfigState;
+  const payload = buildTrainingStartPayload(int8, null, INT8_HOST);
+  assert.equal(payload.training_type, "Full Finetuning");
+  assert.equal(payload.full_finetuning_precision, "int8");
+  assert.equal(payload.lora_base_precision, "default");
+  assert.equal(payload.qat_scheme, null);
+  assert.equal(payload.load_in_4bit, false);
+  // QAT replaces the same Linear layers: the int8 choice wins, QAT is not sent with it.
+  assert.equal(
+    buildTrainingStartPayload({ ...int8, qatScheme: "int4" }, null, INT8_HOST)
+      .qat_scheme,
+    null,
+  );
+  const hidden: [string, TrainingConfigState, SystemInfoResponse | null, boolean][] = [
+    ["LoRA", { ...int8, trainingMethod: "lora" } as TrainingConfigState, INT8_HOST, false],
+    ["QLoRA", { ...int8, trainingMethod: "qlora" } as TrainingConfigState, INT8_HOST, false],
+    ["backend without the key", int8, CUDA, false],
+    ["unknown host", int8, null, false],
+    ["ROCm", int8, { ...system("rocm"), int8_full_finetuning: false } as SystemInfoResponse, false],
+    ["Mac", int8, { ...system("mlx"), int8_full_finetuning: true } as SystemInfoResponse, false],
+    ["CPU training host", int8, INT8_HOST, true],
+    ["audio", { ...int8, isAudioModel: true } as TrainingConfigState, INT8_HOST, false],
+  ];
+  for (const [name, config, host, cpu] of hidden) {
+    assert.equal(int8FullFinetuningSupported(config, host, cpu), false, name);
+    assert.equal(
+      lowPrecisionPayload(config, host, cpu).full_finetuning_precision,
+      "default",
+      name,
+    );
+  }
+  assert.equal(int8FullFinetuningSupported(int8, INT8_HOST), true);
+  // A QAT run on a host without INT8 keeps its QAT scheme.
+  assert.equal(
+    buildTrainingStartPayload({ ...int8, qatScheme: "int4" }, null, CUDA).qat_scheme,
+    "int4",
+  );
+});
+
+test("FP8 LoRA and the GGUF int8 base follow Core's verdict for this GPU", () => {
+  const reason = "Unsloth: fp8_lora_tensorwise is refused on rocm: not wired.";
+  const rocm = {
+    ...system("rocm"),
+    lora_precision_support: {
+      fp8_lora: { supported: false, reason },
+      gguf_int8_base: { supported: true, reason: null },
+    },
+  } as SystemInfoResponse;
+  assert.equal(loraPrecisionRefusal(rocm, "fp8_lora"), reason);
+  // A ROCm GPU Core runs it on (gfx12 once Core enables it) keeps the choice.
+  assert.equal(loraPrecisionRefusal(rocm, "gguf_int8_base"), null);
+  // Older backends and pending detection say nothing: the choice stays, the backend refuses at start.
+  assert.equal(loraPrecisionRefusal(system("rocm"), "fp8_lora"), null);
+  assert.equal(
+    loraPrecisionRefusal({ ...CUDA, lora_precision_support: null } as SystemInfoResponse, "fp8_lora"),
+    null,
+  );
+  assert.equal(loraPrecisionRefusal(null, "gguf_int8_base"), null);
 });

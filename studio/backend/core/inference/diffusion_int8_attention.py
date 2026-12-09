@@ -162,6 +162,12 @@ ROCM_KERNEL_CONFIGS: dict = {
         },
         64: {"bm": 128, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
+    # R9700, Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): gfx1151's short config was within 1%
+    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only and
+    # no long variant: neither was measured on gfx1201.
+    "gfx1201": {
+        128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
+    },
 }
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).

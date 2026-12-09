@@ -70,7 +70,7 @@ from core.training.dataset_bounds import (
 from core.training.resume import (
     _checkpoint_state,
     checked_resume_checkpoint,
-    session_eta_seconds,
+    SessionEta,
 )
 from utils.training_runs import build_default_output_dir_name
 from utils.kernel_install import (
@@ -2817,7 +2817,7 @@ def _require_mlx_video_collation(*splits):
         raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -3031,11 +3031,11 @@ def _start_mlx_stop_poller(stop_queue):
 
 
 def _resolve_mlx_output_dir(config, model_name):
-    from utils.paths import resolve_output_dir, default_run_dir_name
+    from utils.paths import resolve_output_dir
 
     output_dir = config.get("output_dir", "")
     if not output_dir:
-        output_dir = f"{default_run_dir_name(model_name)}_{int(time.time())}"
+        output_dir = build_default_output_dir_name(model_name, config.get("project_name"))
         return str(resolve_output_dir(output_dir))
     if config.get("allow_external_output_dir"):
         output_path = Path(output_dir).expanduser()
@@ -4218,6 +4218,8 @@ def _run_mlx_training(
     if resume_from_checkpoint:
         start_step = _checkpoint_state(Path(resume_from_checkpoint)) or 0
 
+    session_eta = SessionEta()
+
     def _on_step(
         step,
         total,
@@ -4229,7 +4231,7 @@ def _run_mlx_training(
         num_tokens,
         grad_norm = None,
     ):
-        eta = session_eta_seconds(elapsed, step, start_step, total) or 0
+        eta = session_eta(elapsed, step, start_step, total) or 0
         _send(
             "progress",
             step = step,
@@ -4696,15 +4698,15 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     try:
         if config.get("gguf_file"):
             from utils.transformers_version import (
-                TRANSFORMERS_GGUF_VERSION,
                 activate_transformers_for_gguf_training,
+                gguf_training_transformers_version,
             )
             _send_status(
                 event_queue,
-                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
-                "(installed once, on the first GGUF run)...",
+                f"Preparing transformers {gguf_training_transformers_version(config['gguf_file'])} "
+                "for GGUF training (installed once, on the first GGUF run)...",
             )
-            activate_transformers_for_gguf_training()
+            activate_transformers_for_gguf_training(config["gguf_file"])
         else:
             _activate_transformers_version(
                 model_load_target,
@@ -5251,6 +5253,24 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
 
+    # Resolved here so the diffusion check, the VRAM budget and the loader all see one value.
+    if config.get("offload_layers") is None:
+        from core.training.offload_default import default_offload_layers
+        _plain_text_run = not (
+            config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
+        )
+        config["offload_layers"] = (
+            default_offload_layers(
+                full_finetuning = config.get("training_type", "LoRA/QLoRA")
+                not in ("LoRA/QLoRA", "Continued Pretraining"),
+                use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
+                is_dataset_audio = bool(config.get("is_dataset_audio")),
+                gpu_ids = config.get("resolved_gpu_ids"),
+            )
+            if _plain_text_run
+            else 0
+        )
+
     if config.get("offload_layers"):
         from utils.models.diffusion_lm import diffusion_lm_profile_for_model
 
@@ -5355,6 +5375,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     trainer.gguf_file = config.get("gguf_file") or None
     trainer.lora_base_precision = config.get("lora_base_precision") or "default"
     trainer.qat_scheme = config.get("qat_scheme") or None
+    trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 
@@ -5623,7 +5644,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 actual_model_repo_id = config.get("actual_model_repo_id"),
                 model_revision = model_revision,
                 use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                offload_layers = config.get("offload_layers", 0),
+                offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
             )
@@ -5692,7 +5713,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         actual_model_repo_id = config.get("actual_model_repo_id"),
                         model_revision = model_revision,
                         use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                        offload_layers = config.get("offload_layers", 0),
+                        offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
                     )
@@ -6224,9 +6245,11 @@ def _create_embedding_progress_callback(
     class _EmbeddingProgressCallback(TrainerCallback):
         _start_step = 0
         _training_start_time = training_start_time
+        _eta = None
 
         def on_train_begin(self, args, state, control, **kwargs):
             self._start_step = state.global_step
+            self._eta = SessionEta()
             if state.global_step > 0:
                 self._training_start_time = time.time()
             if should_stop():
@@ -6274,7 +6297,9 @@ def _create_embedding_progress_callback(
             current_step = state.global_step
 
             elapsed = time.time() - self._training_start_time
-            eta = session_eta_seconds(elapsed, current_step, self._start_step, total_steps)
+            if self._eta is None:
+                self._eta = SessionEta()
+            eta = self._eta(elapsed, current_step, self._start_step, total_steps)
 
             event_queue.put(
                 {
@@ -6776,6 +6801,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
@@ -6783,7 +6813,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(

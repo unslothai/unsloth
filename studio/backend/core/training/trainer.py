@@ -57,9 +57,12 @@ from typing import Any, Dict, List, Optional, Callable, Union
 from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
+from core.training.offload_default import default_offload_layers
 from core.training.resume import checked_resume_checkpoint
 from core.training.low_precision import (
+    full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
+    fp8_lora_gemm_summary,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -118,7 +121,7 @@ from utils.paths import (
 )
 from trl import SFTTrainer, SFTConfig
 
-from .resume import session_eta_seconds
+from .resume import SessionEta
 from .training import (
     TrainingProgress,
     apply_save_strategy,
@@ -670,6 +673,7 @@ class UnslothTrainer:
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
         self.qat_scheme = None
+        self.full_finetuning_precision = "default"
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
         self._prefetch_depth = 2
@@ -694,6 +698,7 @@ class UnslothTrainer:
 
         self.training_start_time: Optional[float] = None
         self.session_start_step: int = 0
+        self._session_eta = SessionEta()
         self.batch_size: Optional[int] = None
         self.max_seq_length: Optional[int] = None
         self.gradient_accumulation_steps: Optional[int] = None
@@ -1067,6 +1072,9 @@ class UnslothTrainer:
             return f"lora_base_precision '{precision}'"
         if self.qat_scheme:
             return f"qat_scheme '{self.qat_scheme}'"
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            return f"full_finetuning_precision '{full_precision}'"
         return None
 
     def _refuse_low_precision(self, path: str) -> None:
@@ -1086,6 +1094,13 @@ class UnslothTrainer:
             kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
         if self.qat_scheme and full_finetuning:
             kwargs["qat_scheme"] = self.qat_scheme
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            if not full_finetuning:
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' is for Full Finetuning only, not LoRA."
+                )
+            kwargs.update(full_finetuning_precision_load_kwargs(full_precision))
         return kwargs
 
     def _qat_peft_kwargs(self) -> dict:
@@ -1100,6 +1115,28 @@ class UnslothTrainer:
         logger.info(f"{chosen}: low-precision layers {summary}")
         if not counts:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
+
+    def _report_fp8_lora_gemms(self) -> None:
+        if (getattr(self, "lora_base_precision", None) or "default") != "fp8_lora":
+            return
+        try:
+            model = getattr(self, "model", None)
+            compiled = model is not None and any(
+                m.__dict__.get("_unsloth_block_compile_installed") for m in model.modules()
+            )
+            summary = fp8_lora_gemm_summary(compiled = compiled)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("FP8 LoRA stats unavailable: %s", exc)
+            return
+        if summary is None:
+            return
+        line, warn = summary
+        if _parallel_launch.is_multi_process():
+            line = f"rank {_parallel_launch.rank()}: {line}"
+        if warn:
+            logger.warning(line)
+        else:
+            logger.info(line)
 
     def _offload_peft_kwargs(self) -> dict:
         if not self._offload_layers:
@@ -1178,10 +1215,11 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import TrainingStartupProgress
+        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
 
         trainer_ref = self
         startup = TrainingStartupProgress()
+        keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
@@ -1190,6 +1228,7 @@ class UnslothTrainer:
 
             def on_train_begin(self, args, state, control, **kwargs):
                 trainer_ref.session_start_step = state.global_step
+                trainer_ref._session_eta.reset()
                 if state.global_step > 0:
                     trainer_ref.training_start_time = time.time()
                 if trainer_ref.should_stop:
@@ -1211,7 +1250,7 @@ class UnslothTrainer:
                 cls._eval_last_report = 0.0
                 # An empty status is ignored downstream, so the UI would stay on "Evaluating...".
                 if had_status and not trainer_ref.should_stop:
-                    trainer_ref._update_progress(status_message = "Training in progress...")
+                    trainer_ref._update_progress(status_message = keep.status())
 
             def on_prediction_step(
                 self,
@@ -1274,7 +1313,7 @@ class UnslothTrainer:
                 if trainer_ref.training_start_time is not None:
                     elapsed_seconds = time.time() - trainer_ref.training_start_time
 
-                eta_seconds = session_eta_seconds(
+                eta_seconds = trainer_ref._session_eta(
                     elapsed_seconds,
                     current_step,
                     trainer_ref.session_start_step,
@@ -1298,7 +1337,16 @@ class UnslothTrainer:
                     eval_loss = logs.get("eval_loss", None),
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
-                    status_message = "" if trainer_ref.should_stop else startup.log(logs) or "",
+                    status_message = (
+                        ""
+                        if trainer_ref.should_stop
+                        else keep.update(
+                            startup.log(logs),
+                            kwargs.get("model") or trainer_ref.model,
+                            startup.loss_reported,
+                        )
+                        or ""
+                    ),
                 )
 
             def on_epoch_end(self, args, state, control, **kwargs):
@@ -1364,6 +1412,18 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
+    def _apply_muon_scale(self, config: dict, training_args: dict) -> None:
+        from utils.models.training_defaults import is_adapter_model, muon_optim_args
+
+        adapter = is_adapter_model(getattr(self, "model", None)) and not training_args.get(
+            "is_cpt", False
+        )
+        optim_args = muon_optim_args(
+            config.get("optim"), adapter = adapter, optim_args = config.get("optim_args")
+        )
+        if optim_args:
+            config["optim_args"] = optim_args
+
     def _build_audio_training_args(
         self,
         training_args,
@@ -1414,9 +1474,9 @@ class UnslothTrainer:
         apply_save_strategy(
             config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
         )
-
         if extra_args:
             config.update(extra_args)
+        self._apply_muon_scale(config, training_args)
 
         return config
 
@@ -1426,6 +1486,7 @@ class UnslothTrainer:
         label = "",
     ):
         """Save model after training and update progress. Used by all training branches."""
+        self._report_fp8_lora_gemms()
         # Saves are collective (FSDP2 gathers on every rank): all ranks must take the same save path.
         main_rank = _parallel_launch.is_main_rank()
         if _parallel_launch.is_multi_process():
@@ -1535,12 +1596,19 @@ class UnslothTrainer:
         model_revision: Optional[str] = None,
         use_gradient_checkpointing: Union[str, bool] = "unsloth",
         on_model_resolved: Optional[Callable[[str], None]] = None,
-        offload_layers: Union[int, str] = 0,
+        offload_layers: Union[int, str, None] = None,
         prefetch_depth: Union[int, str] = 2,
         offload_plan_shape: Optional[dict] = None,
     ) -> bool:
         """Load model for training (supports both text and vision models)"""
         # Offloading streams frozen base weights, so it has nothing to do in a full finetune.
+        if offload_layers is None:
+            offload_layers = default_offload_layers(
+                full_finetuning = full_finetuning,
+                use_gradient_checkpointing = use_gradient_checkpointing,
+                is_dataset_audio = is_dataset_audio,
+                gpu_ids = gpu_ids,
+            )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.
@@ -5316,6 +5384,8 @@ class UnslothTrainer:
                     logger.info(
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
+
+            self._apply_muon_scale(config_args, training_args)
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
