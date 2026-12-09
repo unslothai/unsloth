@@ -6574,6 +6574,7 @@ export const nl = {
         custom: "Schrijf je eigen prompt. Houd de tags die hierom gevraagd worden in lijn met je rewards.",
       },
       systemPrompt: "Systeemprompt",
+      systemPromptTooLong: "De systeemprompt is langer dan 8.000 tekens. Maak hem korter om de training te starten.",
       previewTitle: "Wat het model ziet, rij 1",
       system: "system",
       user: "user",

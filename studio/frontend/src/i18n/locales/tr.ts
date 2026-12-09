@@ -6517,6 +6517,7 @@ export const tr = {
         custom: "Kendinizinkini yazın. İstediği etiketleri ödüllerinizle uyumlu tutun.",
       },
       systemPrompt: "Sistem istemi",
+      systemPromptTooLong: "Sistem istemi 8.000 karakteri aşıyor. Eğitimi başlatmak için kısaltın.",
       previewTitle: "Modelin gördüğü, 1. satır",
       system: "system",
       user: "user",

@@ -6518,6 +6518,7 @@ export const vi = {
         custom: "Tự viết của riêng bạn. Giữ các tag nó yêu cầu khớp với reward của bạn.",
       },
       systemPrompt: "Lời nhắc hệ thống",
+      systemPromptTooLong: "Lời nhắc hệ thống dài hơn 8.000 ký tự. Hãy rút ngắn để bắt đầu huấn luyện.",
       previewTitle: "Những gì mô hình thấy, hàng 1",
       system: "system",
       user: "user",

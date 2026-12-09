@@ -12,6 +12,7 @@ const {
   effectiveTrainingObjective,
   missingRlRoles,
   resolveRlMapping,
+  rowWithReference,
   syncRlMapping,
 } = await import("../src/features/training/lib/rl-roles.ts");
 
@@ -185,4 +186,14 @@ test("auto-mapping prefers the higher-priority alias over column order", () => {
   );
   assert.equal(mapping.instruction, "prompt");
   assert.equal(mapping.input, undefined);
+});
+
+test("Try it's edited reference replaces each raw compare_to cell", () => {
+  const row = { question: "q", solution: "42", gold: "7" };
+  assert.equal(rowWithReference(row, null, ["gold"]), row);
+  assert.deepEqual(rowWithReference(row, "9", ["gold", "answer", "missing", undefined]), {
+    question: "q",
+    solution: "42",
+    gold: "9",
+  });
 });

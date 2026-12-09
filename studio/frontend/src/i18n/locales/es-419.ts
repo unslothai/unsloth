@@ -6612,6 +6612,7 @@ export const es419 = {
         custom: "Escribe el tuyo. Mantén las etiquetas que pide alineadas con tus recompensas.",
       },
       systemPrompt: "Prompt de sistema",
+      systemPromptTooLong: "El prompt de sistema supera los 8000 caracteres. Acórtalo para iniciar el entrenamiento.",
       previewTitle: "Lo que ve el modelo, fila 1",
       system: "system",
       user: "user",

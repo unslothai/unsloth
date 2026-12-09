@@ -150,6 +150,20 @@ export function missingRewardColumns(
   );
 }
 
+/** Try it's row: an edited reference replaces every raw compare_to cell (the answer role's
+ * cell is replaced by the backend), so each selected reward scores against the edit. */
+export function rowWithReference(
+  row: Record<string, unknown>,
+  reference: string | null,
+  compareTo: readonly unknown[],
+): Record<string, unknown> {
+  if (reference === null) return row;
+  const cells = compareTo.filter(
+    (c): c is string => typeof c === "string" && c !== "answer" && Object.hasOwn(row, c),
+  );
+  return { ...row, ...Object.fromEntries(cells.map((c) => [c, reference])) };
+}
+
 export function isRlRole(name: string): name is RlRole {
   return Object.hasOwn(RL_ROLE_ALIASES, name);
 }

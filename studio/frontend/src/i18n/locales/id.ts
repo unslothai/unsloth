@@ -6519,6 +6519,7 @@ export const id = {
         custom: "Tulis sendiri. Jaga agar tag yang dimintanya tetap selaras dengan reward Anda.",
       },
       systemPrompt: "Prompt sistem",
+      systemPromptTooLong: "Prompt sistem lebih dari 8.000 karakter. Persingkat untuk memulai pelatihan.",
       previewTitle: "Apa yang dilihat model, baris 1",
       system: "system",
       user: "user",

@@ -6199,6 +6199,7 @@ export const zhTW = {
         custom: "自行撰寫。讓它要求的標籤與你的獎勵保持一致。",
       },
       systemPrompt: "系統提示詞",
+      systemPromptTooLong: "系統提示詞超過 8,000 個字元。請縮短後再開始訓練。",
       previewTitle: "模型看到的內容，第 1 列",
       system: "system",
       user: "user",

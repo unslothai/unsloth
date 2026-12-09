@@ -23,6 +23,8 @@ export type StartValidationResult =
   | { ok: true; errorKey: null }
   | { ok: false; errorKey: TranslationKey };
 
+export const RL_SYSTEM_PROMPT_MAX_CHARS = 8000;
+
 function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
   deviceType?: string,
@@ -245,6 +247,10 @@ export function validateTrainingConfig(
     }
     if (config.grpoRewards.every((r) => !r.weight)) {
       return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    }
+    // Matches the backend's max_length on rl_system_prompt.
+    if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
+      return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
     }
   }
   if (

@@ -100,6 +100,7 @@ export {
   missingRlRoles,
   rlObjectiveSupported,
   rlStartMissing,
+  rowWithReference,
   streamingBlockersClearChoice,
   resolveRlMapping,
   syncRlMapping,

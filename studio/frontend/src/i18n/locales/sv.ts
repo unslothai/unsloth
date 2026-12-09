@@ -6378,6 +6378,7 @@ export const sv = {
         custom: "Skriv en egen. Håll taggarna den ber om i takt med dina belöningar.",
       },
       systemPrompt: "Systemprompt",
+      systemPromptTooLong: "Systemprompten är över 8 000 tecken. Korta den för att starta träningen.",
       previewTitle: "Vad modellen ser, rad 1",
       system: "system",
       user: "användare",

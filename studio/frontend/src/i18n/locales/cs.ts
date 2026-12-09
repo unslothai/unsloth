@@ -6543,6 +6543,7 @@ export const cs = {
         custom: "Napište si vlastní. Udržujte tagy, které vyžaduje, v souladu s vašimi rewards.",
       },
       systemPrompt: "Systémový prompt",
+      systemPromptTooLong: "Systémový prompt má přes 8 000 znaků. Zkraťte ho, aby šlo spustit trénink.",
       previewTitle: "Co model vidí, řádek 1",
       system: "system",
       user: "user",

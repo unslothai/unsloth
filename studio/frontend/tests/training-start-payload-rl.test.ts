@@ -214,4 +214,13 @@ test("Start is blocked with no GRPO reward or every weight at 0", async () => {
     ok: false,
     errorKey: "rl.rewards.empty",
   });
+  const longPrompt = { ...oneOn, grpoSystemPrompt: "x".repeat(8001) };
+  assert.deepEqual(validateTrainingConfig(longPrompt, "cuda"), {
+    ok: false,
+    errorKey: "rl.prompt.systemPromptTooLong",
+  });
+  assert.equal(
+    validateTrainingConfig({ ...oneOn, grpoSystemPrompt: "x".repeat(8000) }, "cuda").ok,
+    true,
+  );
 });

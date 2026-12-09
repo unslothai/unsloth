@@ -6135,6 +6135,7 @@ export const ar = {
         custom: "اكتب موجّهك الخاص. أبقِ الوسوم التي يطلبها متوافقة مع مكافآتك.",
       },
       systemPrompt: "موجّه النظام",
+      systemPromptTooLong: "موجّه النظام أطول من 8000 حرف. اختصره لبدء التدريب.",
       previewTitle: "ما يراه النموذج، الصف 1",
       system: "system",
       user: "user",

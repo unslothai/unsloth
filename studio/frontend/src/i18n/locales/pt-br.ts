@@ -6165,6 +6165,7 @@ export const ptBR = {
         custom: "Escreva o seu. Mantenha as tags que ele pede alinhadas às suas recompensas.",
       },
       systemPrompt: "Prompt de sistema",
+      systemPromptTooLong: "O prompt de sistema passa de 8.000 caracteres. Encurte-o para iniciar o treinamento.",
       previewTitle: "O que o modelo vê, linha 1",
       system: "system",
       user: "user",

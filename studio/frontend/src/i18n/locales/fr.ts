@@ -6225,6 +6225,7 @@ export const fr = {
         custom: "Écrivez le vôtre. Gardez les balises demandées en accord avec vos récompenses.",
       },
       systemPrompt: "Prompt système",
+      systemPromptTooLong: "Le prompt système dépasse 8 000 caractères. Raccourcissez-le pour lancer l'entraînement.",
       previewTitle: "Ce que voit le modèle, ligne 1",
       system: "system",
       user: "user",
