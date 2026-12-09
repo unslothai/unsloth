@@ -6,11 +6,8 @@ pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 r
 (T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
 (all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only).
 
-A per-token modulation (Wan2.2-TI2V) that takes the stock path runs it lean (``_lean_block``): each of the six float32
-modulation rows is built right before its one use instead of all six at once, bit-identical to stock; the [B, L, 6, D]
-float32 sum plus its ``temb.float()`` copy is 3.75 GiB at 1280x704x121 and OOMed 8 GB cards.
-UNSLOTH_DIFFUSION_WAN_LEAN_TEMB=0 keeps the stock block there. The self-check compares the fused and stock block on
-at most ``_VERIFY_TOKENS`` tokens of the call (the kernels are per row), so it never costs a full-size stock block."""
+A per-token modulation (Wan2.2-TI2V) on the stock path runs lean (``_lean_block``): one float32 modulation row at a
+time, as the full [B, L, 6, D] sum OOMed 8 GB cards at 1280x704x121. UNSLOTH_DIFFUSION_WAN_LEAN_TEMB=0 keeps stock."""
 
 from __future__ import annotations
 
@@ -28,10 +25,8 @@ WAN_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROPE"
 WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
 # bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
 WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
-# stock block for per-token modulation: UNSLOTH_DIFFUSION_WAN_LEAN_TEMB=0
 WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
-# Tokens of a call the fused-vs-stock self-check runs on: the stock reference at 1280x704x121 (27,280 tokens) needs
-# ~4 GiB of float32 modulation on its own. A multiple of 16 keeps the row count's divisibility class.
+# Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
 _VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
 _CLASS = "WanTransformerBlock"
@@ -49,7 +44,7 @@ _VERIFY_OOM: set = set()
 _VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
-# stock-path calls that ran lean (``_lean_block``), a subset of "stock"
+# lean stock-path calls (a subset of "stock")
 _LEAN_COUNTS = {"lean": 0}
 
 
@@ -560,8 +555,6 @@ def lean_temb_enabled() -> bool:
 
 
 def _lean_ok(block: Any, temb: Any) -> bool:
-    """The stock block with a per-token [B, L, 6, D] modulation, whose six float32 rows the lean path builds one at a
-    time; anything else (per-sample modulation: 6 rows of D, nothing to save) keeps the stock call."""
     import torch
 
     if (
@@ -581,21 +574,17 @@ def _lean_ok(block: Any, temb: Any) -> bool:
 
 
 def _modulation(table: Any, temb: Any, k: int) -> Any:
-    """Row ``k`` of the stock ``(table.unsqueeze(0) + temb.float()).chunk(6, dim=2)``, squeezed to [B, L, D]: the same
-    single float32 add per element (an fp16 / bf16 table upcasts exactly either way), so bit-identical."""
+    """Row ``k`` of the stock modulation sum, built alone: the same float32 add per element, so bit-identical."""
     return table[:, k].unsqueeze(1) + temb[:, :, k].float()
 
 
 def _lean_block(
     block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
 ) -> Any:
-    """``WanTransformerBlock.forward`` (the fingerprinted version) for a per-token modulation, op for op, with each
-    float32 modulation row built just before its use and dropped after it: at most two [B, L, D] float32 rows live
-    instead of the [B, L, 6, D] sum and its ``temb.float()`` copy."""
+    """The fingerprinted ``WanTransformerBlock.forward``, op for op, one float32 modulation row at a time."""
     _LEAN_COUNTS["lean"] += 1
     table = block.scale_shift_table
     x = hidden_states
-    # 1. Self-attention
     scale, shift = _modulation(table, temb, 1), _modulation(table, temb, 0)
     n = (block.norm1(x.float()) * (1 + scale) + shift).type_as(x)
     del scale, shift
@@ -604,13 +593,11 @@ def _lean_block(
     gate = _modulation(table, temb, 2)
     x = (x.float() + attn * gate).type_as(x)
     del attn, gate
-    # 2. Cross-attention
     n = block.norm2(x.float()).type_as(x)
     attn = block.attn2(n, encoder_hidden_states, None, None)
     del n
     x = x + attn
     del attn
-    # 3. Feed-forward
     scale, shift = _modulation(table, temb, 4), _modulation(table, temb, 3)
     n = (block.norm3(x.float()) * (1 + scale) + shift).type_as(x)
     del scale, shift
@@ -621,15 +608,12 @@ def _lean_block(
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
-    """The stock block; lean (bit-identical, a fraction of the float32 temporaries) for a per-token modulation."""
     if _lean_ok(block, args[2]):
         return _lean_block(block, *args)
     return stock(block, *args)
 
 
 def _verify_slice(args: tuple) -> tuple:
-    """The call's first ``_VERIFY_TOKENS`` tokens (hidden states, per-token modulation, rotary), contiguous; the whole
-    call when it is no longer or its rotary is not the [1, L, 1, d] cos / sin pair the slice can follow."""
     import torch
 
     x, enc, temb, rotary = args
@@ -654,9 +638,7 @@ def _verify_slice(args: tuple) -> tuple:
 
 
 def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
-    """Run the fused and stock block once on the same inputs (at most ``_VERIFY_TOKENS`` tokens of them: the kernels
-    work row by row); trust the fused path only on a bit-for-bit match. None when the check itself ran out of memory
-    (retried once on the next call)."""
+    """Fused vs stock on the same inputs, trusted only on a bit-for-bit match; None on OOM (retried next call)."""
     import torch
     try:
         # a streamed group's onload can still be in flight on the copy stream: a half-copied reference fails the check
@@ -870,5 +852,4 @@ def counts() -> dict:
 
 
 def lean_count() -> int:
-    """Stock-path block calls that ran lean since install."""
     return int(_LEAN_COUNTS["lean"])

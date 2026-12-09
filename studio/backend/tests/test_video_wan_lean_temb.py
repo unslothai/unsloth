@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Wan block's lean stock path (per-token modulation built one row at a time) and the token-bounded fused
-self-check: an 8 GB fp16 card OOMed in the stock block's [B, L, 6, D] float32 modulation at 1280x704x121."""
+"""The lean Wan block for per-token modulation and the token-bounded self-check, for the 8 GB fp16 OOM."""
 
 from __future__ import annotations
 
@@ -81,7 +80,7 @@ def test_lean_block_is_bit_identical_to_stock(dtype, cross_attn_norm, batch, tab
     try:
         with torch.no_grad():
             want = WanTransformerBlock.forward(blk, x, enc, temb, rot)
-    except RuntimeError as exc:  # an old CPU build without half kernels
+    except RuntimeError as exc:
         pytest.skip(f"stock block does not run in {dtype} on this CPU build: {exc}")
     with torch.no_grad():
         got = wf._lean_block(blk, x, enc, temb, rot)
@@ -164,8 +163,6 @@ def test_lean_kill_switch_keeps_the_stock_call(monkeypatch):
 
 
 def test_self_check_runs_on_a_bounded_token_slice(monkeypatch):
-    """The fused-vs-stock check of a long call sees its first _VERIFY_TOKENS tokens only, every per-token input
-    sliced alike and contiguous; a short call is checked whole."""
     monkeypatch.setattr(wf, "_VERIFY_TOKENS", 16)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
     seen = []
@@ -212,7 +209,6 @@ def test_self_check_slice_keeps_the_rows_it_compares():
         torch.equal(xs, x[:, :8]) and torch.equal(ts, temb[:, :8]) and torch.equal(cs, cos[:, :8])
     )
     assert es is enc
-    # a rotary the slice cannot follow keeps the whole call
     assert wf._verify_slice((x, enc, temb, (cos[:, :5], cos)))[0] is x
 
 
@@ -221,8 +217,6 @@ def test_verify_tokens_keeps_the_row_divisibility_class():
 
 
 class _LargestFloat32(torch.utils._python_dispatch.TorchDispatchMode):
-    """Largest float32 tensor any op allocates under the mode (numel)."""
-
     def __init__(self):
         super().__init__()
         self.largest = 0
@@ -242,7 +236,6 @@ class _LargestFloat32(torch.utils._python_dispatch.TorchDispatchMode):
 
 
 def test_lean_block_never_builds_the_six_row_float32_modulation():
-    """The C8 OOM: stock builds [B, L, 6, D] float32 (twice: temb.float() and the sum); lean at most [B, L, D]."""
     B, L, D = 1, 64, 32
     blk = _block(D, 2 * D, 2, torch.bfloat16)
     x, enc, temb, rot = _inputs(blk, B, L, D, torch.bfloat16)

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-TI2V-5B on an 8 GB fp16 card (RTX 2070, Studio Auto, dense fp16 streamed DiT) ran out of memory in its
-first denoise step at 1280x704x121. Covers: the request planner that prices the per-token denoise at the request's
-shape, dtype and CFG mode (runs the branches one call each and/or prefetches one group ahead only where the priced
-peak does not fit, nothing changes on a bigger card or a resident load); the per-render plain hold on the CFG router;
-and the safety net that retries a render once with both levers after an OOM before its first step finished."""
+"""Wan2.2-TI2V-5B OOM on an 8 GB fp16 card at 1280x704x121: the request planner, the CFG plain hold, the OOM retry."""
 
 from __future__ import annotations
 
@@ -30,8 +26,6 @@ from core.inference.diffusion_offload_prefetch import PREFETCHER_ATTR
 
 
 class Flux2Transformer2DModel(torch.nn.Module):
-    """Stateless per-sample forward in a diffusers call shape (what the CFG router batches / pairs)."""
-
     def __init__(self):
         super().__init__()
         self.w = torch.nn.Parameter(torch.linspace(0.5, 1.5, 8))
@@ -88,9 +82,6 @@ def _armed(monkeypatch):
     return pipe, model, cb.router_for(pipe)
 
 
-# ---------------------------------------------------------------------------------------------- CFG plain hold
-
-
 def test_plain_hold_runs_every_step_one_branch_per_call_for_one_render(monkeypatch):
     ref = _loop(_offloaded(Flux2Transformer2DModel()))
     pipe, model, router = _armed(monkeypatch)
@@ -113,7 +104,7 @@ def test_plain_hold_is_a_no_op_without_a_live_router(monkeypatch):
     assert cb.hold_plain_for_render(pipe, "x") is False
     pipe, _, router = _armed(monkeypatch)
     assert cb.hold_plain_for_render(pipe, "first") is True
-    assert cb.hold_plain_for_render(pipe, "second") is False  # already held: nothing more to give
+    assert cb.hold_plain_for_render(pipe, "second") is False
     assert router.request_plain == "first"
 
 
@@ -122,9 +113,6 @@ def test_an_unconsumed_plain_hold_is_released(monkeypatch):
     cb.hold_plain_for_render(pipe, "refused after pricing")
     cb.release_plain_for_render(pipe)
     assert router.request_plain is None
-
-
-# ---------------------------------------------------------------------------------------------- OOM safety net
 
 
 class _Prefetcher:
@@ -163,17 +151,14 @@ def test_oom_in_step_zero_retries_with_branches_one_call_each_and_one_group_ahea
     assert router.request_plain is not None
     assert pf.depth == 1 and pf.window == 468 << 20
     assert vsr.counts()["lean_retries"] == before + 1
-    # the retry renders plain; the render's end re-arms the router for the next request
     cb.end_cfg_batch_render(pipe)
     assert router.request_plain is None
 
 
 def test_oom_retry_takes_whichever_lever_is_left(monkeypatch):
     monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
-    # no CFG router (guidance 1, or a family without CFG): the window alone
     pipe, _, pf = _streamed_pipe(monkeypatch, armed = False)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True and pf.depth == 1
-    # one group ahead already: the CFG hold alone
     pipe, router, pf = _streamed_pipe(monkeypatch, depth = 1)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True
     assert router.request_plain is not None and pf.depth == 1
@@ -181,11 +166,9 @@ def test_oom_retry_takes_whichever_lever_is_left(monkeypatch):
 
 def test_no_retry_when_nothing_is_left_to_give_or_a_step_finished(monkeypatch):
     monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
-    # both levers already spent: the same render would fail the same way
     pipe, router, pf = _streamed_pipe(monkeypatch, depth = 1)
     cb.hold_plain_for_render(pipe, "priced")
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is False
-    # an OOM after the first step finished is not this net's
     pipe, router, pf = _streamed_pipe(monkeypatch)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 1) is False
     assert router.request_plain is None and pf.depth == 2
@@ -218,9 +201,6 @@ def _render_retry_source() -> str:
 
 
 def test_generate_wires_the_lean_retry_after_the_resident_one():
-    """The render retry: a resident denoiser streams first (as before); a fully streamed one takes the lean retry
-    with the steps the ticker saw submitted, decode-phase OOMs excluded, and the failed attempt's traceback is
-    dropped before the retry frees and renders once more."""
     src = _render_retry_source()
     assert "may_stream_after_oom" in src and "stream_after_oom(state.pipe" in src
     assert "lean_retry_after_oom(state.pipe, steps_started=steps_started" in src
@@ -238,8 +218,6 @@ def test_step_ticker_reports_submitted_steps():
     ticker.record(1)
     assert ticker.enqueued == 1
 
-
-# ---------------------------------------------------------------------------------------------- request planner
 
 _C8 = {"width": 1280, "height": 704, "frames": 121}
 
@@ -287,8 +265,7 @@ def _plan(
     )
 
 
-# Measured on a T4 with the C8 card simulated (7,782 MiB total, 154 MiB held elsewhere): the streamed placement's
-# floor and the request guard's available figure at 1280x704x121; a whole 16 GB T4 reads 14,711 available.
+# Measured on a T4 simulated as the 8 GB card (7,782 MiB total): floor and available MiB at 1280x704x121.
 _FLOOR, _AVAIL_8G, _AVAIL_16G = 3_792, 7_445, 14_711
 
 
@@ -307,8 +284,6 @@ def test_price_scales_with_branches_and_compute_width():
 
 
 def test_c8_8gb_fp16_runs_the_branches_one_call_each(monkeypatch):
-    """The C8 render: the paired step (measured 5,456 MiB above the floor, OOM) is priced out; one branch per call
-    (measured 2,859 MiB) is priced in, so the request runs plain and its depth is sized from the plain price."""
     state = _state()
     _with_router(monkeypatch, state)
     plan = _plan(state, floor = _FLOOR, available = _AVAIL_8G)
@@ -316,7 +291,6 @@ def test_c8_8gb_fp16_runs_the_branches_one_call_each(monkeypatch):
     assert _FLOOR + plan["guided_mib"] > _AVAIL_8G
     assert _FLOOR + plan["plain_mib"] <= _AVAIL_8G
     assert plan["denoise_mib"] == plan["plain_mib"]
-    # the measured peaks sit under the prices (margin), so the price never admits what OOMed
     assert plan["plain_mib"] >= 2_859 and plan["guided_mib"] >= 5_456
 
 
@@ -335,7 +309,7 @@ def test_16gb_card_keeps_the_pair(monkeypatch):
 
 
 def test_8gb_card_keeps_the_pair_where_it_fits(monkeypatch):
-    """832x480x49 on the same 8 GB card paired in base and head alike (bit-identical clips)."""
+    """Fits the card, so it keeps the pair as before (bit-identical clips)."""
     state = _state()
     _with_router(monkeypatch, state)
     plan = _plan(state, floor = _FLOOR, available = _AVAIL_8G, width = 832, height = 480, frames = 49)
@@ -344,7 +318,6 @@ def test_8gb_card_keeps_the_pair_where_it_fits(monkeypatch):
 
 @pytest.mark.parametrize("policy", [OFFLOAD_NONE, OFFLOAD_MODEL])
 def test_resident_or_whole_module_loads_are_left_alone(monkeypatch, policy):
-    """An int8 Turing load (3070 / 5070: resident) or any load whose DiT is not group-streamed is not priced."""
     state = _state(policy = policy)
     _with_router(monkeypatch, state)
     assert _plan(state, floor = _FLOOR, available = _AVAIL_8G) is None
@@ -385,8 +358,6 @@ def test_fp32_compute_doubles_the_price(monkeypatch):
 
 
 def test_request_guard_holds_the_branches_and_sizes_the_depth_from_the_plan():
-    """Wiring in generate(): the plan is priced before the prefetch depth, its hold goes on the CFG router, a stale
-    hold is released first, and the depth's price never drops under the base overhead (no change where it fit)."""
     src = inspect.getsource(V.VideoBackend.generate)
     at = src.index("_wan_ti2v_request_plan(")
     assert src.index("release_plain_for_render(state.pipe)") < at

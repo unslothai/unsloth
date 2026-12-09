@@ -1876,7 +1876,6 @@ class _CompletedStepTicker:
 
     @property
     def enqueued(self) -> int:
-        """Steps submitted to the device so far (0 until the first scheduler step)."""
         with self._lock:
             return self._enqueued
 
@@ -6911,26 +6910,20 @@ def _ltx25_denoise_price_mib(
         return None
 
 
-# "0" prices a streamed Wan2.2-TI2V denoise with the generic base overhead again (prefetch depth, CFG pairing).
 VIDEO_WAN_TI2V_DENOISE_PRICE_ENV = "UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE"
-# Wan2.2-TI2V-5B (per-token modulation) denoise above the streamed placement's floor, per guidance branch held at
-# once, per latent token: measured on a T4 (fp16, fused Wan block, Studio Auto, simulated 7.6 GiB card) at
-# 1280x704x121 (27,280 tokens): one branch per call peaked 2,859 MiB above the 3,792 MiB floor (one group ahead), a
-# paired CFG step 5,456 MiB (two groups ahead less one group). ~98 KiB per token per branch over a 256 MiB base, both
-# ways. float32 compute (an fp32 load) doubles it; a doubled batch holds both branches like a pair.
+# Measured on a T4 at 1280x704x121 (27,280 tokens), above the floor: one branch per call 2,859 MiB, a paired CFG step 5,456 MiB.
 _WAN_TI2V_BRANCH_KIB_PER_TOKEN = 98.0
 _WAN_TI2V_FIXED_MIB = 256
 _WAN_TI2V_PRICE_MARGIN = 1.15
 
 
 def wan_ti2v_tokens(pipe: Any, *, width: int, height: int, frames: int) -> int:
-    """Latent tokens of a Wan2.2-TI2V clip: VAE 16x16 spatial / 4x temporal, patch 1x2x2 unless the pipe says else."""
     spatial = int(getattr(pipe, "vae_scale_factor_spatial", 16) or 16)
     temporal = int(getattr(pipe, "vae_scale_factor_temporal", 4) or 4)
     patch = getattr(getattr(getattr(pipe, "transformer", None), "config", None), "patch_size", None)
     try:
         p_t, p_h, p_w = (int(v) for v in patch)
-    except Exception:  # noqa: BLE001 - unreadable: the released 1x2x2
+    except Exception:  # noqa: BLE001
         p_t, p_h, p_w = 1, 2, 2
     latent_frames = (max(1, int(frames)) - 1) // temporal + 1
     return (
@@ -6946,9 +6939,7 @@ def wan_ti2v_denoise_mib(
     branches: str = "plain",
     compute_bytes: int = 2,
 ) -> int:
-    """Denoise MiB above the placement floor of a Wan2.2-TI2V-5B request at ``tokens`` latent tokens, margin
-    included. ``branches``: "plain" (one branch per call: no CFG, or the branches run one after the other), "paired"
-    (each streamed block runs both branches) or "doubled" (one batch-2 call); both of the latter hold two branches."""
+    """Denoise MiB above the floor. "plain" holds one guidance branch per call; "paired" and "doubled" hold two."""
     import math
 
     held = 1 if branches == "plain" else 2
@@ -6968,9 +6959,6 @@ def _wan_ti2v_request_plan(
     floor_mib: int,
     available_mib: int,
 ) -> Optional[dict]:
-    """A streamed Wan2.2-TI2V request priced at its own shape: the denoise MiB for the prefetch depth, and whether
-    its CFG branches must run one call each (the paired / doubled call is priced above what the card has). None when
-    it does not apply (another family, a resident DiT, not CUDA, ``UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE=0``)."""
     if (os.environ.get(VIDEO_WAN_TI2V_DENOISE_PRICE_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -7004,9 +6992,7 @@ def _wan_ti2v_request_plan(
         guided_mib = wan_ti2v_denoise_mib(
             tokens = tokens, branches = guided, compute_bytes = compute_bytes
         )
-        # Not the recorded peak (``measured_extra_mib``): a render this plan held plain records a one-branch peak
-        # under the same key, which would wave the next request's pair through. That peak still caps the prefetch
-        # depth's price (``video_denoise_required_mib``).
+        # Not the recorded peak: a plain render's one-branch peak under this key would wave the next pair through.
         plain_cfg = guided != "plain" and int(floor_mib) + guided_mib > int(available_mib)
         return {
             "tokens": tokens,
@@ -18860,8 +18846,6 @@ class VideoBackend:
                         from . import video_stream_residency
 
                         stream_retry = video_stream_residency.may_stream_after_oom(state.pipe)
-                        # fully streamed already: the lean retry (Wan only, where it was measured) needs a render
-                        # still in its first step
                         if not stream_retry and not (
                             video_stream_residency.lean_retry_applies(fam.name)
                         ):

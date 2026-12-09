@@ -598,7 +598,6 @@ class CfgBatchRouter:
         self.prev_calls = 0
         self.last_shape: Optional[_Shape] = None
         self.render_off: Optional[str] = None
-        # set for one render by hold_plain_for_render (the request's memory price, an out-of-memory retry)
         self.request_plain: Optional[str] = None
         self.render_checked = False
         self.offloaded = False
@@ -1649,8 +1648,7 @@ def hold_plain_for_render(
     reason: str,
     logger: Any = None,
 ) -> bool:
-    """Run this render's guidance branches one call each (no doubled call) on every armed router; ``end_render``
-    re-arms them for the next render. True when a router that would have batched now stays plain."""
+    """Guidance branches one call each on every armed router until ``end_render``; True if any was newly held."""
     router = router_for(pipe)
     if router is None:
         return False
@@ -1667,7 +1665,6 @@ def hold_plain_for_render(
 
 
 def release_plain_for_render(pipe: Any) -> None:
-    """Drop a ``hold_plain_for_render`` a render never consumed (a request refused after it was priced)."""
     router = router_for(pipe)
     if router is None:
         return
