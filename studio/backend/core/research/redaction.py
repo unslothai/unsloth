@@ -163,6 +163,8 @@ _QUERY_URL_PASSWORD = re.compile(
 _USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
 _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
+# curl -u / --user / --proxy-user / -U take "user:password".
+_CURL_USER = re.compile(r"(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S")
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
@@ -170,7 +172,7 @@ _QUERY_URL_SPACED_USERNAME = re.compile(
     re.I,
 )
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*(?:,[\w.-]+:\d+)*["'”’]?\s)"""
+    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*(?:,[\w.-]+:\d+)*[,.;:)]?["'”’]?\s)"""
     rf"(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
     re.I,
 )
@@ -463,16 +465,12 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
 
 
 def _chat_query_holds_credential(query: str) -> bool:
-    plain = _redact_public_query(
-        _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query),
-        authorization = False,
-        credentials_only = True,
-    )
-    with_authorization = _redact_public_query(
-        _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query),
-        authorization = True,
-        credentials_only = True,
-    )
+    if _CURL_USER.search(query):
+        return True
+    # HAR entries are compared in name-first order, so member order alone never refuses.
+    query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
+    plain = _redact_public_query(query, authorization = False, credentials_only = True)
+    with_authorization = _redact_public_query(query, authorization = True, credentials_only = True)
     return (
         plain != query.split()
         or with_authorization != plain
