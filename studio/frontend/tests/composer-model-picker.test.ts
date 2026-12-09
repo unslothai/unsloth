@@ -2104,4 +2104,9 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
     picker,
     /offer\.mlx \|\| \(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
   );
+  assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
+  assert.match(
+    picker,
+    /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
+  );
 });

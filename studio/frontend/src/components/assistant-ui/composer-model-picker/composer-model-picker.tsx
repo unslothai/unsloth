@@ -4783,6 +4783,7 @@ export function ComposerModelPicker({
           rowActive,
           offerOpen,
           onDisk,
+          updateCandidates,
           resolving === row.key,
           npuProgress,
           fit,
@@ -5530,8 +5531,12 @@ export function ComposerModelPicker({
     const offerAnswer = answers.get(
       (row.kind === "gguf" ? row.key : `gguf:${row.id}`).toLowerCase(),
     );
+    // An invalidated answer must also clear the flags the open list was fetched with.
+    const tracksUpdates =
+      row.kind === "gguf" ||
+      (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf === true);
     const { ordered, recommended } = pickerOrderedGgufVariants(
-      row.kind === "gguf" || (row.kind === "hub" && offerAnswer)
+      tracksUpdates
         ? applyPickerUpdates(offer.quants, offerAnswer)
         : offer.quants,
       offer.defaultVariant,
