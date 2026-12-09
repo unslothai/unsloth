@@ -3254,7 +3254,10 @@ async def start_training(
         # Deliberate user-facing GPU-selection validation message.
         validation_message = str(e)
         _reject_start_request(backend, reserved_start_request_id, validation_message)
-        raise HTTPException(status_code = 400, detail = validation_message)
+        log_job_error("training start", validation_message)
+        rejection = HTTPException(status_code = 400, detail = validation_message)
+        rejection._unsloth_error_logged = True
+        raise rejection
     except Exception as e:
         _reject_start_request(
             backend,

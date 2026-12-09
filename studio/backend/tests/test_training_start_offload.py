@@ -237,3 +237,22 @@ def test_new_pending_start_conflict_is_logged_but_replay_is_quiet(monkeypatch):
     first, replay = responses
     assert replay == first and first.status == "error"
     assert logs == [("training start", first.message, first.job_id)]
+
+
+def test_gpu_selection_rejection_is_logged_once_for_direct_callers(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core.training.training import TrainingBackend
+
+    reason = "Invalid gpu_ids [0, 0]: duplicate GPU IDs are not allowed."
+    monkeypatch.setattr(tr, "get_training_backend", lambda: TrainingBackend())
+    monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+    monkeypatch.setattr(tr, "_admit_training_request", AsyncMock(side_effect = ValueError(reason)))
+    logs = []
+    monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(tr.start_training(_request(), "test", False))
+    assert (caught.value.status_code, caught.value.detail) == (400, reason)
+    assert logs == [("training start", reason)]
+    assert caught.value._unsloth_error_logged is True
