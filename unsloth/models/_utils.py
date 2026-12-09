@@ -14564,7 +14564,16 @@ def _promote_disk_layers_for_trainer(trainer):
         or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
     ):
         return 0
-    _, rows, seq_len, optim = _trainer_batch(trainer)
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    strategy = getattr(args, "eval_strategy", None)
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    ):
+        # Evaluation keeps no grads, but a larger eval batch must still fit beside the promoted layers.
+        eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
+        rows = max(rows, eval_batch * (rows // batch))
     # Never less than get_peft_model's batch-2 / max_seq_length pricing: a shorter trainer length must not
     # hand the card more than that plan allowed.
     reserve = max(

@@ -294,7 +294,11 @@ def _trainer(
     **kw,
 ):
     args = types.SimpleNamespace(
-        per_device_train_batch_size = batch_size, max_length = None, world_size = 1
+        per_device_train_batch_size = batch_size,
+        per_device_eval_batch_size = kw.pop("eval_batch_size", 8),
+        eval_strategy = kw.pop("eval_strategy", "no"),
+        max_length = None,
+        world_size = 1,
     )
     return cls(model = model, args = args, optimizer = kw.pop("optimizer", None), **kw)
 
@@ -340,6 +344,15 @@ def test_spare_vram_follows_the_trainer_batch(monkeypatch):
     ns2["estimate_training_reserve_bytes"] = ns["estimate_training_reserve_bytes"]
     ns2["_promote_disk_layers_for_trainer"](_trainer(model2, batch_size = 1))
     assert state2.promoted == [{"cuda:0": 10 * GiB - _reserve(ns2, model2, 2) - 2 * GiB}]
+    # An evaluating trainer prices its larger eval batch; without an eval set it does not.
+    for eval_dataset, rows in ((None, 2), ([0], 4)):
+        ns3, state3, model3 = _too_big_for_the_card(monkeypatch, 10 * GiB)
+        ns3["estimate_training_reserve_bytes"] = ns["estimate_training_reserve_bytes"]
+        trainer = _trainer(
+            model3, eval_batch_size = 4, eval_strategy = "steps", eval_dataset = eval_dataset
+        )
+        ns3["_promote_disk_layers_for_trainer"](trainer)
+        assert state3.promoted == [{"cuda:0": 10 * GiB - _reserve(ns3, model3, rows) - 2 * GiB}]
 
 
 def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
