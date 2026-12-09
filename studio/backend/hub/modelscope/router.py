@@ -110,7 +110,13 @@ def build_router(*, browser: bool) -> APIRouter:
 
         async def run() -> Response:
             found, current, more = [], page, False
-            scan = _NEWEST_WINDOW_PAGES if newest else _FILTER_SCAN_PAGES if filters or pipeline_tag else 1
+            scan = (
+                _NEWEST_WINDOW_PAGES
+                if newest
+                else _FILTER_SCAN_PAGES
+                if filters or pipeline_tag
+                else 1
+            )
             for _ in range(scan):
                 items, total = await ms.search(
                     kind, query.get("search") or "", query.get("author") or "", sort, current
