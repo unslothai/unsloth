@@ -14748,6 +14748,7 @@ def _gguf_runtime_bytes(
             _ASSUMED_MAX_VOCAB,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
         from core.inference.llama_server_args import (
@@ -14776,22 +14777,31 @@ def _gguf_runtime_bytes(
         ctx_override = _raw_ctx_override or 0
         # Explicit -c 0 requests native context and beats an inherited LLAMA_ARG_CTX_SIZE at the child.
         _extras_ask_for_native_ctx = _raw_ctx_override == 0
+        # Auto stops a pooled embedding model at the ceiling its Studio-sized batch is sized to, as load_model does.
+        native_ctx = probe._context_length or 0
+        if _raw_ctx_override is None:
+            native_ctx = (
+                _pooled_auto_ctx_cap(
+                    getattr(probe, "_pooling_type", None),
+                    native_ctx,
+                    n_batch,
+                    n_ubatch,
+                    llama_extra_args,
+                )
+                or native_ctx
+            )
         if ctx_last_wins:
             # Resolve ctx as load_model does so a quoted number is what the launch runs; extras win either way; not the guard max.
             try:
                 ctx = resolve_requested_ctx(llama_extra_args, max_seq_length or 0)
             except Exception:
                 ctx = max_seq_length or 0
-            ctx = (
-                ctx
-                or (0 if _extras_ask_for_native_ctx else _inherited_ctx_size())
-                or (probe._context_length or 0)
-            )
+            ctx = ctx or (0 if _extras_ask_for_native_ctx else _inherited_ctx_size()) or native_ctx
         else:
             ctx = (
                 max(max_seq_length or 0, ctx_override)
                 or (0 if _extras_ask_for_native_ctx else _inherited_ctx_size())
-                or (probe._context_length or 0)
+                or native_ctx
             )
         if ctx <= 0:
             return unknown

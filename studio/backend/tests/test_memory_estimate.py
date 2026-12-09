@@ -221,6 +221,47 @@ class TestGgufRuntimeBytes:
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "pooling_type": pooling_type})
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch == priced_ubatch
 
+    @pytest.mark.parametrize("ctx_last_wins", [False, True])
+    def test_pooled_auto_context_stops_at_the_batch_ceiling(self, tmp_path, ctx_last_wins):
+        # #22358: a 262144 native mean-pooled context priced its one micro-batch at ~294 GiB.
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": 1}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(gguf, 0, ctx_last_wins = ctx_last_wins)
+        assert runtime.n_ctx == _POOLED_AUTO_MAX_CTX
+        assert runtime.n_ubatch == _POOLED_AUTO_MAX_CTX
+        assert runtime.compute_bytes < 2 * _GIB
+
+    @pytest.mark.parametrize(
+        "pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx",
+        [
+            # A typed context still sizes the batch to itself.
+            (1, 32768, None, None, None, 32768),
+            (1, 0, ["-c", "32768"], None, None, 32768),
+            # -c 0 asks for the native context.
+            (1, 0, ["-c", "0"], None, None, 262144),
+            # A batch the user sized is not Studio's to cap.
+            (1, 0, None, 4096, 4096, 262144),
+            # LAST pooling splits micro-batches, so Auto keeps the native context.
+            (3, 0, None, None, None, 262144),
+        ],
+    )
+    def test_pooled_auto_ceiling_leaves_explicit_choices_alone(
+        self, tmp_path, pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx
+    ):
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": pooling_type}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(
+            gguf,
+            max_seq,
+            extras,
+            n_batch = n_batch,
+            n_ubatch = n_ubatch,
+            ctx_last_wins = True,
+        )
+        assert runtime.n_ctx == expected_ctx
+
     def test_undeclared_embedding_pooling_keeps_the_default_micro_batch(self, tmp_path):
         gguf = _write_gguf(tmp_path, "nomic-bert", _GQA_FIELDS)
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch is None
