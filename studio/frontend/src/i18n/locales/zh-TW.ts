@@ -3713,6 +3713,14 @@ export const zhTW = {
         visibility: "工具呼叫",
         visibilityDescription:
           "工具活動的展開方式。您仍可自行展開或收合任何呼叫。",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "將工具呼叫歸入「思考」之下",
         foldIntoThinkingDescription:
           "將一個回合的工具呼叫顯示在其「思考」區塊內，而不是各自獨立成列。",

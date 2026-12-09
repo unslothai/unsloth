@@ -3674,6 +3674,14 @@ export const fr = {
         visibility: "Appels d’outils",
         visibilityDescription:
           "Comment l’activité des outils s’ouvre. Vous pouvez toujours déplier ou replier un appel vous-même.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "Regrouper les appels d’outils dans la Réflexion",
         foldIntoThinkingDescription:
           "Affiche les appels d’outils d’un tour dans son bloc de Réflexion plutôt que sur leurs propres lignes.",

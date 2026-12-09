@@ -3516,6 +3516,14 @@ export const it = {
         visibility: "Chiamate agli strumenti",
         visibilityDescription:
           "Come si apre l’attività degli strumenti. Puoi comunque espandere o comprimere ogni chiamata a mano.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "Raggruppa le chiamate agli strumenti nel Ragionamento",
         foldIntoThinkingDescription:
           "Mostra le chiamate agli strumenti di un turno nel blocco Ragionamento invece che su righe proprie.",

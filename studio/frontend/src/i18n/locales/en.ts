@@ -3655,6 +3655,14 @@ export const en = {
           "Show a turn's tool calls inside its Thinking block instead of on their own rows.",
         foldIntoThinkingBlocked:
           "Unavailable while tool calls are set to Always expanded, which keeps them on their own rows.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let a local or connected model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
       },
       webSearch: {
         title: "Web search",

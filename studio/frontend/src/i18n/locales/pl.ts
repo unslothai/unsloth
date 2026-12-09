@@ -3927,6 +3927,14 @@ export const pl = {
         visibility: "Wywołania narzędzi",
         visibilityDescription:
           "Jak otwiera się aktywność narzędzi. Nadal możesz samodzielnie rozwinąć lub zwinąć dowolne wywołanie.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "Grupuj wywołania narzędzi w sekcji Myślenie",
         foldIntoThinkingDescription:
           "Pokazuj wywołania narzędzi danej tury w jej bloku Myślenie zamiast w osobnych wierszach.",

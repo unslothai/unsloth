@@ -6273,6 +6273,14 @@ _TOOL_ARTIFACT_TIP = (
     "canvases may call render_html once."
 )
 
+_TOOL_OPENUI_TIP = (
+    "For a chart, table, calculator, dashboard or form, call render_openui once "
+    "when it is available, with one complete OpenUI Lang program in the ui argument. "
+    "Keep normal prose in the assistant message and never print OpenUI Lang as text. "
+    "After it succeeds, do not call it again in the same response unless the user "
+    "asks for changes."
+)
+
 
 _AGENT_SKILLS_CACHE_TTL_S = 1.0
 _AGENT_SKILLS_CACHE_LOCK = threading.Lock()
@@ -6372,10 +6380,11 @@ def _build_tool_action_nudge(
     code_tools = [name for name in _LOCAL_CODE_TOOLS if name in tool_names]
     has_code = bool(code_tools)
     has_artifact = "render_html" in tool_names
+    has_genui = "render_openui" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
-    if not (has_web or has_code or has_artifact or has_research or has_skills):
+    if not (has_web or has_code or has_artifact or has_genui or has_research or has_skills):
         return memory_tip
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
@@ -6396,13 +6405,17 @@ def _build_tool_action_nudge(
             tips.append(folder_tip)
         if has_skills:
             tips.append(skill_tip)
+        if has_genui:
+            tips.append(_TOOL_OPENUI_TIP)
         return " ".join(tip for tip in tips if tip)
-    if not (has_web or has_code or has_artifact):
+    if not (has_web or has_code or has_artifact or has_genui):
         tips = [memory_tip]
         if has_research:
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
+        if has_genui:
+            tips.append(_TOOL_OPENUI_TIP)
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6419,6 +6432,8 @@ def _build_tool_action_nudge(
             tool_tip_parts.append(folder_tip)
     if has_artifact:
         tool_tip_parts.append(_TOOL_ARTIFACT_TIP)
+    if has_genui:
+        tool_tip_parts.append(_TOOL_OPENUI_TIP)
     if has_research:
         tool_tip_parts.append(_TOOL_RESEARCH_TIP)
     if has_skills:

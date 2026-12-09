@@ -23,6 +23,7 @@ import {
   usePlusMenuPrefsStore,
 } from "@/features/chat";
 import { PASTED_TEXT_THRESHOLD_CHOICES } from "@/features/chat/utils/pasted-text";
+import { normaliseGenerativeUiMode } from "@/features/generative-ui";
 import { plusMenuAtDefaults } from "@/features/chat/stores/plus-menu-prefs-store";
 import { refreshContextUsage } from "@/features/chat/utils/refresh-context-usage";
 import { formatBindingLabel, isMacPlatform } from "../lib/keyboard-shortcuts";
@@ -484,6 +485,10 @@ export function ChatTab() {
   const setFoldToolActivityIntoThinking = useChatPreferencesStore(
     (state) => state.setFoldToolActivityIntoThinking,
   );
+  const generativeUi = useChatPreferencesStore((state) => state.generativeUi);
+  const setGenerativeUi = useChatPreferencesStore(
+    (state) => state.setGenerativeUi,
+  );
   // Fold cannot coexist with always expanded; the stored fold preference is kept so it comes back.
   const foldBlockedByAlwaysExpanded = toolVisibility === "expanded";
   const pastedTextMinChars = useChatPreferencesStore(
@@ -871,6 +876,35 @@ export function ChatTab() {
             disabled={foldBlockedByAlwaysExpanded}
             onCheckedChange={setFoldToolActivityIntoThinking}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.tools.generativeUi")}
+          description={t("settings.chat.tools.generativeUiDescription")}
+        >
+          <Select
+            value={generativeUi}
+            onValueChange={(value) =>
+              setGenerativeUi(normaliseGenerativeUiMode(value))
+            }
+          >
+            <SelectTrigger
+              className="w-64"
+              aria-label={t("settings.chat.tools.generativeUi")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="off">
+                {t("settings.chat.tools.generativeUiOff")}
+              </SelectItem>
+              <SelectItem value="on_demand">
+                {t("settings.chat.tools.generativeUiOnDemand")}
+              </SelectItem>
+              <SelectItem value="auto">
+                {t("settings.chat.tools.generativeUiAuto")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow
           label={t("settings.chat.webSearch.images")}

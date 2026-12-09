@@ -3704,6 +3704,14 @@ export const he = {
         visibility: "קריאות לכלים",
         visibilityDescription:
           "כיצד פעילות הכלים נפתחת. עדיין תוכל להרחיב או לכווץ כל קריאה בעצמך.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "קבץ קריאות לכלים תחת 'חשיבה'",
         foldIntoThinkingDescription:
           "הצג את הקריאות לכלים של סבב בתוך מקטע החשיבה שלו במקום בשורות נפרדות.",

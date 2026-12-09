@@ -162,7 +162,7 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", "render_openui"})
 
 NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
 ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]

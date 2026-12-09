@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  buildOpenUiInstructions,
+  buildOpenUiPythonModule,
+} from "../src/features/generative-ui/prompt.ts";
+import {
+  DEFAULT_GENERATIVE_UI_MODE,
+  generativeUiModeInstructionFor,
+  normaliseGenerativeUiMode,
+} from "../src/features/generative-ui/types.ts";
+
+test("prompt names the tool and the allow-listed components", () => {
+  const prompt = buildOpenUiInstructions();
+  for (const expected of [
+    "render_openui",
+    "OpenUI Lang",
+    "Stack(",
+    "BarChart(",
+    "LineChart(",
+    "Table(",
+    "Col(",
+    "MetricIndicatorInline(",
+    "Progress(",
+    "Slider(",
+    "Select(",
+    "CheckBoxGroup(",
+    "Button(",
+  ]) {
+    assert.ok(prompt.includes(expected), `prompt is missing ${expected}`);
+  }
+  assert.ok(prompt.length < 16_000, `prompt grew to ${prompt.length} chars`);
+  assert.ok(!prompt.includes("undefined"));
+  assert.ok(!prompt.includes("ENTIRE response"));
+});
+
+test("the committed backend module matches the generated prompt", () => {
+  const path = fileURLToPath(
+    new URL("../../backend/core/inference/openui_prompt.py", import.meta.url),
+  );
+  assert.equal(
+    readFileSync(path, "utf8"),
+    buildOpenUiPythonModule(),
+    "run `npm run gen:openui` and commit the backend prompt",
+  );
+});
+
+test("generative UI is off by default and normalises unknown values", () => {
+  assert.equal(DEFAULT_GENERATIVE_UI_MODE, "off");
+  assert.equal(normaliseGenerativeUiMode(undefined), "off");
+  assert.equal(normaliseGenerativeUiMode("nonsense"), "off");
+  assert.equal(normaliseGenerativeUiMode("on_demand"), "on_demand");
+  assert.equal(normaliseGenerativeUiMode("auto"), "auto");
+  assert.equal(generativeUiModeInstructionFor("off"), "");
+  assert.match(generativeUiModeInstructionFor("on_demand"), /explicitly asks/);
+  assert.match(generativeUiModeInstructionFor("auto"), /better than Markdown/);
+});
