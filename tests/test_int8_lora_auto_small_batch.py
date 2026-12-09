@@ -322,6 +322,18 @@ def test_fit_counts_the_first_steps_reserve_and_the_restore_peak(monkeypatch):
     assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = 3 * GIB)
 
 
+def test_reserve_does_not_block_a_revert_that_frees_memory(monkeypatch):
+    # Masters already on the GPU (offload off): the revert only frees the int8 codes.
+    model, states = _host_model()
+    bases = model.__dict__["_unsloth_fp8_lora_bases"]
+    for state in states:
+        state.offloaded = False
+    cuda = torch.device("cuda", 0)
+    _gpu(monkeypatch, 1 * GIB)
+    assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = 6 * GIB)
+    assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = None)
+
+
 def test_reserve_uses_the_micro_batch_shape(monkeypatch):
     from unsloth.models import _utils
 
@@ -414,7 +426,9 @@ def test_model_init_gets_its_own_settle(monkeypatch):
     calls = []
     Trainer = _patched_trainer(monkeypatch, lambda model, inputs: calls.append(model))
     if not getattr(Trainer.call_model_init, "_unsloth_marks_ddp_ignores", False):
-        pytest.skip("call_model_init is not wrapped on this transformers")
+        pytest.skip(
+            reason = "call_model_init is not wrapped on this transformers (no model_init support)"
+        )
     monkeypatch.setattr(
         "unsloth.models._utils._tensor_subclass_weights_for_ddp", lambda *a, **k: None
     )

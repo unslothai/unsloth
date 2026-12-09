@@ -988,14 +988,11 @@ def _int8_masters_fit_on_device(
     reserve = 0,
     headroom = 512 * 1024 * 1024,
 ):
-    """Whether the 16-bit masters can come back to the GPU and still leave the first step's reserve. The
-    masters all land before any int8 code is freed (so a failed restore can roll back), so the peak is every
-    master on top of today's use; afterwards the int8 codes are gone and the step needs `reserve`. Fails
-    closed (keeps int8) when the GPU cannot be probed."""
+    """Whether the 16-bit masters can come back to the GPU and still leave the first step's reserve. Every
+    master lands before any int8 code is freed (so a failed restore can roll back); the reserve only gates a
+    revert that grows memory. Fails closed (keeps int8) when the GPU cannot be probed."""
     if not isinstance(device, torch.device) or device.type != "cuda":
         return True
-    if reserve is None:
-        return False
     try:
         masters = codes = 0
         for module in bases:
@@ -1004,11 +1001,15 @@ def _int8_masters_fit_on_device(
                 sizes = state.resident_bytes(module)
                 masters += sizes["master_host"]
                 codes += sizes.get("int8", sizes["fp8"])
-        # Honours torch.cuda.set_per_process_memory_fraction (Studio's cap), not just card-wide free memory.
         usable = _cuda_free_bytes(device)
     except Exception:
         return False
-    return max(masters, masters - codes + int(reserve)) + headroom <= usable
+    need = masters
+    if masters > codes:
+        if reserve is None:
+            return False
+        need = max(masters, masters - codes + int(reserve))
+    return need + headroom <= usable
 
 
 def _int8_masters_to_device(bases):
