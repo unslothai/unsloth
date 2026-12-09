@@ -263,15 +263,91 @@ def test_layers_host_ram_cannot_hold_are_read_in_place_and_train_identically(
         assert torch.equal(grads_ram[n], grads_disk[n]), n
 
 
-def test_everything_in_host_ram_leaves_the_disk_tier_unused(tmp_path):
-    _needs_disk_tier()
+def _count_disk_objects(monkeypatch, disk):
+    """Counts every spill file, striped spill and checkpoint reader (the in-place .gguf / O_DIRECT reader) made."""
+    made = {"spill": 0, "striped": 0, "reader": 0, "index": 0}
+    for cls, key in (
+        (disk.SpillFile, "spill"),
+        (disk.StripedSpill, "striped"),
+        (disk.CheckpointIndex, "index"),
+        (disk._CkptFile, "reader"),
+    ):
+        original = cls.__init__
+
+        def init(
+            self,
+            *args,
+            _original = original,
+            _key = key,
+            **kwargs,
+        ):
+            made[_key] += 1
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(cls, "__init__", init)
+    return made
+
+
+@pytest.mark.parametrize("cap", [None, "1GB"])
+def test_everything_in_host_ram_leaves_the_disk_tier_unused(tmp_path, monkeypatch, cap):
+    # The SSD tier only takes what host RAM cannot: with room for every offloaded layer, no spill file, no
+    # in-place .gguf reader and no disk layer exist, whatever UNSLOTH_OFFLOAD_HOST_LIMIT says above the need.
+    disk = _needs_disk_tier()
     path = tmp_path / "m.gguf"
     _write_moe_gguf(path)
+    if cap is not None:
+        monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", cap)
+    made = _count_disk_objects(monkeypatch, disk)
     model, state = _load(path, offload = 2)
-    assert not state.disk and sorted(state.done) == sorted(state.indices)
+    assert (
+        not state.disk and sorted(state.done) == sorted(state.indices) and len(state.indices) == 2
+    )
     assert gp.gguf_offload_placement_message(state) is None
     assert not _disk_params(model)
+    assert made == {"spill": 0, "striped": 0, "reader": 0, "index": 0}
+    assert disk.live_spill() is None
     assert not os.listdir(os.environ["UNSLOTH_OFFLOAD_DISK_DIR"])
+    for i in state.indices:
+        assert all(
+            p.device.type == "cpu" and p.untyped_storage().nbytes() >= p.nbytes
+            for p in model.model.layers[i].parameters()
+        )
+
+
+def test_only_the_layers_host_ram_cannot_hold_go_to_disk(tmp_path, monkeypatch):
+    # GPU first, then host RAM, then disk: under a cap too small for the six offloaded layers, host RAM keeps as many
+    # as fit beside the disk tier's staging ring (two slots and one layer), in load order, and only the rest go to disk.
+    disk = _needs_disk_tier()
+    path = tmp_path / "m.gguf"
+    _write_llama_gguf(path)
+    _, roomy = _load(path, offload = 6)
+    assert not roomy.disk
+    size = max(roomy.done_bytes)
+    cap = int(5.6 * size)
+    assert 6 * size > cap
+    headroom = 2 * disk.staging_slot_bytes(size) + size
+    fit = max(m for m in range(7) if m * size + headroom <= cap)
+    assert 1 <= fit < 6
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", str(cap))
+    model, state = _load(path, offload = 6)
+    ram = [i for i in state.indices if i not in state.disk]
+    assert len(ram) == fit and len(state.disk) == 6 - fit, (fit, ram, state.disk)
+    assert max(ram) < min(state.disk)
+    for i in ram:
+        assert not any(
+            getattr(p, "_unsloth_disk", None) is not None
+            for p in model.model.layers[i].parameters()
+        )
+    for i in state.disk:
+        assert any(
+            getattr(p, "_unsloth_disk", None) is not None
+            for p in model.model.layers[i].parameters()
+        )
+    message = gp.gguf_offload_placement_message(state)
+    assert (
+        f"2 of 8 decoder layers on the GPU, {fit} in host RAM" in message
+        and f"{6 - fit} on disk" in message
+    )
 
 
 @pytest.mark.parametrize("switch", ["UNSLOTH_GGUF_OFFLOAD_DISK", "UNSLOTH_OFFLOAD_DISK"])
