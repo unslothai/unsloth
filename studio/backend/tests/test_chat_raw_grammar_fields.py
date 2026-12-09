@@ -250,6 +250,7 @@ def test_mlx_backend_constrains_with_the_constraint(monkeypatch, fields, respons
     "fields, param",
     [
         ({"grammar": "root ::= undefined_rule"}, "grammar"),
+        ({"grammar": 'root ::= r1_x\nx ::= "a"'}, "grammar"),
         ({"grammar": 'root ::= "\ud800"'}, "grammar"),
         ({"response_format": {"type": "grammar", "grammar": _GRAMMAR}}, "response_format"),
         ({"enable_tools": True, "json_schema": _SCHEMA}, "json_schema"),

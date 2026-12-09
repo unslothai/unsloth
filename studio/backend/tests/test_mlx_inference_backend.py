@@ -11338,6 +11338,32 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
     assert first <= legal and brace not in legal
 
 
+def _constraint_accepts(response_format, text):
+    tokenizer = _char_tokenizer(extra_chars = "&\u010a")  # \u010a: the byte-level newline
+    constraint = build_constraint(response_format, tokenizer, "chat\n")
+    width = len(tokenizer)
+    for token_id in tokenizer.encode(text, add_special_tokens = False):
+        if token_id not in _allowed(constraint, width):
+            return False
+        constraint.advance(token_id)
+    return tokenizer.eos_token_id in _allowed(constraint, width)
+
+
+@pytest.mark.parametrize(
+    "grammar, text, accepted",
+    [
+        ('root ::= "a\\n" . [\\n] | "\\x7f" | "\\ud83d\\udc4d"', "a\n\n\n", True),
+        ("root ::= [^a&&b]", "&", False),
+        ('root ::= "\\x61" [\\u0061] "\\U00000061" [--a] [\\-a] [a-]', "aaa0--", True),
+        ('root ::= start A a\nstart ::= ("x"{2})?\nA ::= "y"\na ::= "z"', "xxyz", True),
+        ("root ::= [^a--]", "q", True),
+    ],
+)
+def test_a_gbnf_grammar_matches_what_llama_cpp_matches(grammar, text, accepted):
+    gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": grammar}
+    assert _constraint_accepts(gbnf, text) == accepted
+
+
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():
     tokenizer = _char_tokenizer(extra_chars = "</>")
 

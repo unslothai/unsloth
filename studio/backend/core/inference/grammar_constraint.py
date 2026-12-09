@@ -223,20 +223,79 @@ def grammar_from_gbnf(gbnf: str) -> str:
     return _memoized(f"{LLGUIDANCE_VERSION}:gbnf:{digest}", lambda: _compile_gbnf(gbnf))
 
 
+_GBNF_ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
+
+
 def _gbnf_to_lark(gbnf: str) -> str:
-    """llguidance's GBNF conversion, except that ``.`` also matches a newline, as in llama.cpp."""
+    """llguidance's GBNF conversion, reading escapes, classes, names and ``.`` as llama.cpp does."""
     from llguidance import gbnf_to_lark as converter
 
-    rules = converter.GrammarParser().parse(gbnf)
+    class Parser(converter.GrammarParser):
+        def _parse_char(self, pos):
+            if pos.peek(2) == "\\-":
+                return "\\-", pos.advance(2)
+            char, end = super()._parse_char(pos)
+            if char[:2] in ("\\x", "\\u", "\\U"):
+                return f"\\x{{{int(char[2:] or '0', 16):x}}}", end
+            return char, end
+
+    def references(node):
+        for child in node.children():
+            if isinstance(child, converter.RuleRefNode):
+                yield child
+            yield from references(child)
+
+    rules = Parser().parse(gbnf)
+    # llguidance's converter reserves "start" for the root and folds case, unlike llama.cpp.
+    names = {name: name if name == "root" else f"r{i}_{name}" for i, name in enumerate(rules)}
+    for rule in rules.values():
+        for ref in references(rule):
+            if ref.name not in names:
+                raise ValueError(f"rule '{ref.name}' is not defined")
+            ref.name = names[ref.name]
+        rule.name = names[rule.name]
+    rules = {rule.name: rule for rule in rules.values()}
     converter.resolve(rules)
-    pending = list(rules.values())
+    pending = [rule.alternatives for rule in rules.values()]
     while pending:
         node = pending.pop()
-        if isinstance(node, converter.RegexNode) and node.rx == ".":
-            node.rx = "(?s:.)"
+        if isinstance(node, converter.LiteralNode):
+            chars = re.findall(r"\\x\{\w+\}|\\.|.", node.value, re.S)
+            text = "".join(map(_gbnf_char, chars)).encode("utf-16", "surrogatepass")
+            text = json.dumps(text.decode("utf-16", "surrogatepass"), ensure_ascii = False)[1:-1]
+            node.value = text.replace("\x7f", "\\u007f")  # The lark lexer rejects a raw DEL.
+        elif isinstance(node, converter.RegexNode):
+            node.rx = "(?s:.)" if node.rx == "." else _gbnf_class_regex(node.rx)
+        elif isinstance(node, converter.RepetitionNode):
+            if isinstance(node.node, converter.RepetitionNode):
+                node.node = converter.SequenceNode([node.node])
         pending.extend(node.children())
     ordered = sorted(rules.values(), key = lambda rule: rule.order)
     return "%llguidance {}\n\n" + "\n\n".join(str(rule) for rule in ordered) + "\n"
+
+
+def _gbnf_char(token: str) -> str:
+    if token.startswith("\\x{"):
+        return chr(int(token[3:-1], 16))
+    if token.startswith("\\"):
+        return _GBNF_ESCAPES.get(token[1], token[1])
+    return token
+
+
+def _gbnf_class_regex(rx: str) -> str:
+    """A GBNF class read item by item as llama.cpp reads it, so llguidance sees no ``&&``/``--``."""
+    tokens = re.findall(r"\\x\{\w+\}|\\.|.", rx[1:-1], re.S)
+    negated = tokens[:1] == ["^"]
+    items, i = [], int(negated)
+    while i < len(tokens):
+        ranged = i + 2 < len(tokens) and tokens[i + 1] == "-"
+        first, last = (ord(_gbnf_char(t)) for t in (tokens[i], tokens[i + 2 if ranged else i]))
+        i += 3 if ranged else 1
+        if first <= last:
+            items.append(f"\\x{{{first:x}}}-\\x{{{last:x}}}")
+    if not items and len(tokens) > negated:  # llama.cpp reads descending ranges as empty.
+        items, negated = ["\\x{0}-\\x{10ffff}"], not negated
+    return ("[^" if negated else "[") + "".join(items) + "]"
 
 
 def _compile_gbnf(gbnf: str) -> str:
