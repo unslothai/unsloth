@@ -121,6 +121,7 @@ beforeEach(() => {
     phase: null,
     history: [],
     historyUnsaved: false,
+    clipped: false,
     readyModels: [],
   });
   state().setPrefs({ from: "en", target: "fr", saveHistory: true });
@@ -449,6 +450,98 @@ test("Clear during a run leaves nothing behind", async () => {
   await settle();
   assert.equal(state().source, "");
   assert.equal(state().output, "");
+});
+
+test("a subtitle file cut at the length limit stays marked as cut until another text replaces it", async () => {
+  const cue = (n: number) => `${n}\n00:00:${String(n % 60).padStart(2, "0")},000 --> 00:00:${String(n % 60).padStart(2, "0")},900\nLine ${n} of the film.\n`;
+  const movie = Array.from({ length: 1300 }, (_, i) => cue(i + 1)).join("\n");
+  assert.ok(movie.length > 50_000);
+  state().setSource(movie, true);
+  assert.equal(state().clipped, true);
+  state().setSource(`${state().source.slice(0, -10)}edit`);
+  assert.equal(state().clipped, true, "an edit keeps the missing end missing");
+  await state().translate();
+  assert.equal(state().clipped, true);
+  state().outputToSource();
+  assert.equal(state().clipped, true, "the translation of a cut file is cut too");
+  state().setSource(cue(1), true);
+  assert.equal(state().clipped, false);
+  state().setSource(`${cue(1)}${"x".repeat(50_000)}`);
+  assert.equal(state().clipped, true, "a pasted or dictated text over the limit is cut");
+  state().clear();
+  assert.equal(state().clipped, false);
+  state().restore({ id: "c", at: 1, source: movie.slice(0, 50_000), output: "x", target: "fr", from: "en", model: "m" });
+  assert.equal(state().clipped, true, "a saved translation of a cut file");
+  state().restore({ id: "d", at: 2, source: cue(1), output: "x", target: "fr", from: "en", model: "m" });
+  assert.equal(state().clipped, false);
+});
+
+test("a cut subtitle file replaced by a pasted or typed text is no longer marked as cut", () => {
+  const cue = (n: number) => `${n}\n00:00:${String(n % 60).padStart(2, "0")},000 --> 00:00:${String(n % 60).padStart(2, "0")},900\nLine ${n} of the film.\n`;
+  const movie = Array.from({ length: 1300 }, (_, i) => cue(i + 1)).join("\n");
+  const short = [cue(1), cue(2), cue(3)].join("\n");
+  state().setSource(movie, true);
+  state().setSource(state().source.replace("Line 1 of", "Line one of"));
+  assert.equal(state().clipped, true, "a few characters edited keep it cut");
+  state().setSource(short);
+  assert.equal(state().clipped, false, "select all and paste");
+  state().setSource(movie, true);
+  for (const typed of ["1", "1\n", "1\n00:00:01,000 --> 00:00:01,900\nHello"]) state().setSource(typed);
+  assert.equal(state().clipped, false, "select all and type");
+});
+
+test("an edited cut subtitle file reopened from History is still marked as cut", async () => {
+  const cue = (n: number) => `${n}\n00:00:${String(n % 60).padStart(2, "0")},000 --> 00:00:${String(n % 60).padStart(2, "0")},900\nLine ${n} of the film.\n`;
+  const movie = Array.from({ length: 1300 }, (_, i) => cue(i + 1)).join("\n");
+  state().setSource(movie, true);
+  state().setSource(state().source.replace("Line 1 of the film.", "Line one."));
+  await state().translate();
+  await settle();
+  const saved = state().history[0];
+  assert.equal(saved.source, state().source);
+  state().clear();
+  state().restore(history.parseHistory(structuredClone(server.entries))[0]);
+  assert.equal(state().clipped, true);
+  state().restore({ ...makeEntry("old", 1, saved.source) });
+  assert.equal(state().clipped, false, "an entry saved before the flag keeps the length rule");
+});
+
+test("History saves whether each source was cut, so a complete file at the limit keeps its download", async () => {
+  const full = "x".repeat(50_000);
+  state().setSource(full, true);
+  assert.equal(state().clipped, false);
+  await state().translate();
+  await settle();
+  const saved = history.parseHistory(structuredClone(server.entries))[0];
+  assert.equal(saved.clipped, false);
+  state().clear();
+  state().restore(saved);
+  assert.equal(state().clipped, false);
+  state().restore(makeEntry("old", 1, full));
+  assert.equal(state().clipped, true, "an entry saved before the flag keeps the length rule");
+});
+
+test("a paste cut by the limit marks the draft as cut without changing it, and undoing it unmarks it", () => {
+  state().setSource("my draft", true);
+  state().setSource("PASTEDmy draft");
+  state().markClipped("my draft");
+  assert.equal(state().source, "PASTEDmy draft");
+  assert.equal(state().clipped, true);
+  state().setSource("PASTEDmy draft!");
+  assert.equal(state().clipped, true);
+  state().setSource("my draft");
+  assert.equal(state().clipped, false, "Ctrl+Z back to the draft before the paste");
+  state().setSource("PASTEDmy draft");
+  state().markClipped("my draft");
+  state().setSource("other", true);
+  state().setSource("my draft");
+  assert.equal(state().clipped, false);
+  state().setSource("PASTEDmy draft");
+  state().markClipped("my draft");
+  state().setSource(`${"x".repeat(50_000)}y`, true);
+  state().setSource(state().source.slice(1));
+  assert.equal(state().clipped, true, "a file cut when opened stays cut");
+  assert.equal(state().uncut, null);
 });
 
 test("restoring a history entry during a run shows that entry, not the stopped text", async () => {

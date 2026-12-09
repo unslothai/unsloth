@@ -105,9 +105,12 @@ type TranslateState = {
   result: Result | null;
   attempt: Result | null;
   historyUnsaved: boolean;
+  clipped: boolean;
+  /** The draft before a paste was cut: undoing the paste back to it is no longer cut. */
+  uncut: string | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
-  setSource: (source: string) => void;
+  setSource: (source: string, opened?: boolean) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
@@ -119,6 +122,7 @@ type TranslateState = {
   setModelReady: (modelKey: string, ready: boolean) => void;
   stop: () => void;
   clear: () => void;
+  markClipped: (before: string) => void;
   restore: (entry: TranslateHistoryEntry) => void;
   syncHistory: () => Promise<void>;
   syncModel: () => Promise<void>;
@@ -412,6 +416,24 @@ function sameDraft(a: string, b: string): boolean {
   return common > 0 && common >= Math.min(a.length, b.length) / 2;
 }
 
+function replacesDraft(before: string, after: string): boolean {
+  let start = 0;
+  while (
+    start < before.length &&
+    start < after.length &&
+    before[start] === after[start]
+  )
+    start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++;
+  return before.length - start - end > before.length / 2;
+}
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
   history: [],
@@ -422,9 +444,12 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   result: null,
   attempt: null,
   historyUnsaved: false,
+  clipped: false,
+  uncut: null,
   readyModels: [],
 
-  setSource: (source) => {
+  setSource: (source, opened = false) => {
+    const { source: before, clipped, uncut } = get();
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
     if (next.trim() === "") {
       get().stop();
@@ -434,10 +459,18 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
+        clipped: false,
+        uncut: null,
       });
       return;
     }
-    set({ source: next });
+    if (!opened && next === uncut) {
+      set({ source: next, clipped: false, uncut: null });
+      return;
+    }
+    const cut =
+      next !== source || (clipped && !opened && !replacesDraft(before, next));
+    set({ source: next, clipped: cut, uncut: cut && !opened ? uncut : null });
   },
 
   setPrefs: (patch) => {
@@ -499,12 +532,13 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
+        clipped: state.clipped || output.length > TRANSLATE_SOURCE_MAX_CHARS,
       });
     }
   },
 
   outputToSource: () => {
-    const { output, result, attempt, prefs, phase } = get();
+    const { output, result, attempt, prefs, phase, clipped } = get();
     if (!output || phase) return;
     get().setFrom((result ?? attempt)?.target ?? prefs.target);
     set({
@@ -513,6 +547,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       error: null,
       result: null,
       attempt: null,
+      clipped: clipped || output.length > TRANSLATE_SOURCE_MAX_CHARS,
     });
   },
 
@@ -528,7 +563,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
-    const { source, prefs } = get();
+    const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
     controller?.abort();
@@ -620,6 +655,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           from,
           model,
           settings,
+          clipped,
         });
         if (added[0] === rest[0]) return;
         const kept = new Set(added.map((entry) => entry.id));
@@ -677,8 +713,22 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   clear: () => {
     get().stop();
-    set({ source: "", output: "", error: null, result: null, attempt: null });
+    set({
+      source: "",
+      output: "",
+      error: null,
+      result: null,
+      attempt: null,
+      clipped: false,
+      uncut: null,
+    });
   },
+
+  markClipped: (before) =>
+    set((state) => ({
+      clipped: true,
+      uncut: state.clipped ? state.uncut : before,
+    })),
 
   restore: (entry) => {
     get().stop();
@@ -721,6 +771,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       result: { ...attempt, from, ...(target ? { target } : {}) },
       attempt,
       historyUnsaved: false,
+      // Entries saved before the flag: a source at the limit was cut to it.
+      clipped:
+        entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1,
     });
   },
 

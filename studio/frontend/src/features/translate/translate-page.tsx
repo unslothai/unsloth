@@ -1306,6 +1306,7 @@ export function TranslatePage() {
     );
   const attempt = useTranslateStore((state) => state.attempt);
   const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
+  const clipped = useTranslateStore((state) => state.clipped);
   const {
     setSource,
     setPrefs,
@@ -1316,6 +1317,7 @@ export function TranslatePage() {
     translate,
     stop,
     clear,
+    markClipped,
   } = useTranslateStore(
     useShallow((state) => ({
       setSource: state.setSource,
@@ -1327,6 +1329,7 @@ export function TranslatePage() {
       translate: state.translate,
       stop: state.stop,
       clear: state.clear,
+      markClipped: state.markClipped,
     })),
   );
   const navigate = useNavigate();
@@ -1400,10 +1403,10 @@ export function TranslatePage() {
   const stale = translationIsStale({ result, source, prefs });
   const subtitleFormat = useMemo(
     () =>
-      result && !stale && !busy
+      result && !stale && !busy && !clipped
         ? (parseSubtitles(output)?.format ?? null)
         : null,
-    [result, stale, busy, output],
+    [result, stale, busy, clipped, output],
   );
   const downloadSubtitles = () => {
     if (!result || !subtitleFormat) return;
@@ -1516,7 +1519,7 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text);
+    setSource(text, true);
     setSourceFile(fileName);
   };
 
@@ -1812,6 +1815,25 @@ export function TranslatePage() {
                 <Textarea
                   value={source}
                   onChange={(event) => setSource(event.target.value)}
+                  onPaste={(event) => {
+                    const box = event.currentTarget;
+                    const before = box.value;
+                    const pasted = event.clipboardData
+                      .getData("text")
+                      .replace(/\r\n?/g, "\n");
+                    const kept =
+                      before.length -
+                      (box.selectionEnd - box.selectionStart) +
+                      pasted.length;
+                    if (kept <= TRANSLATE_SOURCE_MAX_CHARS) return;
+                    toast.info(
+                      t("translate.truncated", {
+                        max: TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale),
+                      }),
+                    );
+                    // After the paste's own onChange, which may clear the flag.
+                    window.setTimeout(() => markClipped(before));
+                  }}
                   onKeyDown={(event) => {
                     if (
                       event.key === "Enter" &&
