@@ -242,6 +242,14 @@ def test_macos_lists_shown_windows_topmost_first(mac):
     assert all(len(bounds) == 4 and bounds[2] >= 0 and bounds[3] >= 0 for _n, bounds in stack)
 
 
+def test_macos_hit_test_answers_without_the_accessibility_grant(mac):
+    display = mac.displays()[0]
+    for x, y in (mac.cursor(), (display.x + display.width / 2, display.y + display.height - 5)):
+        assert mac._pid_at(x, y) >= 0
+        found = mac.window_at(x, y)
+        assert found is None or isinstance(found, FrontWindow)
+
+
 def test_macos_without_its_grants_refuses_before_any_event(mac):
     grants = mac.permissions()
     if grants["screen"] and grants["input"]:

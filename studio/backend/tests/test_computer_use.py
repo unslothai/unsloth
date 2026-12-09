@@ -690,6 +690,65 @@ def test_a_macos_security_prompt_floating_over_an_app_is_found_under_a_click():
     assert mac.window_at(500, 500).app_id == "com.apple.Notes"
 
 
+def test_the_dock_and_menu_bar_ask_first_while_unsloth_is_in_front_on_macos(desktop):
+    from core.inference.computer_use.backends.macos import MacBackend
+
+    mac = object.__new__(MacBackend)
+    menubar = FrontWindow(app = "Window Server", pid = 1, bounds = (0, 0, 1280, 25))
+    dock = FrontWindow(app = "Dock", pid = 2, bounds = (300, 740, 680, 60))
+    unsloth = FrontWindow(app = "Unsloth", title = "Unsloth", pid = 7, bounds = (100, 25, 900, 700))
+    mac._windows = lambda: [(25, 1, menubar), (20, 2, dock), (0, 3, unsloth)]
+    mac._front_app = lambda: ("Unsloth", "ai.unsloth.studio", 7)
+    desktop.window_at = mac.window_at
+    desktop.front = FrontWindow(
+        app = "Unsloth", app_id = "ai.unsloth.studio", title = "Unsloth", pid = 7, bounds = unsloth.bounds
+    )
+    look()
+    dock_icon, apple_menu, on_desktop = at(400, 770), at(20, 12), at(1150, 400)
+    calls = [
+        {"action": "click", **dock_icon},
+        {"action": "click", **apple_menu},
+        {"action": "drag", **on_desktop, "to_x": dock_icon["x"], "to_y": dock_icon["y"]},
+        {"action": "scroll", **on_desktop, "direction": "down"},
+    ]
+    for call in calls:
+        assert policy.needs_confirmation(call, SESSION)
+        assert policy.UNIDENTIFIED in policy.call_asks(call, SESSION)["risks"]
+        assert "Unsloth has not been allowed" not in run(call)
+        assert run(call, approved = True).startswith("Done:")
+    desktop.pointer = (1150.0, 400.0)
+    assert policy.needs_confirmation({"action": "scroll", "direction": "down"}, SESSION)
+    assert run({"action": "scroll", "direction": "down"}, approved = True).startswith("Done:")
+    inside = run({"action": "click", **at(500, 400)}, approved = True)
+    assert inside.startswith("Error:") and "own window" in inside
+
+
+def test_the_dock_over_unsloths_window_asks_first_on_macos(desktop):
+    from core.inference.computer_use.backends.macos import MacBackend
+
+    mac = object.__new__(MacBackend)
+    dock = FrontWindow(app = "Dock", pid = 2, bounds = (0, 0, 1280, 800))
+    unsloth = FrontWindow(app = "Unsloth", title = "Unsloth", pid = 7, bounds = (100, 25, 900, 775))
+    mac._windows = lambda: [(20, 1, dock), (0, 3, unsloth)]
+    mac._front_app = lambda: ("Unsloth", "ai.unsloth.studio", 7)
+    mac._pid_at = lambda x, y: 2 if y >= 740 else 7
+    desktop.window_at = mac.window_at
+    desktop.front = FrontWindow(
+        app = "Unsloth",
+        app_id = "ai.unsloth.studio",
+        title = "Unsloth",
+        pid = 7,
+        bounds = unsloth.bounds,
+    )
+    look()
+    dock_icon = {"action": "click", **at(400, 770)}
+    assert policy.needs_confirmation(dock_icon, SESSION)
+    assert policy.UNIDENTIFIED in policy.call_asks(dock_icon, SESSION)["risks"]
+    assert run(dock_icon, approved = True).startswith("Done:")
+    inside = run({"action": "click", **at(500, 400)}, approved = True)
+    assert inside.startswith("Error:") and "own window" in inside
+
+
 def _stack_frame(windows):
     from PIL import Image
     display = Display(1, 0, 0, 1000, 1000, True)
