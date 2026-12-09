@@ -3073,6 +3073,20 @@ def test_the_reclaim_drops_every_wrappers_batched_graphs(stub_torch):
 
 
 @side_stream
+def test_a_reclaim_for_a_siblings_batched_graph_turns_batching_off_here_too(stub_torch):
+    """Only the sibling held a batched graph: the wrapper that ran out of memory records none afterwards either."""
+    a, b = _armed(), _armed()
+    for h in (a, b):
+        h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        b(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    assert b._batched and not a._batched
+    stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory")
+    a(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert a.stats["solo_oom_reclaims"] == 1 and a._batched_off and b._batched_off
+
+
+@side_stream
 def test_a_batched_oom_keeps_todays_handling_and_never_reclaims_as_size_one(stub_torch):
     """(d) Batched calls: unchanged (only that wrapper's batched graphs, the step eager, no size-1 reclaim)."""
     handle = _armed()
@@ -3116,3 +3130,16 @@ def test_a_one_image_render_oom_retries_once_then_raises():
     block = block[: block.index("if len(chunk) < 2 or not oom:")]
     assert block.index("graphs_held") < block.index("cuda_graph.reset_all(state.cuda_graphs)")
     assert "pending[:0] = [chunk]" in block and "solo_oom_retried = True" in block
+
+
+def test_a_size_one_warmup_oom_that_poisons_keeps_its_traceback(stub_torch, monkeypatch):
+    """No batched pool to give back: the poison records the failed warm-up's frames, as before."""
+    monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    _oom_statics_for(monkeypatch, handle, 8, 2)
+    handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert handle.poisoned is True
+    assert "statics_oom" in handle.capture_error["traceback"]

@@ -2050,6 +2050,8 @@ class GraphedForward:
         gone = reclaim_batch_pool("out of memory on a single-user call")
         if not gone:
             return False
+        # A sibling's batched graph went: this wrapper records none either, so the pool stays empty.
+        self._batched_off = "out of memory on a single-user call"
         self.stats["solo_oom_reclaims"] = self.stats.get("solo_oom_reclaims", 0) + 1
         if self.logger is not None:
             self.logger.warning(
@@ -2059,7 +2061,6 @@ class GraphedForward:
                 type(self.module).__name__,
                 gone,
             )
-        self._release()
         return True
 
     def _warmup_failed(self, exc: BaseException, eager_args: tuple, eager_kwargs: dict) -> Any:
@@ -2787,13 +2788,14 @@ class GraphedForward:
                     if rows is None and _is_oom(exc):
                         # A size-1 call: the batched graphs' pool may hold the memory; retried below, out of this
                         # handler, so the failed attempt's frames are gone first.
-                        exc.__traceback__ = None
                         retry = self._reclaim_for_solo_oom("warming a size-1 graph")
                     if not retry:
                         # Copies can OOM or fail: this load runs eager like after a failed capture.
                         live = None
                         return self._warmup_failed(exc, eager_args, eager_kwargs)
+                    exc.__traceback__ = None
                 if retry:
+                    self._release()
                     try:
                         warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                         return call(*warm_args, **warm_kwargs)
@@ -2898,6 +2900,7 @@ class GraphedForward:
                     # The batched pool went back: this step runs eager, the key records on its next call (once: the
                     # reclaim left nothing batched to drop, so a second OOM poisons as before).
                     exc.__traceback__ = None
+                    self._release()
                     return self._eager_as_recorded(eager_args, eager_kwargs)
                 if self.placement is not None:
                     self.placement.recover()  # the eager retry must not wait on the dead capture's copies
