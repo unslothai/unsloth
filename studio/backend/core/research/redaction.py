@@ -199,7 +199,7 @@ _SUBSCRIPT_LABEL = re.compile(
 )
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
 _CLI_SECRET_OPTION = re.compile(
-    r"(?i)(?:^|\s)--?(?:api[-_]?key|token|password|passwd|secret|client[-_]?secret"
+    r"(?i)(?:^|\s)--?(?:api[-_]?key|token|(?:[a-z]+[-_])?(?:password|passwd)|secret|client[-_]?secret"
     r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"$%-][^\s'\"]*)"
 )
 # HTTP(S)_PROXY=user:password@host needs no scheme.
@@ -214,6 +214,7 @@ _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _SPACED_PUBLIC_LABEL = re.compile(
     r"(?i)(?<![a-z0-9])(pre|post|non|prior|design|cancellation|unexpected)[ \t]+(authorization|token)(?=\s*[:=])"
 )
+_VARIABLE_REFERENCE = re.compile(r"\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|%[A-Za-z_]\w*%")
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
@@ -540,8 +541,8 @@ def _chat_query_holds_credential(query: str) -> bool:
         or any(
             _CREDENTIAL_SHAPE.match(value.strip("\"'"))
             for value in _CLI_SECRET_OPTION.findall(query)
-            # A single-quoted "$..." is literal in a shell, not a variable reference.
-            if value.startswith("'") or not value.strip('"').startswith(("$", "%"))
+            # Only a whole $VAR / ${VAR} / %VAR% reference is exempt; single quotes keep "$" literal.
+            if value.startswith("'") or not _VARIABLE_REFERENCE.fullmatch(value.strip('"'))
         )
         or any(
             # Authorization values are judged by the header pass, which keeps a bare scheme.

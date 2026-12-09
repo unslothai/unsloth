@@ -203,6 +203,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         'DATABASE_URL="postgresql://u:Hunter2a#Hunter2b@db/prod" invalid dsn',
         "wget --password '$Hunter2b' https://example.com 401",
         "debug `api_key`=`Hunter2b` 401",
+        "wget --http-password Hunter2bHunter2b https://example.com 401",
+        'wget --password "%Hunter2bHunter2b!" https://example.com 401',
         "HTTPS_PROXY=u:Hunter2b@proxy:8080 curl https://example.com 407",
         "APP_AUTHORIZATION=Hunter2b",
         "APP_AUTHORIZATION=Basic Hunter2bHunter2bHunter2b",
