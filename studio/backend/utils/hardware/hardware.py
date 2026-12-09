@@ -1526,6 +1526,8 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
 
 _BACKEND_VENDOR: Dict[str, str] = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel", "mlx": "apple"}
 _VENDOR_TORCH_BACKEND: Dict[str, str] = {"nvidia": "cuda", "amd": "rocm"}
+# The APUs _ROCM_UNNAMED_APU_ARCHES leaves to the HIP integrated flag, which a torch-free probe cannot read.
+_ROCM_FLAGGED_APU_ARCHES = frozenset({"gfx1150", "gfx1151", "gfx1152"})
 
 
 def qualified_gpu_id(backend: Optional[str], index: Any) -> Optional[str]:
@@ -1581,7 +1583,7 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
         try:
             gfx = device.get("gfx") or _rocm_supported_gfx_from_gpu_name(device.get("name") or "")
             if vendor == "amd" and (
-                str(gfx or "").lower() in _ROCM_UNNAMED_APU_ARCHES
+                str(gfx or "").lower() in _ROCM_UNNAMED_APU_ARCHES | _ROCM_FLAGGED_APU_ARCHES
                 or not _amd_device_can_establish_a_mismatch(device)
             ):
                 continue

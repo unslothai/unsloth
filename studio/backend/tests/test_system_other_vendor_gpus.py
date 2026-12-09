@@ -314,9 +314,10 @@ def test_linux_amd_rows_take_rocm_ordinals_not_drm_card_numbers(monkeypatch):
     assert (row["qualified_id"], row["memory_total_gb"]) == ("rocm:0", 31.86)
 
 
-def test_a_ryzen_igpu_beside_an_nvidia_card_is_not_listed(monkeypatch):
-    """gfx1036 (Raphael) is in the installers' ROCm list, yet they pass it over whenever a discrete card is present."""
-    hw = _linux_kfd_host(monkeypatch, [("0000:7c:00.0", "gfx1036", 0.5)])
+@pytest.mark.parametrize("gfx", ["gfx1036", "gfx1150", "gfx1151", "gfx1152"])
+def test_a_ryzen_igpu_beside_an_nvidia_card_is_not_listed(monkeypatch, gfx):
+    """Ryzen iGPUs (Raphael, Strix, Krackan) are in the installers' ROCm list, yet they pass them over beside a discrete card."""
+    hw = _linux_kfd_host(monkeypatch, [("0000:7c:00.0", gfx, 0.5)])
 
     assert hw.other_vendor_gpu_report("cuda") == {}
 
@@ -345,6 +346,9 @@ def test_disagreeing_kfd_readers_list_nothing(monkeypatch):
     [
         ({"name": "AMD Radeon(TM) 780M Graphics"}, False),
         ({"name": "AMD Radeon(TM) Graphics", "gfx": "gfx1036"}, False),
+        ({"name": "AMD Radeon(TM) 890M Graphics"}, False),
+        ({"name": "AMD Radeon(TM) 860M Graphics"}, False),
+        ({"name": "AMD Radeon(TM) 8060S Graphics"}, False),
         ({"name": "AMD Radeon AI PRO R9700"}, True),
     ],
 )
