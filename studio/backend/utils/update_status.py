@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -30,6 +31,8 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_UPDATE_CHECK"
 FAKE_UPDATE_ENV_VAR = "UNSLOTH_STUDIO_FAKE_UPDATE"
 
 LOCAL_INSTALL_SOURCES = {"editable", "local_path", "vcs", "local_repo"}
+DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+DOCKER_UPDATER = "unsloth-studio-update"
 
 
 @dataclass(frozen = True)
@@ -95,6 +98,8 @@ def _install_source_memo_key(dist: Any) -> tuple[Any, ...] | None:
 
 def detect_install_source() -> str:
     """Coarse source, no local paths; PEP 610 local/vcs metadata wins; legacy installs are local only outside site-packages/dist-packages and in a Git checkout."""
+    if _docker_image():
+        return "docker"
     try:
         dist = distribution(PACKAGE_NAME)
     except PackageNotFoundError:
@@ -147,12 +152,23 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     elif install_source == "unknown":
         reason = "unknown_source"
 
-    return _status_response(
+    status = _status_response(
         current_version = current_version,
         latest_version = None,
         install_source = install_source,
         reason = reason,
     )
+    if install_source == "docker":
+        status["docker_image"] = _docker_image()
+        status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
+    return status
+
+
+def _docker_image() -> str | None:
+    try:
+        return DOCKER_IMAGE_FILE.read_text().strip() or None
+    except OSError:
+        return None
 
 
 def _is_version(value: str) -> bool:

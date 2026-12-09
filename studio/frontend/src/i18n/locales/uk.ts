@@ -761,6 +761,8 @@ export const uk = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Для Strata потрібне повне встановлення Unsloth Studio.",
+    useLlamaCpp: "Використовувати llama.cpp",
     gpu: "GPU",
     gpuHelp: "Виберіть, які GPU використовувати.",
     parallelism: "Режим кількох GPU",
@@ -1191,6 +1193,10 @@ export const uk = {
       audio: "Аудіо",
       tasks: "Заплановані",
       translate: "Переклад",
+      imagesDescription: "Генерувати зображення",
+      videoDescription: "Генерувати відео",
+      audioDescription: "Генерувати аудіо",
+      exportDescription: "Експорт моделей",
       trainChecking: "Перевірка підтримки навчання на цьому комп’ютері...",
       videoChecking: "Перевірка підтримки відео на цьому комп’ютері...",
       more: "Більше",
@@ -3724,6 +3730,7 @@ export const uk = {
         mcp: "MCP",
         skills: "Навички",
         memory: "Пам’ять",
+        enhancePrompt: "Покращити запит",
         savedPrompts: "Збережені запити",
         compareChat: "Порівняльний чат",
         exportChat: "Експортувати чат",
@@ -4493,7 +4500,7 @@ export const uk = {
         "Документація, нотатки до випуску, відгуки й відомості про збірку.",
       studioVersion: "Версія Unsloth",
       packageVersion: "Версія пакета",
-      desktopAppVersion: "Версія застосунку для комп’ютера",
+      backendVersion: "Версія серверної частини",
       desktopAppVersionUnavailable: "Недоступно",
       llamaCppVersion: "Версія llama.cpp",
       audioCppVersion: "Версія audio.cpp",
@@ -4569,6 +4576,11 @@ export const uk = {
         repoCheckoutFallback:
           "Якщо у вас досі є checkout репозиторію, запустіть із нього локальний інсталятор:",
         restartAfterUpdate: "Після оновлення перезапустіть Unsloth.",
+        dockerInstallDetected: "Виявлено встановлення в Docker. Виконуйте ці команди на хості, а не всередині контейнера.",
+        dockerUpdateInPlace: "Оновлення на місці, де <container> замінюється назвою або ID контейнера. Unsloth перезапуститься сам, а оновлення збережеться до видалення контейнера:",
+        dockerUpdateCommand: "Команда оновлення в Docker",
+        dockerPullThenRecreate: "Щоб перейти на найновіший образ, завантажте його, потім видаліть контейнер і запустіть його знову тією самою командою docker run з тими самими томами. Томи зберігають дані Unsloth:",
+        dockerPullCommand: "Команда docker pull",
         desktopReady: "Оновлення застосунку для комп’ютера",
         desktopReadyDescription:
           "Перевірте, чи доступна новіша версія застосунку для комп’ютера.",
@@ -4578,7 +4590,7 @@ export const uk = {
         desktopAvailableDescription:
           "Оновіть зараз, і застосунок для комп’ютера перезапуститься після завершення.",
         desktopExternalServer:
-          "Під’єднано до сервера Unsloth на порту {port}, який цей застосунок не запускав, наприклад `unsloth studio` у терміналі. Зупиніть його там, де його було запущено, потім закрийте й знову відкрийте застосунок, щоб оновити його.",
+          "Під’єднано до сервера Unsloth на порту {port}, який цей застосунок не запускав, наприклад `unsloth studio` у терміналі. Оновлення спершу зупинить цей сервер.",
         desktopManualInstall:
           "Відкрийте сторінку випуску, щоб інсталювати найновіший пакет для Linux.",
         desktopCheckFailed: "Не вдалося перевірити наявність оновлень",
@@ -4593,6 +4605,7 @@ export const uk = {
         retryCheck: "Спробувати ще раз",
         checking: "Перевірка...",
         updateNow: "Оновити зараз",
+        stopServerAndUpdate: "Зупинити сервер і оновити",
         openReleasePage: "Відкрити сторінку випуску",
         unknownInstall:
           "Не вдалося визначити, як інстальовано Unsloth. Для інсталяцій через інсталятор або PyPI використовуйте наведені вище команди.",
@@ -6464,6 +6477,14 @@ export const uk = {
     },
   },
   projectsPage: {
+    newFolder: "Нова папка",
+    newSubfolder: "Нова підпапка",
+    renameFolder: "Перейменувати папку",
+    deleteFolder: "Видалити папку",
+    folderName: "Назва папки",
+    folderOptions: "Параметри папки",
+    moveToFolder: "Перемістити в папку",
+    removeFromFolder: "Прибрати з папки",
     title: "Проєкти",
     search: "Шукати проєкти",
     importExport: "Імпорт / експорт проєктів",

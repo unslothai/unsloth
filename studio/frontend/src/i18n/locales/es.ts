@@ -698,6 +698,8 @@ export const es = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata requiere la instalación completa de Unsloth Studio.",
+    useLlamaCpp: "Usar llama.cpp",
     gpu: "GPU",
     gpuHelp: "Elige qué GPU usar.",
     parallelism: "Modo multi-GPU",
@@ -1088,6 +1090,10 @@ export const es = {
       audio: "Audio",
       tasks: "Programadas",
       translate: "Traducir",
+      imagesDescription: "Generar imágenes",
+      videoDescription: "Generar vídeos",
+      audioDescription: "Generar audio",
+      exportDescription: "Exportar modelos",
       trainChecking: "Comprobando si este equipo admite entrenamiento...",
       videoChecking: "Comprobando si este equipo admite vídeo...",
       more: "Más",
@@ -3488,6 +3494,7 @@ export const es = {
         mcp: "MCP",
         skills: "Habilidades",
         memory: "Memoria",
+        enhancePrompt: "Mejorar prompt",
         savedPrompts: "Prompts guardados",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",
@@ -4210,7 +4217,7 @@ export const es = {
         "Documentación, notas de la versión, comentarios e información de compilación.",
       studioVersion: "Versión de Unsloth",
       packageVersion: "Versión del paquete",
-      desktopAppVersion: "Versión de la app de escritorio",
+      backendVersion: "Versión del backend",
       desktopAppVersionUnavailable: "No disponible",
       llamaCppVersion: "Versión de llama.cpp",
       audioCppVersion: "Versión de audio.cpp",
@@ -4285,6 +4292,11 @@ export const es = {
         repoCheckoutFallback:
           "Si aún tienes el checkout del repositorio, ejecuta el instalador local desde él:",
         restartAfterUpdate: "Reinicia Unsloth después de actualizar.",
+        dockerInstallDetected: "Se ha detectado una instalación con Docker. Ejecuta estos comandos en el host, no dentro del contenedor.",
+        dockerUpdateInPlace: "Actualiza en el sitio, sustituyendo <container> por el nombre o ID del contenedor. Unsloth se reinicia solo, y la actualización dura hasta que se elimine el contenedor:",
+        dockerUpdateCommand: "Comando de actualización de Docker",
+        dockerPullThenRecreate: "Para pasar a la imagen más reciente, descárgala, después elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run y los mismos volúmenes. Los volúmenes conservan los datos de Unsloth:",
+        dockerPullCommand: "Comando docker pull",
         desktopReady: "Actualizaciones de la app de escritorio",
         desktopReadyDescription:
           "Comprueba si hay disponible una versión más reciente de la app de escritorio.",
@@ -4295,7 +4307,7 @@ export const es = {
         desktopAvailableDescription:
           "Actualiza ahora y la app de escritorio se reiniciará cuando termine.",
         desktopExternalServer:
-          "Conectada a un servidor de Unsloth en el puerto {port} que esta aplicación no inició, como `unsloth studio` en un terminal. Detenlo donde se inició y luego cierra y vuelve a abrir la aplicación para actualizar.",
+          "Conectada a un servidor de Unsloth en el puerto {port} que esta aplicación no inició, como `unsloth studio` en un terminal. Al actualizar, primero se detiene ese servidor.",
         desktopManualInstall:
           "Abre la página de versiones para instalar el paquete más reciente para Linux.",
         desktopCheckFailed: "No se pudo buscar actualizaciones",
@@ -4309,6 +4321,7 @@ export const es = {
         retryCheck: "Intentarlo de nuevo",
         checking: "Buscando...",
         updateNow: "Actualizar ahora",
+        stopServerAndUpdate: "Detener servidor y actualizar",
         openReleasePage: "Abrir la página de versiones",
         unknownInstall:
           "No se pudo detectar cómo se instaló Unsloth. Para instalaciones con el instalador o desde PyPI, usa los comandos anteriores.",
@@ -6103,6 +6116,14 @@ export const es = {
     },
   },
   projectsPage: {
+    newFolder: "Nueva carpeta",
+    newSubfolder: "Nueva subcarpeta",
+    renameFolder: "Cambiar nombre de la carpeta",
+    deleteFolder: "Eliminar carpeta",
+    folderName: "Nombre de la carpeta",
+    folderOptions: "Opciones de la carpeta",
+    moveToFolder: "Mover a carpeta",
+    removeFromFolder: "Quitar de la carpeta",
     title: "Proyectos",
     search: "Buscar proyectos",
     importExport: "Importar / exportar proyectos",

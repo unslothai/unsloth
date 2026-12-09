@@ -760,6 +760,8 @@ export const cs = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata vyžaduje plnou instalaci Unsloth Studio.",
+    useLlamaCpp: "Použít llama.cpp",
     gpu: "GPU",
     gpuHelp: "Vyberte, které GPU se mají použít.",
     parallelism: "Režim více GPU",
@@ -1186,6 +1188,10 @@ export const cs = {
       audio: "Zvuk",
       tasks: "Naplánované",
       translate: "Překlad",
+      imagesDescription: "Generovat obrázky",
+      videoDescription: "Generovat videa",
+      audioDescription: "Generovat zvuk",
+      exportDescription: "Exportovat modely",
       trainChecking: "Zjišťuje se, zda tento počítač podporuje trénování...",
       videoChecking: "Zjišťuje se, zda tento počítač podporuje video...",
       more: "Další",
@@ -3714,6 +3720,7 @@ export const cs = {
         mcp: "MCP",
         skills: "Dovednosti",
         memory: "Paměť",
+        enhancePrompt: "Vylepšit prompt",
         savedPrompts: "Uložené prompty",
         compareChat: "Porovnat chat",
         exportChat: "Exportovat chat",
@@ -4479,7 +4486,7 @@ export const cs = {
         "Dokumentace, poznámky k verzi, zpětná vazba a informace o sestavení.",
       studioVersion: "Verze Unsloth",
       packageVersion: "Verze balíčku",
-      desktopAppVersion: "Verze desktopové aplikace",
+      backendVersion: "Verze backendu",
       desktopAppVersionUnavailable: "Nedostupné",
       llamaCppVersion: "Verze llama.cpp",
       audioCppVersion: "Verze audio.cpp",
@@ -4555,6 +4562,11 @@ export const cs = {
         repoCheckoutFallback:
           "Pokud stále máte klon repozitáře, spusťte z něj místní instalátor:",
         restartAfterUpdate: "Po aktualizaci Unsloth restartujte.",
+        dockerInstallDetected: "Zjištěna instalace v Dockeru. Spusťte tyto příkazy na hostiteli, ne uvnitř kontejneru.",
+        dockerUpdateInPlace: "Aktualizace na místě, s <container> nahrazeným názvem nebo ID kontejneru. Unsloth se sám restartuje a aktualizace vydrží, dokud kontejner neodstraníte:",
+        dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
+        dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
+        dockerPullCommand: "Příkaz docker pull",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
           "Zkontrolujte, zda je k dispozici novější verze desktopové aplikace.",
@@ -4564,7 +4576,7 @@ export const cs = {
         desktopAvailableDescription:
           "Aktualizujte nyní; po dokončení se desktopová aplikace restartuje.",
         desktopExternalServer:
-          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Zastavte ho tam, kde byl spuštěn, potom aplikaci ukončete a znovu otevřete, aby se aktualizovala.",
+          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Aktualizace tento server nejprve zastaví.",
         desktopManualInstall:
           "Otevřete stránku vydání a nainstalujte nejnovější balíček pro Linux.",
         desktopCheckFailed: "Aktualizace se nepodařilo zkontrolovat",
@@ -4578,6 +4590,7 @@ export const cs = {
         retryCheck: "Zkusit znovu",
         checking: "Kontrola...",
         updateNow: "Aktualizovat nyní",
+        stopServerAndUpdate: "Zastavit server a aktualizovat",
         openReleasePage: "Otevřít stránku vydání",
         unknownInstall:
           "Nepodařilo se zjistit, jak byl Unsloth nainstalován. U instalací instalátorem nebo z PyPI použijte výše uvedené příkazy.",
@@ -6443,6 +6456,14 @@ export const cs = {
     },
   },
   projectsPage: {
+    newFolder: "Nová složka",
+    newSubfolder: "Nová podsložka",
+    renameFolder: "Přejmenovat složku",
+    deleteFolder: "Smazat složku",
+    folderName: "Název složky",
+    folderOptions: "Možnosti složky",
+    moveToFolder: "Přesunout do složky",
+    removeFromFolder: "Odebrat ze složky",
     title: "Projekty",
     search: "Hledat projekty",
     importExport: "Import / export projektů",

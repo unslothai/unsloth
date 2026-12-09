@@ -57,6 +57,7 @@ import math
 import re
 import textwrap
 import types
+import weakref
 from typing import Optional
 
 import torch
@@ -4209,7 +4210,21 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
+VOCAB_PARALLEL_CALLS = {
+    "gather": 0,
+    "cross_entropy": 0,
+    "rows": 0,
+    "label_checks": 0,
+    "log_probs": 0,
+    "log_prob_rows": 0,
+    "weight_gather": 0,
+}
+# Live vocab-parallel heads: lets an RL scorer handed only a (cast) weight find its module, and so its LoRA.
+_VOCAB_HEADS = weakref.WeakSet()
+# cast weight -> head, so a scorer's cached fp32 copy is matched once.
+_VOCAB_CASTS = {}
+_VOCAB_ORDER = [0]
+_VOCAB_LOGPROB_ENV = "UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 _VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
@@ -4348,6 +4363,10 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     head.__dict__["_unsloth_vocab_rows"] = (rank * (vocab // tp), vocab // tp, vocab)
     head.__dict__[_VOCAB_PARALLEL] = True
     head.forward = types.MethodType(_vocab_head_forward, head)
+    _VOCAB_ORDER[0] += 1
+    head.__dict__["_unsloth_vocab_order"] = _VOCAB_ORDER[0]
+    _VOCAB_HEADS.add(head)
+    install_vocab_parallel_rl_scorers()
     return head
 
 
@@ -4359,13 +4378,36 @@ def _check_vocab_rows(local, rows):
         )
 
 
-def _vocab_head_local(head, x):
-    """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype."""
+def _fp32_out_projection(x, W):
+    """Float32 logits of a frozen half shard without a float32 copy of it (the zoo's fp32-out GEMM), else None."""
+    try:
+        from unsloth_zoo.fused_losses.chunked_logprob import fp32_out_linear, fp32_out_linear_ok
+    except Exception:
+        return None
+    if not fp32_out_linear_ok(W):
+        return None
+    return fp32_out_linear(x.reshape(-1, x.shape[-1]), W).reshape(*x.shape[:-1], W.shape[0])
+
+
+def _vocab_head_local(
+    head,
+    x,
+    dtype = None,
+):
+    if dtype is not None and torch.is_autocast_enabled(x.device.type):
+        with torch.autocast(device_type = x.device.type, enabled = False):
+            return _vocab_head_local(head, x, dtype)
     weight, base = _weight(head)
     W = _local(weight)
     rows = head.__dict__.get("_unsloth_vocab_rows")
     _check_vocab_rows(W, rows)
-    y = F.linear(x.to(W.dtype), W)
+    y = None
+    if dtype == torch.float32 and W.dtype in (torch.float16, torch.bfloat16):
+        y = _fp32_out_projection(x, W)
+    if y is None:
+        if dtype is not None and W.dtype != dtype:
+            W = W.to(dtype)
+        y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
             if adapter not in head.lora_A.keys():
@@ -4373,6 +4415,8 @@ def _vocab_head_local(head, x):
             A = _local(head.lora_A[adapter].weight)
             B = _local(head.lora_B[adapter].weight)
             _check_vocab_rows(B, rows)
+            if dtype is not None:
+                A, B = A.to(dtype), B.to(dtype)
             dropout = head.lora_dropout[adapter]
             z = F.linear(F.linear(dropout(x.to(A.dtype)), A), B)
             y = y + (z * head.scaling[adapter]).to(y.dtype)
@@ -4551,13 +4595,682 @@ def vocab_parallel_cross_entropy(
     return total / n_items
 
 
+def _all_reduce_sum(tensor, group):
+    import torch.distributed._functional_collectives as funcol
+
+    out = funcol.all_reduce(tensor.contiguous(), "sum", group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
+_VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
+
+
+class _VocabParallelSoftmaxStats(torch.autograd.Function):
+    """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
+
+    @staticmethod
+    def forward(ctx, z, raw_target, owned, group, vocab, want):
+        # raw_target: target id - this rank's first id (may fall outside the slice).
+        local_target = torch.where(owned, raw_target, 0)
+        with torch.no_grad():
+            m = _all_reduce_max(z.amax(-1), group)
+            m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+            d = z - m.unsqueeze(-1)
+            e = torch.exp(d)
+            index = local_target.unsqueeze(-1)
+            d_target = torch.where(owned, d.gather(-1, index).squeeze(-1), 0.0)
+            # sum max ties apart (1 each): log1p(n_max - 1 + tail) keeps the tail that 1 + tail rounds away.
+            at_max = d == 0
+            parts = [torch.where(at_max, 0.0, e).sum(-1), at_max.sum(-1).to(z.dtype), d_target]
+            if want["entropy"]:
+                # entropy from shifted logits, log S - sum(e d) / S: no lse - E[z] cancellation.
+                parts.append(torch.where(e > 0, e * d, 0.0).sum(-1))
+            if want["mean_logits"]:
+                parts.append(z.sum(-1))
+            if want["log_sum_sq_probs"]:
+                parts.append((e * e).sum(-1))
+            if want["is_top1"]:
+                top_max, top_target = at_max, d_target == 0
+                if want.get("top1_dtype") is not None:
+                    # argmax on logits rounded to the head's half dtype, as the model's own logits are.
+                    zr = z.to(want["top1_dtype"]).float()
+                    mr = _all_reduce_max(zr.amax(-1), group)
+                    top_max = zr == mr.unsqueeze(-1)
+                    top_target = zr.gather(-1, index).squeeze(-1) == mr
+                parts.append((owned & top_target).to(z.dtype))
+                # argmax takes the lowest id among tied maxima: count maxima before the target.
+                cols = torch.arange(z.shape[-1], device = z.device)
+                parts.append((top_max & (cols < raw_target.unsqueeze(-1))).sum(-1).to(z.dtype))
+            stats = _all_reduce_sum(torch.stack(parts), group)
+            total = stats[0] + stats[1]
+            log_s = torch.log1p(stats[0] + (stats[1] - 1))
+            logp = stats[2] - log_s
+            k = 3
+            zeros = torch.zeros_like(logp)
+            entropy = mean = lssp = zeros
+            top1 = torch.zeros_like(logp, dtype = torch.bool)
+            if want["entropy"]:
+                entropy = log_s - stats[k] / total
+                k += 1
+            if want["mean_logits"]:
+                mean = stats[k] / vocab
+                k += 1
+            if want["log_sum_sq_probs"]:
+                lssp = torch.log(stats[k]) - 2 * log_s
+                k += 1
+            if want["is_top1"]:
+                top1 = (stats[k] > 0) & (stats[k + 1] == 0)
+        ctx.save_for_backward(z, m, log_s, entropy, logp, local_target, owned)
+        ctx.mark_non_differentiable(mean, lssp, top1)
+        ctx.set_materialize_grads(False)
+        return logp, entropy, mean, lssp, top1
+
+    @staticmethod
+    def backward(ctx, grad_logp, grad_entropy, *_):
+        if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
+            return None, None, None, None, None, None
+        z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
+        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
+        p = torch.exp(log_p)
+        index = local_target.unsqueeze(-1)
+        grad = torch.zeros_like(z)
+        target_grad = torch.zeros_like(logp)
+        if grad_logp is not None:
+            grad = grad - p * grad_logp.unsqueeze(-1)
+            # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
+            target_grad = target_grad + grad_logp * -torch.expm1(logp)
+        if grad_entropy is not None:
+            plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
+            grad = grad - plogp * grad_entropy.unsqueeze(-1)
+            p_t = torch.exp(logp)
+            target_grad = target_grad - grad_entropy * torch.where(
+                p_t > 0, p_t * (logp + entropy), 0.0
+            )
+        # write the owned target column whole, not as 1 + (-p_t), which rounds.
+        kept = grad.gather(-1, index).squeeze(-1)
+        grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
+        return grad, None, None, None, None, None
+
+
+def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+    multiply, divide, softcap, temperature = transforms
+    z = _vocab_head_local(head, x, dtype).float()
+    if multiply:
+        z = z * multiply
+    if divide:
+        z = z / divide
+    if softcap:
+        z = softcap * torch.tanh(z / softcap)
+    if temperature != 1.0:
+        z = z / temperature
+    local = targets - lo
+    owned = (local >= 0) & (local < width)
+    return _VocabParallelSoftmaxStats.apply(z, local, owned, group, vocab, want)
+
+
+def vocab_parallel_log_probs_and_entropy(
+    head,
+    hidden_states,
+    targets,
+    temperature = 1.0,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    return_entropy = False,
+    entropy_requires_grad = True,
+    tile_rows = None,
+    dtype = None,
+    return_stats = (),
+    top1_dtype = None,
+):
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    group = head.__dict__["_unsloth_tp_group"]
+    lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
+    lead = targets.shape
+    x = hidden_states.reshape(-1, hidden_states.shape[-1])
+    t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    want = {name: name in return_stats for name in _VOCAB_STATS}
+    want["entropy"] = bool(return_entropy) or "entropy" in return_stats
+    want["top1_dtype"] = top1_dtype
+    VOCAB_PARALLEL_CALLS["log_probs"] += 1
+    VOCAB_PARALLEL_CALLS["log_prob_rows"] += int(t.numel())
+    transforms = (
+        float(logit_scale_multiply or 0.0),
+        float(logit_scale_divide or 0.0),
+        float(logit_softcapping or 0.0),
+        float(temperature),
+    )
+    grad_on = torch.is_grad_enabled() and (
+        x.requires_grad or any(p.requires_grad for p in head.parameters())
+    )
+    if grad_on:
+        x = copy_to_tp(x, group)
+    if tile_rows is None:
+        tile_rows = max(1, _VOCAB_CHUNK_BYTES // (4 * width))
+    checkpoint = _torch_checkpoint()
+    if x.shape[0] == 0:
+        empty = x.new_zeros(lead, dtype = torch.float32)
+        pieces = [(empty.reshape(-1),) * 4 + (empty.reshape(-1).bool(),)]
+    else:
+        pieces = []
+    for start in range(0, x.shape[0], tile_rows):
+        args = (
+            head,
+            x[start : start + tile_rows],
+            t[start : start + tile_rows],
+            transforms,
+            dtype,
+            group,
+            lo,
+            width,
+            vocab,
+            want,
+        )
+        if grad_on:
+            pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
+        else:
+            pieces.append(_vocab_stats_tile(*args))
+    logp, entropy, mean, lssp, top1 = (
+        torch.cat(column) if len(column) > 1 else column[0] for column in zip(*pieces)
+    )
+    if want["entropy"] and not entropy_requires_grad:
+        entropy = entropy.detach()
+    named = {
+        "logps": logp,
+        "entropy": entropy,
+        "mean_logits": mean,
+        "log_sum_sq_probs": lssp,
+        "is_top1": top1,
+    }
+    if return_stats:
+        names = ("logps",) + tuple(n for n in _VOCAB_STATS if want[n])
+        return {name: named[name].reshape(lead) for name in names}
+    if return_entropy:
+        return logp.reshape(lead), entropy.reshape(lead)
+    return logp.reshape(lead)
+
+
+def _same_values(
+    own,
+    weight,
+    rows = 4096,
+):
+    # a dtype cast of the weight keeps its values; an unrelated same-layout DTensor does not.
+    a, b = _local(own), _local(weight)
+    with torch.no_grad():
+        return all(
+            torch.equal(a[i : i + rows].to(b.dtype), b[i : i + rows])
+            for i in range(0, a.shape[0], rows)
+        )
+
+
+def _head_lora_active(head):
+    if "lora_A" not in head._modules or getattr(head, "disable_adapters", False):
+        return False
+    return any(name in head.lora_A for name in head.active_adapters)
+
+
+def vocab_parallel_head_for(weight):
+    if weight is None or not _is_dtensor(weight):
+        return None
+    heads = sorted(
+        (h for h in list(_VOCAB_HEADS) if vocab_parallel_active(h)),
+        key = lambda h: h.__dict__.get("_unsloth_vocab_order", 0),
+    )
+    for head in heads:
+        if _weight(head)[0] is weight:
+            return head
+    # keyed by id with an `is` check: weakref keys compare tensors by value.
+    cached = _VOCAB_CASTS.get(id(weight))
+    if cached is not None and cached[0]() is weight:
+        cached_head = cached[1]()
+        if cached_head is not None and vocab_parallel_active(cached_head):
+            return cached_head
+    layout = [
+        h
+        for h in heads
+        if tuple(_weight(h)[0].shape) == tuple(weight.shape)
+        and _weight(h)[0].device_mesh == weight.device_mesh
+        and tuple(_weight(h)[0].placements) == tuple(weight.placements)
+    ]
+    if not layout:
+        return None
+    # A cast (fp32 scorer copy) carries its head's values on every rank. No collective here: the live-head
+    # registry is process local (garbage collection can differ per rank). Heads with equal values and no active
+    # LoRA score identically, so the newest is taken; equal values with LoRA cannot be told apart.
+    matches = [h for h in layout if _same_values(_weight(h)[0], weight)]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        # Only the policy head is pre-cast by the zoo (its fp32 copy); a frozen same-checkpoint copy has no adapter.
+        adapted = [h for h in matches if _head_lora_active(h)]
+        if len(adapted) > 1:
+            raise RuntimeError(
+                "Unsloth: a cast lm_head weight matches several vocab-parallel heads with LoRA adapters; pass the "
+                "head's own weight to the scorer."
+            )
+        matches = adapted or matches[-1:]
+    key = id(weight)
+    _VOCAB_CASTS[key] = (
+        weakref.ref(weight, lambda _, key = key: _VOCAB_CASTS.pop(key, None)),
+        weakref.ref(matches[0]),
+    )
+    return matches[0]
+
+
+def vocab_parallel_full_weight(
+    head,
+    dtype = None,
+    weight = None,
+):
+    """Whole effective weight (LoRA merged, all-gathered): the fallback for options the vocab-parallel path lacks.
+    ``weight``: the head's weight as the scorer got it (a cast or detached copy), so gradients reach that tensor."""
+    if weight is None:
+        weight = _weight(head)[0]
+    group = head.__dict__["_unsloth_tp_group"]
+    rank, tp = head.__dict__["_unsloth_tp_coord"]
+    W = _local(weight)
+    if dtype is not None:
+        W = W.to(dtype)
+    if _head_lora_active(head):
+        # merged in float32: a small B @ A rounds away against a half base weight.
+        W = W.float()
+        for adapter in head.active_adapters:
+            if adapter not in head.lora_A.keys():
+                continue
+            A = _local(head.lora_A[adapter].weight).float()
+            B = _local(head.lora_B[adapter].weight).float()
+            W = W + (B @ A) * head.scaling[adapter]
+    VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
+
+
+def _vocab_logprobs_enabled():
+    import os
+    return os.environ.get(_VOCAB_LOGPROB_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _vocab_scorer_dtype(
+    head,
+    weight,
+    fp32 = False,
+):
+    if fp32 is True:
+        return torch.float32
+    if _weight(head)[0].dtype == torch.float32:
+        return None
+    if weight.dtype == torch.float32:
+        return torch.float32
+    return None
+
+
+def vocab_parallel_masked_logprobs(
+    hidden,
+    weight,
+    targets,
+    *,
+    bias = None,
+    mask = None,
+    temperature = 1.0,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    return_entropy = False,
+    return_mean_logits = False,
+    return_log_sum_sq_probs = False,
+    return_is_top1 = False,
+    entropy_requires_grad = True,
+    is_top1_half_logits = False,
+    head = None,
+    **_,
+):
+    head = head if head is not None else vocab_parallel_head_for(weight)
+    head_dtype = _weight(head)[0].dtype
+    top1_dtype = (
+        head_dtype
+        if is_top1_half_logits and head_dtype in (torch.float16, torch.bfloat16)
+        else None
+    )
+    vocab = head.__dict__["_unsloth_vocab_rows"][2]
+    if bias is not None:
+        raise ValueError("Unsloth: a vocab-parallel lm_head has no bias.")
+    targets = targets.to(hidden.device)
+    keep = (targets >= 0) & (targets < vocab)
+    if mask is not None:
+        keep = keep & mask.to(device = hidden.device, dtype = torch.bool)
+    stats = tuple(
+        name
+        for name, on in (
+            ("entropy", return_entropy),
+            ("mean_logits", return_mean_logits),
+            ("log_sum_sq_probs", return_log_sum_sq_probs),
+            ("is_top1", return_is_top1),
+        )
+        if on
+    )
+    out = vocab_parallel_log_probs_and_entropy(
+        head,
+        hidden,
+        torch.where(keep, targets, 0),
+        temperature = temperature,
+        logit_scale_multiply = logit_scale_multiply,
+        logit_scale_divide = logit_scale_divide,
+        logit_softcapping = logit_softcapping,
+        entropy_requires_grad = entropy_requires_grad is not False,
+        dtype = _vocab_scorer_dtype(head, weight),
+        return_stats = stats or ("logps",),
+        top1_dtype = top1_dtype,
+    )
+    result = [torch.where(keep, out["logps"], 0.0)]
+    for name in stats:
+        value = out[name]
+        result.append(torch.where(keep, value, False if value.dtype == torch.bool else 0.0))
+    return result[0] if len(result) == 1 else tuple(result)
+
+
+# kwargs the vocab-parallel path honours: None = any value, "none" = only None, else only the default shown.
+_VOCAB_SCORER_KWARGS = {
+    "chunks": None,
+    "logit_scale_multiply": None,
+    "logit_scale_divide": None,
+    "logit_softcapping": None,
+    "temperature": None,
+    "max_rows_per_chunk": None,
+    "fp32_lm_head": None,
+    "fp32_lm_head_cuda": None,
+    "fused_linear": None,
+    "return_entropy": None,
+    "entropy_requires_grad": None,
+    "lm_head_bias": "none",
+    "support_top_k": 0,
+    "support_top_p": 1.0,
+    "support_min_p": 0.0,
+    "support_triton_sampler": None,
+    "support_excluded_ids": "none",
+}
+_VOCAB_SCORER_POSITIONAL = (
+    "chunks",
+    "logit_scale_multiply",
+    "logit_scale_divide",
+    "logit_softcapping",
+    "temperature",
+    "max_rows_per_chunk",
+)
+
+
+def _vocab_row_cap(head, cap):
+    """Tile rows under the scorer's ``max_rows_per_chunk`` (kwarg, else UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK; 0 = none)."""
+    import os
+
+    if cap is None:
+        try:
+            cap = int(os.environ.get("UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK", "0").strip())
+        except ValueError:
+            cap = 0
+    width = head.__dict__["_unsloth_vocab_rows"][1]
+    rows = max(1, _VOCAB_CHUNK_BYTES // (4 * width))
+    return min(rows, int(cap)) if cap and int(cap) > 0 else rows
+
+
+def _vocab_fp32_head(head, options):
+    """The scorer's fp32 lm_head flag as the zoo resolves it (an explicit kwarg, else its default for this head),
+    so old- and current-policy passes project alike whether or not the caller pre-cast the weight."""
+    fp32 = options.get("fp32_lm_head")
+    if fp32 is not None:
+        return fp32 is True
+    try:
+        from unsloth_zoo.rl_replacements import grpo_fp32_lm_head_default
+    except Exception:
+        return None
+    try:
+        return bool(grpo_fp32_lm_head_default(_local(_weight(head)[0])))
+    except Exception:
+        return None
+
+
+def _vocab_rl_scorer(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def scorer(hidden_states, lm_head, index, *args, **kwargs):
+        head = vocab_parallel_head_for(lm_head) if hidden_states is not None else None
+        if head is None:
+            return original(hidden_states, lm_head, index, *args, **kwargs)
+        options = dict(zip(_VOCAB_SCORER_POSITIONAL, args))
+        options.update(kwargs)
+        native = _vocab_logprobs_enabled() and len(args) <= len(_VOCAB_SCORER_POSITIONAL)
+        for name, value in options.items():
+            allowed = _VOCAB_SCORER_KWARGS.get(name, "missing")
+            if allowed is None:
+                continue
+            if allowed == "missing" or (
+                value is not None if allowed == "none" else value != allowed
+            ):
+                native = False
+        if not native:
+            weight = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
+            return original(hidden_states, weight, index, *args, **kwargs)
+        return vocab_parallel_log_probs_and_entropy(
+            head,
+            hidden_states,
+            index,
+            temperature = options.get("temperature", 1.0),
+            logit_scale_multiply = options.get("logit_scale_multiply", 0.0),
+            logit_scale_divide = options.get("logit_scale_divide", 0.0),
+            logit_softcapping = options.get("logit_softcapping", 0.0),
+            return_entropy = bool(options.get("return_entropy", False)),
+            entropy_requires_grad = options.get("entropy_requires_grad", True) is not False,
+            dtype = _vocab_scorer_dtype(head, lm_head, _vocab_fp32_head(head, options)),
+            tile_rows = _vocab_row_cap(head, options.get("max_rows_per_chunk")),
+        )
+
+    scorer._unsloth_vocab_parallel = True
+    return scorer
+
+
+def _vocab_rl_weight_fallback(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def scorer(hidden_states, lm_head, *args, **kwargs):
+        head = vocab_parallel_head_for(lm_head)
+        if head is not None:
+            lm_head = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
+        return original(hidden_states, lm_head, *args, **kwargs)
+
+    scorer._unsloth_vocab_parallel = True
+    return scorer
+
+
+def _vocab_rl_refuse(original):
+    """False for a vocab-parallel head's weight: the fused GRPO loss and logit-keeping scorers need the whole weight."""
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def predicate(*args, **kwargs):
+        if vocab_parallel_head_for(kwargs.get("lm_head")) is not None:
+            return False
+        return original(*args, **kwargs)
+
+    predicate._unsloth_vocab_parallel = True
+    return predicate
+
+
+def _vocab_rl_admit(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def predicate(weight, *args, **kwargs):
+        if vocab_parallel_head_for(weight) is not None:
+            return True
+        return original(weight, *args, **kwargs)
+
+    predicate._unsloth_vocab_parallel = True
+    return predicate
+
+
+def _vocab_kernel_wrapper(original, native):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    signature = inspect.signature(original)
+    weight_name = list(signature.parameters)[1]
+
+    # native takes the original's parameter names, so keyword calls bind the same way.
+    @functools.wraps(original)
+    def kernel(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        weight = bound.arguments[weight_name]
+        head = vocab_parallel_head_for(weight)
+        if head is None:
+            return original(*args, **kwargs)
+        if _vocab_logprobs_enabled():
+            return native(*args, **kwargs)
+        bound.arguments[weight_name] = vocab_parallel_full_weight(head, weight.dtype, weight)
+        return original(*bound.args, **bound.kwargs)
+
+    kernel._unsloth_vocab_parallel = True
+    return kernel
+
+
+def _vocab_fused_linear_logprobs(hidden, weight, targets, **kwargs):
+    if kwargs.get("score_ids") is not None or kwargs.get("return_score_tail"):
+        import unsloth_zoo.fused_losses.fused_linear as module
+
+        original = getattr(
+            module.fused_linear_logprobs, "__wrapped__", module.fused_linear_logprobs
+        )
+        full = vocab_parallel_full_weight(vocab_parallel_head_for(weight), weight.dtype, weight)
+        return original(hidden, full, targets, **kwargs)
+    return vocab_parallel_masked_logprobs(hidden, weight, targets, **kwargs)
+
+
+def _vocab_token_logps(
+    hidden_states,
+    lm_head_weight,
+    lm_head_bias,
+    labels,
+    mask,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    chunk_size = None,
+    return_mean_logits = False,
+    return_log_sum_sq_probs = False,
+):
+    out = vocab_parallel_masked_logprobs(
+        hidden_states,
+        lm_head_weight,
+        labels,
+        bias = lm_head_bias,
+        mask = mask,
+        logit_scale_multiply = logit_scale_multiply,
+        logit_scale_divide = logit_scale_divide,
+        logit_softcapping = logit_softcapping,
+        return_mean_logits = True,
+        return_log_sum_sq_probs = return_log_sum_sq_probs,
+    )
+    result = {"per_token_logps": out[0]}
+    if return_mean_logits:
+        result["mean_logits"] = out[1].detach()
+    if return_log_sum_sq_probs:
+        result["log_sum_sq_probs"] = out[2].detach()
+    return result
+
+
+def _vocab_mean_logits(
+    hidden_states,
+    lm_head_weight,
+    lm_head_bias = None,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    chunk_size = None,
+):
+    with torch.no_grad():
+        targets = torch.zeros(
+            hidden_states.shape[:-1], dtype = torch.long, device = hidden_states.device
+        )
+        return vocab_parallel_masked_logprobs(
+            hidden_states,
+            lm_head_weight,
+            targets,
+            bias = lm_head_bias,
+            logit_scale_multiply = logit_scale_multiply,
+            logit_scale_divide = logit_scale_divide,
+            logit_softcapping = logit_softcapping,
+            return_mean_logits = True,
+        )[1]
+
+
+_VOCAB_RL_INSTALLED = []
+
+
+def install_vocab_parallel_rl_scorers():
+    if _VOCAB_RL_INSTALLED:
+        return
+    import importlib
+
+    table = (
+        (
+            "unsloth_zoo.rl_replacements",
+            "chunked_hidden_states_selective_log_softmax",
+            _vocab_rl_scorer,
+        ),
+        (
+            "unsloth_zoo.rl_replacements",
+            "chunked_hidden_states_selective_log_softmax_recompute",
+            _vocab_rl_scorer,
+        ),
+        ("unsloth_zoo.rl_replacements", "grpo_chunked_hidden_states_logprobs", _vocab_rl_scorer),
+        ("unsloth_zoo.rl_replacements", "grpo_fused_route_ok", _vocab_rl_refuse),
+        ("unsloth_zoo.rl_replacements", "grpo_scorer_keeps_logits", _vocab_rl_refuse),
+        ("unsloth_zoo.score_centering", "grpo_topk_head_logprobs", _vocab_rl_weight_fallback),
+        (
+            "unsloth_zoo.fused_losses.fused_linear",
+            "fused_linear_logprobs",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_fused_linear_logprobs),
+        ),
+        (
+            "unsloth_zoo.fused_losses.preference_loss",
+            "fused_linear_token_logps",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_token_logps),
+        ),
+        (
+            "unsloth_zoo.fused_losses.preference_loss",
+            "linear_mean_logits",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_mean_logits),
+        ),
+        ("unsloth_zoo.fused_losses.preference_loss", "_use_fused_linear", _vocab_rl_admit),
+    )
+    for module_name, name, wrap in table:
+        try:
+            module = importlib.import_module(module_name)
+        except Exception:
+            continue
+        original = getattr(module, name, None)
+        if callable(original):
+            setattr(module, name, wrap(original))
+    _VOCAB_RL_INSTALLED.append(True)
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
     plan = None,
     config: Optional[TPConfig] = None,
 ) -> nn.Module:
-    """Shard every decoder attention / MLP of `model` over `tp_mesh` (None = all ranks), in place."""
     if is_tensor_parallel(model):
         return model
     if any(level.__dict__.get("_unsloth_ep") is not None for level in _tp_chain(model)):
@@ -4587,8 +5300,7 @@ def apply_tensor_parallel(
             "load it without tp_plan before apply_tensor_parallel."
         )
     if any(level.__dict__.get("_unsloth_pp") is not None for level in _tp_chain(model)):
-        # pp x tp (torchtitan order): each pipeline stage is tensor parallel over the tp dimension of the
-        # same mesh. Checked before any change.
+        # pp x tp is checked before anything is sharded.
         _check_pp_tp_composition(model, tp_mesh)
     from .tp_vllm import adopt_vllm_tp_views, prepare_vllm_tp_views
 
@@ -5241,6 +5953,11 @@ def _full(
         full = codes.full_tensor().view(tensor.dtype)
     else:
         full = tensor.full_tensor()
+    return _full_layout(full, tensor, param, layout)
+
+
+def _full_layout(full, tensor, param, layout):
+    """A gathered tensor's fused / packed parts back in their original order."""
     if layout is None and param is not None:
         layout = getattr(param, "_unsloth_tp_parts", None)
         layout = None if layout is None else (*layout[:2], tensor.device_mesh.size(), *layout[2:])
@@ -5250,6 +5967,75 @@ def _full(
         if len(layout) > 3:  # sharded experts: (groups, experts, padded experts, rows per expert)
             full = _trim_expert_pad(full, dim, *layout[3])
     return full
+
+
+def _local_free_bytes(device):
+    if device.type == "cuda":
+        return torch.cuda.mem_get_info(device)[0]
+    try:
+        import psutil
+        free = psutil.virtual_memory().available
+        vms = psutil.Process().memory_info().vms
+    except Exception:
+        return 1 << 62
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_AS)[0]
+        if soft != resource.RLIM_INFINITY:
+            free = min(free, soft - vms)
+    except Exception:
+        pass
+    return free
+
+
+def _coalesce_agreed(sharded):
+    """Every rank of the gather coalesces or none does: one MIN all_reduce over the kill switch, the bucket
+    cap (+/-, so unequal caps disagree) and room for a bucket's buffers (+ 512 MiB), as rank-local env or
+    memory would otherwise give ranks different collective sequences."""
+    import torch.distributed as dist
+
+    from .coalesced_gather import _bucket_bytes, _enabled
+
+    if not sharded:
+        return False
+    limit = _bucket_bytes()
+    need = min(2 * sum(t.numel() * t.element_size() for t in sharded), limit) + (512 << 20)
+    device = sharded[0]._local_tensor.device
+    ok = _enabled() and _local_free_bytes(device) >= need
+    if not (dist.is_available() and dist.is_initialized()):
+        return ok
+    # MIN along every axis of every mesh = MIN over exactly the ranks that gather together, never the world.
+    meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
+    groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
+    groups = [g for g in groups if dist.get_rank(g) >= 0]
+    vote = [float(ok), float(limit), -float(limit)]
+    for group in groups:
+        backend = str(dist.get_backend(group))
+        comm = (
+            device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
+        )
+        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
+        vote = t.tolist()
+    return vote[0] == 1 and vote[1] == -vote[2]
+
+
+def _full_many(entries):
+    """[_full(tensor, param, layout) for ...] with the gathers coalesced: one all_gather per (process group,
+    device) bucket instead of one per tensor, bitwise the same (bytes move, float8 included).
+    UNSLOTH_COALESCED_GATHER=0 (on any rank) or a rank short of memory gathers per tensor everywhere."""
+    from .coalesced_gather import coalesced_full_tensors
+
+    entries = list(entries)
+    if _coalesce_agreed([t for t, _, _ in entries if _is_dtensor(t)]):
+        gathered = coalesced_full_tensors((t for t, _, _ in entries), fallback = _full)
+    else:
+        gathered = [_full(t) for t, _, _ in entries]
+    # In place, so each raw gathered tensor is freed as soon as its reordered copy exists.
+    for i, (t, p, l) in enumerate(entries):
+        if _is_dtensor(t):
+            gathered[i] = _full_layout(gathered[i], t, p, l)
+    return gathered
 
 
 def tp_full_state_dict(model, adapters_only = False):
@@ -5262,27 +6048,27 @@ def tp_full_state_dict(model, adapters_only = False):
         weight = getattr(module, "weight", None)
         if weight is not None:
             embeddings.add(id(weight))
-    out = {}
     layouts = _param_layouts(model)
     # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
     params = dict(model.named_parameters(remove_duplicate = False))
+    entries = {}
+    for key, value in state.items():
+        if (
+            adapters_only
+            and "lora_" not in key
+            and not getattr(value, "requires_grad", False)
+            and id(value) not in embeddings
+        ):
+            continue
+        param = params.get(key)
+        if (
+            param is None or param.numel() != value.numel()
+        ):  # a collapsed per-tensor scale has no parts
+            param = value
+        entries[key] = (value, param, layouts.get(id(value), layouts.get(id(param))))
     with torch.no_grad():
-        for key, value in state.items():
-            if (
-                adapters_only
-                and "lora_" not in key
-                and not getattr(value, "requires_grad", False)
-                and id(value) not in embeddings
-            ):
-                continue
-            param = params.get(key)
-            if (
-                param is None or param.numel() != value.numel()
-            ):  # a collapsed per-tensor scale has no parts
-                param = value
-            layout = layouts.get(id(value), layouts.get(id(param)))
-            out[key] = _full(value, param, layout).detach()
-    return out
+        fulls = _full_many(entries.values())
+    return {key: full.detach() for key, full in zip(entries, fulls)}
 
 
 def _peft_state_dict(model, **kwargs):
@@ -5314,16 +6100,11 @@ def _peft_state_dict(model, **kwargs):
             "Unsloth: PEFT selected tensor parallel tensors that are not in the model state dict; "
             "save_tp_adapter cannot gather them."
         )
-    state = {}
     layouts = _param_layouts(model)
+    keys = [key for key, value in raw.items() if not _is_dtensor(value) or key in wanted]
     with torch.no_grad():
-        for key, value in raw.items():
-            if _is_dtensor(value):
-                if key in wanted:
-                    state[key] = _full(value, value, layouts.get(id(value))).detach()
-            else:
-                state[key] = value.detach()
-    return state
+        fulls = _full_many((raw[key], raw[key], layouts.get(id(raw[key]))) for key in keys)
+    return {key: full.detach() for key, full in zip(keys, fulls)}
 
 
 def save_tp_adapter(model, save_directory, **kwargs):

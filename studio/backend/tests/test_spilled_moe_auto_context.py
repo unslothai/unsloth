@@ -842,8 +842,8 @@ def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
 def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     tmp_path, _moe_cache_host, monkeypatch, gate
 ):
-    # The mapped cache was measured on CUDA only: UNSLOTH_MOE_CACHE_MMAP=off and a ROCm build
-    # keep the refused pin without the cache, as before.
+    # UNSLOTH_MOE_CACHE_MMAP=off, and a ROCm build whose libllama re-uploads pageable experts for
+    # every prompt batch (no reuse change here), keep the refused pin without the cache.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     if gate == "kill_switch":
         monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")

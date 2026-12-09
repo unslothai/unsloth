@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""ROCm gfx12 K-tail padding (#22051): checks run on CPU with the padding forced on."""
+
+import types
+
+import pytest
+import torch
+import unsloth  # noqa: F401
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from unsloth.kernels import fast_lora
+from unsloth.kernels.fast_lora import LoRA_MLP, LoRA_QKV, LoRA_W
+
+# Not a multiple of 64, so the unpadded backward contracts over the raw token count.
+BSZ, SEQ = 2, 77
+TOKENS = BSZ * SEQ
+D, H, R = 48, 80, 8
+_GEMMS = {"mm", "addmm", "addmm_", "matmul", "bmm"}
+
+
+class _InnerDims(TorchDispatchMode):
+    def __init__(self):
+        super().__init__()
+        self.inner = []
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        name = func.overloadpacket.__name__
+        if name in _GEMMS:
+            a = args[1] if name.startswith("addmm") else args[0]
+            self.inner.append(int(a.shape[-1]))
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.fixture
+def ktail(monkeypatch):
+    def set_mode(force):
+        monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", force, raising = False)
+        monkeypatch.setattr(fast_lora, "_KTAIL_OFF", not force, raising = False)
+
+    return set_mode
+
+
+def _swiglu_fwd(e, g):
+    return torch.nn.functional.silu(e) * g
+
+
+def _swiglu_bwd(DW, e, g):
+    se = torch.sigmoid(e)
+    f = se * e
+    return f * g, DW * f, DW * g * se * (1 + e * (1 - se))
+
+
+def _make(
+    dtype,
+    shapes,
+    seed = 0,
+):
+    g = torch.Generator().manual_seed(seed)
+    X = torch.randn(BSZ, SEQ, D, generator = g).to(dtype)
+    mats = []
+    for out_f, in_f in shapes:
+        mats.append(
+            (
+                (torch.randn(out_f, in_f, generator = g) / in_f**0.5).to(dtype),
+                (torch.randn(R, in_f, generator = g) / in_f**0.5).to(dtype),
+                (torch.randn(out_f, R, generator = g) / R**0.5).to(dtype),
+            )
+        )
+    return X, mats
+
+
+def _lora(x, W, A, B, S):
+    return x @ W.t() + S * (x @ A.t()) @ B.t()
+
+
+def _run(
+    kind,
+    dtype,
+    dropout_p = None,
+    record = False,
+):
+    shapes = {
+        "w": [(H, D)],
+        "qkv": [(D, D), (D // 2, D), (D // 2, D)],
+        "mlp": [(H, D), (H, D), (D, H)],
+    }[kind]
+    X0, mats = _make(dtype, shapes)
+    X = X0.clone().requires_grad_(True)
+    As = [m[1].clone().requires_grad_(True) for m in mats]
+    Bs = [m[2].clone().requires_grad_(True) for m in mats]
+    scales = [0.5, 0.25, 0.75][: len(mats)]
+    torch.manual_seed(3)
+    if kind == "w":
+        args = (X, mats[0][0], None, As[0], Bs[0], scales[0]) + ((dropout_p,) if dropout_p else ())
+        outs = (LoRA_W.apply(*args),)
+    elif kind == "qkv":
+        args = [X]
+        for (W, _, _), A, B in zip(mats, As, Bs):
+            args += [W, None, A, B, scales[0]]
+        args += [False] + ([(dropout_p,) * 3] if dropout_p else [])
+        outs = LoRA_QKV.apply(*args)
+    else:
+        args = [X]
+        for (W, _, _), A, B, S in zip(mats, As, Bs, scales):
+            args += [W, None, A, B, S]
+        drop = (dropout_p,) * 3 if dropout_p else None
+        outs = (
+            LoRA_MLP.apply(*args, _swiglu_fwd, _swiglu_bwd, False, drop, None, None, None, False),
+        )
+    g = torch.Generator().manual_seed(9)
+    cots = [torch.randn(o.shape, generator = g).to(dtype) for o in outs]
+    params = [X] + As + Bs
+    if record:
+        with _InnerDims() as dims:
+            grads = torch.autograd.grad(outs, params, cots)
+        return grads, dims.inner
+    return torch.autograd.grad(outs, params, cots), None
+
+
+def _oracle(kind):
+    shapes = {
+        "w": [(H, D)],
+        "qkv": [(D, D), (D // 2, D), (D // 2, D)],
+        "mlp": [(H, D), (H, D), (D, H)],
+    }[kind]
+    X0, mats = _make(torch.float32, shapes)
+    X = X0.double().requires_grad_(True)
+    As = [m[1].double().requires_grad_(True) for m in mats]
+    Bs = [m[2].double().requires_grad_(True) for m in mats]
+    Ws = [m[0].double() for m in mats]
+    scales = [0.5, 0.25, 0.75]
+    if kind == "w":
+        outs = (_lora(X, Ws[0], As[0], Bs[0], scales[0]),)
+    elif kind == "qkv":
+        outs = tuple(_lora(X, W, A, B, scales[0]) for W, A, B in zip(Ws, As, Bs))
+    else:
+        e = _lora(X, Ws[0], As[0], Bs[0], scales[0])
+        up = _lora(X, Ws[1], As[1], Bs[1], scales[1])
+        outs = (_lora(_swiglu_fwd(e, up), Ws[2], As[2], Bs[2], scales[2]),)
+    g = torch.Generator().manual_seed(9)
+    cots = [torch.randn(o.shape, generator = g).double() for o in outs]
+    return torch.autograd.grad(outs, [X] + As + Bs, cots)
+
+
+def _rel(a, b):
+    return ((a.double() - b.double()).norm() / b.double().norm().clamp_min(1e-30)).item()
+
+
+@pytest.mark.parametrize("K", [1, 37, 63, 64, 65, 127, 154, 1495])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_tokens_addmm_matches_addmm(ktail, K, dtype):
+    ktail(True)
+    g = torch.Generator().manual_seed(K)
+    a = torch.randn(K, 24, generator = g).to(dtype).t()  # transposed view, as X.t() in the backward
+    b = torch.randn(K, 8, generator = g).to(dtype)
+    out = torch.full((24, 8), float("nan"), dtype = dtype)
+    fast_lora._tokens_addmm_(out, a, b, 0.75)
+    want = 0.75 * (a.double() @ b.double())
+    tol = 1e-12 if dtype == torch.float64 else 1e-5
+    assert _rel(out, want) < tol
+
+
+@pytest.mark.parametrize("kind", ["w", "qkv", "mlp"])
+@pytest.mark.parametrize("dropout_p", [None, 0.1])
+def test_no_token_count_gemm_when_padded(ktail, kind, dropout_p):
+    ktail(False)
+    _, plain = _run(kind, torch.float32, dropout_p, record = True)
+    assert TOKENS in plain, plain
+    ktail(True)
+    _, padded = _run(kind, torch.float32, dropout_p, record = True)
+    assert TOKENS not in padded, padded
+    assert all(k % 64 == 0 for k in padded if k >= 64 and k not in (D, H, 3 * R, 2 * R, R)), padded
+
+
+@pytest.mark.parametrize("kind", ["w", "qkv", "mlp"])
+@pytest.mark.parametrize("dropout_p", [None, 0.1])
+def test_padded_gradients_match_unpadded_fp32(ktail, kind, dropout_p):
+    ktail(False)
+    plain, _ = _run(kind, torch.float32, dropout_p)
+    ktail(True)
+    padded, _ = _run(kind, torch.float32, dropout_p)
+    for p, q in zip(padded, plain):
+        assert _rel(p, q) < 1e-5
+
+
+@pytest.mark.parametrize("kind", ["w", "qkv", "mlp"])
+def test_padded_gradients_match_fp64_oracle(ktail, kind):
+    ktail(True)
+    padded, _ = _run(kind, torch.float32)
+    for p, ref in zip(padded, _oracle(kind)):
+        assert _rel(p, ref) < 1e-5
+
+
+def test_shared_lora_backward_padded(ktail):
+    g = torch.Generator().manual_seed(5)
+    X = torch.randn(TOKENS, D, generator = g)
+    As = [
+        torch.randn(D, R, generator = g) for _ in range(2)
+    ]  # transposed, as the fused backward passes them
+    Bs = [torch.randn(R, H, generator = g) for _ in range(2)]
+    dYs = [torch.randn(TOKENS, H, generator = g) for _ in range(2)]
+    ktail(False)
+    plain = fast_lora._shared_lora_backward(X, dYs, As, Bs, 0.5, None)
+    ktail(True)
+    with _InnerDims() as dims:
+        padded = fast_lora._shared_lora_backward(X, dYs, As, Bs, 0.5, None)
+    assert TOKENS not in dims.inner
+    for p_group, q_group in zip(padded[:2], plain[:2]):
+        for p, q in zip(p_group, q_group):
+            assert _rel(p, q) < 1e-5
+    assert _rel(padded[2], plain[2]) < 1e-6
+
+
+@pytest.mark.parametrize(
+    "arch, picked",
+    [
+        ("gfx1201", True),
+        ("gfx1200:sramecc-:xnack-", True),
+        ("gfx1151", False),
+        ("gfx942:sramecc+:xnack-", False),
+    ],
+)
+def test_gate_reads_gcn_arch(monkeypatch, arch, picked):
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", "7.13.0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = arch)
+    )
+    assert (0 in fast_lora._ktail_device_indices()) is picked
+
+
+def test_gate_skips_unreadable_device(monkeypatch):
+    def props(i):
+        if i == 0:
+            raise RuntimeError("unreadable")
+        return types.SimpleNamespace(gcnArchName = "gfx1201")
+
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", "7.13.0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", props)
+    assert fast_lora._ktail_device_indices() == frozenset({1})
+
+
+def test_gate_off_on_cuda_and_cpu(monkeypatch):
+    monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", False)
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    assert fast_lora._ktail_device_indices() == frozenset()
+    assert not fast_lora._ktail_pad(torch.zeros(1))
+
+
+def test_gate_resolved_at_import():
+    assert isinstance(fast_lora._KTAIL_DEVICES, frozenset)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_compiled_lora_backward_has_no_graph_break(ktail, force):
+    ktail(force)
+    torch._dynamo.reset()
+    g = torch.Generator().manual_seed(2)
+    X = torch.randn(BSZ, SEQ, D, generator = g).requires_grad_(True)
+    W = torch.randn(H, D, generator = g) / D**0.5
+    A = (torch.randn(R, D, generator = g) / D**0.5).requires_grad_(True)
+    B = (torch.randn(H, R, generator = g) / R**0.5).requires_grad_(True)
+
+    def step(X, A, B):
+        y = fast_lora._apply(LoRA_W, X, W, None, A, B, 0.5)
+        return torch.autograd.grad(y.square().sum(), (X, A, B))
+
+    explained = torch._dynamo.explain(step)(X, A, B)
+    assert explained.graph_break_count == 0, [r.reason for r in explained.break_reasons]

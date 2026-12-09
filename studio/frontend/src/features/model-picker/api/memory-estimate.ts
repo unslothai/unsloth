@@ -71,6 +71,7 @@ export type MlxOffloadablePart = "ple" | "experts";
 export interface MemoryEstimateRequest {
   modelPath: string;
   ggufVariant?: string | null;
+  engramPrecision?: string | null;
   hfToken?: string | null;
   nativePathToken?: string | null;
   nCtx?: number | null;
@@ -173,6 +174,7 @@ function estimateRequestBody(
   return JSON.stringify({
     model_path: payload.modelPath,
     gguf_variant: payload.ggufVariant ?? null,
+    engram_precision: payload.engramPrecision ?? null,
     hf_token: payload.hfToken ?? null,
     native_path_lease: nativePathLease,
     n_ctx: payload.nCtx ?? null,

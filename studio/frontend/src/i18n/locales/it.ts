@@ -695,6 +695,8 @@ export const it = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata richiede l’installazione completa di Unsloth Studio.",
+    useLlamaCpp: "Usa llama.cpp",
     gpu: "GPU",
     gpuHelp: "Scegli quali GPU usare.",
     parallelism: "Modalità multi-GPU",
@@ -933,6 +935,10 @@ export const it = {
       audio: "Audio",
       tasks: "Pianificate",
       translate: "Traduci",
+      imagesDescription: "Genera immagini",
+      videoDescription: "Genera video",
+      audioDescription: "Genera audio",
+      exportDescription: "Esporta modelli",
       trainChecking: "Verifica del supporto all'addestramento su questa macchina...",
       videoChecking: "Verifica del supporto video su questa macchina...",
       more: "Altro",
@@ -3338,6 +3344,7 @@ export const it = {
         mcp: "MCP",
         skills: "Competenze",
         memory: "Memoria",
+        enhancePrompt: "Migliora prompt",
         savedPrompts: "Prompt salvati",
         compareChat: "Confronta chat",
         exportChat: "Esporta chat",
@@ -4056,7 +4063,7 @@ export const it = {
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
       studioVersion: "Versione di Unsloth",
-      desktopAppVersion: "Versione dell'app desktop",
+      backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
       llamaCppVersion: "Versione di llama.cpp",
@@ -4133,6 +4140,11 @@ export const it = {
         repoCheckoutFallback:
           "Se hai ancora il checkout del repository, esegui l'installer locale da lì:",
         restartAfterUpdate: "Riavvia Unsloth dopo l'aggiornamento.",
+        dockerInstallDetected: "Rilevata un'installazione Docker. Esegui questi comandi sull'host, non dentro il container.",
+        dockerUpdateInPlace: "Aggiorna sul posto, sostituendo <container> con il nome o l'ID del container. Unsloth si riavvia da solo e l'aggiornamento resta finché il container non viene rimosso:",
+        dockerUpdateCommand: "Comando di aggiornamento Docker",
+        dockerPullThenRecreate: "Per passare all'immagine più recente, scaricala, poi rimuovi il container e avvialo di nuovo con lo stesso comando docker run e gli stessi volumi. I volumi conservano i dati di Unsloth:",
+        dockerPullCommand: "Comando docker pull",
         desktopReady: "Aggiornamenti dell'app desktop",
         desktopReadyDescription:
           "Verifica se è disponibile una versione più recente dell'app desktop.",
@@ -4144,7 +4156,7 @@ export const it = {
         desktopAvailableDescription:
           "Aggiorna ora: al termine, l'app desktop verrà riavviata.",
         desktopExternalServer:
-          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. Arrestalo dove è stato avviato, poi chiudi e riapri l’app per aggiornare.",
+          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. L’aggiornamento arresta prima quel server.",
         desktopManualInstall:
           "Apri la pagina della release per installare il pacchetto Linux più recente.",
         desktopCheckFailed:
@@ -4158,6 +4170,7 @@ export const it = {
         retryCheck: "Riprova",
         checking: "Verifica in corso...",
         updateNow: "Aggiorna ora",
+        stopServerAndUpdate: "Arresta il server e aggiorna",
         openReleasePage: "Apri la pagina della release",
         unknownInstall:
           "Impossibile rilevare come è stato installato Unsloth. Per installazioni tramite installer o PyPI, usa i comandi sopra.",
@@ -6098,6 +6111,14 @@ export const it = {
     },
   },
   projectsPage: {
+    newFolder: "Nuova cartella",
+    newSubfolder: "Nuova sottocartella",
+    renameFolder: "Rinomina cartella",
+    deleteFolder: "Elimina cartella",
+    folderName: "Nome cartella",
+    folderOptions: "Opzioni cartella",
+    moveToFolder: "Sposta nella cartella",
+    removeFromFolder: "Rimuovi dalla cartella",
     title: "Progetti",
     search: "Cerca progetti",
     importExport: "Importa / esporta progetti",

@@ -718,6 +718,8 @@ export const he = {
     },
   },
   managedEngines: {
+    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth Studio.",
+    useLlamaCpp: "השתמש ב-llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",
@@ -1118,6 +1120,10 @@ export const he = {
       audio: "אודיו",
       tasks: "מתוזמנות",
       translate: "תרגום",
+      imagesDescription: "יצירת תמונות",
+      videoDescription: "יצירת סרטונים",
+      audioDescription: "יצירת אודיו",
+      exportDescription: "ייצוא מודלים",
       trainChecking: "בודק תמיכה באימון במכשיר זה...",
       videoChecking: "בודק תמיכה בווידאו במכשיר זה...",
       more: "עוד",
@@ -3526,6 +3532,7 @@ export const he = {
         mcp: "MCP",
         skills: "מיומנויות",
         memory: "זיכרון",
+        enhancePrompt: "שיפור הפרומפט",
         savedPrompts: "פרומפטים שמורים",
         compareChat: "השוואת צ'אט",
         exportChat: "ייצוא צ'אט",
@@ -4244,7 +4251,7 @@ export const he = {
       description: "תיעוד, הערות גרסה, משוב ופרטי Build.",
       studioVersion: "גרסת Unsloth",
       packageVersion: "גרסת חבילה",
-      desktopAppVersion: "גרסת אפליקציית Desktop",
+      backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
       llamaCppVersion: "גרסת llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
@@ -4318,6 +4325,11 @@ export const he = {
         repoCheckoutFallback:
           "אם עותק המאגר עדיין ברשותך, הרץ מתוכו את תוכנית ההתקנה המקומית:",
         restartAfterUpdate: "הפעל מחדש את Unsloth לאחר העדכון.",
+        dockerInstallDetected: "זוהתה התקנת Docker. הריצו את הפקודות האלה במארח, לא בתוך הקונטיינר.",
+        dockerUpdateInPlace: "עדכון במקום, כאשר <container> מוחלף בשם או במזהה של הקונטיינר. Unsloth מופעל מחדש מעצמו, והעדכון נשמר עד שהקונטיינר נמחק:",
+        dockerUpdateCommand: "פקודת עדכון Docker",
+        dockerPullThenRecreate: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes. ה-volumes שומרים את הנתונים של Unsloth:",
+        dockerPullCommand: "פקודת docker pull",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:
           "בדוק האם קיימת גרסה חדשה יותר של אפליקציית שולחן העבודה.",
@@ -4327,7 +4339,7 @@ export const he = {
         desktopAvailableDescription:
           "עדכן כעת ואפליקציית שולחן העבודה תופעל מחדש בסיום.",
         desktopExternalServer:
-          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. עצור אותו במקום שבו הופעל, ואז צא מהאפליקציה ופתח אותה מחדש כדי לעדכן.",
+          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. העדכון יעצור קודם את השרת הזה.",
         desktopManualInstall:
           "פתח את דף השחרור כדי להתקין את חבילת ה-Linux העדכנית ביותר.",
         desktopCheckFailed: "לא ניתן לבדוק עדכונים",
@@ -4339,6 +4351,7 @@ export const he = {
         retryCheck: "נסה שוב",
         checking: "בודק...",
         updateNow: "עדכן כעת",
+        stopServerAndUpdate: "עצור את השרת ועדכן",
         openReleasePage: "פתח את דף הגרסה",
         unknownInstall:
           "לא ניתן לזהות כיצד Unsloth הותקן. עבור התקנות באמצעות Installer או PyPI, השתמש בפקודות למעלה.",
@@ -6117,6 +6130,14 @@ export const he = {
     },
   },
   projectsPage: {
+    newFolder: "תיקייה חדשה",
+    newSubfolder: "תת-תיקייה חדשה",
+    renameFolder: "שינוי שם התיקייה",
+    deleteFolder: "מחיקת התיקייה",
+    folderName: "שם התיקייה",
+    folderOptions: "אפשרויות תיקייה",
+    moveToFolder: "העברה לתיקייה",
+    removeFromFolder: "הסרה מהתיקייה",
     title: "פרויקטים",
     search: "חיפוש פרויקטים",
     importExport: "ייבוא / ייצוא פרויקטים",
