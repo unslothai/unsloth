@@ -62,6 +62,50 @@ def should_watch(
     return len(set(gpu_ids or ())) >= 2
 
 
+def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
+    """GPUs the child sees: its CUDA_VISIBLE_DEVICES, else ``fallback``; [] for -1 or a UUID / MIG mask."""
+    if mask is None:
+        return sorted({int(i) for i in fallback or ()})
+    ids = set()
+    for part in mask.split(","):
+        try:
+            idx = int(part.strip())
+        except ValueError:
+            if part.strip():
+                return []
+            continue
+        if idx < 0:
+            return []
+        ids.add(idx)
+    return sorted(ids)
+
+
+def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
+    names = frozenset(names)
+    values = []
+    for i, token in enumerate(argv):
+        token = str(token)
+        key, sep, value = token.partition("=")
+        if key in names:
+            if sep:
+                values.append(value)
+            elif i + 1 < len(argv):
+                values.append(str(argv[i + 1]))
+    return values
+
+
+def argv_splits_layers_on_gpus(argv: Sequence[str]) -> bool:
+    """False when the final argv runs on CPU (``--device none``, 0 GPU layers) or on one GPU (split mode none)."""
+    argv = list(argv or ())
+    if any(v.strip().lower() == "none" for v in _flag_values(argv, ("--device", "-dev"))):
+        return False
+    if any(
+        v.strip() == "0" for v in _flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
+    ):
+        return False
+    return not any(v.strip().lower() == "none" for v in _flag_values(argv, ("--split-mode", "-sm")))
+
+
 def _number(raw: str) -> Optional[float]:
     try:
         return float(raw.strip().split()[0])
@@ -112,7 +156,7 @@ def idle_clock_message(stuck: Sequence[int], gpu_ids: Sequence[int]) -> str:
     ids = ",".join(str(i) for i in sorted(stuck))
     n_loaded = len(set(gpu_ids))
     return (
-        f"GPUs {ids} stayed in a low-power state (P8, idle memory clock) while this model was "
+        f"GPUs {ids} stayed in a low-power P-state (P5 or lower, idle memory clock) while this model was "
         f"generating, which can make decode many times slower. With the model split over "
         f"{n_loaded} GPUs each card is busy for only part of every token, so the NVIDIA driver "
         "keeps it idle. Try fewer GPUs (a higher VRAM budget or a shorter context lets Auto "
@@ -211,15 +255,22 @@ class IdleClockMonitor:
     def stop(self) -> None:
         self._stop.set()
 
+    def _read_slots_or_none(self) -> Any:
+        # A busy or restarting server is nothing to judge; only nvidia-smi failures stop the check.
+        try:
+            return self._read_slots()
+        except Exception:
+            return None
+
     def step(self) -> Optional[bool]:
         """One check: True warned, False decode ran at normal clocks, None nothing to judge."""
-        before = decoded_tokens(self._read_slots())
+        before = decoded_tokens(self._read_slots_or_none())
         if before is None:
             return None
         rows = self._query_rows(self.gpu_ids)
         if rows is None:
             raise RuntimeError("nvidia-smi did not answer")
-        after = decoded_tokens(self._read_slots())
+        after = decoded_tokens(self._read_slots_or_none())
         if after is None or after <= before:
             return None
         stuck = idle_clocked_gpus(rows, self.gpu_ids)

@@ -119,7 +119,7 @@ def test_warns_once_while_decoding_at_p8():
     assert mon.step() is True
     assert len(warnings) == 1
     msg = warnings[0]
-    assert "GPUs 0,1,2,3" in msg and "P8" in msg and "-lmc" in msg and "fewer GPUs" in msg
+    assert "GPUs 0,1,2,3" in msg and "P-state" in msg and "-lmc" in msg and "fewer GPUs" in msg
     assert gic.IDLE_CLOCK_CHECK_ENV in msg
     assert "—" not in msg
 
@@ -190,9 +190,16 @@ def test_query_is_read_only_nvidia_smi(monkeypatch):
         assert not any(a in ("-lgc", "-lmc", "-rgc", "-rmc", "-ac", "-pl", "-pm") for a in argv)
 
 
-def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
-    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 20_000, 24_000), (1, 20_000, 24_000)])
-    backend._select_gpus = lambda *args, **kwargs: ([0, 1], False)
+def _watched_on_windows(
+    tmp_path,
+    monkeypatch,
+    picked,
+    n_gpus = 2,
+    **load_kwargs,
+):
+    memory = [(i, 20_000, 24_000) for i in range(n_gpus)]
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = memory)
+    backend._select_gpus = lambda *args, **kwargs: (list(picked), False)
     started = []
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
@@ -203,9 +210,81 @@ def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
     monkeypatch.setattr(
         gic.IdleClockMonitor, "start", lambda self: started.append(self.gpu_ids) or self
     )
-    _launch(backend, gguf, gpu_ids = [0, 1])
+    _launch(backend, gguf, **load_kwargs)
+    return backend, started
+
+
+def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
+    backend, started = _watched_on_windows(tmp_path, monkeypatch, [0, 1], gpu_ids = [0, 1])
     assert started == [[0, 1]]
     assert backend._idle_clock_monitor is not None
+
+
+def test_auto_watches_only_the_cards_it_picked(tmp_path, monkeypatch):
+    # Unused cards idle in P8 correctly; watching them would warn about a split that does not exist.
+    _backend, started = _watched_on_windows(tmp_path, monkeypatch, [1, 2], n_gpus = 4)
+    assert started == [[1, 2]]
+    _backend, started = _watched_on_windows(tmp_path, monkeypatch, [0], n_gpus = 4)
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [
+        dict(gpu_ids = [0, 1], gpu_memory_mode = "manual", gpu_layers = 0),
+        dict(gpu_memory_mode = "auto", extra_args = ["--device", "none"]),
+        dict(gpu_ids = [0, 1], gpu_memory_mode = "auto", extra_args = ["--split-mode", "none"]),
+    ],
+)
+def test_no_watch_when_the_child_runs_off_the_split(tmp_path, monkeypatch, load_kwargs):
+    _backend, started = _watched_on_windows(tmp_path, monkeypatch, [0, 1], **load_kwargs)
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    "mask, fallback, expected",
+    [
+        (None, [3, 1, 1], [1, 3]),
+        ("2,0", [0, 1, 2, 3], [0, 2]),
+        ("-1", [0, 1], []),
+        ("", [0, 1], []),
+        ("GPU-1234,GPU-5678", [0, 1], []),
+    ],
+)
+def test_child_gpu_ids(mask, fallback, expected):
+    assert gic.child_gpu_ids(mask, fallback) == expected
+
+
+@pytest.mark.parametrize(
+    "argv, split",
+    [
+        (["llama-server", "-m", "x.gguf", "--gpu-layers", "99"], True),
+        (["llama-server", "--device=none"], False),
+        (["llama-server", "-ngl", "0"], False),
+        (["llama-server", "-sm", "none"], False),
+        (["llama-server", "--split-mode", "row"], True),
+    ],
+)
+def test_argv_splits_layers_on_gpus(argv, split):
+    assert gic.argv_splits_layers_on_gpus(argv) is split
+
+
+def test_slot_read_errors_do_not_use_the_failure_budget():
+    calls = []
+
+    def read_slots():
+        raise OSError("connection refused")
+
+    mon = gic.IdleClockMonitor(
+        gpu_ids = [0, 1],
+        read_slots = read_slots,
+        query_rows = lambda ids: calls.append(ids),
+        on_warning = lambda m: pytest.fail("no warning expected"),
+        alive = lambda: True,
+    )
+    for _ in range(5):
+        assert mon.step() is None
+    assert calls == []
 
 
 def test_warning_surfaces_in_status_and_clears_on_next_load(tmp_path):

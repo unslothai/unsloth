@@ -10853,6 +10853,7 @@ class LlamaCppBackend:
         self._gpu_ids: Optional[List[int]] = None
         # Automatic placement leaves _gpu_ids unset, so do not infer this from status state.
         self._child_gpu_physical_ids: Optional[tuple[int, ...]] = None
+        self._launched_argv: Optional[list[str]] = None
         # RAW pin, so a narrowed [0, 1] re-sent as [0, 1] still dedupes.
         self._requested_gpu_ids: Optional[List[int]] = None
         # Layer load kept multi-GPU only to honor a downgraded tensor request, so a later tensor-off reloads.
@@ -29379,6 +29380,7 @@ class LlamaCppBackend:
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
         self._child_gpu_physical_ids = child_gpu_physical_ids
+        self._launched_argv = list(cmd)
 
         self._stdout_lines = []
         # Tees llama-server output to a log file for post-mortems; the parent keeps only the last 50 lines.
@@ -40144,6 +40146,7 @@ class LlamaCppBackend:
                             )
                             self._process = _spawned
                             self._process_env = (_spawned, env)
+                            self._launched_argv = list(run_cmd)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
                             # _pid_start_identity yields no start time, and the bare pid
@@ -42202,6 +42205,7 @@ class LlamaCppBackend:
                     binary,
                     _detected_gpus,
                     cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
+                    child_env = env,
                 )
                 self._commit_effective_parallel_slots(n_parallel)
                 self._swa_full = swa_full
@@ -43614,6 +43618,7 @@ class LlamaCppBackend:
         detected_gpus,
         *,
         cpu_only: bool = False,
+        child_env: Optional[Mapping[str, str]] = None,
     ) -> None:
         previous = getattr(self, "_idle_clock_monitor", None)
         if previous is not None:
@@ -43626,7 +43631,18 @@ class LlamaCppBackend:
         try:
             from core.inference import gpu_idle_clocks
 
-            gpu_ids = list(self._gpu_ids or [int(i) for i, _free in detected_gpus or ()])
+            # Only the cards the child sees: Auto pins its pick, a CPU child gets none.
+            child_ids = getattr(self, "_child_gpu_physical_ids", None)
+            if child_ids is not None:
+                gpu_ids = sorted({int(i) for i in child_ids})
+            else:
+                gpu_ids = gpu_idle_clocks.child_gpu_ids(
+                    (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
+                    self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
+                )
+            argv = getattr(self, "_launched_argv", None)
+            if argv and not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
+                return
             if not gpu_idle_clocks.should_watch(
                 platform = sys.platform,
                 backends = self._installed_ggml_backends(binary),
