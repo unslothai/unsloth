@@ -2663,6 +2663,8 @@ export function SharedComposer({
   const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
+    // Two drafts here, nothing single to rewrite.
+    enhancePrompt: null,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -3075,7 +3077,7 @@ export function SharedComposer({
                     {overflowPlusItems.length > 0 && <DropdownMenuSeparator />}
                     <DropdownMenuItem
                       onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
-                        scrollTarget: "chat-composer",
+                        scrollTarget: "chat-menu",
                       })}
                     >
                       <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />

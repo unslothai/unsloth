@@ -2704,10 +2704,14 @@ def _keep_fp8_checkpoint_for_int8(
             qat_scheme = qat_scheme,
             fast_inference = fast_inference,
             device = index,
+            explicit = fp8_lora == INT8_LORA_RECIPE,
         ):
             return False
         # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
         if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
+            return False
+        # transformers 4.x validates the FP8 checkpoint against the current GPU, not the mapped one.
+        if tuple(torch.cuda.get_device_capability()) < (8, 9):
             return False
         from transformers import AutoConfig
 
@@ -2719,13 +2723,21 @@ def _keep_fp8_checkpoint_for_int8(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-        from ..kernels.int8_lora import MIN_HIDDEN
+        from ..kernels.int8_lora import min_hidden
+
+        floor = min_hidden(torch.device("cuda", index))
+        # The FP8 base converts only with a host master (_int8_fp8_bases); else it would be rebuilt from FP8.
+        from .float8_training import _load_fp8_lora_kernels
+
+        fp8_kernels = _load_fp8_lora_kernels()
+        if fp8_kernels is None or not fp8_kernels.offload_supported():
+            return False
     except Exception:
         return False
     text = getattr(config, "text_config", None) or config
     hidden = getattr(text, "hidden_size", None)
-    # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
-    if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+    # Below the device's floor the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
+    if not isinstance(hidden, int) or hidden < floor:
         return False
     stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
     if isinstance(stored, str):

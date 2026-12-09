@@ -281,8 +281,6 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   );
   const hubSource = useHubSource();
   const showCapabilities = isDiscover && !isDataset && !npuList;
-  // The size and context limits read Hugging Face metadata, so only there.
-  const showModelFilters = showCapabilities && hubSource !== "modelscope";
   const sortOptions = useMemo<HubOption<HfSortKey>[]>(
     () =>
       SORT_OPTIONS.filter(
@@ -442,7 +440,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
           uploadersChanged={uploadersChanged}
           onUploadersChange={onUploadersChange}
           onReset={onResetFilters}
-          showModelFilters={showModelFilters}
+          showModelFilters={showCapabilities}
           datasets={isDataset}
           modelSections={showCapabilities}
           datasetSections={isDiscover && isDataset}

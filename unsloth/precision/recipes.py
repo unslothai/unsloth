@@ -113,7 +113,12 @@ class Recipe:
     def gate(self, gpu_class: str) -> Gate:
         if self.status == "refused":
             return Gate("refused", self.refusal)
-        return self.gates.get(gpu_class, Gate("unprobed"))
+        gate = self.gates.get(gpu_class)
+        if gate is None and isinstance(gpu_class, str) and gpu_class.startswith("rocm_"):
+            gate = self.gates.get(
+                "rocm"
+            )  # an AMD sub-class without its own gate shares the ROCm one
+        return gate if gate is not None else Gate("unprobed")
 
 
 E4M3 = "e4m3"
@@ -135,7 +140,8 @@ _NO_MX_HW = Gate("refused", "needs block-scaled tensor cores (compute capability
 _HP_FP8 = HPLayerPolicy(output_head = True, embeddings = True, routers = True)
 
 # GPU classes: sm75 (T4), sm80 (A100), sm89 (L4 / RTX 40), sm90 (H100), sm100 (B200 / GB200),
-# sm120 (RTX PRO 6000 / RTX 50), rocm. Evidence strings name the probe that set the gate.
+# sm120 (RTX PRO 6000 / RTX 50), rocm, rocm_gfx12 (AMD RDNA4; falls back to rocm when a recipe has no gate for
+# it). Evidence strings name the probe that set the gate.
 _PROBE_G4 = "probed on an RTX PRO 6000 (sm120), torch 2.13.0, torchao 0.18.0"
 _PROBE_L4 = "probed on an L4 (sm89), torch 2.13.0, torchao 0.18.0"
 _PROBE_B200 = "probed on a B200 (sm100), torch 2.13, torchao 0.18"
@@ -695,6 +701,12 @@ _add(
                 "Qwen3-0.6B and 1.17x at 1.7B. This has not been re-measured. The rowwise recipe's matching "
                 "1.22x at 1.7B re-measured at 0.99x on torch 2.14.1 (see fp8_lora_rowwise)",
             ),
+            "rocm_gfx12": Gate(
+                "refused",
+                "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
+                "slower than bfloat16 LoRA at Qwen3-1.7B (bs 2 x 2048, eval loss within 0.01%): 1.45x the bf16 step time on "
+                "a Radeon AI PRO R9700, 1.52x on an RX 9060 XT; use the int8 base there",
+            ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
         notes = "base GEMMs fp8, LoRA branch 16-bit (Megatron-Bridge TEFusedLoRALinear split); weight "
@@ -737,6 +749,12 @@ _add(
                 "(fp8 forward) +0.48-0.56% at 0.6B, +0.32-0.54% at 1.7B (bf16 seed band 0.02%); the trained "
                 "adapter on the exact 16-bit base +0.06-0.12%. Explicit, not named: the fp8-forward eval gap "
                 "passes jobs/compare.py (rtol 5%) but not the 0.5% bar at 0.6B. " + _FP8_LORA_RUNS,
+            ),
+            "rocm_gfx12": Gate(
+                "refused",
+                "on AMD RDNA4 (gfx12) the fp8 frozen base runs (OCP e4m3 _scaled_mm, portable cast) but was measured "
+                "slower than bfloat16 LoRA at Qwen3-1.7B (bs 2 x 2048, eval loss within 0.01%): 1.45x the bf16 step time on "
+                "a Radeon AI PRO R9700, 1.52x on an RX 9060 XT; use the int8 base there",
             ),
             "rocm": Gate("refused", "ROCm fp8 (fnuz) GEMMs are not wired for the frozen base"),
         },
@@ -807,9 +825,19 @@ _add(
                 "100 LoRA steps vs bf16 (A/A 0.02-0.05%): +0.02% on the exact base, +0.16% with the int8 "
                 "forward at Qwen3-1.7B (fp8 rowwise: +0.10% / +0.42%)",
             ),
+            "rocm_gfx12": Gate(
+                "explicit",
+                evidence = "AMD RDNA4, ROCm 7.13 torch 2.11, Unsloth LoRA r=16 on all linears, bs 2 x 2048, 30 steps, "
+                "fresh process per run; GEMMs on hipBLASLt torch._int_mm. Radeon AI PRO R9700 (gfx1201): Qwen3-4B "
+                "1.46x bf16 step time (1.136 vs 1.659 s, A/A 0.1%), peak memory 21.8 -> 18.7 GB, eval loss +0.04%; "
+                "Qwen3-1.7B 0.96x (below the ROCm MIN_HIDDEN of 2560, so it stays 16 bit). RX 9060 XT (gfx1200): "
+                "Qwen3-4B 1.04x, but the int8 arm's lower memory let gradient checkpointing keep 14 of 36 layers "
+                "instead of 9, so no GEMM gain is shown there; Qwen3-1.7B 0.90x. torch._int_mm alone: 1.8-2.0x a bf16 "
+                "GEMM on the R9700, 1.1-1.7x on the 9060 XT. Opt-in only; never picked automatically on AMD",
+            ),
             "rocm": Gate(
                 "refused",
-                "the int8 kernels are CUDA Triton only; on gfx1151 (Radeon 8060S, ROCm 7.13, Triton 3.6) the best "
+                "on AMD GPUs the int8 base runs on RDNA4 (gfx12) only; on gfx1151 (Radeon 8060S, ROCm 7.13, Triton 3.6) the best "
                 "int8 tiles over Qwen3 4B / 8B layers at 4k / 8k tokens are 0.94x bf16 for the forward and 0.80x "
                 "for the input gradient with the activation quantization (1.08x / 0.84x the GEMMs alone)",
             ),
