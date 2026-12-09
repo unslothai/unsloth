@@ -330,9 +330,8 @@ def _adam8bit_blockwise_kernel(
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     flip = code_neg != s1_neg
     if V_FLOOR:
-        flip = flip & (
-            s1 != 0.0
-        )  # as the multi-tensor kernel's OWN: a -0.0 moment keeps the zero code
+        # As the multi-tensor kernel's OWN: a -0.0 moment keeps the zero code.
+        flip = flip & (s1 != 0.0)
     q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
     if V_FLOOR:
