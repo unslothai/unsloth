@@ -437,3 +437,19 @@ def test_half_cast_keeps_fp32_scales(monkeypatch):
     assert emb.weight.dtype == torch.float16 and emb.nf4_absmax.dtype == torch.float32
     model.float()
     assert torch.equal(emb.nf4_absmax, absmax)
+
+
+class Fp32OutEmbedding(nn.Embedding):
+    def forward(self, ids):
+        return super().forward(ids).float()
+
+
+def test_forced_output_dtype_survives_cast_round_trip(monkeypatch):
+    emb = Fp32OutEmbedding(512, 128, dtype = torch.bfloat16).requires_grad_(False)
+    monkeypatch.setattr(nf4, "_supported", lambda m: m is emb and not nf4.is_nf4_embedding(m))
+    model = nn.Module()
+    model.emb = emb
+    _convert(model, monkeypatch)
+    model.float()
+    model.half()
+    assert emb(torch.tensor([[1, 2]])).dtype == torch.float32

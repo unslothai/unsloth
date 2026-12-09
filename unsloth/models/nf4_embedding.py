@@ -268,7 +268,7 @@ def _nf4_apply(self, fn, *args, **kwargs):
     finally:
         self._buffers["nf4_absmax"] = absmax.to(self.nf4_packed.device)
     if new.is_floating_point() and new.dtype != self._nf4_dtype:
-        if self.__dict__.get("_nf4_out_dtype") == self._nf4_dtype:
+        if not self.__dict__.get("_nf4_out_fixed", False):
             object.__setattr__(self, "_nf4_out_dtype", new.dtype)
         object.__setattr__(self, "_nf4_dtype", new.dtype)
     return out
@@ -353,7 +353,9 @@ def _quantize_module(module):
     weight = module._parameters["weight"]
     dtype = weight.dtype
     base = type(module)
-    object.__setattr__(module, "_nf4_out_dtype", _probe_out_dtype(module))
+    out_dtype = _probe_out_dtype(module)
+    object.__setattr__(module, "_nf4_out_dtype", out_dtype)
+    object.__setattr__(module, "_nf4_out_fixed", out_dtype != dtype)
     _quantize_into(module, weight.detach())
     del module._parameters["weight"]
     object.__setattr__(module, "_nf4_dtype", dtype)
