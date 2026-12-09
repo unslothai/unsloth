@@ -433,6 +433,44 @@ def test_a_native_linear_computes_the_rotated_dequantised_product(monkeypatch, r
         assert torch.allclose(got, want, rtol = 3e-2, atol = 3e-2), fqn
 
 
+def test_a_lora_side_branch_attaches_to_the_native_linears(monkeypatch, release, tmp_path):
+    pytest.importorskip("peft")
+    from safetensors.torch import save_file
+
+    from core.inference import video_lora
+
+    path = tmp_path / "MiniMax-H3-INT8-ConvRot.safetensors"
+    ref, _ = _write_hosted(path)
+    model, _ = _read(monkeypatch, release, path)
+    attn = model.transformer_blocks[0].attn
+    x = torch.randn(5, attn.to_q.in_features, generator = torch.Generator().manual_seed(4)).to(
+        torch.bfloat16
+    )
+    base = {n: getattr(attn, n)(x).float() for n in ("to_q", "to_k", "to_v")}
+    gen = torch.Generator().manual_seed(5)
+    a = torch.randn(4, attn.to_q.in_features, generator = gen) * 0.1
+    b = torch.randn(3 * attn.to_q.out_features, 4, generator = gen) * 0.1
+    lora = tmp_path / "lora.safetensors"
+    save_file(
+        {
+            "diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight": a,
+            "diffusion_model.blocks.0.attn.qkv_proj.lora_B.weight": b,
+        },
+        str(lora),
+    )
+    assert video_lora.attach_side_branch_(model, [(str(lora), 0.5)], family = "minimax-h3") == 3
+    out = attn.to_q.out_features
+    for i, n in enumerate(("to_q", "to_k", "to_v")):
+        layer = getattr(attn, n)
+        assert type(layer.get_base_layer()).__name__ == "NativeWeightOnlyLinear"
+        # the stored codes are never rewritten
+        assert torch.equal(
+            layer.get_base_layer().weight_q, ref[f"transformer_blocks.0.attn.{n}"][0]
+        )
+        want = base[n] + (x.float() @ a.t()) @ b[out * i : out * (i + 1)].t() * 0.5
+        assert torch.allclose(layer(x).float(), want, atol = 2e-2, rtol = 2e-2), n
+
+
 @pytest.mark.parametrize("case", ["family", "base", "group", "zero_point", "garbage"])
 def test_a_file_that_is_not_the_build_is_refused(monkeypatch, release, tmp_path, case):
     path = tmp_path / "MiniMax-H3-INT8-ConvRot.safetensors"
