@@ -23,6 +23,7 @@ logger = get_logger(__name__)
 
 from hub.utils.gguf import (
     gguf_variant_key,
+    is_main_strata_filename,
     is_big_endian_gguf_path,
     is_gguf_filename,
     is_imatrix_filename,
@@ -783,6 +784,9 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
         except OSError:
             continue
         rel = path.relative_to(snapshot_dir).as_posix()
+        if is_main_strata_filename(rel):
+            selected.setdefault(gguf_variant_key(rel), _UNJUDGEABLE_FAMILY if empty else None)
+            continue
         if (
             not is_gguf_filename(rel)
             or is_mmproj_filename(rel)

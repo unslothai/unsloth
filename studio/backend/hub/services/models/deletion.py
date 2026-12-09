@@ -63,7 +63,10 @@ from hub.services.models.common import (
     _is_gguf_filename,
     _is_imatrix_filename,
     _is_main_gguf_filename,
+    _is_main_strata_filename,
     _is_mmproj_filename,
+    _is_ple_table_filename,
+    _is_strata_filename,
 )
 from utils.paths.path_utils import is_appledouble_metadata
 
@@ -216,12 +219,16 @@ def _repo_file_matches(target_repo, predicate) -> list[tuple[Path, Optional[Path
     return matches
 
 
+def _is_main_weight_filename(name: str) -> bool:
+    return _is_main_gguf_filename(name) or _is_main_strata_filename(name)
+
+
 def _has_remaining_main_gguf(target_repo) -> bool:
     return any(
         _path_exists_or_symlink(snap)
         for snap, _blob, _name in _repo_file_matches(
             target_repo,
-            _is_main_gguf_filename,
+            _is_main_weight_filename,
         )
     )
 
@@ -342,7 +349,7 @@ def _main_gguf_variant_keys(target_repo, preferred_path: Optional[str] = None) -
     revisions = sorted(
         getattr(target_repo, "revisions", ()), key = _revision_selection_key, reverse = True
     )
-    matches = [_revision_file_matches(revision, _is_main_gguf_filename) for revision in revisions]
+    matches = [_revision_file_matches(revision, _is_main_weight_filename) for revision in revisions]
     names = [[name for _snap, _blob, name in revision] for revision in matches]
     complete = []
     for revision, revision_names in zip(revisions, names):
@@ -460,7 +467,7 @@ def _delete_gguf_variant_from_repos(
             match
             for match in _repo_file_matches(
                 target_repo,
-                lambda name: name in package_files or _is_main_gguf_filename(name),
+                lambda name: name in package_files or _is_main_weight_filename(name),
             )
             if match[2] in package_files or _main_key(match[0], main_keys) in wanted_keys
             # keep components used by another downloaded mix, including MiniMax's shared decoder.
@@ -469,7 +476,7 @@ def _delete_gguf_variant_from_repos(
         selected_families.update(
             gguf_variant_family(name).lower()
             for _snap, _blob, name in matched
-            if _is_main_gguf_filename(name)
+            if _is_main_weight_filename(name)
         )
 
         for snap, _blob, name in matched:
@@ -490,8 +497,10 @@ def _delete_gguf_variant_from_repos(
                         _is_mmproj_filename(name)
                         or _is_reclaimable_drafter_path(name)
                         or _is_imatrix_filename(name)
+                        or _is_ple_table_filename(name)
                     )
                 )
+                or _is_strata_filename(name)
                 or engram_table_precision(name) is not None,
             )
             for snap, _blob, name in companion_matches:
@@ -546,7 +555,7 @@ def _delete_gguf_variant_from_repos(
         {
             gguf_variant_family(expected.path).lower()
             for expected in manifest.expected_files
-            if _is_main_gguf_filename(expected.path)
+            if _is_main_weight_filename(expected.path)
         }
         if manifest is not None
         else set()
@@ -810,7 +819,7 @@ def reclaim_replaced_gguf_variant(
         main_keys = _main_gguf_variant_keys(target_repo)
         matches = [
             match
-            for match in _repo_file_matches(target_repo, _is_main_gguf_filename)
+            for match in _repo_file_matches(target_repo, _is_main_weight_filename)
             if _main_key(match[0], main_keys) == variant_key
         ]
         for snap, blob, name in matches:

@@ -919,3 +919,41 @@ def test_refused_mixed_repo_reserves_gguf_selector_and_reuses_complete_strata_pa
         "org/Mixed-SameQuant", None, None, owner_session = True
     )
     assert res == (str(strata_file), "Model-Q4_K_M.strata")
+
+
+def test_cached_strata_snapshot_is_ready_and_its_pack_deletes(tmp_path):
+    from hub.services.models.deletion import _delete_gguf_variant_from_repos
+    from hub.utils.inventory_scan import is_gguf_repo_partial
+
+    names = [
+        "Qwen4-35B-A3B-Compact.strata",
+        "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "Qwen4-35B-A3B-MTP.strata",
+        "Qwen4-35B-A3B-Vision.strata",
+    ]
+    repo_dir = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata"
+    snap = repo_dir / "snapshots" / "rev1"
+    (repo_dir / "blobs").mkdir(parents = True)
+    snap.mkdir(parents = True)
+    files = []
+    for index, name in enumerate(names):
+        blob = repo_dir / "blobs" / f"sha{index}"
+        blob.write_bytes(b"x" * 64)
+        (snap / name).symlink_to(blob)
+        files.append(
+            SimpleNamespace(
+                file_name = name, file_path = str(snap / name), blob_path = str(blob), size_on_disk = 64
+            )
+        )
+    repo = SimpleNamespace(
+        repo_id = "strata-engine/Qwen4-35B-A3B-Strata",
+        repo_type = "model",
+        repo_path = repo_dir,
+        revisions = [SimpleNamespace(files = files, snapshot_path = str(snap))],
+    )
+    assert is_gguf_repo_partial(repo.repo_id, repo.repo_path, snapshot_dir = snap) is False
+
+    _delete_gguf_variant_from_repos(repo.repo_id, "Compact", [repo], None, root = tmp_path)
+    # The last pack is gone, so its sidecars cannot launch and are reclaimed with it.
+    assert not any((snap / name).is_symlink() for name in names)
+    assert not any((repo.repo_path / "blobs").iterdir())
