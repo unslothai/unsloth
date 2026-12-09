@@ -520,7 +520,9 @@ class RewardWorker:
         elif pid is not None and _reward_as_bytes and _tree_rss(pid) > _reward_as_bytes:
             self._over_quota = "memory"
         if self._over_quota:
-            logger.warning("Python rewards: the reward worker went over its %s quota.", self._over_quota)
+            logger.warning(
+                "Python rewards: the reward worker went over its %s quota.", self._over_quota
+            )
             if proc is not None:
                 job, self._job = self._job, None
                 _kill_tree(proc)

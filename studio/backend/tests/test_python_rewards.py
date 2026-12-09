@@ -1520,7 +1520,6 @@ def test_a_reward_whose_processes_add_up_past_the_memory_cap_stops_the_worker(
 
 def test_tree_rss_counts_the_worker_and_its_children():
     import subprocess
-
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         psutil = pytest.importorskip("psutil")
