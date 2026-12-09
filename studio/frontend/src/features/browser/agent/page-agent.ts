@@ -159,13 +159,15 @@ export function installPageAgent(): PageAgent {
   };
   const quoted = (value: string) => JSON.stringify(value);
 
+  // Form libraries draw their own box over a transparent native checkbox or radio.
+  const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
   const hidden = (el: Element, style: CSSStyleDeclaration): boolean =>
     el.getAttribute("aria-hidden") === "true" ||
     (el as HTMLElement).hidden === true ||
     style.display === "none" ||
     style.visibility === "hidden" ||
     style.visibility === "collapse" ||
-    style.opacity === "0";
+    (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
@@ -317,7 +319,7 @@ export function installPageAgent(): PageAgent {
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
       const field = el as HTMLInputElement;
-      if (role === "checkbox" || role === "radio") parts.push(field.checked ? "checked" : "unchecked");
+      if (role === "checkbox" || role === "radio" || role === "switch") parts.push(field.checked ? "checked" : "unchecked");
       // The same fields the panel never types into: what the user filled in stays theirs.
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
@@ -555,7 +557,7 @@ export function installPageAgent(): PageAgent {
     const visible = (el: Element) => {
       if (el.closest("[aria-hidden=true], [hidden]") || !sized(el.getBoundingClientRect())) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
-      if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
       for (let node: Element | null = el; node; node = node.parentElement) {
         if (hidden(node, getComputedStyle(node))) return false;
       }
