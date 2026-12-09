@@ -1203,7 +1203,7 @@ def int8_lora_from_env(
         try:
             name = torch.cuda.get_device_name(_single_cuda_device(model))
         except Exception:
-            name = "this GeForce card"
+            name = "this GPU"
         print(
             f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
             f"faster training than bfloat16 ({_INT8_LORA_AUTO_MEASURED}, {_INT8_LORA_AUTO_DATACENTER_MEASURED}). "
