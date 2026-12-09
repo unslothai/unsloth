@@ -27,6 +27,7 @@ from hub.utils.gguf import (
     is_strata_filename,
     is_strata_mtp_filename,
     is_strata_vision_filename,
+    strata_variant_keys,
 )
 
 
@@ -347,7 +348,11 @@ def is_companion_gguf_path(path: str) -> bool:
 def is_main_gguf_variant_path(path: str, variant: str) -> bool:
     """Whether *path* is one of *variant*'s own weight files. Keyed on :func:`gguf_variant_key`, in lockstep with the listers: a row built under one identity and matched under another produces a variant that can be shown but not downloaded."""
     if is_main_strata_filename(path):
-        return gguf_variant_key(path).lower() == variant.lower()
+        wanted = variant.lower()
+        return (
+            gguf_variant_key(path).lower() == wanted
+            or gguf_variant_family(path).lower() == wanted
+        )
     return (
         is_gguf_filename(path)
         and not is_mmproj_filename(path)
@@ -728,12 +733,17 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
             ),
             engram_expected,
         )
+    strata_siblings = [
+        sibling
+        for sibling in siblings
+        if isinstance(getattr(sibling, "rfilename", None), str)
+        and is_main_strata_filename(getattr(sibling, "rfilename"))
+    ]
+    strata_key_map = strata_variant_keys(getattr(s, "rfilename") for s in strata_siblings)
     strata_main: dict[str, list] = {}
-    for sibling in siblings:
-        name = getattr(sibling, "rfilename", None)
-        if not isinstance(name, str) or not is_main_strata_filename(name):
-            continue
-        key = gguf_variant_key(name).lower()
+    for sibling in strata_siblings:
+        name = getattr(sibling, "rfilename")
+        key = (strata_key_map.get(name) or gguf_variant_key(name)).lower()
         strata_main.setdefault(key, []).append(sibling)
 
     if strata_main:

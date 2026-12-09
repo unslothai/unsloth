@@ -1107,6 +1107,27 @@ def _apply_gguf_display_labels(
             variant.display_label = f"{variant.quant} · {root_label}"
 
 
+def strata_variant_keys(filenames: Iterable[str]) -> dict[str, str]:
+    """Return path -> variant key for main .strata files, qualifying keys with family when labels collide."""
+    paths = [path for path in filenames if is_main_strata_filename(path)]
+    if not paths:
+        return {}
+    by_key: dict[str, set[str]] = {}
+    base_keys: dict[str, str] = {}
+    for path in paths:
+        key = gguf_variant_key(path)
+        base_keys[path] = key
+        by_key.setdefault(key.casefold(), set()).add(gguf_variant_family(path).casefold())
+    return {
+        path: (
+            gguf_variant_family(path)
+            if len(by_key[base_keys[path].casefold()]) > 1
+            else base_keys[path]
+        )
+        for path in paths
+    }
+
+
 def group_gguf_variant_files(
     entries, keys: Optional[dict[str, str]] = None
 ) -> dict[str, tuple[str, int]]:
@@ -1608,9 +1629,10 @@ def list_gguf_variants(
             continue
         main_files.append((filename, int(getattr(sibling, "size", 0) or 0)))
 
+    strata_keys = strata_variant_keys(path for path, _size in main_files)
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
-        for quant, (filename, size) in group_gguf_variant_files(main_files).items()
+        for quant, (filename, size) in group_gguf_variant_files(main_files, strata_keys or None).items()
     ]
 
     variants.sort(key = lambda variant: -variant.size_bytes)
@@ -1734,6 +1756,9 @@ def list_local_gguf_variants(
         )
         else gguf_variant_keys_by_checkpoint(rel for rel, _size in main_files)
     )
+    strata_keys = strata_variant_keys(rel for rel, _size in main_files)
+    if strata_keys:
+        keys = {**(keys or {}), **strata_keys}
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
         for quant, (filename, size) in group_gguf_variant_files(main_files, keys).items()

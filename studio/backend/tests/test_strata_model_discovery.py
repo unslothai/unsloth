@@ -580,3 +580,71 @@ def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_
         )
         is None
     )
+
+
+def test_same_label_strata_families_preserve_distinct_keys_and_scoped_vision(monkeypatch):
+    siblings = [
+        SimpleNamespace(
+            rfilename = "FamilyA-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}
+        ),
+        SimpleNamespace(
+            rfilename = "FamilyA-Vision.strata", size = 800, lfs = {"sha256": "a2"}
+        ),
+        SimpleNamespace(
+            rfilename = "FamilyB-Balanced.strata", size = 18_000, lfs = {"sha256": "b1"}
+        ),
+    ]
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(hub_gguf, "_hub_model_info", lambda repo_id, hf_token: fake_info)
+    monkeypatch.setattr(model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info)
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda *a, **k: None)
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub,
+        "list_repo_files",
+        lambda repo_id, token = None: [s.rfilename for s in siblings],
+    )
+
+    variants, _, _ = hub_gguf.list_gguf_variants("org/MultiFamily-Strata")
+    assert [v.quant for v in variants] == ["FamilyA-Balanced", "FamilyB-Balanced"]
+
+    plans = build_gguf_variant_plans(siblings)
+    assert sorted(plans.keys()) == ["familya-balanced", "familyb-balanced"]
+    assert "FamilyA-Vision.strata" in plans["familya-balanced"].target_filenames
+    assert "FamilyA-Vision.strata" not in plans["familyb-balanced"].target_filenames
+
+    cfg_a = model_config.ModelConfig.from_identifier(
+        "org/MultiFamily-Strata", gguf_variant = "FamilyA-Balanced", require_llama_server = False
+    )
+    cfg_b = model_config.ModelConfig.from_identifier(
+        "org/MultiFamily-Strata", gguf_variant = "FamilyB-Balanced", require_llama_server = False
+    )
+    assert cfg_a is not None and cfg_a.is_strata is True and cfg_a.is_vision is True
+    assert cfg_b is not None and cfg_b.is_strata is True and cfg_b.is_vision is False
+
+
+def test_local_custom_folder_rejects_incomplete_strata_split_shards(tmp_path):
+    model_dir = tmp_path / "Ling-3.2-Air-Strata"
+    model_dir.mkdir()
+    part_a = model_dir / "Ling-3.2-Air-SQ-96.strata.part-aa"
+    part_a.write_bytes(b"A" * 64)
+
+    # Lone split shard in a Custom Folder must be rejected by all local detectors
+    assert model_config.detect_gguf_model(str(part_a)) is None
+    assert model_config.detect_gguf_model(str(model_dir)) is None
+    assert model_config._find_local_gguf_by_variant(str(model_dir), "SQ-96") is None
+    assert model_config._direct_gguf_for_variant(str(part_a), "SQ-96") is None
+
+    # Adding the remaining contiguous shard makes it loadable
+    (model_dir / "Ling-3.2-Air-SQ-96.strata.part-ab").write_bytes(b"B" * 64)
+    assert model_config.detect_gguf_model(str(part_a)) == str(part_a)
+    assert model_config.detect_gguf_model(str(model_dir)) == str(part_a)
+    assert model_config._find_local_gguf_by_variant(str(model_dir), "SQ-96") == str(part_a)

@@ -2891,7 +2891,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = p.is_dir()
         except OSError:
             is_dir = False
-        if not is_dir:
+        if not is_dir and _strata_split_parts_complete(p):
             return str(p)
 
     # A dir named *.gguf falls through to the dir scan, which skips mmproj and MTP drafter .gguf files.
@@ -2934,9 +2934,13 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             gguf_files = whole
         if gguf_files:
             return str(_local_gguf_load_path(gguf_files[0]))
-        strata_files = [f for f in _iter_strata_files(p) if _is_main_strata_filename(f.name)]
+        strata_files = [
+            f
+            for f in _iter_strata_files(p)
+            if _is_main_strata_filename(f.name) and _strata_split_parts_complete(f)
+        ]
         if strata_files:
-            strata_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+            strata_files.sort(key = lambda f: (-f.stat().st_size, f.name))
             return str(strata_files[0])
 
     return None
@@ -3377,6 +3381,13 @@ def list_gguf_variants(
             continue
         main_files.append((fname, _qualified_variant_name(fname, label), size))
 
+    from hub.utils.gguf import strata_variant_keys
+
+    strata_keys = strata_variant_keys(name for name, _q, _s in main_files)
+    if strata_keys:
+        main_files = [
+            (name, strata_keys.get(name, q), size) for name, q, size in main_files
+        ]
     for quant, (first_file, total_size) in _group_gguf_variant_files(main_files).items():
         variants.append(
             GgufVariantInfo(
@@ -3471,6 +3482,13 @@ def list_local_gguf_variants(
         rel = f.relative_to(p).as_posix()
         main_files.append((rel, _gguf_variant_key(rel), size))
 
+    from hub.utils.gguf import strata_variant_keys
+
+    strata_keys = strata_variant_keys(name for name, _q, _s in main_files)
+    if strata_keys:
+        main_files = [
+            (name, strata_keys.get(name, q), size) for name, q, size in main_files
+        ]
     variants = [
         GgufVariantInfo(
             filename = first_file,
@@ -3497,7 +3515,7 @@ def _direct_gguf_for_variant(
     """resolve a ``.gguf`` by case-insensitive filename or quant labels to match load gating."""
     f = Path(path).expanduser()
     if _is_strata_filename(f.name) and f.is_file():
-        if not _is_main_strata_filename(f.name):
+        if not _is_main_strata_filename(f.name) or not _strata_split_parts_complete(f):
             return None
         label = _extract_strata_variant_label(f.name)
         stem = _gguf_names.strata_base_filename(f.name).rsplit(".", 1)[0]
@@ -3583,7 +3601,7 @@ def _find_local_gguf_by_variant(
             owned.append(f)
     for f in _iter_strata_files(p, recursive = True):
         rel = f.relative_to(p).as_posix()
-        if not _is_main_strata_filename(rel):
+        if not _is_main_strata_filename(rel) or not _strata_split_parts_complete(f):
             continue
         label = _extract_strata_variant_label(rel)
         base_rel = _gguf_names.strata_base_filename(rel)
@@ -5368,6 +5386,37 @@ class ModelConfig:
                     )
                     if sizes:
                         verified_gguf = (identifier, variant, verified_file, sizes)
+
+                if is_strata_remote:
+                    # Scope remote vision to the selected Strata pack's own model family.
+                    selected_strata_path = None
+                    if variant:
+                        for v in variants:
+                            if v.quant.casefold() == variant.casefold() and _is_strata_filename(v.filename):
+                                selected_strata_path = v.filename
+                                break
+                        if selected_strata_path is None:
+                            matched_paths = _strata_files_for_variant(
+                                (v.filename for v in variants), variant
+                            )
+                            if matched_paths:
+                                selected_strata_path = matched_paths[0]
+                    if selected_strata_path:
+                        try:
+                            from hub.utils.gguf_plan import _strata_companion_files
+
+                            info = _hub_model_info_slow_link(
+                                identifier, hf_token, files_metadata = False
+                            )
+                            companions = _strata_companion_files(
+                                list(getattr(info, "siblings", None) or ()),
+                                selected_strata_path,
+                            )
+                            has_vision = any(
+                                _is_strata_vision_filename(ef.path) for ef in companions
+                            )
+                        except Exception:
+                            pass
 
                 # A projector hand-added beside the cached weight (#9286).
                 local_mmproj: Optional[str] = None
