@@ -113,7 +113,9 @@ def test_a_view_from_an_older_image_is_rebuilt_from_scratch(view_mod, tree):
     assert entries(view) == first
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason = "root ignores the read-only mode")
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root ignores the read-only mode"
+)
 def test_a_manifest_left_by_root_still_follows_category_changes(view_mod, tree):
     dest, view = tree
     view_mod.build_view(str(dest), str(view))

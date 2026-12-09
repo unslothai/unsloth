@@ -760,7 +760,7 @@ export const cs = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata vyžaduje plnou instalaci Unsloth Studio.",
+    strataFullInstall: "Strata vyžaduje plnou instalaci Unsloth.",
     useLlamaCpp: "Použít llama.cpp",
     gpu: "GPU",
     gpuHelp: "Vyberte, které GPU se mají použít.",

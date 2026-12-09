@@ -759,7 +759,7 @@ export const fa = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata به نصب کامل Unsloth Studio نیاز دارد.",
+    strataFullInstall: "Strata به نصب کامل Unsloth نیاز دارد.",
     useLlamaCpp: "استفاده از llama.cpp",
     gpu: "GPUها",
     gpuHelp: "GPUهای مورد استفاده را انتخاب کنید.",

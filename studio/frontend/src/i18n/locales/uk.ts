@@ -761,7 +761,7 @@ export const uk = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Для Strata потрібне повне встановлення Unsloth Studio.",
+    strataFullInstall: "Для Strata потрібне повне встановлення Unsloth.",
     useLlamaCpp: "Використовувати llama.cpp",
     gpu: "GPU",
     gpuHelp: "Виберіть, які GPU використовувати.",

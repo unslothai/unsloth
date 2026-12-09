@@ -698,7 +698,7 @@ export const hi = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata के लिए Unsloth Studio का पूरा इंस्टॉलेशन ज़रूरी है।",
+    strataFullInstall: "Strata के लिए Unsloth का पूरा इंस्टॉलेशन ज़रूरी है।",
     useLlamaCpp: "llama.cpp का उपयोग करें",
     gpu: "GPU",
     gpuHelp: "चुनें कि कौन-से GPU इस्तेमाल करने हैं।",
