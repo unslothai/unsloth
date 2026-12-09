@@ -268,6 +268,9 @@ def _nf4_deepcopy(self, memo):
 
 def _nf4_apply(self, fn, *args, **kwargs):
     # Module casts move the logical dtype; the scales stay fp32 and a forced output dtype is kept.
+    if fn(torch.empty(0, dtype = torch.uint8)).dtype != torch.uint8:
+        _restore_plain(self)  # Module.type() casts every buffer, packed codes included
+        return self._apply(fn, *args, **kwargs)
     new = fn(torch.empty(0, dtype = self._nf4_dtype))
     # Scales go through fn as int32 bits: moves and to_empty apply, float casts skip them.
     absmax = self._buffers.pop("nf4_absmax")
@@ -454,7 +457,8 @@ def quantize_frozen_embeddings_nf4(
     for module in model.modules():
         w = module._parameters.get("weight", None) if isinstance(module, nn.Embedding) else None
         if w is not None:
-            owners[id(w)] = owners.get(id(w), 0) + 1
+            key = (w.device, w.untyped_storage().data_ptr())  # from_pretrained aliases share storage
+            owners[key] = owners.get(key, 0) + 1
     saved = 0
     converted = []
     for name, module in model.named_modules():
@@ -472,7 +476,7 @@ def quantize_frozen_embeddings_nf4(
             or weight.shape[1] % NF4_BLOCKSIZE != 0
             or not weight.is_floating_point()
             or weight.numel() * weight.element_size() < _MIN_BYTES
-            or owners.get(id(weight), 0) > 1
+            or owners.get((weight.device, weight.untyped_storage().data_ptr()), 0) > 1
             or _shared_with_output(weight, model)
         ):
             continue

@@ -517,3 +517,20 @@ def test_module_requires_grad_unfreezes_a_dense_table(monkeypatch):
     assert not nf4.is_nf4_embedding(emb) and emb.weight.requires_grad
     emb(torch.tensor([[1, 2]])).float().sum().backward()
     assert emb.weight.grad is not None
+
+
+def test_storage_aliased_tables_untouched(monkeypatch):
+    model = nn.Module()
+    model.main = nn.Embedding(512, 128).requires_grad_(False)
+    model.extra = nn.Embedding.from_pretrained(model.main.weight)
+    assert _convert(model, monkeypatch) == 0
+    assert not nf4.is_nf4_embedding(model.extra)
+
+
+def test_module_type_cast_restores_dense(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    emb = model.per_layer
+    emb.type(torch.FloatTensor)
+    assert not nf4.is_nf4_embedding(emb) and emb.weight.dtype == torch.float32
+    assert emb(torch.tensor([[1, 2]])).dtype == torch.float32
