@@ -1181,6 +1181,7 @@ export const vi = {
       hub: "Trung tâm mô hình",
       train: "Huấn luyện",
       recipes: "Công thức",
+      routines: "Quy trình định kỳ",
       images: "Hình ảnh",
       video: "Video",
       audio: "Âm thanh",

@@ -1188,6 +1188,7 @@ export const es419 = {
       hub: "Centro de modelos",
       train: "Entrenar",
       recipes: "Recetas",
+      routines: "Rutinas",
       images: "Imágenes",
       video: "Video",
       audio: "Audio",

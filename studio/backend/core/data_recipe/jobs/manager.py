@@ -24,6 +24,7 @@ import time
 import uuid
 from pathlib import Path
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -202,7 +203,7 @@ class JobManager:
         """Single-job runner (in-mem). Simple on purpose, not a whole platform."""
         init_job_owner(
             self,
-            lambda: worker_alive(self),
+            lambda: worker_alive(self) or self._reporting_completion(),
             lambda: self.cancel(self._job.job_id) if self._job else None,
             self._clear_account_result,
         )
@@ -213,7 +214,11 @@ class JobManager:
         self._events: deque[dict] = deque(maxlen = 5000)
         self._subs: list[queue.Queue] = []
         self._pump_thread: threading.Thread | None = None
+        self._completion: Future[dict] | None = None
         self._seq: int = 0
+
+    def _reporting_completion(self) -> bool:
+        return self._completion is not None and not self._completion.done()
 
     def _clear_account_result(self):
         self._job = None
@@ -228,6 +233,7 @@ class JobManager:
         recipe: dict,
         run: dict,
         internal_api_key_id: int | None = None,
+        completion: Future[dict] | None = None,
     ) -> str:
         """Spawn the job subprocess (one at a time, no cap).
 
@@ -249,7 +255,7 @@ class JobManager:
             llm_column_count = 1
 
         with self._lock:
-            if self._proc is not None and self._proc.is_alive():
+            if (self._proc is not None and self._proc.is_alive()) or self._reporting_completion():
                 raise RuntimeError("job already running")
 
             job_id = uuid.uuid4().hex
@@ -296,7 +302,12 @@ class JobManager:
 
             self._mp_q = mp_q
             self._proc = proc
-            self._pump_thread = account_thread(target = self._pump_loop, daemon = True)
+            self._completion = completion
+            self._pump_thread = account_thread(
+                target = self._pump_loop,
+                args = (completion,) if completion is not None else (),
+                daemon = True,
+            )
             self._pump_thread.start()
 
             self._emit({"type": EVENT_JOB_ENQUEUED, "ts": time.time(), "job_id": job_id})
@@ -599,7 +610,7 @@ class JobManager:
             logger.exception("Data-recipe job pump: failed to handle %s event; skipping", etype)
 
     @job_pump
-    def _pump_loop(self) -> None:
+    def _pump_loop(self, completion: Future[dict] | None = None) -> None:
         """Background thread: consume worker events and update the job snapshot.
 
         Guarded so no single event can end the loop; it is the sole writer of the
@@ -662,6 +673,15 @@ class JobManager:
                     self._retire_workflow_key(retired_job)
             except Exception:
                 logger.exception("Data-recipe job pump: finalization after worker exit failed")
+            finally:
+                if completion is not None:
+                    completion.set_result(
+                        {
+                            "status": job.status,
+                            "error": job.error,
+                            "artifact_path": job.artifact_path,
+                        }
+                    )
             return
 
     def _handle_event(self, job: Job, event: dict) -> None:

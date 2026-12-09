@@ -1183,6 +1183,7 @@ export const cs = {
       hub: "Centrum modelů",
       train: "Trénovat",
       recipes: "Recepty",
+      routines: "Rutiny",
       images: "Obrázky",
       video: "Video",
       audio: "Zvuk",

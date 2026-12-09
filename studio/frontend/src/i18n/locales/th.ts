@@ -1129,6 +1129,7 @@ export const th = {
       hub: "ฮับโมเดล",
       train: "เทรน",
       recipes: "สูตร",
+      routines: "งานประจำ",
       images: "รูปภาพ",
       video: "วิดีโอ",
       audio: "เสียง",

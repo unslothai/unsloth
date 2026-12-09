@@ -3663,6 +3663,18 @@ export function AppSidebar() {
         );
       },
     },
+    routines: {
+      icon: Clock01Icon,
+      label: t("shell.navigation.routines"),
+      active: pathname === "/routines",
+      onClick: () => {
+        navigateFromRow({ to: "/routines" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/routines" }));
+      },
+    },
     export: {
       icon: Download01Icon,
       label: t("shell.navigation.export"),

@@ -21,6 +21,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from concurrent.futures import Future
 from typing import Annotated, Any, Optional
 from urllib.parse import urlencode, urlparse
 
@@ -566,6 +567,17 @@ def create_job(
     credential: tuple = Depends(get_current_credential),
     via_api_key: ViaApiKey = False,
 ):
+    return start_recipe_job(payload, request, credential, via_api_key)
+
+
+def start_recipe_job(
+    payload: RecipePayload,
+    request: Request,
+    credential: tuple,
+    via_api_key: bool,
+    *,
+    completion: Future[dict] | None = None,
+):
     recipe = payload.recipe
     if not recipe.get("columns"):
         raise HTTPException(status_code = 400, detail = "Recipe must include columns.")
@@ -621,10 +633,9 @@ def create_job(
     # One try over both so a failure can't leave a 24h key alive.
     try:
         mgr = get_job_manager()
+        kwargs = {"completion": completion} if completion is not None else {}
         job_id = mgr.start(
-            recipe = recipe,
-            run = run,
-            internal_api_key_id = internal_api_key_id,
+            recipe = recipe, run = run, internal_api_key_id = internal_api_key_id, **kwargs
         )
     except RuntimeError as exc:
         if internal_api_key_id is not None:
