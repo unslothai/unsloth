@@ -589,6 +589,7 @@ def test_cpu_renders_keep_an_explicit_torch_thread_pool(monkeypatch, name):
     assert dd.apply_cpu_render_threads("cpu") == torch.get_num_threads() + 3
 
 
+# (platform, logical CPUs, physical cores, hybrid, affinity, cgroup quota, macOS fast cores) -> sd.cpp threads
 _TOPOLOGY_CASES = {
     "amd_16c32t_linux": (("linux", 32, 16, False, None, None, None), 16),
     "amd_16c32t_windows": (("win32", 32, 16, False, None, None, None), 16),
