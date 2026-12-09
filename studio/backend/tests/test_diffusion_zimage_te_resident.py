@@ -57,6 +57,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: dict(ZIMAGE_LOADED))
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: False)
     monkeypatch.setattr(dm, "denoiser_quant_label", lambda pipe: "dense:bfloat16")
+    monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False, raising = False)
     return mp
 
 
@@ -182,3 +183,14 @@ def test_zimage_tier_seed_value_and_request_scaling(store):
     assert m("z-image", "default", dense_transformer_mib = 11735, dense_bf16 = True) is None
     assert dm.dense_bf16_seeded("z-image", "default", transformer_resident = True)
     assert not dm.dense_bf16_seeded("z-image", "default", transformer_resident = False)
+
+
+def test_a_learned_peak_on_a_larger_dit_keeps_the_flat_room(store, monkeypatch):
+    flat = _flat_plan("L4", monkeypatch)
+    monkeypatch.setattr(
+        dm, "_loaded_component_mib", lambda pipe: {**ZIMAGE_LOADED, "transformer": (12500, "dit")}
+    )
+    monkeypatch.setattr(dm, "measured_image_runtime_mib", lambda *a, **k: 2560)
+    refined = _refine(flat)
+    assert refined.estimates["measured_runtime_headroom_mib"] == 2560
+    assert "flat_resident_text_encoder_mib" not in refined.estimates

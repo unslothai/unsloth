@@ -5736,7 +5736,12 @@ def _refine_plan_from_loaded_weights(
             # torchao, or a bf16 family measured there (the slack's source); an edit's cut stays on the flat room
             and (
                 dense_mib is None
-                or (dense_bf16 and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES)
+                or (
+                    dense_bf16
+                    and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES
+                    # only at the DiT size the seed was measured on, learned peaks included
+                    and int(dit) <= _MEASURED_DENSE_BF16_TIER_PEAK_MIB[str(family or "").lower()][1]
+                )
             )
             and not reference_cut
         ):
