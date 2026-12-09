@@ -665,6 +665,32 @@ def test_gemma4_quoted_tool_closer_keeps_user_and_tool_text_masked():
     assert "Here it is." in answered
 
 
+def test_gemma4_literal_quote_delimiter_in_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": 'Show <|"|> in syntax.'},
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "Here it is." in trained
+    assert "in syntax." not in trained
+
+
+def test_gemma4_quoted_tool_markers_in_messages_keep_turns():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello."},
+            {"role": "user", "content": "What pairs with <|tool_response>?"},
+            {"role": "assistant", "content": "<tool_response|> is the corresponding closer."},
+        ]
+    )
+    assert "is the corresponding closer." in trained
+    assert "What pairs" not in trained
+
+
 def _chatml_tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast

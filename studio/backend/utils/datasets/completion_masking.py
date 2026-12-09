@@ -62,13 +62,39 @@ def truncated_drop_cause(cut, dropped, max_length):
 
 def _tool_block_end(ids, start, limit, end_id, quote_id):
     """Index of the closer of the tool block opened at start, skipping closers quoted inside its string values."""
-    quoted = False
+    quoted, first = False, None
     for i in range(start + 1, limit):
         if ids[i] == quote_id:
             quoted = not quoted
-        elif ids[i] == end_id and not quoted:
-            return i
-    return None
+        elif ids[i] == end_id:
+            if not quoted:
+                return i
+            first = i if first is None else first
+    # Unbalanced quotes (a literal delimiter in the payload): the first closer, as before.
+    return first
+
+
+def _text_follower(inner):
+    """follows_text(ids, i): ids[i] comes after ordinary text, not a special token or the row start."""
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
+    blank = {}
+
+    def is_blank(token):
+        if token not in blank:
+            try:
+                blank[token] = not inner.decode([token]).strip()
+            except Exception:
+                blank[token] = False
+        return blank[token]
+
+    def follows_text(ids, i):
+        k = i - 1
+        while k >= 0 and ids[k] not in specials and is_blank(ids[k]):
+            k -= 1
+        return k >= 0 and ids[k] not in specials, k
+
+    return specials, is_blank, follows_text
 
 
 def _mask_tool_responses(
@@ -77,6 +103,7 @@ def _mask_tool_responses(
     end_id,
     turn_id,
     quote_id = None,
+    follows_text = None,
 ):
     def mask(batch):
         all_labels = []
@@ -85,6 +112,9 @@ def _mask_tool_responses(
                 input_ids, labels = list(input_ids), list(labels)
                 starts = [i for i, token in enumerate(input_ids) if token == start_id]
                 for start, limit in zip(starts, starts[1:] + [len(input_ids)]):
+                    # The template opens a tool result after a tool call; one after plain text is quoted.
+                    if follows_text is not None and follows_text(input_ids, start)[0]:
+                        continue
                     span = input_ids[start + 1 : limit]
                     end = _tool_block_end(input_ids, start, limit, end_id, quote_id)
                     # An unanswered tool call has no closing marker; its span ends at the next turn.
@@ -107,7 +137,7 @@ _SPLITS = ("train_dataset", "eval_dataset")
 def _forged_marker_finder(inner, instruction, response):
     """Return find(ids, seq_lengths) for openers in message text (after ordinary text or in a tool response), else None."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
-    specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
+    specials, is_blank, follows_text = _text_follower(inner)
     openers = set()
     for marker in (instruction, response):
         try:
@@ -128,15 +158,6 @@ def _forged_marker_finder(inner, instruction, response):
     ]
     # Gemma 4 closes the model turn (<turn|>) before any new turn, so a marker right after a tool result is reply text.
     continued = {vocab["<tool_response|>"]} if "<tool_response|>" in vocab else set()
-    blank = {}
-
-    def is_blank(token):
-        if token not in blank:
-            try:
-                blank[token] = not inner.decode([token]).strip()
-            except Exception:
-                blank[token] = False
-        return blank[token]
 
     def find_document(ids):
         hits = [i for i, token in enumerate(ids) if token in openers]
@@ -144,14 +165,14 @@ def _forged_marker_finder(inner, instruction, response):
             return []
         forged = set()
         for i in hits:
-            k = i - 1
-            while k >= 0 and ids[k] not in specials and is_blank(ids[k]):
-                k -= 1
-            if k >= 0 and (ids[k] not in specials or ids[k] in continued):
+            after_text, k = follows_text(ids, i)
+            if after_text or (k >= 0 and ids[k] in continued):
                 forged.add(i)
         for start_id, end_id, quote_id in tool_pairs:
             starts = [i for i, token in enumerate(ids) if token == start_id]
             for start, limit in zip(starts, starts[1:] + [len(ids)]):
+                if follows_text(ids, start)[0]:
+                    continue
                 k = start + 1
                 while k < limit and ids[k] not in specials and is_blank(ids[k]):
                     k += 1
@@ -629,6 +650,7 @@ def apply_completion_masking(
                 *tool_response,
                 vocab.get("<|turn>"),
                 vocab.get('<|"|>'),
+                _text_follower(inner)[2],
             )
 
     if dataset_template is not None:
