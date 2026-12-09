@@ -6,13 +6,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import Iterable
+from dataclasses import dataclass
 import errno
 import os
+from pathlib import Path
 import secrets
 import shutil
 import stat
-from pathlib import Path
-from typing import Optional
+import threading
+from typing import Literal, Optional
 
 from fastapi import HTTPException
 from loggers import get_logger
@@ -36,9 +40,83 @@ logger = get_logger(__name__)
 MOVABLE_LOCAL_SOURCES = frozenset({"hf_cache", "custom", "models_dir", "lmstudio"})
 _HUB_PREFIXES = ("models--", "datasets--", "spaces--")
 
+_move_paths_lock = threading.Lock()
+_active_move_paths: set[str] = set()
+_move_publish_lock = threading.Lock()
+_NO_HARDLINK_ERRNOS = frozenset({
+    errno.EPERM,
+    errno.EACCES,
+    errno.EOPNOTSUPP,
+    errno.ENOSYS,
+    errno.EMLINK,
+    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+})
+
+
+@dataclass(frozen = True)
+class _MovePlan:
+    kind: Literal["hf_cache", "dir", "files"]
+    sources: tuple[Path, ...]
+    destinations: tuple[Path, ...]
+    same_device: bool
+
 
 def _identity(raw: str | os.PathLike) -> str:
     return os.path.normcase(os.path.realpath(os.path.expanduser(str(raw))))
+
+
+def _reserved_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
+
+
+@contextlib.contextmanager
+def _reserve_move_paths(paths: Iterable[Path]):
+    keys = {_reserved_path_key(path) for path in paths}
+    with _move_paths_lock:
+        if keys & _active_move_paths:
+            raise HTTPException(
+                status_code = 409,
+                detail = "A move is already in progress for this model or destination",
+            )
+        _active_move_paths.update(keys)
+    try:
+        yield
+    finally:
+        with _move_paths_lock:
+            _active_move_paths.difference_update(keys)
+
+
+@contextlib.asynccontextmanager
+async def _poll_thread_lock(lock: threading.Lock):
+    acquired = False
+    try:
+        while not lock.acquire(blocking = False):
+            await asyncio.sleep(0.02)
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            lock.release()
+
+
+@contextlib.asynccontextmanager
+async def _hold_model_load_gates():
+    """Hold chat/LLM, image/video, and STT load gates across the final check and commit.
+
+    Strict lock order matches chat_media_swap and inference routes:
+      1. llama_keepwarm.model_load_gate() (_load_lock)
+      2. account_access.media_load_lock
+      3. stt_registry._load_lock
+    """
+    from core.inference import stt_registry
+    from core.inference.llama_keepwarm import model_load_gate
+
+    async with (
+        model_load_gate(),
+        _poll_thread_lock(account_access.media_load_lock),
+        _poll_thread_lock(stt_registry._load_lock),
+    ):
+        yield
 
 
 def _hf_repo_dir_for_path(path: Path) -> Optional[Path]:
@@ -141,14 +219,48 @@ def _validate_destination_dir(destination_dir: str, custom_folders: list[dict]) 
     return dst
 
 
+def _stt_blocks_move(path: str) -> bool:
+    try:
+        from core.inference import stt_registry
+        resident = stt_registry.resident()
+    except Exception:  # noqa: BLE001 -- unavailable STT registry is not resident
+        return False
+    model = resident.get("model") if isinstance(resident, dict) else None
+    return bool(model and deletion._loaded_id_matches_repo(str(model), path))
+
+
 def _check_load_guards(spellings: tuple[str, ...]) -> Optional[str]:
     blocked = local_model_actions._load_state_blocks_delete(spellings)
     if blocked:
         return blocked.replace("deleting", "moving")
     for path in spellings:
-        if deletion._audio_cpp_blocks_delete(path):
+        if deletion._audio_cpp_blocks_delete(path) or _stt_blocks_move(path):
             return "Unload the audio model before moving"
     return None
+
+
+async def _recheck_load_guards(spellings: tuple[str, ...], *, context: str) -> None:
+    try:
+        blocks = await asyncio.to_thread(_check_load_guards, spellings)
+    except Exception as e:
+        logger.warning("Load-state %s failed for model move: %s", context, scrub_paths(e))
+        raise HTTPException(status_code = 503, detail = deletion._LOAD_STATE_UNVERIFIABLE_DETAIL)
+    if blocks:
+        raise HTTPException(status_code = 409, detail = blocks)
+
+
+def _invalidate_model_indexes() -> None:
+    cache_inventory.invalidate_hf_cache_scans()
+    try:
+        from core.inference.local_model_resolver import invalidate_index
+        invalidate_index()
+    except Exception:  # noqa: BLE001 -- best-effort resolver invalidation
+        pass
+    try:
+        from core.inference.media_model_index import invalidate_index as invalidate_media_index
+        invalidate_media_index()
+    except Exception:  # noqa: BLE001 -- best-effort media index invalidation
+        pass
 
 
 def _reject_protected_or_invalid_target(
@@ -215,22 +327,197 @@ def _collect_other_hub_inodes(src_repo_real: Path) -> set[tuple[int, int]]:
     return referenced
 
 
-def _move_hf_repo_blocking(
-    src_repo: Path, dst_parent: Path, protected: set[str], leave_symlink: bool
-) -> tuple[Path, bool]:
+def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
+    conflict_detail = f"A file named '{dst_file.name}' already exists in the destination"
+    if src_file.is_symlink():
+        with _move_publish_lock:
+            if dst_file.exists() or dst_file.is_symlink():
+                raise HTTPException(status_code = 409, detail = conflict_detail)
+            os.rename(src_file, dst_file)
+        return
+    try:
+        os.link(src_file, dst_file)
+    except FileExistsError:
+        raise HTTPException(status_code = 409, detail = conflict_detail)
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            raise
+        if exc.errno in _NO_HARDLINK_ERRNOS:
+            with _move_publish_lock:
+                if dst_file.exists() or dst_file.is_symlink():
+                    raise HTTPException(status_code = 409, detail = conflict_detail)
+                os.rename(src_file, dst_file)
+            return
+        raise
+    try:
+        src_file.unlink()
+    except OSError:
+        dst_file.unlink(missing_ok = True)
+        raise
+
+
+def _publish_dir_no_replace(src_dir: Path, dst_dir: Path) -> None:
+    conflict_detail = f"A model folder named '{dst_dir.name}' already exists in the destination"
+    with _move_publish_lock:
+        if dst_dir.exists() or dst_dir.is_symlink():
+            raise HTTPException(status_code = 409, detail = conflict_detail)
+        try:
+            os.rename(src_dir, dst_dir)
+        except FileExistsError:
+            raise HTTPException(status_code = 409, detail = conflict_detail)
+        except OSError as exc:
+            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+                raise HTTPException(status_code = 409, detail = conflict_detail)
+            raise
+
+
+def _move_same_device_files_no_replace(pairs: list[tuple[Path, Path]]) -> None:
+    linked: list[tuple[Path, Path]] = []
+    use_rename_fallback = False
+    try:
+        for src_file, dst_file in pairs:
+            if src_file.is_symlink():
+                use_rename_fallback = True
+                break
+            try:
+                os.link(src_file, dst_file)
+            except FileExistsError:
+                raise HTTPException(
+                    status_code = 409,
+                    detail = f"A file named '{dst_file.name}' already exists in the destination",
+                )
+            except OSError as exc:
+                if exc.errno in _NO_HARDLINK_ERRNOS:
+                    use_rename_fallback = True
+                    break
+                raise
+            linked.append((src_file, dst_file))
+    except BaseException:
+        for _src, dst in linked:
+            dst.unlink(missing_ok = True)
+        raise
+
+    if use_rename_fallback:
+        for _src, dst in linked:
+            dst.unlink(missing_ok = True)
+        with _move_publish_lock:
+            for _src_file, dst_file in pairs:
+                if dst_file.exists() or dst_file.is_symlink():
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = f"A file named '{dst_file.name}' already exists in the destination",
+                    )
+            moved: list[tuple[Path, Path]] = []
+            try:
+                for src_file, dst_file in pairs:
+                    os.rename(src_file, dst_file)
+                    moved.append((src_file, dst_file))
+            except BaseException:
+                for orig_file, new_file in reversed(moved):
+                    try:
+                        if (new_file.exists() or new_file.is_symlink()) and not (
+                            orig_file.exists() or orig_file.is_symlink()
+                        ):
+                            os.rename(new_file, orig_file)
+                    except OSError:
+                        pass
+                raise
+        return
+
+    unlinked: list[tuple[Path, Path]] = []
+    try:
+        for src_file, dst_file in pairs:
+            src_file.unlink()
+            unlinked.append((src_file, dst_file))
+    except OSError:
+        for orig_file, new_file in reversed(unlinked):
+            try:
+                if not (orig_file.exists() or orig_file.is_symlink()):
+                    os.link(new_file, orig_file)
+            except OSError:
+                pass
+        for _src_file, dst_file in pairs:
+            try:
+                dst_file.unlink(missing_ok = True)
+            except OSError:
+                pass
+        raise
+
+
+def _prepare_move_plan(
+    row: LocalModelInfo, source_target: Path, dst_parent: Path, protected: set[str]
+) -> _MovePlan:
+    if not source_target.exists() and not source_target.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on device")
+    _reject_protected_or_invalid_target(source_target, dst_parent, protected)
+
+    if row.source == "hf_cache":
+        if not source_target.is_dir():
+            raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
+        dst_repo = dst_parent / source_target.name
+        if dst_repo.exists() or dst_repo.is_symlink():
+            raise HTTPException(
+                status_code = 409,
+                detail = f"A model folder named '{source_target.name}' already exists in the destination",
+            )
+        return _MovePlan(
+            kind = "hf_cache",
+            sources = (source_target,),
+            destinations = (dst_repo,),
+            same_device = False,
+        )
+
+    if source_target.is_dir():
+        dst_dir = dst_parent / source_target.name
+        if dst_dir.exists() or dst_dir.is_symlink():
+            raise HTTPException(
+                status_code = 409,
+                detail = f"A model folder named '{source_target.name}' already exists in the destination",
+            )
+        try:
+            same_device = os.stat(source_target).st_dev == os.stat(dst_parent).st_dev
+        except OSError:
+            same_device = False
+        return _MovePlan(
+            kind = "dir",
+            sources = (source_target,),
+            destinations = (dst_dir,),
+            same_device = same_device,
+        )
+
+    if source_target.is_file():
+        shards, _complete = colocated_split_shards(source_target)
+        sources = tuple(shards or [source_target])
+        destinations = tuple(dst_parent / shard.name for shard in sources)
+        for dst_file in destinations:
+            if dst_file.exists() or dst_file.is_symlink():
+                raise HTTPException(
+                    status_code = 409,
+                    detail = f"A file named '{dst_file.name}' already exists in the destination",
+                )
+        try:
+            same_device = os.stat(source_target.parent).st_dev == os.stat(dst_parent).st_dev
+        except OSError:
+            same_device = False
+        return _MovePlan(
+            kind = "files",
+            sources = sources,
+            destinations = destinations,
+            same_device = same_device,
+        )
+
+    raise HTTPException(status_code = 404, detail = "Model not found on device")
+
+
+def _stage_hf_repo_blocking(
+    src_repo: Path, dst_parent: Path
+) -> tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]:
     if not src_repo.exists() and not src_repo.is_symlink():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
-    _reject_protected_or_invalid_target(src_repo, dst_parent, protected)
     if not src_repo.is_dir():
         raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
 
     dst_repo = dst_parent / src_repo.name
-    if dst_repo.exists() or dst_repo.is_symlink():
-        raise HTTPException(
-            status_code = 409,
-            detail = f"A model folder named '{src_repo.name}' already exists in the destination",
-        )
-
     src_repo_real = src_repo.resolve()
     staging = dst_parent / f".unsloth-move-{src_repo.name}-{secrets.token_hex(6)}"
     staged_blob_by_inode: dict[tuple[int, int], str] = {}
@@ -331,11 +618,29 @@ def _move_hf_repo_blocking(
                 shutil.copytree(entry, dst_entry, symlinks = True)
             elif entry.is_file():
                 shutil.copy2(entry, dst_entry)
-
-        os.replace(staging, dst_repo)
     except BaseException:
         shutil.rmtree(staging, ignore_errors = True)
         raise
+
+    return staging, dst_repo, src_repo_real, external_blobs_to_check
+
+
+def _commit_hf_repo_blocking(
+    src_repo: Path,
+    staging: Path,
+    dst_repo: Path,
+    src_repo_real: Path,
+    external_blobs_to_check: list[tuple[Path, tuple[int, int]]],
+    protected: set[str],
+    leave_symlink: bool,
+) -> tuple[Path, bool]:
+    if not src_repo.exists() and not src_repo.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on device")
+    _reject_protected_or_invalid_target(src_repo, dst_repo.parent, protected)
+    if not src_repo.is_dir():
+        raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
+
+    _publish_dir_no_replace(staging, dst_repo)
 
     if external_blobs_to_check:
         still_referenced = _collect_other_hub_inodes(src_repo_real)
@@ -354,98 +659,119 @@ def _move_hf_repo_blocking(
     return dst_repo, symlink_created
 
 
-def _move_file_to_dest(src_file: Path, dst_file: Path) -> None:
+def _stage_dir_blocking(src_target: Path, dst_parent: Path) -> Path:
+    if not src_target.exists() and not src_target.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on device")
+    staging = dst_parent / f".unsloth-move-{src_target.name}-{secrets.token_hex(6)}"
     try:
-        if os.stat(src_file.parent).st_dev == os.stat(dst_file.parent).st_dev:
-            os.replace(src_file, dst_file)
-            return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-    staging = dst_file.parent / f".unsloth-move-{src_file.name}-{secrets.token_hex(6)}"
-    try:
-        shutil.copy2(src_file, staging)
-        os.replace(staging, dst_file)
+        shutil.copytree(src_target, staging, symlinks = True)
     except BaseException:
-        staging.unlink(missing_ok = True)
+        shutil.rmtree(staging, ignore_errors = True)
         raise
-    src_file.unlink()
+    return staging
 
 
-def _move_local_artifact_blocking(
-    src_target: Path, dst_parent: Path, protected: set[str], leave_symlink: bool
+def _commit_same_device_dir_blocking(
+    src_target: Path, dst_dir: Path, protected: set[str], leave_symlink: bool
 ) -> tuple[Path, bool]:
     if not src_target.exists() and not src_target.is_symlink():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
-    _reject_protected_or_invalid_target(src_target, dst_parent, protected)
+    _reject_protected_or_invalid_target(src_target, dst_dir.parent, protected)
+    _publish_dir_no_replace(src_target, dst_dir)
 
-    if src_target.is_dir():
-        dst_dir = dst_parent / src_target.name
-        if dst_dir.exists() or dst_dir.is_symlink():
-            raise HTTPException(
-                status_code = 409,
-                detail = f"A model folder named '{src_target.name}' already exists in the destination",
-            )
-        moved_via_replace = False
-        try:
-            if os.stat(src_target).st_dev == os.stat(dst_parent).st_dev:
-                os.replace(src_target, dst_dir)
-                moved_via_replace = True
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-        if not moved_via_replace:
-            staging = dst_parent / f".unsloth-move-{src_target.name}-{secrets.token_hex(6)}"
-            try:
-                shutil.copytree(src_target, staging, symlinks = True)
-                os.replace(staging, dst_dir)
-            except BaseException:
-                shutil.rmtree(staging, ignore_errors = True)
-                raise
-            shutil.rmtree(src_target)
+    symlink_created = False
+    if leave_symlink:
+        os.symlink(dst_dir.resolve(), src_target, target_is_directory = True)
+        symlink_created = True
+    else:
+        _prune_empty_parents(src_target.parent, protected)
+    return dst_dir, symlink_created
 
-        symlink_created = False
-        if leave_symlink:
-            os.symlink(dst_dir.resolve(), src_target, target_is_directory = True)
-            symlink_created = True
-        else:
-            _prune_empty_parents(src_target.parent, protected)
-        return dst_dir, symlink_created
 
-    if src_target.is_file():
-        shards, _complete = colocated_split_shards(src_target)
-        sources = shards or [src_target]
-        pairs = [(shard, dst_parent / shard.name) for shard in sources]
-        for _src, dst_file in pairs:
-            if dst_file.exists() or dst_file.is_symlink():
-                raise HTTPException(
-                    status_code = 409,
-                    detail = f"A file named '{dst_file.name}' already exists in the destination",
-                )
-        moved_pairs: list[tuple[Path, Path]] = []
-        try:
-            for src_file, dst_file in pairs:
-                _move_file_to_dest(src_file, dst_file)
-                moved_pairs.append((src_file, dst_file))
-        except BaseException:
-            for orig_file, new_file in reversed(moved_pairs):
-                if new_file.exists() and not orig_file.exists():
-                    try:
-                        _move_file_to_dest(new_file, orig_file)
-                    except OSError:
-                        pass
-            raise
+def _commit_staged_dir_blocking(
+    src_target: Path, staging: Path, dst_dir: Path, protected: set[str], leave_symlink: bool
+) -> tuple[Path, bool]:
+    if not src_target.exists() and not src_target.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on device")
+    _reject_protected_or_invalid_target(src_target, dst_dir.parent, protected)
+    _publish_dir_no_replace(staging, dst_dir)
+    shutil.rmtree(src_target)
 
-        symlink_created = False
-        if leave_symlink:
-            for orig_file, new_file in pairs:
-                os.symlink(new_file.resolve(), orig_file)
-            symlink_created = True
-        else:
-            _prune_empty_parents(src_target.parent, protected)
-        return dst_parent / src_target.name, symlink_created
+    symlink_created = False
+    if leave_symlink:
+        os.symlink(dst_dir.resolve(), src_target, target_is_directory = True)
+        symlink_created = True
+    else:
+        _prune_empty_parents(src_target.parent, protected)
+    return dst_dir, symlink_created
 
-    raise HTTPException(status_code = 404, detail = "Model not found on device")
+
+def _stage_files_blocking(
+    pairs: tuple[tuple[Path, Path], ...], dst_parent: Path
+) -> list[tuple[Path, Path, Path]]:
+    staged: list[tuple[Path, Path, Path]] = []
+    try:
+        for src_file, dst_file in pairs:
+            if not src_file.exists() and not src_file.is_symlink():
+                raise HTTPException(status_code = 404, detail = "Model not found on device")
+            staging_file = dst_parent / f".unsloth-move-{src_file.name}-{secrets.token_hex(6)}"
+            shutil.copy2(src_file, staging_file)
+            staged.append((src_file, staging_file, dst_file))
+    except BaseException:
+        for _src_file, staging_file, _dst_file in staged:
+            staging_file.unlink(missing_ok = True)
+        raise
+    return staged
+
+
+def _commit_same_device_files_blocking(
+    pairs: tuple[tuple[Path, Path], ...], protected: set[str], leave_symlink: bool
+) -> tuple[Path, bool]:
+    for src_file, _dst_file in pairs:
+        if not src_file.exists() and not src_file.is_symlink():
+            raise HTTPException(status_code = 404, detail = "Model not found on device")
+    _reject_protected_or_invalid_target(pairs[0][0], pairs[0][1].parent, protected)
+    _move_same_device_files_no_replace(list(pairs))
+
+    symlink_created = False
+    if leave_symlink:
+        for orig_file, new_file in pairs:
+            os.symlink(new_file.resolve(), orig_file)
+        symlink_created = True
+    else:
+        _prune_empty_parents(pairs[0][0].parent, protected)
+    return pairs[0][1], symlink_created
+
+
+def _commit_staged_files_blocking(
+    staged: list[tuple[Path, Path, Path]], protected: set[str], leave_symlink: bool
+) -> tuple[Path, bool]:
+    for src_file, _staging_file, _dst_file in staged:
+        if not src_file.exists() and not src_file.is_symlink():
+            raise HTTPException(status_code = 404, detail = "Model not found on device")
+    _reject_protected_or_invalid_target(staged[0][0], staged[0][2].parent, protected)
+
+    published: list[Path] = []
+    try:
+        for _src_file, staging_file, dst_file in staged:
+            _publish_file_no_replace(staging_file, dst_file)
+            published.append(dst_file)
+    except BaseException:
+        for dst_file in reversed(published):
+            dst_file.unlink(missing_ok = True)
+        raise
+
+    for src_file, _staging_file, _dst_file in staged:
+        src_file.unlink()
+
+    symlink_created = False
+    if leave_symlink:
+        for orig_file, _staging_file, new_file in staged:
+            os.symlink(new_file.resolve(), orig_file)
+        symlink_created = True
+    else:
+        _prune_empty_parents(staged[0][0].parent, protected)
+    return staged[0][2], symlink_created
 
 
 async def move_local_model_response(
@@ -465,6 +791,7 @@ async def move_local_model_response(
 
     dst_parent = await asyncio.to_thread(_validate_destination_dir, destination_dir, custom_folders)
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
+    plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
     spellings_list = [
         row.path,
@@ -472,74 +799,130 @@ async def move_local_model_response(
         str(source_target),
         os.path.realpath(str(source_target)),
     ]
+    for src in plan.sources:
+        spellings_list.extend([str(src), os.path.realpath(str(src))])
     if row.model_id:
         spellings_list.append(row.model_id)
     spellings = tuple(dict.fromkeys(spellings_list))
 
-    try:
-        blocks = await asyncio.to_thread(_check_load_guards, spellings)
-    except Exception as e:
-        logger.warning("Load-state verification failed for model move: %s", scrub_paths(e))
-        raise HTTPException(status_code = 503, detail = deletion._LOAD_STATE_UNVERIFIABLE_DETAIL)
-    if blocks:
-        raise HTTPException(status_code = 409, detail = blocks)
-
     reserved_repo_key: Optional[str] = None
-    if row.source == "hf_cache" and row.model_id:
-        reserved_repo_key = await asyncio.to_thread(
-            resolve_cached_repo_id_case, row.model_id, repo_type = "model"
-        )
-        if not downloads.registry.begin_delete(reserved_repo_key, None):
-            raise HTTPException(
-                status_code = 409,
-                detail = "Cancel active downloads for this model before moving",
-            )
+    staged_hf: Optional[tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]] = None
+    staged_dir: Optional[Path] = None
+    staged_files: Optional[list[tuple[Path, Path, Path]]] = None
+    invalidated = False
+    use_same_device = plan.same_device
+    pairs = tuple(zip(plan.sources, plan.destinations))
 
-    try:
-        # Re-check after download reservation closes the race against a concurrently starting load.
-        try:
-            blocks = await asyncio.to_thread(_check_load_guards, spellings)
-        except Exception as e:
-            logger.warning("Load-state recheck failed for model move: %s", scrub_paths(e))
-            raise HTTPException(status_code = 503, detail = deletion._LOAD_STATE_UNVERIFIABLE_DETAIL)
-        if blocks:
-            raise HTTPException(status_code = 409, detail = blocks)
+    with _reserve_move_paths((*plan.sources, *plan.destinations)):
+        await _recheck_load_guards(spellings, context = "verification")
 
-        if row.source == "hf_cache":
-            dst_path, symlink_created = await asyncio.to_thread(
-                _move_hf_repo_blocking,
-                source_target,
-                dst_parent,
-                protected,
-                leave_symlink,
+        if row.source == "hf_cache" and row.model_id:
+            candidate_key = await asyncio.to_thread(
+                resolve_cached_repo_id_case, row.model_id, repo_type = "model"
             )
-        else:
-            dst_path, symlink_created = await asyncio.to_thread(
-                _move_local_artifact_blocking,
-                source_target,
-                dst_parent,
-                protected,
-                leave_symlink,
-            )
-    except HTTPException:
-        raise
-    except OSError as e:
-        logger.error("Failed to move %s: %s", scrub_paths(str(source_target)), scrub_paths(e))
-        raise HTTPException(status_code = 500, detail = "Failed to move the model files")
-    finally:
-        if reserved_repo_key is not None:
-            downloads.registry.end_delete(reserved_repo_key, None)
-        cache_inventory.invalidate_hf_cache_scans()
+            if not downloads.registry.begin_delete(candidate_key, None):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "Cancel active downloads for this model before moving",
+                )
+            reserved_repo_key = candidate_key
+
         try:
-            from core.inference.local_model_resolver import invalidate_index
-            invalidate_index()
-        except Exception:  # noqa: BLE001 -- best-effort resolver invalidation
-            pass
-        try:
-            from core.inference.media_model_index import invalidate_index as invalidate_media_index
-            invalidate_media_index()
-        except Exception:  # noqa: BLE001 -- best-effort media index invalidation
-            pass
+            while True:
+                if plan.kind == "hf_cache":
+                    staged_hf = await asyncio.to_thread(
+                        _stage_hf_repo_blocking, source_target, dst_parent
+                    )
+                elif plan.kind == "dir" and not use_same_device:
+                    staged_dir = await asyncio.to_thread(
+                        _stage_dir_blocking, source_target, dst_parent
+                    )
+                elif plan.kind == "files" and not use_same_device:
+                    staged_files = await asyncio.to_thread(
+                        _stage_files_blocking, pairs, dst_parent
+                    )
+
+                try:
+                    # Hold inference load gates across the final check, atomic commit, and index invalidation
+                    # so no loader can open source paths that are about to be renamed or removed.
+                    async with _hold_model_load_gates():
+                        await _recheck_load_guards(spellings, context = "recheck")
+
+                        if plan.kind == "hf_cache":
+                            assert staged_hf is not None
+                            staging, dst_repo, src_repo_real, external_blobs = staged_hf
+                            dst_path, symlink_created = await asyncio.to_thread(
+                                _commit_hf_repo_blocking,
+                                source_target,
+                                staging,
+                                dst_repo,
+                                src_repo_real,
+                                external_blobs,
+                                protected,
+                                leave_symlink,
+                            )
+                        elif plan.kind == "dir":
+                            if use_same_device:
+                                dst_path, symlink_created = await asyncio.to_thread(
+                                    _commit_same_device_dir_blocking,
+                                    source_target,
+                                    dst_parent / source_target.name,
+                                    protected,
+                                    leave_symlink,
+                                )
+                            else:
+                                assert staged_dir is not None
+                                dst_path, symlink_created = await asyncio.to_thread(
+                                    _commit_staged_dir_blocking,
+                                    source_target,
+                                    staged_dir,
+                                    dst_parent / source_target.name,
+                                    protected,
+                                    leave_symlink,
+                                )
+                        else:
+                            if use_same_device:
+                                dst_path, symlink_created = await asyncio.to_thread(
+                                    _commit_same_device_files_blocking,
+                                    pairs,
+                                    protected,
+                                    leave_symlink,
+                                )
+                            else:
+                                assert staged_files is not None
+                                dst_path, symlink_created = await asyncio.to_thread(
+                                    _commit_staged_files_blocking,
+                                    staged_files,
+                                    protected,
+                                    leave_symlink,
+                                )
+                        _invalidate_model_indexes()
+                        invalidated = True
+                        break
+                except OSError as exc:
+                    if exc.errno == errno.EXDEV and use_same_device:
+                        use_same_device = False
+                        continue
+                    raise
+        except HTTPException:
+            raise
+        except OSError as e:
+            logger.error("Failed to move %s: %s", scrub_paths(str(source_target)), scrub_paths(e))
+            raise HTTPException(status_code = 500, detail = "Failed to move the model files")
+        finally:
+            if staged_hf is not None:
+                staging_path = staged_hf[0]
+                if staging_path.exists() or staging_path.is_symlink():
+                    shutil.rmtree(staging_path, ignore_errors = True)
+            if staged_dir is not None and (staged_dir.exists() or staged_dir.is_symlink()):
+                shutil.rmtree(staged_dir, ignore_errors = True)
+            if staged_files is not None:
+                for _src, staging_file, _dst in staged_files:
+                    staging_file.unlink(missing_ok = True)
+            if reserved_repo_key is not None:
+                downloads.registry.end_delete(reserved_repo_key, None)
+            if not invalidated:
+                _invalidate_model_indexes()
 
     return MoveLocalModelResponse(
         status = "moved",
