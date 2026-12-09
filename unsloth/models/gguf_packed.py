@@ -4457,8 +4457,8 @@ def _gguf_param_names(header, config):
 
 
 def _load_holds(model, dtype):
-    """(param name, ggml type, shape) -> "packed" | "float32" | "dtype": how the packed load holds a tensor of the
-    meta `model`, or None when the parameter is not found. Mirrors `_replace_with_packed_modules_factory` (exact
+    """(param name, ggml type, shape) -> "packed" | "float32" | "dtype" | "discarded": how the packed load holds a
+    tensor of the meta `model` (None: unresolved). Mirrors `_replace_with_packed_modules_factory` (exact
     nn.Linear / nn.Embedding and 3-D expert stacks stay packed) and `_keep_float32_casts`."""
     import re
 
@@ -4481,14 +4481,22 @@ def _load_holds(model, dtype):
     kernel = _UnslothGgufKernel()
     expert_suffixes = (".experts.gate_up_proj", ".experts.down_proj", ".experts.up_proj")
 
+    def resolve(name):
+        if name in modules:
+            return name
+        match = re.search(r"\blayers\.\d+\..*", name)
+        candidates = by_layer_path.get(match.group(0), []) if match is not None else []
+        return candidates[0] if len(candidates) == 1 else None
+
     def holds(param, ggml_type, shape):
         module_name, _, leaf = param.rpartition(".")
-        if module_name not in modules:
-            match = re.search(r"\blayers\.\d+\..*", module_name)
-            candidates = by_layer_path.get(match.group(0), []) if match is not None else []
-            if len(candidates) != 1:
-                return None
-            module_name = candidates[0]
+        resolved = resolve(module_name)
+        if resolved is None or not hasattr(modules[resolved], leaf):
+            # The parent exists but this parameter does not (Gemma 4's KV-shared layers have no k/v projections or
+            # norms): the load discards the tensor.
+            parent = module_name if resolved is not None else module_name.rpartition(".")[0]
+            return "discarded" if resolve(parent) is not None else None
+        module_name = resolved
         module = modules[module_name]
         full = f"{module_name}.{leaf}"
         if int(ggml_type) in _UNPACKED_TYPES:
@@ -4538,7 +4546,9 @@ def gguf_layer_bytes(
                 if holds is None or info.name not in params
                 else holds(params[info.name], info.ggml_type, info.shape)
             )
-            if info.name in dense or held == "dtype":
+            if held == "discarded":
+                size = 0
+            elif info.name in dense or held == "dtype":
                 size = math.prod(info.shape) * dtype_size
                 if model is not None and info.name in scaled:
                     # The load folds the scale in after the load: the packed source is live until then.
@@ -4767,7 +4777,10 @@ def gguf_packed_block_swap_plan_kwargs(
         model_name, gguf_file, config, dtype, hub_kwargs, for_device_map = False
     )
     out = {"model": model, "hf_quantizer": sizes}
-    if gguf_packed_disk_reason(paths) is None:
+    if (
+        gguf_packed_disk_reason(_gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {})))
+        is None
+    ):
         # Layers host RAM cannot hold go to the disk tier at load, read in place from the GGUF: no host RAM cap here.
         return out
     # No disk tier for this load (gguf_packed_no_disk_spill): size the count against host RAM at plan time, not
@@ -5250,7 +5263,7 @@ def _dequantize_gguf_rows(
     scale = None,
 ):
     # Chunks decode where the blocks are and are copied into `device`: only one chunk is on the card at a time.
-    # A GGUF weight scale is folded in float32 per chunk, so no whole float32 table is ever live.
+    # A GGUF weight scale is folded into the float32 chunk in place: one float32 chunk is live, never the table.
     out = torch.empty((rows, cols), dtype = dtype, device = packed.device if device is None else device)
     if scale is not None:
         scale = scale.to(packed.device).reshape(())
@@ -5263,7 +5276,9 @@ def _dequantize_gguf_rows(
             (stop - start, cols),
             dtype if scale is None else torch.float32,
         )
-        out[start:stop] = chunk if scale is None else chunk * scale
+        if scale is not None:
+            chunk.mul_(scale)
+        out[start:stop] = chunk
     return out
 
 

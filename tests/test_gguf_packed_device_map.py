@@ -318,3 +318,47 @@ def test_per_layer_projection_norm_follows_its_embedding_table():
         "lm_head": 1,
     }
     assert loader_utils._colocate_per_layer_inputs("sequential") == "sequential"
+
+
+def test_tensors_the_load_discards_cost_nothing(tmp_path):
+    """Gemma 4's KV-shared layers have no k/v projections; the GGUF still carries them and the load drops them.
+    Charged anyway, they refused a split the model fits."""
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import _SHAPES, _TYPES, ref
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_device_map
+
+    folder, config = _gguf_folder(tmp_path)
+    path = str(tmp_path / "tiny.gguf")
+    model = _meta_llama(folder, config)
+    charged = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    shared = range(_LAYERS // 2, _LAYERS)
+    for i in shared:
+        del model.model.layers[i].self_attn.k_proj, model.model.layers[i].self_attn.v_proj
+    held = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    kv = sum(
+        ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES[n]], _SHAPES[n][1]) * _SHAPES[n][0]
+        for n in ("attn_k", "attn_v")
+    )
+    assert all(charged[i] - held[i] == (kv if i in shared else 0) for i in range(_LAYERS))
+
+    fits = plan_device_map(
+        model,
+        max_memory = {0: 1 << 40, 1: 1 << 40},
+        hf_quantizer = gp.GgufPackedPlannerSizes(model, held, torch.bfloat16),
+        **_PLANNER_KWARGS,
+    ).total_weight_bytes
+    budget = {0: fits // 2 + kv, 1: fits // 2 + kv}
+    with pytest.raises(DeviceMapInfeasible):
+        plan_device_map(
+            model,
+            max_memory = budget,
+            hf_quantizer = gp.GgufPackedPlannerSizes(model, charged, torch.bfloat16),
+            **_PLANNER_KWARGS,
+        )
+    plan = plan_device_map(
+        model,
+        max_memory = budget,
+        hf_quantizer = gp.GgufPackedPlannerSizes(model, held, torch.bfloat16),
+        **_PLANNER_KWARGS,
+    )
+    assert set(plan.device_map.values()) == {0, 1}
