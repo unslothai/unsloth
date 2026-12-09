@@ -1480,6 +1480,43 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
     assert not tmp_path.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "process groups")
+def test_a_reward_stuck_at_import_goes_when_its_host_does(tmp_path):
+    import subprocess
+
+    from core.training import reward_worker_main as worker_main
+
+    source = Path(worker_main.__file__).read_text(encoding = "utf-8")
+    (tmp_path / "worker.py").write_text(
+        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0").replace(
+            "WATCHDOG_GRACE_SECONDS = 5.0", "WATCHDOG_GRACE_SECONDS = 1.0"
+        )
+    )
+    hang = "import time\ntime.sleep(600)\ndef reward(completions, **kw):\n    return [0.0]\n"
+    (tmp_path / "alive").write_text("{}")
+    (tmp_path / "rewards.json").write_text(
+        json.dumps({"specs": [{"name": "hang", "code": hang, "entry": "reward"}]})
+    )
+    proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
+    try:
+        assert proc.wait(timeout = 30) == 0
+    finally:
+        proc.kill()
+    assert not tmp_path.exists()
+
+
+def test_a_heartbeat_the_reward_swapped_for_a_link_counts_as_a_dead_host(tmp_path):
+    from core.training import reward_worker_main as worker_main
+
+    fresh = tmp_path / "kept-fresh"
+    fresh.write_text("{}")
+    (tmp_path / "alive").symlink_to(fresh)
+    assert worker_main._host_quiet(str(tmp_path / "alive")) is None
+    (tmp_path / "alive").unlink()
+    (tmp_path / "alive").write_text("{}")
+    assert worker_main._host_quiet(str(tmp_path / "alive")) < 5
+
+
 def test_try_it_scores_a_reply_turn_with_the_prefill_training_scores():
     from core.training.rewards import PREFILL_COLUMN
     _, completions, _ = python_rewards.reward_call_inputs(

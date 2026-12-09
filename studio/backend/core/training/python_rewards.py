@@ -479,6 +479,8 @@ class RewardWorker:
                     popen_kwargs["pass_fds"] = tuple(self._prepared.pass_fds)
             self._proc = os_sandbox.spawn_prepared_launch(self._prepared, **popen_kwargs)
             self._job = _windows_job(self._proc)
+            # From spawn, not ready: loading can outlast the worker's host watchdog.
+            threading.Thread(target = self._heartbeat, daemon = True).start()
             # Only now: the worker waits for this before it runs any reward code.
             _worker_io.put(
                 os.path.join(self._workdir, "rewards.json"),
@@ -503,7 +505,6 @@ class RewardWorker:
             raise PythonRewardError(
                 "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
             )
-        threading.Thread(target = self._heartbeat, daemon = True).start()
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.isolation)
         return self

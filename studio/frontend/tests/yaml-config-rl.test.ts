@@ -133,6 +133,35 @@ test("a GRPO YAML with the reasoning format and no warm-up count gets the notebo
   );
 });
 
+test("a YAML that names the reasoning format but not its prompt or rewards gets that format's", () => {
+  const on = parseYamlRlSettings(
+    "rl:\n  objective: grpo\n  reasoning_format: true\n",
+  );
+  assert.match(on.grpoSystemPrompt ?? "", /<start_working_out>/);
+  assert.deepEqual(
+    on.grpoRewards?.map((r) => r.name),
+    ["solution-format", "solution-numeric"],
+  );
+  const off = parseYamlRlSettings(
+    "rl:\n  objective: grpo\n  reasoning_format: false\n",
+  );
+  assert.match(off.grpoSystemPrompt ?? "", /<reasoning>/);
+  assert.deepEqual(
+    off.grpoRewards?.map((r) => r.name),
+    ["strict-xml-format", "exact-answer"],
+  );
+  // What the file does say wins.
+  const own = parseYamlRlSettings(
+    "rl:\n  objective: grpo\n  reasoning_format: true\n  system_prompt: mine\n  rewards:\n    - name: exact-answer\n",
+  );
+  assert.equal(own.grpoSystemPrompt, "mine");
+  assert.deepEqual(own.grpoRewards, [{ name: "exact-answer", weight: 1 }]);
+  // No format key: nothing changes.
+  const none = parseYamlRlSettings("rl:\n  objective: grpo\n");
+  assert.equal(none.grpoSystemPrompt, undefined);
+  assert.equal(none.grpoRewards, undefined);
+});
+
 test("an imported warm-up count outside the backend's range is dropped", () => {
   const yaml = (steps: string) =>
     `training:\n  max_seq_length: 2048\nrl:\n  objective: grpo\n  reasoning_format: true\n  format_warmup_steps: ${steps}\n`;
