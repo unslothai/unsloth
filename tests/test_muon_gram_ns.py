@@ -8,6 +8,7 @@ oracle error within the direct bfloat16 path's own."""
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -502,3 +503,31 @@ def test_second_operand_products_store_symmetric_tiles():
     B = (R.float() @ R.float()).half()
     out = kernel.sym_gram(B, R, alpha = 1.0, beta = 0.5, W = R)
     assert torch.equal(out, out.mT)
+
+
+def test_small_cross_terms_keep_the_weak_rows_sign(monkeypatch):
+    """Strong rows of ones and weak rows ~5e-5 of them: unscaled, the cross terms of R, B and Q fall into float16's
+    subnormals and the weak rows' update flips sign."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    X = torch.full((1, 64, 384), 5e-5, dtype = torch.float64)
+    X[:, :32] = 1
+    X = (X / torch.linalg.vector_norm(X)).to(torch.bfloat16)
+    ref = _ns64(X)
+    out = kernel.gram_newton_schulz_sym([X.clone()], CO, (3, 2)).double()
+    weak, weak_ref = out[:, 32:], ref[:, 32:]
+    assert torch.sign(weak).eq(torch.sign(weak_ref)).all()
+    assert (weak - weak_ref).norm() / weak_ref.norm() < 0.1
+
+
+def test_full_float16_accumulation_takes_the_direct_path(monkeypatch):
+    M = _load()
+    _cuda_like(monkeypatch, M)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
+    assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+    monkeypatch.setattr(
+        torch.backends.cuda, "matmul", types.SimpleNamespace(allow_fp16_accumulation = True)
+    )
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 5, CO)

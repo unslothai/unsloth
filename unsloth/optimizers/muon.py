@@ -614,6 +614,9 @@ def _use_gram_gpu(
     these kernels could round differently per rank."""
     if not 0 < ns_steps <= _GRAM_GPU_MAX_STEPS or _compiling():
         return False
+    # A full float16 accumulation setting would reach the float16 Q @ Y of a bfloat16 step.
+    if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+        return False
     if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return False
     if not _gram_gpu_coefficients_ok(ns_coefficients):

@@ -204,6 +204,9 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
 # The float16 stack is held times this power of two (exact), so entries far below the largest stay out of float16's
 # subnormal range; the m x n products stay below ~50x of it (Q's gain over a block times the stack's spectral norm).
 _GRAM_SCALE = 512.0
+# The m x m matrices (R, B, T, Q) are held times this power of two, so their small cross terms stay out of float16's
+# subnormal range; the largest (Q, gain <= ~41 over a block) stays below 41 * 256 ~ 10.5k.
+_GRAM_SQ_SCALE = 256.0
 
 
 def gram_newton_schulz_sym(
@@ -235,8 +238,8 @@ def gram_newton_schulz_sym(
         del Y
         return X
     try:
-        R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
-        B = sym_gram(R, R, alpha = c, beta = b)
+        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+        B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
     except BaseException:
         _drop_tuner_args()
         box.append(X)
@@ -249,21 +252,22 @@ def gram_newton_schulz_sym(
             for step in range(steps):
                 if index or step:
                     if step == 0:
-                        R = sym_gram(Y, alpha = _GRAM_SCALE**-2)
-                    B = sym_gram(R, R, alpha = c, beta = b)
+                        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+                    B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
                 if step + 1 < steps:
-                    T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
+                    T = sym_gram(B, R, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = R)  # P R = a R + B R
                     R = None  # one square buffer fewer at the peak
-                    R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
+                    R = sym_gram(B, T, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = T)  # P R P
                     T = None
                 if Q is None:
                     Q = B
-                    Q.diagonal(dim1 = -2, dim2 = -1).add_(a)
+                    Q.diagonal(dim1 = -2, dim2 = -1).add_(a * _GRAM_SQ_SCALE)
                 else:
-                    Q = sym_gram(B, Q, alpha = 1.0, beta = a, W = Q)  # P Q = a Q + B Q
+                    Q = sym_gram(B, Q, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = Q)  # P Q = a Q + B Q
                 B = None
             R = None
-            Y = torch.bmm(Q, Y)
+            # beta = 0 ignores the input; alpha unscales Q in the float32 epilogue, before the float16 store.
+            Y = torch.baddbmm(Y, Q, Y, beta = 0, alpha = 1 / _GRAM_SQ_SCALE)
             Q = None
             first = False
     except torch.cuda.OutOfMemoryError as exc:
