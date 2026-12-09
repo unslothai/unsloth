@@ -11762,7 +11762,7 @@ def _loaded_satisfies(requested: str) -> bool:
         return (getattr(llama_backend, "hf_variant", None) or "").lower() == variant.lower()
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
-    if not active:
+    if not active or not _managed_engine_alive(backend):
         return False
     matches = _matches_any(
         base, [active, public_model_id(active), getattr(backend, "_openai_advertised_id", None)]
@@ -42439,23 +42439,32 @@ def _active_mlx_backend():
     return None
 
 
+def _managed_engine_alive(backend) -> bool:
+    """False only for a server engine whose process has exited; nothing else is judged."""
+    engine = getattr(backend, "_managed_engine", None)
+    if engine is None:
+        return True
+    try:
+        return bool(engine.alive())
+    except Exception:
+        return False
+
+
 def _managed_engine_gguf_entry(backend) -> Optional[dict]:
     name = getattr(backend, "active_model_name", None)
     models = getattr(backend, "models", None)
-    engine = getattr(backend, "_managed_engine", None)
-    if not name or not isinstance(models, dict) or engine is None:
+    if (
+        not name
+        or not isinstance(models, dict)
+        or getattr(backend, "_managed_engine", None) is None
+    ):
         return None
     entry = models.get(name) or {}
     if not is_managed_engine(entry.get("engine")):
         return None
     if not (entry.get("gguf_variant") or entry.get("gguf_hf_repo")):
         return None
-    try:
-        if not engine.alive():
-            return None
-    except Exception:
-        return None
-    return entry
+    return entry if _managed_engine_alive(backend) else None
 
 
 def _managed_engine_gguf_variant(backend) -> Optional[str]:

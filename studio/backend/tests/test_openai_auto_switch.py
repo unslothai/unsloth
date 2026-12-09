@@ -13624,9 +13624,14 @@ def test_another_quant_than_the_server_engine_serves_still_switches(monkeypatch)
     assert len(rec.calls) == 1
 
 
-def test_a_dead_server_engine_does_not_count_as_serving(monkeypatch):
-    rec = _wire_strata(monkeypatch, _StrataOrchestrator(alive = False))
-    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+@pytest.mark.parametrize("active", [_STRATA_REPO, _STRATA_SNAPSHOT])
+def test_a_dead_server_engine_does_not_count_as_serving(monkeypatch, name, active):
+    orchestrator = _StrataOrchestrator(active = active, alive = False)
+    orchestrator._openai_advertised_id = _STRATA_REPO
+    rec = _wire_strata(monkeypatch, orchestrator)
+    assert not inference_route._loaded_identity_satisfies(name)
+    _run_hook(name)
     assert len(rec.calls) == 1
 
 
