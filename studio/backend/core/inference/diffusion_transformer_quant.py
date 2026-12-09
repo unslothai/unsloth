@@ -654,8 +654,13 @@ def exclude_tokens_for_scheme(
             family_tokens = tuple(t for t in family_tokens if t not in runtime)
         return _INT8_EXCLUDE_NAME_TOKENS + family_tokens + every_scheme
     if scheme == TQ_FP8:
-        return every_scheme + _FP8_FAMILY_EXCLUDE_NAME_TOKENS.get(key, ())
+        return every_scheme + fp8_accuracy_exclude_tokens(family)
     return every_scheme
+
+
+def fp8_accuracy_exclude_tokens(family: Optional[str]) -> tuple[str, ...]:
+    """The family's fp8-only keep-list: accuracy, not crash safety, so a file quantising them still runs."""
+    return _FP8_FAMILY_EXCLUDE_NAME_TOKENS.get(str(family or "").strip().lower(), ())
 
 
 _SCHEME_DIVISIBLE: dict[str, int] = {TQ_FP8: 16, TQ_NVFP4: 16, TQ_MXFP8: 32}

@@ -96,9 +96,63 @@ def test_other_families_fp8_unchanged():
         assert not set(KEEP) & set(tq.exclude_tokens_for_scheme("fp8", family)), family
 
 
-def test_stale_hosted_fp8_file_is_refused():
-    """Its exclude list ([]) does not cover the keep-list, so the loader quantises the bf16 weights instead."""
-    assert not set(tq.exclude_tokens_for_scheme("fp8", FAMILY)) <= set(HOSTED_FP8)
+def _hosted_fp8(excludes):
+    # The hosted unsloth/FLUX.2-klein-4B-FP8.safetensors header, read off the Hub.
+    from core.inference.diffusion_prequant import PREQUANT_FORMAT
+    return {
+        "format": PREQUANT_FORMAT,
+        "metadata": {
+            "scheme": "fp8",
+            "base_model_id": "black-forest-labs/FLUX.2-klein-4B",
+            "min_features": 512,
+            "exclude_name_tokens": list(excludes),
+            "family": FAMILY,
+            "quantized_param_count": 106,
+            "fp8_granularity": "per_row",
+            "fast_accum": False,
+        },
+    }
+
+
+def _validate(
+    ckpt,
+    offline,
+    monkeypatch,
+    scheme = "fp8",
+):
+    import core.inference.diffusion_prequant as pq
+    monkeypatch.setattr(pq, "hub_offline", lambda: offline)
+    return pq._validate_checkpoint(
+        ckpt,
+        scheme,
+        "black-forest-labs/FLUX.2-klein-4B",
+        None,
+        min_features = 512,
+        metadata_only = True,
+    )
+
+
+def test_stale_hosted_fp8_file_is_refused_online(monkeypatch):
+    """Online the loader quantises the bf16 weights instead of the file built before the keep-list."""
+    assert not _validate(_hosted_fp8(HOSTED_FP8), False, monkeypatch)
+    assert _validate(_hosted_fp8(KEEP), False, monkeypatch)  # a rebuilt file loads
+
+
+def test_stale_hosted_fp8_file_still_loads_offline(monkeypatch):
+    """Offline the dense shards may be absent: the older build runs as it did before, never a failed load."""
+    assert _validate(_hosted_fp8(HOSTED_FP8), True, monkeypatch)
+
+
+def test_offline_leniency_covers_only_the_fp8_keep_list(monkeypatch):
+    stale = _hosted_fp8(HOSTED_FP8)
+    stale["metadata"]["family"] = (
+        "flux.3-klein"  # its all-scheme exclusions guard more than accuracy
+    )
+    assert not _validate(stale, True, monkeypatch)
+    int8 = _hosted_fp8(["norm"])
+    int8["metadata"]["scheme"] = "int8"
+    del int8["metadata"]["fp8_granularity"]
+    assert not _validate(int8, True, monkeypatch, scheme = "int8")
 
 
 @pytest.mark.parametrize("cap", [(8, 6), (8, 9), (9, 0), (10, 0), (12, 0)])
