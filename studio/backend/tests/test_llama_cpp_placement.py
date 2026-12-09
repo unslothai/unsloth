@@ -7699,6 +7699,36 @@ def test_a_real_vram_cap_still_refuses_a_partial_fit(tmp_path, monkeypatch, memo
     assert exc.value.capped
 
 
+@pytest.mark.parametrize("need_gb,free_gb", [(1.5, 16.1), (8.41, 8.40)])
+@pytest.mark.parametrize("capped_only", [False, True])
+def test_gpu_short_message_does_not_present_a_fitting_estimate_as_a_shortfall(
+    monkeypatch, need_gb, free_gb, capped_only
+):
+    from core.inference.llama_cpp import _gpu_short_message
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "always")
+    message = _gpu_short_message(need_gb, free_gb, 32768, 8192, capped_only)
+    assert "could not place" in message
+    assert "32768 context" in message
+    assert "needs about" not in message
+    assert f"{free_gb:.1f} GB is free" in message
+    if capped_only:
+        assert "It fits with a 8192 context." in message
+    else:
+        assert "set to Always" in message
+
+
+def test_gpu_short_message_keeps_a_clear_numeric_shortfall(monkeypatch):
+    from core.inference.llama_cpp import _gpu_short_message
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
+    message = _gpu_short_message(13.2, 8.4, 32768, 32768, False)
+    assert "needs about 13.2 GB" in message and "8.4 GB is free" in message
+    assert "lower the context length" in message
+
+
 def test_the_context_ceiling_covers_a_discrete_auto_launch(tmp_path, monkeypatch):
     # Host-RAM checkpoints are not charged to the dGPU Auto picks, so the ceiling omits them.
     memory = [(0, 16_000, 16_384), (1, 1_000, 0)]

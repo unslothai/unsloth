@@ -602,10 +602,19 @@ def _gpu_short_message(
     need_gb: float, free_gb: float, asked_ctx: int, fitting_ctx: int, capped_only: bool
 ) -> str:
     """What a user reads when a model does not fit next to the loaded ones."""
-    message = (
-        f"This model needs about {need_gb:.1f} GB of GPU memory at a {asked_ctx} context, "
-        f"and {free_gb:.1f} GB is free next to the models already loaded. "
-    )
+    # The weights + KV estimate omits placement costs. If the rounded values do not
+    # show a shortfall, describe the rejected plan rather than a misleading deficit.
+    if round(need_gb, 1) <= round(free_gb, 1):
+        message = (
+            f"The planner could not place this model fully on the GPU at a {asked_ctx} context "
+            f"alongside the loaded models. {free_gb:.1f} GB is free, but the placement also "
+            "depends on runtime buffers and how memory is distributed across devices. "
+        )
+    else:
+        message = (
+            f"This model needs about {need_gb:.1f} GB of GPU memory at a {asked_ctx} context, "
+            f"and {free_gb:.1f} GB is free next to the models already loaded. "
+        )
     if capped_only:
         return message + f"It fits with a {fitting_ctx} context."
     try:
