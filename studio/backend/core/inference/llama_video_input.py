@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import re
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -30,6 +32,10 @@ MAX_FRAME_RATE = 4
 MIN_SAMPLED_SECONDS = 1.0
 _PROBE_TIMEOUT_S = 30
 _SHRINK_TIMEOUT_S = 300
+# One entry: a text follow-up replays the same clip, and llama-server keys its KV cache on the bytes.
+_SHRUNK_CACHE: dict = {}
+_SHRUNK_CACHE_LOCK = threading.Lock()
+_SHRUNK_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
 
 def video_tools(ffmpeg_dir: Optional[str] = None) -> Optional[tuple[str, str]]:
@@ -231,6 +237,34 @@ def shrink_video_for_llama(
     tools = video_tools(ffmpeg_dir)
     if tools is None:
         return video_b64
+    key = (
+        hashlib.sha256(raw).digest(),
+        max_bytes,
+        max_pixels,
+        sampled_fps,
+        tools,
+    )
+    with _SHRUNK_CACHE_LOCK:
+        cached = _SHRUNK_CACHE.get(len(raw))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    shrunk_b64 = _shrink_uncached(raw, video_b64, tools, max_bytes, max_pixels, sampled_fps, env)
+    if shrunk_b64 is not video_b64 and len(shrunk_b64) <= _SHRUNK_CACHE_MAX_CHARS:
+        with _SHRUNK_CACHE_LOCK:
+            _SHRUNK_CACHE.clear()
+            _SHRUNK_CACHE[len(raw)] = (key, shrunk_b64)
+    return shrunk_b64
+
+
+def _shrink_uncached(
+    raw: bytes,
+    video_b64: str,
+    tools: tuple[str, str],
+    max_bytes: int,
+    max_pixels: int,
+    sampled_fps: Optional[float],
+    env: Optional[Mapping[str, str]],
+) -> str:
     ffmpeg, ffprobe = tools
     try:
         with tempfile.TemporaryDirectory(prefix = "unsloth-video-") as tmp:
@@ -269,6 +303,11 @@ def shrink_video_for_llama(
                     *filters,
                     "-c:v",
                     "mpeg4",
+                    # Random muxer UIDs would give every replay a new llama-server media hash, missing its KV cache.
+                    "-fflags",
+                    "+bitexact",
+                    "-flags:v",
+                    "+bitexact",
                     # mpeg4 is widely supported but can outgrow low-bitrate sources; -fs caps output at the upload limit.
                     "-q:v",
                     "5",

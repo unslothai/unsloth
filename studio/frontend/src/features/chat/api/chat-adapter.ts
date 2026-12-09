@@ -2157,7 +2157,7 @@ function extractVideoPartBase64(
     : filePart.data;
 }
 
-/** Base64 of the clip on the newest user turn only; replaying an older one would re-sample it into frames. */
+/** Base64 of the clip on the newest user turn only; previousVideoTurn replays an older one on GGUF. */
 export function findLatestUserVideoBase64(
   messages: RunMessages,
 ): string | undefined {
