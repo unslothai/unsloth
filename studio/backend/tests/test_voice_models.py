@@ -226,7 +226,11 @@ def test_a_decision_filler_reads_only_the_bank_and_echo_tagger(tmp_path, monkeyp
     monkeypatch.setattr(
         vd.DecisionVoice,
         "ask",
-        lambda self, state, q: {"choice": "code", "confidence": 0.9, "probabilities": {"code": 0.9}},
+        lambda self, state, q: {
+            "choice": "code",
+            "confidence": 0.9,
+            "probabilities": {"code": 0.9},
+        },
     )
     for classifier in ("_OnnxClassifier", "_TfidfClassifier"):
         monkeypatch.setattr(vm, classifier, lambda d: pytest.fail("loaded the filler classifier"))

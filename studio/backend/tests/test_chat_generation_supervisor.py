@@ -1330,7 +1330,9 @@ async def test_a_cancelled_run_settles_even_when_its_stream_never_closes(durable
 
 
 @pytest.mark.asyncio
-async def test_a_drained_cancel_settles_as_cancelled_without_a_stored_request(durable_run, monkeypatch):
+async def test_a_drained_cancel_settles_as_cancelled_without_a_stored_request(
+    durable_run, monkeypatch
+):
     """The cancel event alone (no cancelRequested row) still settles a drained run as cancelled, not interrupted."""
     hung = asyncio.Event()
 
