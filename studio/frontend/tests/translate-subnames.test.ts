@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  annotateNames,
   nameInsideName,
   spellingWithin,
 } from "../src/features/translate/translate-names.ts";
@@ -24,8 +25,24 @@ test("a spelling sits within another when equal or as a word, a hyphenated piece
   assert.equal(spellingWithin("वे", "डेविन वे"), true);
   assert.equal(spellingWithin("约克", "纽约约克郡"), true);
   assert.equal(spellingWithin("ヨーク", "ニューヨーク"), true);
+  // Korean writes a full name as one word: Kim inside Kim Jong Un.
+  assert.equal(spellingWithin("김", "김정은"), true);
   assert.equal(spellingWithin("Ан", "Анна Каренина"), false);
   assert.equal(spellingWithin("रास्ता", "डेविन वे"), false);
   assert.equal(spellingWithin("Эверест", "Эверест"), true);
   assert.equal(spellingWithin("", "Нью-Йорк"), false);
+});
+
+test("a spelling left out of the guide still makes a shared one ambiguous", () => {
+  // John Smith, John and Ioannis: John came back as Ioannis and was left out.
+  const spelled = [
+    { source: "John Smith", target: "Τζον Σμιθ" },
+    { source: "Ioannis", target: "Ιωάννης" },
+  ];
+  assert.equal(
+    annotateNames("Τζον Σμιθ, Ιωάννης, Ιωάννης.", spelled, new Set(), [
+      "Ιωάννης",
+    ]),
+    "Τζον Σμιθ (John Smith), Ιωάννης, Ιωάννης.",
+  );
 });

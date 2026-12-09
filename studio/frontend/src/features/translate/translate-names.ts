@@ -67,9 +67,9 @@ export function nameInsideName(shorter: string, longer: string): boolean {
   );
 }
 
-// Scripts written without spaces between words, where a name's spelling has no word boundary to check.
+// Scripts written without spaces between words (or, in Korean, within a name), where a name's spelling has no word boundary to check.
 const UNSPACED =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
 
 /**
@@ -145,6 +145,7 @@ export function annotateNames(
   text: string,
   names: readonly NameSpelling[],
   annotated: Set<string>,
+  unused: readonly string[] = [],
 ): string {
   // Longest first, every mention claimed: a surname alone must not match inside its full name.
   const claimed: Array<[number, number]> = [];
@@ -152,9 +153,12 @@ export function annotateNames(
     claimed.push([tag.index, tag.index + tag[0].length]);
   }
   const inserts: Array<[number, string]> = [];
-  // Two names spelled alike cannot be told apart in the output, so neither is annotated.
+  // Two names spelled alike cannot be told apart in the output, so neither is
+  // annotated. `unused` holds spellings of names kept out of the guide.
   const shared = (target: string) =>
-    names.filter((name) => name.target === target).length > 1;
+    names.filter((name) => name.target === target).length +
+      unused.filter((spelling) => spelling === target).length >
+    1;
   const byLength = [...names].sort((a, b) => b.target.length - a.target.length);
   for (const { source, target } of byLength) {
     for (

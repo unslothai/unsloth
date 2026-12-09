@@ -494,6 +494,19 @@ const probeCache = new WeakMap<
   Map<string, string | null>
 >();
 
+// A short name left out of the guide still spells a name in the passage, so a
+// guide spelling it shares is not annotated either.
+function unusedSpellings(
+  text: string,
+  known: Map<string, string | null>,
+): string[] {
+  const probes = probeCache.get(known);
+  return findNames(text).flatMap((name) => {
+    const target = known.has(name) ? null : probes?.get(name);
+    return target ? [target] : [];
+  });
+}
+
 async function spellNames(
   text: string,
   complete: Complete,
@@ -608,6 +621,7 @@ export async function runTranslation(
                   return target ? [{ source: name, target }] : [];
                 }),
                 annotated,
+                unusedSpellings(source, spellings),
               )
           : undefined,
       },
@@ -637,6 +651,7 @@ export async function runTranslation(
         ),
         names,
         annotated,
+        unusedSpellings(chunk.text, spellings),
       );
       output = joinPassage(
         output,
