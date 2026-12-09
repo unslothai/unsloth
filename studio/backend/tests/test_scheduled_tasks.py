@@ -72,6 +72,12 @@ def client():
         yield test_client
 
 
+WINDOW = {"kind": "hourly", "hours": 2, "between": ["09:00", "17:00"], "days": [1, 2, 3, 4, 5]}
+ENDING_DAILY = {"kind": "daily", "time": "09:00", "until": "2026-10-15"}
+ENDING_HOURLY = {"kind": "hourly", "hours": 2, "until": "2026-10-14"}
+EVERY_OTHER_DAY = {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-10-14"}
+
+
 @pytest.mark.parametrize(
     "schedule, zone, after, expected",
     [
@@ -151,11 +157,32 @@ def client():
             "2027-02-15T09:00",
             "2027-04-15T09:00",
         ),
+        # An hourly window runs on its grid, on the allowed days, in the task's zone.
+        (WINDOW, "UTC", "2026-10-16T17:30", "2026-10-19T09:00"),
+        (WINDOW, "UTC", "2026-10-14T10:15", "2026-10-14T11:00"),
+        (
+            {"kind": "hourly", "hours": 6, "days": [6, 7]},
+            "UTC",
+            "2026-10-16T12:00",
+            "2026-10-17T00:00",
+        ),
+        # The end date is inclusive in the task's zone and ends every repeating kind.
+        (ENDING_DAILY, "UTC", "2026-10-14T10:00", "2026-10-15T09:00"),
+        (ENDING_DAILY, "UTC", "2026-10-15T10:00", None),
+        (
+            {"kind": "daily", "time": "23:30", "until": "2026-10-15"},
+            "America/New_York",
+            "2026-10-15T12:00",
+            "2026-10-16T03:30",
+        ),
+        (ENDING_HOURLY, "UTC", "2026-10-14T10:00", "2026-10-14T12:00"),
+        (ENDING_HOURLY, "UTC", "2026-10-14T22:00", None),
+        ({**WINDOW, "until": "2026-10-16"}, "UTC", "2026-10-16T17:30", None),
     ],
 )
 def test_next_run_after(schedule, zone, after, expected):
     following = next_run_after(parse_schedule(schedule), zone, ms(f"{after}:00+00:00"))
-    assert following == ms(f"{expected}:00+00:00")
+    assert following == (None if expected is None else ms(f"{expected}:00+00:00"))
 
 
 @pytest.mark.parametrize(
@@ -265,6 +292,12 @@ def test_a_time_that_happens_twice_runs_once():
         {"kind": "daily", "time": "09:00", "every": 100, "start": "2026-10-14"},
         {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-1-05"},
         {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-02-30"},
+        {"kind": "hourly", "hours": 2, "between": ["10:00", "09:00"]},
+        {"kind": "hourly", "hours": 2, "between": ["09:00", "09:00"]},
+        {"kind": "hourly", "hours": 2, "days": [8]},
+        {"kind": "hourly", "hours": 2, "days": []},
+        {"kind": "daily", "time": "09:00", "until": "2026-02-30"},
+        {**EVERY_OTHER_DAY, "until": "2026-10-13"},
     ],
 )
 def test_malformed_schedules_are_refused(schedule):
@@ -279,6 +312,9 @@ def test_malformed_schedules_are_refused(schedule):
         {"kind": "weekly", "time": "09:00", "days": [1, 5]},
         {"kind": "monthly", "time": "09:00", "day": 31},
         {"kind": "weekly", "time": "09:00", "every": 2, "start": "2026-10-14", "days": [1, 4]},
+        {"kind": "hourly", "hours": 2},
+        {**WINDOW, "until": "2027-03-31"},
+        {**EVERY_OTHER_DAY, "until": "2027-03-31"},
     ],
 )
 def test_schedules_serialize_without_defaults_and_with_kind_first(schedule):
@@ -295,6 +331,7 @@ def test_unknown_time_zones_are_refused(zone):
 
 def test_weekdays_are_deduplicated_and_sorted():
     assert parse_schedule({"kind": "weekly", "time": "09:00", "days": [5, 1, 5]}).days == [1, 5]
+    assert parse_schedule({"kind": "hourly", "hours": 6, "days": [7, 6, 7]}).days == [6, 7]
 
 
 def test_a_claim_runs_an_occurrence_once_and_skips_the_ones_studio_missed():

@@ -5,7 +5,7 @@ import { useTimeFormat } from "@/lib/time-format";
 import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -55,6 +55,7 @@ import {
   type RepeatKind,
   type ScheduleForm,
   browserTimeZone,
+  clockFace,
   defaultScheduleForm,
   formFromSchedule,
   intervalUnitName,
@@ -64,11 +65,11 @@ import {
   scheduleFromForm,
   titleFromPrompt,
   weekdayName,
-  zoneLabel,
 } from "./schedule";
 import { useScheduledTasksStore } from "./store";
 import { taskModelSelection } from "./task-model-pick";
 import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
+import { ZonePicker } from "./zone-picker";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -142,6 +143,93 @@ const BARE_INPUT =
 // Its scroll buttons paint the base popover colour, which shows as bands on the lifted dark menu.
 const LONG_LIST =
   "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
+
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+const MINUTES = Array.from({ length: 60 }, (_, minute) => minute);
+const NO_ICON = "hidden";
+const SEGMENT =
+  "h-9 w-auto gap-0 border-none bg-transparent px-0.5 text-ui-15 text-muted-foreground tabular-nums shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
+
+/** Hour, minute and (on a 12-hour clock) AM/PM, in Studio's clock setting; value stays HH:MM. */
+function ClockPicker({
+  id,
+  label,
+  value,
+  onChange,
+  disabled,
+}: { id?: string; label: string; value: string; onChange: (next: string) => void; disabled: boolean }) {
+  const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
+  const face = clockFace(locale);
+  const [hour, minute] = value.split(":").map(Number);
+  const set = (nextHour: number, nextMinute: number) =>
+    onChange(`${String(nextHour).padStart(2, "0")}:${String(nextMinute).padStart(2, "0")}`);
+  const pm = hour >= 12;
+  const hourItems = face.twelve ? HOURS.slice(0, 12).map((h) => h + (pm ? 12 : 0)) : HOURS;
+  const period = face.twelve && (
+    <Select value={pm ? "pm" : "am"} onValueChange={(next) => set((hour % 12) + (next === "pm" ? 12 : 0), minute)} disabled={disabled}>
+      <SelectTrigger aria-label={label} className={cn(SEGMENT, face.periodFirst ? "mr-1" : "ml-1")} iconClassName={NO_ICON}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="end">
+        <SelectItem value="am">{face.periods[0]}</SelectItem>
+        <SelectItem value="pm">{face.periods[1]}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+  return (
+    <span className="flex items-center">
+      {face.periodFirst && period}
+      <Select value={String(hour)} onValueChange={(next) => set(Number(next), minute)} disabled={disabled}>
+        <SelectTrigger id={id} aria-label={`${label}, ${t("scheduledTasks.form.hour")}`} className={SEGMENT} iconClassName={NO_ICON}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end" className={LONG_LIST}>
+          {hourItems.map((h) => (
+            <SelectItem key={h} value={String(h)}>
+              {face.twelve ? String(h % 12 || 12) : String(h).padStart(2, "0")}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <span aria-hidden={true} className="text-ui-15 text-muted-foreground">:</span>
+      <Select value={String(minute)} onValueChange={(next) => set(hour, Number(next))} disabled={disabled}>
+        <SelectTrigger aria-label={`${label}, ${t("scheduledTasks.form.minute")}`} className={SEGMENT} iconClassName={NO_ICON}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end" className={LONG_LIST}>
+          {MINUTES.map((m) => (
+            <SelectItem key={m} value={String(m)}>
+              {String(m).padStart(2, "0")}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {!face.periodFirst && period}
+    </span>
+  );
+}
+
+/** A date input without the browser's calendar icon; a click opens the picker instead. */
+function DateField({ className, ...props }: ComponentProps<typeof Input>) {
+  return (
+    <Input
+      type="date"
+      min="1970-01-01"
+      max="2999-12-31"
+      onClick={(event) => {
+        try {
+          event.currentTarget.showPicker();
+        } catch {
+          // Typing the date still works.
+        }
+      }}
+      className={cn(BARE_INPUT, "cursor-pointer [&::-webkit-calendar-picker-indicator]:hidden", className)}
+      {...props}
+    />
+  );
+}
 
 // Select values cannot be empty, so null (the model's default, no project) has a stand-in.
 const NO_PROJECT = "__none__";
@@ -290,7 +378,10 @@ export function TaskDialog({
         (newChatPerRun && task.archiveSuccessful) ||
         task.projectId !== null ||
         task.webSearch === true ||
-        Boolean(task.mcpServerIds?.length),
+        Boolean(task.mcpServerIds?.length) ||
+        task.timezone !== browserTimeZone() ||
+        ("until" in task.schedule && Boolean(task.schedule.until)) ||
+        (task.schedule.kind === "hourly" && Boolean(task.schedule.between ?? task.schedule.days)),
   );
   useEffect(() => {
     if (!advanced) return;
@@ -302,7 +393,11 @@ export function TaskDialog({
     return () => { active = false; };
   }, [advanced]);
   const [busy, setBusy] = useState(false);
-  const timezone = task?.timezone ?? browserTimeZone();
+  const [timezone, setTimezone] = useState(() => task?.timezone ?? browserTimeZone());
+  const [inAMonth] = useState(() => {
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
+    return new Date(now.getFullYear(), now.getMonth() + 1, Math.min(now.getDate(), lastDay));
+  });
   const valid = prompt.trim() !== "" && scheduleFormComplete(form);
   const named = title.trim() !== "";
   const finalTitle = named ? title.trim() : titleFromPrompt(prompt);
@@ -310,13 +405,14 @@ export function TaskDialog({
   const unit = form.repeat === "custom" ? form.unit : null;
   const pickDays = form.repeat === "weekly" || unit === "weeks";
   const pickMonthDay = form.repeat === "monthly" || unit === "months";
+  const hourWindow = form.repeat === "hourly" && form.windowed;
   const patchForm = (patch: Partial<ScheduleForm>) => setForm((current) => ({ ...current, ...patch }));
-  const toggleDay = (day: number) =>
+  const toggleDay = (field: "days" | "hourDays", day: number) =>
     setForm((current) => ({
       ...current,
-      days: current.days.includes(day)
-        ? current.days.filter((entry) => entry !== day)
-        : [...current.days, day],
+      [field]: current[field].includes(day)
+        ? current[field].filter((entry) => entry !== day)
+        : [...current[field], day],
     }));
 
   async function save() {
@@ -331,6 +427,7 @@ export function TaskDialog({
         if (finalTitle !== task.title) patch.title = finalTitle;
         if (prompt.trim() !== task.prompt) patch.prompt = prompt.trim();
         if (!sameSchedule(schedule, task.schedule)) patch.schedule = schedule;
+        if (timezone !== task.timezone && (form.repeat !== "hourly" || form.windowed)) patch.timezone = timezone;
         if (named !== task.named) patch.named = named;
         if (notify !== task.notify) patch.notify = notify;
         if (model !== task.model) patch.model = model;
@@ -585,14 +682,12 @@ export function TaskDialog({
           )}
           {form.repeat === "once" && (
             <Row id={`${ids}-date`} label={t("scheduledTasks.form.date")}>
-              <Input
+              <DateField
                 id={`${ids}-date`}
-                type="date"
                 value={form.date}
                 min={localDateKey(now)}
                 onChange={(event) => patchForm({ date: event.target.value })}
                 disabled={busy}
-                className={BARE_INPUT}
               />
             </Row>
           )}
@@ -628,7 +723,7 @@ export function TaskDialog({
                       aria-pressed={selected}
                       title={weekdayName(day, locale, "long")}
                       disabled={busy}
-                      onClick={() => toggleDay(day)}
+                      onClick={() => toggleDay("days", day)}
                       className={cn(
                         "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                         selected
@@ -645,38 +740,27 @@ export function TaskDialog({
           )}
           {form.repeat === "custom" && (
             <Row id={`${ids}-start`} label={t("scheduledTasks.form.starts")} hint={t("scheduledTasks.form.startsHint")}>
-              <Input
+              <DateField
                 id={`${ids}-start`}
-                type="date"
-                min="1970-01-01"
-                max="2999-12-31"
                 value={form.start}
                 onChange={(event) => patchForm({ start: event.target.value })}
                 disabled={busy}
-                className={BARE_INPUT}
               />
             </Row>
           )}
           {form.repeat !== "hourly" && (
             <Row id={`${ids}-time`} label={t("scheduledTasks.form.time")}>
-              <span className="flex items-center">
-                <Input
-                  id={`${ids}-time`}
-                  type="time"
-                  step={60}
-                  value={form.time}
-                  onChange={(event) => patchForm({ time: event.target.value })}
-                  disabled={busy}
-                  className={cn(BARE_INPUT, "mr-0 pr-1")}
-                />
-                <span title={timezone} className="text-ui-15 text-muted-foreground">
-                  {zoneLabel(timezone, locale, now.getTime())}
-                </span>
-              </span>
+              <ClockPicker
+                id={`${ids}-time`}
+                label={t("scheduledTasks.form.time")}
+                value={form.time}
+                onChange={(time) => patchForm({ time })}
+                disabled={busy}
+              />
             </Row>
           )}
         </div>
-        {form.repeat === "hourly" && (
+        {form.repeat === "hourly" && !form.windowed && (
           <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
             {t("scheduledTasks.form.hourlyNote")}
           </p>
@@ -703,6 +787,96 @@ export function TaskDialog({
           </button>
           {advanced && (
             <div id={`${ids}-advanced`} className={cn(CARD, "mt-3")}>
+              {form.repeat === "hourly" && (
+                <Row id={`${ids}-between`} label={t("scheduledTasks.form.between")}>
+                  <span className="flex items-center gap-2">
+                    {form.windowed && (
+                      <span className="flex items-center">
+                        <ClockPicker
+                          label={`${t("scheduledTasks.form.between")} 1`}
+                          value={form.windowFrom}
+                          onChange={(windowFrom) => patchForm({ windowFrom })}
+                          disabled={busy}
+                        />
+                        <span aria-hidden={true} className="px-1.5 text-ui-15 text-muted-foreground">–</span>
+                        <ClockPicker
+                          label={`${t("scheduledTasks.form.between")} 2`}
+                          value={form.windowTo}
+                          onChange={(windowTo) => patchForm({ windowTo })}
+                          disabled={busy}
+                        />
+                      </span>
+                    )}
+                    <Switch
+                      id={`${ids}-between`}
+                      checked={form.windowed}
+                      onCheckedChange={(windowed) => patchForm({ windowed })}
+                      disabled={busy}
+                    />
+                  </span>
+                </Row>
+              )}
+              {hourWindow && (
+                <Row label={t("scheduledTasks.form.days")}>
+                  <div role="group" aria-label={t("scheduledTasks.form.days")} className="flex flex-wrap justify-end gap-1">
+                    {ISO_WEEKDAYS.map((day) => {
+                      const selected = form.hourDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          aria-pressed={selected}
+                          title={weekdayName(day, locale, "long")}
+                          disabled={busy}
+                          onClick={() => toggleDay("hourDays", day)}
+                          className={cn(
+                            "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                            selected
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-muted text-muted-foreground hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:text-foreground/75",
+                          )}
+                        >
+                          {weekdayName(day, locale, "short")}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Row>
+              )}
+              {(form.repeat !== "hourly" || hourWindow) && (
+                <Row label={t("scheduledTasks.form.timeZone")}>
+                  <ZonePicker value={timezone} onChange={setTimezone} disabled={busy} now={now.getTime()} className={BARE_SELECT} />
+                </Row>
+              )}
+              {form.repeat !== "once" && (
+                <Row id={`${ids}-ends`} label={t("scheduledTasks.form.ends")}>
+                  <span className="flex items-center">
+                    {form.until !== "" && (
+                      <DateField
+                        aria-label={t("scheduledTasks.form.endsOn")}
+                        value={form.until}
+                        min={localDateKey(now)}
+                        onChange={(event) => patchForm({ until: event.target.value })}
+                        disabled={busy}
+                        className="mr-0"
+                      />
+                    )}
+                    <Select
+                      value={form.until === "" ? "never" : "on"}
+                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : localDateKey(inAMonth) })}
+                      disabled={busy}
+                    >
+                      <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end">
+                        <SelectItem value="never">{t("scheduledTasks.form.endsNever")}</SelectItem>
+                        <SelectItem value="on">{t("scheduledTasks.form.endsOn")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </span>
+                </Row>
+              )}
               <Row id={`${ids}-notify`} label={t("scheduledTasks.form.notifications")}>
                 <Select
                   value={notify}

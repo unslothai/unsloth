@@ -56,7 +56,8 @@ import {
   formatClock,
   formatRunDay,
   relativeTimeParts,
-  summarizeRepeats,
+  scheduleExtras,
+summarizeRepeats,
   summarizeSchedule,
 } from "./schedule";
 import { SCHEDULED_TASKS_WRITTEN_KEY, useScheduledTasksStore } from "./store";
@@ -111,7 +112,12 @@ function scheduleText(
   t: (key: TranslationKey, values?: InterpolationValues) => string,
 ): string {
   const summary = summarizeSchedule(schedule, locale);
-  return t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  const extras = scheduleExtras(schedule, locale);
+  let text = t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  if (extras.window) text = t("scheduledTasks.schedule.window", { schedule: text, ...extras.window });
+  if (extras.days) text = t("scheduledTasks.schedule.onDays", { schedule: text, days: extras.days });
+  if (extras.until) text = t("scheduledTasks.schedule.until", { schedule: text, date: extras.until });
+  return text;
 }
 
 function repeatsText(

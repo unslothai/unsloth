@@ -6,10 +6,10 @@ import { withTimeFormat } from "../../lib/time-format.ts";
 /** Mirrors core/scheduled_tasks/schedule.py: hourly intervals use elapsed time; calendar schedules use the task's zone. */
 export type TaskSchedule =
   | { kind: "once"; at: string }
-  | { kind: "hourly"; hours: number }
-  | { kind: "daily"; time: string; every?: number; start?: string }
-  | { kind: "weekly"; time: string; days: number[]; every?: number; start?: string }
-  | { kind: "monthly"; time: string; day: number; every?: number; start?: string };
+  | { kind: "hourly"; hours: number; between?: [string, string]; days?: number[]; until?: string }
+  | { kind: "daily"; time: string; every?: number; start?: string; until?: string }
+  | { kind: "weekly"; time: string; days: number[]; every?: number; start?: string; until?: string }
+  | { kind: "monthly"; time: string; day: number; every?: number; start?: string; until?: string };
 
 export type RepeatKind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly" | "custom";
 
@@ -53,6 +53,12 @@ export interface ScheduleForm {
   every: number;
   unit: IntervalUnit;
   start: string;
+  windowed: boolean;
+  windowFrom: string;
+  windowTo: string;
+  hourDays: number[];
+  /** "" = never. */
+  until: string;
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -60,7 +66,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Mirrors the server: a real calendar day from 1970 to 2999. */
 const START_DAY = /^(19[7-9]\d|2\d{3})-\d{2}-\d{2}$/;
 
-function isStartDay(value: string): boolean {
+export function isLocalDay(value: string): boolean {
   const time = Date.parse(`${value}T00:00:00Z`);
   return START_DAY.test(value) && Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
 }
@@ -104,6 +110,11 @@ export function defaultScheduleForm(now: Date, timeZone?: string): ScheduleForm 
     every: 2,
     unit: "weeks",
     start: zoneDateKey(now, timeZone),
+    windowed: false,
+    windowFrom: "09:00",
+    windowTo: "17:00",
+    hourDays: [...ISO_WEEKDAYS],
+    until: "",
   };
 }
 
@@ -111,6 +122,7 @@ const sortedDays = (days: readonly number[]) => [...new Set(days)].sort((a, b) =
 
 export function formFromSchedule(schedule: TaskSchedule, now: Date, timeZone?: string): ScheduleForm {
   const form = defaultScheduleForm(now, timeZone);
+  form.until = (schedule.kind !== "once" && schedule.until) || "";
   if (isInterval(schedule)) {
     return {
       ...form,
@@ -128,8 +140,18 @@ export function formFromSchedule(schedule: TaskSchedule, now: Date, timeZone?: s
       const [date, time] = schedule.at.split("T");
       return { ...form, repeat: "once", date, time };
     }
-    case "hourly":
-      return { ...form, repeat: "hourly", hours: schedule.hours };
+    case "hourly": {
+      const { between, days } = schedule;
+      return {
+        ...form,
+        repeat: "hourly",
+        hours: schedule.hours,
+        windowed: Boolean(between ?? days),
+        windowFrom: between?.[0] ?? (days ? "00:00" : form.windowFrom),
+        windowTo: between?.[1] ?? (days ? "23:59" : form.windowTo),
+        hourDays: days ? [...days] : form.hourDays,
+      };
+    }
     case "daily":
       return { ...form, repeat: "daily", time: schedule.time };
     case "weekly":
@@ -142,11 +164,27 @@ export function formFromSchedule(schedule: TaskSchedule, now: Date, timeZone?: s
 }
 
 export function scheduleFromForm(form: ScheduleForm): TaskSchedule {
+  const schedule = scheduleBody(form);
+  return schedule.kind === "once" || !form.until ? schedule : { ...schedule, until: form.until };
+}
+
+function scheduleBody(form: ScheduleForm): TaskSchedule {
   switch (form.repeat) {
     case "once":
       return { kind: "once", at: `${form.date}T${form.time}` };
-    case "hourly":
-      return { kind: "hourly", hours: form.hours };
+    case "hourly": {
+      if (!form.windowed) return { kind: "hourly", hours: form.hours };
+      const days = sortedDays(form.hourDays);
+      const some = days.length < ISO_WEEKDAYS.length;
+      // A whole-day window on some days is the days-only form.
+      const wholeDay = form.windowFrom === "00:00" && form.windowTo === "23:59";
+      return {
+        kind: "hourly",
+        hours: form.hours,
+        ...(some && wholeDay ? {} : { between: [form.windowFrom, form.windowTo] as [string, string] }),
+        ...(some ? { days } : {}),
+      };
+    }
     case "daily":
       return { kind: "daily", time: form.time };
     case "weekdays":
@@ -170,8 +208,21 @@ export function scheduleFromForm(form: ScheduleForm): TaskSchedule {
 }
 
 export function scheduleFormComplete(form: ScheduleForm): boolean {
+  if (form.repeat !== "once" && form.until !== "") {
+    if (!isLocalDay(form.until)) return false;
+    if (form.repeat === "custom" && form.every > 1 && form.until < form.start) return false;
+  }
   if (form.repeat === "hourly") {
-    return Number.isInteger(form.hours) && form.hours >= 1 && form.hours <= 24;
+    return (
+      Number.isInteger(form.hours) &&
+      form.hours >= 1 &&
+      form.hours <= 24 &&
+      (!form.windowed ||
+        (CLOCK.test(form.windowFrom) &&
+          CLOCK.test(form.windowTo) &&
+          form.windowFrom < form.windowTo &&
+          form.hourDays.length > 0))
+    );
   }
   if (!CLOCK.test(form.time)) return false;
   switch (form.repeat) {
@@ -186,7 +237,7 @@ export function scheduleFormComplete(form: ScheduleForm): boolean {
         Number.isInteger(form.every) &&
         form.every >= 1 &&
         form.every <= MAX_EVERY &&
-        (form.every === 1 || isStartDay(form.start)) &&
+        (form.every === 1 || isLocalDay(form.start)) &&
         (form.unit !== "weeks" || form.days.length > 0) &&
         (form.unit !== "months" ||
           (Number.isInteger(form.dayOfMonth) && form.dayOfMonth >= 1 && form.dayOfMonth <= 31))
@@ -263,6 +314,21 @@ export function formatClock(time: string, locale: string): string {
   return dateFormat(locale, options).format(Date.UTC(2000, 0, 1, hour, minute));
 }
 
+/** Studio's clock setting for a locale: 12-hour or not, its AM/PM words, and whether they lead the hour. */
+export function clockFace(locale: string): { twelve: boolean; periodFirst: boolean; periods: [string, string] } {
+  const format = dateFormat(locale, withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: "UTC" }, locale));
+  const parts = (hour: number) => format.formatToParts(Date.UTC(2000, 0, 1, hour));
+  const morning = parts(9);
+  const at = (type: string) => morning.findIndex((part) => part.type === type);
+  const word = (list: Intl.DateTimeFormatPart[]) => list.find((part) => part.type === "dayPeriod")?.value ?? "";
+  return { twelve: at("dayPeriod") >= 0, periodFirst: at("dayPeriod") >= 0 && at("dayPeriod") < at("hour"), periods: [word(parts(11)), word(parts(13))] };
+}
+
+function formatDay(day: string, locale: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return dateFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(Date.UTC(year, month - 1, date));
+}
+
 /** A time zone as briefly as the locale names it ("PT", "MEZ"), else its offset at `at` ("GMT+3"). */
 export function zoneLabel(timeZone: string, locale: string, at: number): string {
   const name = (style: "short" | "shortGeneric") => {
@@ -302,8 +368,18 @@ function canonical(schedule: TaskSchedule): string {
   switch (schedule.kind) {
     case "once":
       return JSON.stringify({ kind: schedule.kind, at: schedule.at });
-    case "hourly":
-      return JSON.stringify({ kind: schedule.kind, hours: schedule.hours });
+    case "hourly": {
+      // Days-only is a whole-day window, and all seven days is no restriction.
+      const windowed = Boolean(schedule.between ?? schedule.days);
+      const days = sortedDays(schedule.days ?? ISO_WEEKDAYS);
+      return JSON.stringify({
+        kind: schedule.kind,
+        hours: schedule.hours,
+        between: windowed ? (schedule.between ?? ["00:00", "23:59"]) : undefined,
+        days: windowed && days.length < ISO_WEEKDAYS.length ? days : undefined,
+        until: schedule.until,
+      });
+    }
     default:
       return JSON.stringify({
         kind: schedule.kind,
@@ -312,6 +388,7 @@ function canonical(schedule: TaskSchedule): string {
         day: schedule.kind === "monthly" ? schedule.day : undefined,
         every: (schedule.every ?? 1) === 1 ? undefined : schedule.every,
         start: schedule.start,
+        until: schedule.until,
       });
   }
 }
@@ -348,13 +425,8 @@ export function summarizeSchedule(schedule: TaskSchedule, locale: string): Sched
     return { key: "everyDays", values: { interval, time } };
   }
   switch (schedule.kind) {
-    case "once": {
-      const [year, month, day] = schedule.at.split("T")[0].split("-").map(Number);
-      const date = dateFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(
-        Date.UTC(year, month - 1, day),
-      );
-      return { key: "once", values: { date, time } };
-    }
+    case "once":
+      return { key: "once", values: { date: formatDay(schedule.at.split("T")[0], locale), time } };
     case "daily":
       return { key: "daily", values: { time } };
     case "weekly":
@@ -364,6 +436,26 @@ export function summarizeSchedule(schedule: TaskSchedule, locale: string): Sched
     case "monthly":
       return { key: "monthly", values: { day: schedule.day, time } };
   }
+}
+
+export interface ScheduleExtras {
+  window?: { from: string; to: string };
+  days?: string;
+  until?: string;
+}
+
+/** What a summary leaves out: an hourly window and weekdays, and the end date. */
+export function scheduleExtras(schedule: TaskSchedule, locale: string): ScheduleExtras {
+  if (schedule.kind === "once") return {};
+  const extras: ScheduleExtras = {};
+  if (schedule.kind === "hourly") {
+    if (schedule.between) {
+      extras.window = { from: formatClock(schedule.between[0], locale), to: formatClock(schedule.between[1], locale) };
+    }
+    if (schedule.days) extras.days = formatWeekdays(sortedDays(schedule.days), locale);
+  }
+  if (schedule.until) extras.until = formatDay(schedule.until, locale);
+  return extras;
 }
 
 /** The Repeats column: the cadence alone; weekly is the days themselves. */

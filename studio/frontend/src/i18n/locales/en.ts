@@ -5453,6 +5453,10 @@ export const en = {
       everyDays: "Every {interval} at {time}",
       everyWeeks: "Every {interval} on {days} at {time}",
       everyMonths: "Every {interval} on day {day} at {time}",
+      // {schedule} is an already translated schedule, e.g. "Every 2 hours".
+      window: "{schedule}, {from}–{to}",
+      onDays: "{schedule}, on {days}",
+      until: "{schedule}, until {date}",
     },
     form: {
       hourly: "Hourly",
@@ -5482,6 +5486,14 @@ export const en = {
       every: "Every",
       starts: "Starts",
       startsHint: "The first run is on or after this day.",
+      timeZone: "Time zone",
+      timeZoneSearch: "Search time zones",
+      between: "Only between",
+      ends: "Ends",
+      endsNever: "Never",
+      endsOn: "On a date",
+      hour: "Hour",
+      minute: "Minute",
       advanced: "Advanced",
       notifications: "Notifications",
       // Which of a task's finished runs get a toast and a system notification.

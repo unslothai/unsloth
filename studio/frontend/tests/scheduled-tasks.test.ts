@@ -36,10 +36,12 @@ import {
   ISO_WEEKDAYS,
   defaultScheduleForm,
   formFromSchedule,
+  clockFace,
   formatRunDay,
   intervalUnitName,
   relativeTimeParts,
   sameSchedule,
+  scheduleExtras,
   scheduleFormComplete,
   scheduleFromForm,
   summarizeRepeats,
@@ -248,6 +250,11 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
     every: 2,
     unit: "weeks",
     start: "2026-10-14",
+    windowed: false,
+    windowFrom: "09:00",
+    windowTo: "17:00",
+    hourDays: ISO_ALL,
+    until: "",
   });
   assert.equal(defaultScheduleForm(new Date(2026, 11, 31, 12)).date, "2027-01-01");
   const instant = new Date(Date.UTC(2026, 9, 14, 23, 30));
@@ -270,6 +277,12 @@ test("the form round-trips every kind of schedule", () => {
     { kind: "daily", time: "07:00", every: 3, start: "2026-10-14" },
     { kind: "weekly", time: "18:00", days: [1, 4], every: 2, start: "2026-10-14" },
     { kind: "monthly", time: "08:15", day: 31, every: 3, start: "2026-10-14" },
+    { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2, 3, 4, 5], until: "2027-03-31" },
+    { kind: "hourly", hours: 3, between: ["08:30", "20:00"] },
+    { kind: "hourly", hours: 6, days: [6, 7] },
+    { kind: "hourly", hours: 1, until: "2027-03-31" },
+    { kind: "daily", time: "07:00", until: "2027-01-01" },
+    { kind: "weekly", time: "18:00", days: [1, 4], every: 2, start: "2026-10-14", until: "2027-01-01" },
   ];
   for (const schedule of schedules) {
     const form = formFromSchedule(schedule, now);
@@ -319,6 +332,71 @@ test("an incomplete form cannot be saved", () => {
   assert.equal(scheduleFormComplete({ ...custom, days: [] }), false);
   assert.equal(scheduleFormComplete({ ...custom, unit: "days", days: [] }), true);
   assert.equal(scheduleFormComplete({ ...custom, unit: "months", dayOfMonth: 32 }), false);
+});
+
+test("an end date and an hourly window must make sense to be saved", () => {
+  const form = defaultScheduleForm(new Date(2026, 9, 14));
+  assert.equal(scheduleFormComplete({ ...form, until: "2027-03-31" }), true);
+  for (const until of ["2026-02-30", "03/31/2027", "1969-12-31"]) {
+    assert.equal(scheduleFormComplete({ ...form, until }), false);
+  }
+  assert.equal(scheduleFormComplete({ ...form, repeat: "once", until: "garbage" }), true);
+  const custom = { ...form, repeat: "custom" as const, start: "2026-10-14" };
+  assert.equal(scheduleFormComplete({ ...custom, until: "2026-10-13" }), false);
+  assert.equal(scheduleFormComplete({ ...custom, until: "2026-10-14" }), true);
+  assert.equal(scheduleFormComplete({ ...custom, every: 1, until: "2026-10-13" }), true);
+  const hourly = { ...form, repeat: "hourly" as const, windowed: true };
+  assert.equal(scheduleFormComplete(hourly), true);
+  assert.equal(scheduleFormComplete({ ...hourly, windowFrom: "17:00" }), false);
+  assert.equal(scheduleFormComplete({ ...hourly, windowTo: "9:00" }), false);
+  assert.equal(scheduleFormComplete({ ...hourly, hourDays: [] }), false);
+  assert.equal(scheduleFormComplete({ ...hourly, windowed: false, hourDays: [], windowFrom: "" }), true);
+});
+
+test("a window keeps seven days or a whole day implicit, and compares by meaning", () => {
+  const form = { ...defaultScheduleForm(new Date(2026, 9, 14)), repeat: "hourly" as const, windowed: true };
+  assert.deepEqual(scheduleFromForm(form), { kind: "hourly", hours: 1, between: ["09:00", "17:00"] });
+  assert.deepEqual(scheduleFromForm({ ...form, hourDays: [6, 7, 6] }), {
+    kind: "hourly",
+    hours: 1,
+    between: ["09:00", "17:00"],
+    days: [6, 7],
+  });
+  const window: TaskSchedule = { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2] };
+  assert.ok(sameSchedule(window, { ...window, days: [2, 1] }));
+  assert.ok(!sameSchedule(window, { ...window, days: [1, 3] }));
+  assert.ok(!sameSchedule(window, { ...window, between: ["09:00", "18:00"] }));
+  assert.ok(!sameSchedule(window, { ...window, until: "2027-03-31" }));
+  assert.ok(!sameSchedule({ kind: "hourly", hours: 2 }, { kind: "hourly", hours: 2, days: [1, 2] }));
+  assert.ok(sameSchedule({ kind: "hourly", hours: 2, days: [6] }, { kind: "hourly", hours: 2, between: ["00:00", "23:59"], days: [6] }));
+  const daily: TaskSchedule = { kind: "daily", time: "09:00" };
+  assert.ok(!sameSchedule(daily, { ...daily, until: "2027-03-31" }));
+  assert.ok(sameSchedule({ ...daily, until: "2027-03-31" }, { ...daily, until: "2027-03-31" }));
+});
+
+test("the parts a summary leaves out are described in the user's locale", () => {
+  const norm = (value: unknown) => JSON.parse(JSON.stringify(value).replace(/\s/g, " "));
+  const hourly: TaskSchedule = {
+    kind: "hourly",
+    hours: 2,
+    between: ["09:00", "17:00"],
+    days: [1, 2, 3, 4, 5],
+    until: "2027-03-31",
+  };
+  assert.deepEqual(norm(scheduleExtras(hourly, "en-US")), {
+    window: { from: "9:00 AM", to: "5:00 PM" },
+    days: "Mon, Tue, Wed, Thu, and Fri",
+    until: "Mar 31, 2027",
+  });
+  assert.deepEqual(scheduleExtras({ kind: "daily", time: "09:00", until: "2027-03-31" }, "en-US"), {
+    until: "Mar 31, 2027",
+  });
+  assert.deepEqual(scheduleExtras({ kind: "hourly", hours: 2, days: [6] }, "en-US"), { days: "Sat" });
+  assert.deepEqual(scheduleExtras({ kind: "hourly", hours: 2 }, "en-US"), {});
+  assert.deepEqual(scheduleExtras({ kind: "once", at: "2026-10-15T09:00" }, "en-US"), {});
+  assert.deepEqual(clockFace("en-US"), { twelve: true, periodFirst: false, periods: ["AM", "PM"] });
+  assert.equal(clockFace("de").twelve, false);
+  assert.equal(clockFace("ko").periodFirst, true);
 });
 
 test("hourly intervals accept whole hours from 1 to 24 independently of calendar fields", () => {

@@ -48,6 +48,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       Switch: ({ id }: { id: string }) => React.createElement("input", { type: "checkbox", id }),
     },
     "@/components/ui/textarea": { Textarea: none },
+    "./zone-picker": { ZonePicker: none },
     "@/components/ui/tooltip": { Tooltip: box, TooltipContent: none, TooltipTrigger: box },
     "@/features/chat": {
       buildExternalModelId: (provider: string, model: string) => `${provider}::${model}`,
