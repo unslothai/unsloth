@@ -88,7 +88,7 @@ def _rope_heads_tile(
     # x0 * c - x1 * s and x1 * c + x0 * s with the contraction pinned: left to the backend it
     # changes with the tile shape. These are the fma forms the one-head-per-program kernels got.
     # XPU: a bf16 tl.fma lowers to llvm.fma.bf16, which aborts the process on LTS drivers
-    # (intel/intel-xpu-backend-for-triton#8642). Rotate in fp32, round once on the store.
+    # (#21244). Rotate in fp32, round once on the store.
     widen_bf16: tl.constexpr = BF16_FMA_FP32 and x0.dtype == tl.bfloat16 and c.dtype == tl.bfloat16
     if widen_bf16:
         x0 = x0.to(tl.float32)
