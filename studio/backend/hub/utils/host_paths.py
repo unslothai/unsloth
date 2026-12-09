@@ -30,6 +30,9 @@ HOST_PATH_SCALAR_FIELDS = frozenset(
         "model_local_path",
         "dataset_local_path",
         "dataset_path",
+        "destination_dir",
+        "source_path",
+        "destination_path",
         "tensorboard_dir",
     }
 )
