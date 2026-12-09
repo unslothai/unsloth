@@ -529,6 +529,7 @@ import routes.browser as _browser_routes
 from routes.llama import router as llama_router
 from routes.engines import router as engines_router
 from routes.llama_compat import is_engine_probe_path, router as llama_compat_router
+from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
@@ -2323,6 +2324,10 @@ from utils.keyless_api_access import KeylessToolPolicyMiddleware  # noqa: E402
 
 app.add_middleware(KeylessToolPolicyMiddleware)
 
+from state.tool_policy import DirectLocalToolsMiddleware  # noqa: E402
+
+app.add_middleware(DirectLocalToolsMiddleware)
+
 from utils.remote_access_settings import RemoteAccessStopResponseMiddleware  # noqa: E402
 
 app.add_middleware(RemoteAccessStopResponseMiddleware)
@@ -2363,6 +2368,8 @@ app.include_router(openai_fine_tuning_router, prefix = "/v1", tags = ["openai-co
 app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])
 # Must register before the SPA catch-all or /props and /version return index.html.
 app.include_router(llama_compat_router, tags = ["openai-compat"])
+# Must come before the SPA catch-all (#20442).
+app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
 
@@ -3281,11 +3288,18 @@ def _checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 
 
 def _repair_recommendation() -> Optional[dict]:
-    """Torch-free; None off Windows, off CUDA, or when the install already has the managed torch."""
+    """Torch-free; None unless Windows CUDA or Apple Silicon MPS runs a torch older than the managed one."""
     try:
         from utils.hardware.windows_repair import windows_repair_recommendation
-        return windows_repair_recommendation()
+        recommendation = windows_repair_recommendation()
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        recommendation = None
+    if recommendation is not None:
+        return recommendation
+    try:
+        from utils.hardware.mac_repair import mac_repair_recommendation
+        return mac_repair_recommendation()
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -3462,7 +3476,6 @@ def get_system_info(
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
         "lora_precision_support": _lora_precision_support(),
-        # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }
 

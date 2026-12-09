@@ -378,25 +378,56 @@ def load_gguf_tokenizer_if_missing(
         )
     except Exception as error:
         # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
-        scope = _packed_only_arch_scope(error)
+        # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
+        # widths become a list intermediate_size), which the packed scope's mapping reads: retry there once.
+        packed_only = _packed_only_arch(error)
+        scope = _packed_config_scope()
         if scope is None:
             raise
-        with scope:
-            tokenizer = AutoTokenizer.from_pretrained(
-                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-            )
+        try:
+            with scope:
+                tokenizer = AutoTokenizer.from_pretrained(
+                    model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+                )
+        except Exception:
+            if packed_only:
+                raise
+        else:
+            return _drop_tokens_outside_the_gguf(tokenizer)
+        # Bare raise keeps the first error's cause chain (offline detection walks it).
+        raise
     return _drop_tokens_outside_the_gguf(tokenizer)
 
 
-def _packed_only_arch_scope(error):
-    """The packed loader's GGUF config scope if `error` refuses a packed-only architecture, else None."""
+def _gguf_packed():
+    # The CPU backend imports it without Triton (unsloth.models' __init__ needs Triton).
+    import sys
+
+    cpu_init = sys.modules.get(f"{__package__}._cpu_init")
+    if cpu_init is not None:
+        return cpu_init._gguf_packed_module()
+    from .models import gguf_packed
+
+    return gguf_packed
+
+
+def _packed_config_scope():
+    """The packed loader's GGUF config scope, or None on a transformers it cannot use."""
     try:
-        from .models import gguf_packed
+        gguf_packed = _gguf_packed()
+        if gguf_packed.gguf_packed_supported() is not None:
+            return None
     except Exception:
         return None
-    if gguf_packed.packed_only_gguf_arch(error) is None:
-        return None
     return gguf_packed._extra_gguf_config_archs()
+
+
+def _packed_only_arch(error):
+    try:
+        gguf_packed = _gguf_packed()
+    except Exception:
+        return False
+    return gguf_packed.packed_only_gguf_arch(error) is not None
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):

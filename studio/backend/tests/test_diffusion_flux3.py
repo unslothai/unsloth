@@ -502,6 +502,8 @@ def test_other_families_scheme_exclusions_unchanged():
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
     for family in ("flux.1", "flux.2-klein", "qwen-image", "z-image", None):
         for scheme in ("fp8", "mxfp8", "nvfp4"):
+            if (family, scheme) == ("flux.2-klein", "fp8"):
+                continue  # its own fp8-only keep-list: test_diffusion_flux2_klein_fp8_keep.py
             assert exclude_tokens_for_scheme(scheme, family) == ()
 
 

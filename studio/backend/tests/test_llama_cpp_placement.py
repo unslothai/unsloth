@@ -654,6 +654,9 @@ def test_auto_classifies_placement_on_the_device_flags_the_child_gets(tmp_path):
     assert backend.spec_fallback_reason == "mtp_partial_offload"
 
 
+_DFLASH_CUDA_DEPTH = llama_cpp_module._DFLASH_DRAFT_N_MAX_RESIDENT["cuda"]
+
+
 def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
     """Hybrid Mamba on a 24 GB card, with only target rollback state affecting MTP cost."""
     gb = 1024**3
@@ -744,6 +747,9 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    # DFlash prices its own default depth on discrete CUDA (test_dflash_draft_n_max.py).
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     charged = _recorded_mtp_reserve_std(
         backend,
@@ -753,14 +759,16 @@ def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
         extra_args = ["--spec-draft-ngl", "0"],
     )
 
-    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * 2
+    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * depth
     assert rollback > 0
-    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, 2)}
+    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, depth)}
 
 
 def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     # A callback without _np / _n_ubatch raises TypeError, silently swallowed into --fit on.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     _charged, callbacks = _recorded_mtp_reserve_and_callbacks(
         backend,
@@ -776,8 +784,8 @@ def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     assert fn is not None
     for slots in (1, 2, 4):
         assert fn(8192, _np = slots, _n_ubatch = 512) == (
-            backend._mamba_recurrent_state_bytes(n_parallel = slots) * 2
-            + backend._spec_verify_rows_bytes(slots, 2)
+            backend._mamba_recurrent_state_bytes(n_parallel = slots) * depth
+            + backend._spec_verify_rows_bytes(slots, depth)
         )
     assert fn(2048, _np = 4, _n_ubatch = 512) == fn(131072, _np = 4, _n_ubatch = 512)
 
@@ -5439,6 +5447,119 @@ def test_a_spilled_moe_on_one_gpu_loading_pinned_gets_the_cache(tmp_path, _moe_c
     assert backend._moe_cache_flags == _MOE_CACHE
 
 
+def _cpu_share(cmd):
+    values = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--moe-cache-cpu-share"]
+    return values
+
+
+@pytest.fixture
+def _slow_link(monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_max_link_gbps", staticmethod(lambda: 15.75))
+
+
+@pytest.mark.parametrize(
+    "cell, env, extra, want",
+    [
+        ("default", None, None, ["1"]),
+        ("env_off", "off", None, []),
+        ("env_zero", "0", None, []),
+        ("env_half", "0.5", None, ["0.5"]),
+        ("env_clamped", "3", None, ["1"]),
+        ("env_nan", "nan", None, ["1"]),
+        ("user_share_kept", None, ["--moe-cache-cpu-share", "0.25"], ["0.25"]),
+        ("user_env_share_kept", None, None, []),
+    ],
+)
+def test_the_cache_computes_decode_misses_on_the_cpu(
+    tmp_path, _moe_cache_host, _slow_link, monkeypatch, cell, env, extra, want
+):
+    if cell == "user_env_share_kept":
+        monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.25")
+    else:
+        monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
+    kwargs = dict(extra_args = extra) if extra else {}
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True), **kwargs
+    )
+
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == want, cmd
+    ours = [] if extra or not want else ["--moe-cache-cpu-share", want[0]]
+    assert backend._moe_cache_flags == _MOE_CACHE + ours
+
+
+@pytest.mark.parametrize("kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
+def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, monkeypatch, kind):
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: kind)
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == [], cmd
+    assert backend._moe_cache_flags == _MOE_CACHE
+
+
+@pytest.mark.parametrize(
+    "link, env, want",
+    [
+        (63.0, None, []),
+        (None, None, []),
+        (16.0, None, ["1"]),
+        (63.0, "on", ["1"]),
+        (63.0, "0.5", ["0.5"]),
+    ],
+)
+def test_cpu_share_default_only_on_slow_links(
+    tmp_path, _moe_cache_host, monkeypatch, link, env, want
+):
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_max_link_gbps", staticmethod(lambda: link))
+    _, cmd = _cache_launch(tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True))
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == want, cmd
+
+
+@pytest.mark.parametrize(
+    "rc, stdout, want",
+    [
+        (0, "4, 8\n", 1.969 * 8),
+        (0, "3, 16\n5, 16\n", 3.938 * 16),
+        (0, "[N/A], 16\n", None),
+        (0, "", None),
+        (9, "", None),
+    ],
+)
+def test_nvidia_max_link_gbps(monkeypatch, rc, stdout, want):
+    from utils.hardware import gpu_query
+
+    monkeypatch.setattr(
+        gpu_query,
+        "run_nvidia_smi",
+        lambda *a, **k: subprocess.CompletedProcess(a, rc, stdout = stdout, stderr = ""),
+    )
+    got = LlamaCppBackend._nvidia_max_link_gbps()
+    assert got == (None if want is None else pytest.approx(want))
+
+
+def test_no_cpu_share_without_the_flag_or_without_the_cache(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    _, cmd = _cache_launch(tmp_path)
+    assert _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+    _, cmd = _cache_launch(
+        tmp_path, gpus = 2, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert not _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+
+
 @pytest.mark.parametrize(
     "cell, kwargs",
     [
@@ -8303,3 +8424,84 @@ def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
 
     assert (cmd[cmd.index("--spec-type") + 1] == "draft-dspark") is keeps
     assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
+
+
+def _flashnext_spill(tmp_path, card_mib):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = card_mib, architecture = "qwen4exp", loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+    return backend, gguf, drafter
+
+
+def _launch_flashnext(backend, gguf, drafter, **kwargs):
+    kwargs.setdefault("model_identifier", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    return _launch_auto_8k(backend, gguf, mtp_draft_path = str(drafter), **kwargs)
+
+
+def test_auto_drops_the_mtp_drafter_of_a_deeply_spilled_flash_next(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-mtp" not in cmd
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_a_resident_share_over_the_floor_keeps_the_drafter(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp_module, "_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE", 0.05)
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_mtp_on_a_spilled_flash_next_is_kept(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter, speculative_type = "mtp")["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_flash_next_that_fits_keeps_its_drafter(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 24 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "architecture, model_identifier",
+    [
+        ("qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("deepseek4", "unsloth/Qwen3.8-Flash-Next-GGUF"),
+    ],
+)
+def test_the_drop_is_limited_to_flash_next(tmp_path, architecture, model_identifier):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = architecture, loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+
+    cmd = _launch_flashnext(backend, gguf, drafter, model_identifier = model_identifier)["cmd"]
+
+    assert backend.spec_fallback_reason != "drafter_moe_spill"
+    assert "--model-draft" in cmd
