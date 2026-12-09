@@ -14,7 +14,9 @@ import math
 import os
 import shutil
 import stat
+import signal
 import sys
+import threading
 import time
 import traceback
 
@@ -276,7 +278,35 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
-def main():
+def _orphaned(workdir, log):
+    # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
+    # host died: the process exits with whatever the reward started in its group.
+    try:
+        log.close()
+    except Exception:  # noqa: BLE001
+        pass
+    shutil.rmtree(workdir, ignore_errors = True)
+    if os.name != "nt" and os.getpgrp() == os.getpid():
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(0)
+
+
+def _watch_host(workdir, log):
+    alive_path = os.path.join(workdir, "alive")
+    while True:
+        time.sleep(1.0)
+        try:
+            quiet = time.time() - os.path.getmtime(alive_path)
+        except OSError:
+            quiet = ALIVE_TIMEOUT_SECONDS + 1
+        if quiet > ALIVE_TIMEOUT_SECONDS:
+            _orphaned(workdir, log)
+
+
+def main(watch_host = False):
     workdir = os.getcwd()
     # Notebook rewards print a lot; a pipe nobody drains would block them.
     log = _BoundedLog(os.path.join(workdir, "worker.log"), LOG_LIMIT_CHARS)
@@ -311,6 +341,8 @@ def main():
     funcs, errors = _load(specs)
     errors.update(refused)
     put(os.path.join(workdir, "ready.json"), {"loaded": sorted(funcs), "errors": errors})
+    if watch_host:
+        threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     seq = 0
     alive_path = os.path.join(workdir, "alive")
     next_check = 0.0
@@ -354,4 +386,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(watch_host = True))

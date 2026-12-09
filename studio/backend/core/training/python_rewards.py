@@ -648,11 +648,27 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
     if isinstance(prompts, list):
         prompts = [_without_padding(p) for p in prompts]
     if isinstance(prefills, list) and isinstance(completions, list):
-        completions = [
-            p + c if isinstance(c, str) and isinstance(p, str) else c
-            for p, c in zip(prefills, completions)
-        ] + completions[len(prefills) :]
+        completions = [_with_prefill(p, c) for p, c in zip(prefills, completions)] + completions[
+            len(prefills) :
+        ]
     return _as_turns(prompts, "user"), _as_turns(completions, "assistant"), kwargs
+
+
+def _with_prefill(prefill, completion):
+    # Training renders the prompt to text, so its completion is a string; Try it sends the
+    # same reply as one assistant turn. Either way the reward sees prefill + generated text.
+    if not isinstance(prefill, str) or not prefill:
+        return completion
+    if isinstance(completion, str):
+        return prefill + completion
+    if (
+        isinstance(completion, list)
+        and len(completion) == 1
+        and isinstance(completion[0], dict)
+        and isinstance(completion[0].get("content"), str)
+    ):
+        return [{**completion[0], "content": prefill + completion[0]["content"]}]
+    return completion
 
 
 def make_python_reward_funcs(
