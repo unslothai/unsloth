@@ -151,6 +151,22 @@ class DrafterTrainingConfig(BaseModel):
         return value
 
 
+def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return v
+    # Resolve the handle first so checks below run on the path.
+    v = _resolve_inventory_handle(v.strip())
+    if not v:
+        return None
+    if len(v) > 4096:
+        raise ValueError("local cache path is too long (max 4096 chars)")
+    if "\x00" in v:
+        raise ValueError("local cache path contains invalid characters")
+    if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
+        raise ValueError("local cache path must not contain '..' segments")
+    return v
+
+
 class TrainingStartRequest(BaseModel):
     """Request schema for starting training"""
 
@@ -356,19 +372,7 @@ class TrainingStartRequest(BaseModel):
     )
     @classmethod
     def _check_cache_local_path(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        # Resolve the handle first so checks below run on the path.
-        v = _resolve_inventory_handle(v.strip())
-        if not v:
-            return None
-        if len(v) > 4096:
-            raise ValueError("local cache path is too long (max 4096 chars)")
-        if "\x00" in v:
-            raise ValueError("local cache path contains invalid characters")
-        if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
-            raise ValueError("local cache path must not contain '..' segments")
-        return v
+        return _check_cache_local_path(v)
 
     @field_validator("train_split", "eval_split")
     @classmethod
@@ -1008,6 +1012,7 @@ class TokenPreviewRequest(BaseModel):
     alpaca_serialization: Optional[Literal["legacy", "native"]] = None
 
     _resolve_the_handles = field_validator("model_name", "dataset_name")(_resolve_inventory_handle)
+    _check_the_cache_path = field_validator("model_local_path")(_check_cache_local_path)
 
 
 class TrainingStartRequestStatus(BaseModel):

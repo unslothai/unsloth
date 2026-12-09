@@ -160,3 +160,43 @@ def test_the_worker_switches_to_the_gguf_training_transformers(monkeypatch, tmp_
     )
     assert calls == [("gguf", gguf_file)]
     assert replies.get_nowait()["fatal"] is True
+
+
+def test_a_gguf_in_a_subfolder_previews_as_start_trains_it(tmp_path, captured):
+    path, _ = _tiny_gguf(tmp_path / "model" / "Q8_0", name = "model.gguf")
+    _call_route(
+        TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
+    )
+    assert captured[-1][1]["gguf_file"] == str(path)
+
+
+def test_a_missing_gguf_beside_tokenizer_files_is_refused(tmp_path, captured):
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "tokenizer.json").write_text("{}")
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(
+                model_name = str(tmp_path / "model" / "gone.gguf"), model_format = "gguf", text = "hi"
+            )
+        )
+    assert excinfo.value.status_code == 422
+    assert captured == []
+
+
+def test_the_cache_path_is_validated_as_start_validates_it():
+    with pytest.raises(ValueError):
+        TokenPreviewRequest(model_name = "org/m-GGUF", model_local_path = "/a/../b", text = "hi")
+
+
+def test_a_cached_hub_gguf_keeps_the_cache_read_authorization(tmp_path, captured, monkeypatch):
+    from routes import training as training_routes
+
+    path, _ = _tiny_gguf(tmp_path / "snap")
+    monkeypatch.setattr(training_routes, "_plan_gguf_file", lambda values: str(path))
+    monkeypatch.setattr(training_routes, "cached_read_refused", lambda *a, **k: True)
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(model_name = "org/private-GGUF", model_format = "gguf", text = "hi")
+        )
+    assert excinfo.value.status_code == 422 and "denied" in excinfo.value.detail
+    assert captured == []

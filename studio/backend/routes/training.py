@@ -1943,7 +1943,12 @@ def _plan_gguf_file(values: dict) -> Optional[str]:
         local = (
             None if is_local_path(name) else _repo_cache_path(name, values.get("model_local_path"))
         )
-        return resolve_training_gguf(name, values.get("gguf_variant"), local)
+        found = resolve_training_gguf(name, values.get("gguf_variant"), local)
+        if found is None and is_local_path(name) and not values.get("gguf_variant"):
+            # As /start: a folder whose only GGUF sits in a subfolder.
+            path = Path(normalize_path(name)).expanduser()
+            found = _detect_local_gguf(path) if path.is_dir() else None
+        return found if found and os.path.isfile(found) else None
     except Exception:  # noqa: BLE001 -- unresolved plans as before, without a GGUF size
         return None
 
@@ -2047,6 +2052,7 @@ async def token_preview(
 ):
     """Tokens and completion mask for a few rows of the selected dataset, or for ``text``, as
     training would produce them. Loads the tokenizer only, in a GPU-free subprocess."""
+    from core.training.account_jobs import visible_cached_path
     from core.training.token_preview import (
         TokenPreviewError,
         run_token_preview,
@@ -2071,6 +2077,8 @@ async def token_preview(
     # path would skip the account checks above.
     # Same repo the trainer reads: MLX loads the picked name as given (see _metadata_lookup_name).
     source = model_name
+    # Before any filesystem read of the client's path, as /start's validate_job_paths.
+    visible_cached_path(request.model_local_path, "model")
     # A GGUF repo or folder has no tokenizer files: read the tokenizer from the GGUF training loads.
     gguf_file = _plan_gguf_file(
         {
@@ -2085,6 +2093,19 @@ async def token_preview(
             status_code = 422,
             detail = "This GGUF is not on this device. Download it from Chat first, then preview its tokens.",
         )
+    if gguf_file is not None and not is_local_path(model_name):
+        # A cached Hub GGUF: the cache-read authorization /start applies to it.
+        if cached_read_refused(
+            hf_token,
+            repo_id = canonical_model_repo_id(model_name),
+            is_cached = lambda: True,
+            offline = hf_env_offline(),
+        ):
+            raise HTTPException(
+                status_code = 422,
+                detail = "Hugging Face denied access to this cached model. Add a token with repository access.",
+            )
+        _authorize_cache_fallback(model_name)
     if gguf_file is None and not should_use_mlx_training_backend():
         source = unsloth_public_mirror(model_name, request.load_in_4bit) or model_name
     remote = gguf_file is None and not is_local_path(source)
