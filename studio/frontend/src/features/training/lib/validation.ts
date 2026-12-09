@@ -160,6 +160,13 @@ function validateDatasetSelection(
       };
     }
   } else if (config.datasetSource === "s3") {
+    // The backend can't read RL column roles from S3 data yet.
+    if (
+      effectiveTrainingObjective(config) !== "sft" &&
+      config.trainingMethod !== "cpt"
+    ) {
+      return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
+    }
     return validateS3Source(config);
   } else {
     return {
