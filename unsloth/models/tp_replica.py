@@ -345,7 +345,9 @@ def _plan(root, select, keep, what, allow_cpu):
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
-    if select == "adapters" and coalesced_gather._enabled():
+    if (
+        select == "adapters"
+    ):  # not gated on the local kill switch: _full_many settles it across ranks
         # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
         # bucket's send + receive buffers (the bucket cap); without room for that, gather per tensor.
         sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))

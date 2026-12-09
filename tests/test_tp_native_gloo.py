@@ -1259,8 +1259,81 @@ def _case_replica_adapters_tight_memory(rank, world, tmp):
     return {"roomy": roomy_calls, "tight": tight_calls, "same": same}
 
 
+def _case_coalesce_disagreement(rank, world, tmp):
+    """Rank-local kill switch, bucket cap or memory differing across ranks: every rank gathers per tensor,
+    so the collective sequences match and nothing aborts."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+    os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    calls = {"gather": 0}
+    orig_gather, orig_free = dist.all_gather_into_tensor, tpn._local_free_bytes
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def paths():
+        out = {}
+        for name, fn in (
+            ("state", lambda: tpn.tp_full_state_dict(model, adapters_only = True)),
+            ("peft", lambda: tpn._peft_state_dict(model)),
+        ):
+            calls["gather"] = 0
+            out[name] = ({k: v.detach().clone() for k, v in fn().items()}, calls["gather"])
+        calls["gather"] = 0
+        tp_replica.gather_replica(model, select = "adapters")
+        out["replica"] = (
+            {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n},
+            calls["gather"],
+        )
+        tp_replica.release_replica(model)
+        return out
+
+    res = {}
+    dist.all_gather_into_tensor = gather
+    try:
+        ref = paths()
+        for name, env, free in (
+            ("kill_switch", {"UNSLOTH_COALESCED_GATHER": "0"}, None),
+            ("bucket_cap", {"UNSLOTH_COALESCED_GATHER_BUCKET_MB": "8"}, None),
+            ("memory", {}, 0),
+        ):
+            mine = env if rank == 0 else {}
+            os.environ.update(mine)
+            if free is not None and rank == 1:
+                tpn._local_free_bytes = lambda device: free
+            try:
+                got = paths()
+            finally:
+                for key in mine:
+                    os.environ.pop(key, None)
+                tpn._local_free_bytes = orig_free
+            res[name] = {
+                k: [
+                    n,
+                    list(got[k][0]) == list(ref[k][0])
+                    and all(torch.equal(got[k][0][x], ref[k][0][x]) for x in ref[k][0]),
+                ]
+                for k, (_, n) in got.items()
+            }
+    finally:
+        dist.all_gather_into_tensor = orig_gather
+    res["ref"] = {k: n for k, (_, n) in ref.items()}
+    return res
+
+
 CASES = {
     "coalesced_adapter_gather": _case_coalesced_adapter_gather,
+    "coalesce_disagreement": _case_coalesce_disagreement,
     "replica_adapters_tight_memory": _case_replica_adapters_tight_memory,
     "parity": _case_parity,
     "save_subgroup": _case_save_subgroup,
@@ -1892,3 +1965,13 @@ def test_replica_adapters_fall_back_per_tensor_when_a_rank_lacks_room():
         assert res["roomy"] == {"gather": 1, "full_tensor": 0}, res
         assert res["tight"]["gather"] == 0 and res["tight"]["full_tensor"] > 4, res
         assert res["same"], res
+
+
+def test_ranks_that_disagree_on_coalescing_all_gather_per_tensor():
+    for res in _spawn("coalesce_disagreement", 2):
+        assert res["ref"] == {"state": 1, "peft": 1, "replica": 1}, res
+        for case in ("kill_switch", "bucket_cap", "memory"):
+            assert res[case] == {"state": [0, True], "peft": [0, True], "replica": [0, True]}, (
+                case,
+                res,
+            )
