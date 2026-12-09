@@ -13,6 +13,7 @@ __all__ = [
     "patch_bitsandbytes_optimizers",
     "match_installed_decay_order",
     "embedding_state_8bit",
+    "v_floor",
     "ROUTED",
 ]
 
@@ -324,7 +325,9 @@ def _adam_8bit(a):
             kernels,
             kernels.adam_8bit_blockwise_step,
             (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a["beta2"], a["eps"],
-             _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0))),
+             _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0)))
+            # s2_product_fma None, v_floor: only for 8-bit embedding state
+            + ((None, True) if v_floor(p) else ()),
         )
     )  # fmt: skip
 
@@ -452,6 +455,31 @@ def _trainer_embedding_override(mng, override):
     return False
 
 
+# Weights given 8-bit embedding state: id -> weakref. Their second moment keeps a nonzero code while positive.
+_V_FLOOR = {}
+
+
+def _mark_v_floor(p):
+    key = id(p)
+    old = _V_FLOOR.get(key)
+    if old is not None and old() is p:
+        return
+
+    def drop(ref, key = key):
+        if _V_FLOOR.get(key) is ref:
+            del _V_FLOOR[key]
+
+    _V_FLOOR[key] = weakref.ref(p, drop)
+
+
+def v_floor(p):
+    """True for a weight embedding_state_8bit moved to 8-bit state: its kernels keep a positive second
+    moment off the zero code. A rare token row shares its 256-element block's absmax with frequent rows,
+    so its v can encode to 0 while its m does not, and m / eps then throws the row far off."""
+    ref = _V_FLOOR.get(id(p))
+    return ref is not None and ref() is p
+
+
 def _param_on_own_kernel_device(p):
     """CUDA, not ROCm: where the own 8-bit kernel steps the weight."""
     return p.is_cuda and not _stand_in()._is_rocm_torch(torch)
@@ -483,6 +511,7 @@ def embedding_state_8bit(optimizer, gindex, pindex, config):
         override = mng.index2config.get((gindex, pindex))
     if _trainer_embedding_override(mng, override) and _param_on_own_kernel_device(p):
         config["optim_bits"] = 8
+        _mark_v_floor(p)
     return config
 
 

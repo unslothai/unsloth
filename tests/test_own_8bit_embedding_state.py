@@ -84,10 +84,11 @@ def _setup(
     monkeypatch,
     own,
     cuda = True,
+    tied = True,
     **kw,
 ):
     monkeypatch.setattr(own, "_param_on_own_kernel_device", lambda p: cuda)
-    model = _Tiny()
+    model = _Tiny(tied = tied)
     opt = _Opt(model.parameters(), **kw)
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding):
@@ -226,6 +227,8 @@ for gi, group in enumerate(opt.param_groups):
     for pi, p in enumerate(group["params"]):
         opt.init_state(group, p, gi, pi)
         out[pi] = str(opt.state[p]["state1"].dtype)
+from bitsandbytes.optim import optimizer as stand_in
+out["floor"] = [stand_in._v_floor_of(p) for p in (emb.weight, lin.weight)]
 print(json.dumps(out))
 """
 
@@ -250,4 +253,52 @@ def test_stand_in_embedding_state_dtype(env, expect):
     )
     assert out.returncode == 0, out.stderr[-3000:]
     states = json.loads(out.stdout.strip().splitlines()[-1])
-    assert states == {"0": expect, "1": "torch.uint8"}
+    # the stand-in's launches floor the second moment of the 8-bit embedding state only
+    floor = [expect == "torch.uint8", False]
+    assert states == {"0": expect, "1": "torch.uint8", "floor": floor}
+
+
+def test_8bit_embedding_state_marks_v_floor(own, monkeypatch):
+    import gc
+
+    model, opt = _setup(monkeypatch, own, tied = False)
+    assert _bits(own, opt)[:2] == [8, 8]
+    assert own.v_floor(model.embed.weight)
+    assert not own.v_floor(model.proj.weight) and not own.v_floor(model.lm_head.weight)
+    assert (
+        _bits(own, opt)[0] == 8 and len(own._V_FLOOR) == 1
+    )  # marked once, however often get_config runs
+    weight = model.embed.weight
+    key = id(weight)
+    del model, opt, weight
+    gc.collect()
+    assert key not in own._V_FLOOR  # dropped with the weight
+
+
+def test_32bit_embedding_state_is_not_floored(own, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OWN_8BIT_EMBEDDING_STATE", "0")
+    model, opt = _setup(monkeypatch, own)
+    assert _bits(own, opt)[0] == 32
+    assert not own.v_floor(model.embed.weight)
+
+
+def test_per_tensor_route_passes_v_floor(own, monkeypatch):
+    model, opt = _setup(monkeypatch, own, tied = False)
+    _bits(own, opt)
+    seen = []
+
+    class Kernels:
+        @staticmethod
+        def adam_8bit_blockwise_step(*args):
+            # 15 bitsandbytes-order arguments, then (s2_product_fma None, v_floor True) for the embedding only
+            seen.append(args[15:])
+
+    monkeypatch.setattr(own, "_kernels_for", lambda p, g, tensors, family = "adam": Kernels)
+    for p in (model.embed.weight, model.proj.weight):
+        n = p.numel()
+        u8 = lambda: torch.zeros(n, dtype = torch.uint8)
+        a = dict(p = p, g = torch.zeros_like(p), state1 = u8(), state2 = u8(), qmap1 = torch.zeros(256),
+                 qmap2 = torch.zeros(256), absmax1 = torch.zeros(1), absmax2 = torch.zeros(1), step = 1, lr = 1e-3,
+                 beta1 = 0.9, beta2 = 0.999, eps = 1e-8)  # fmt: skip
+        assert own._adam_8bit(a)
+    assert seen == [(None, True), ()]
