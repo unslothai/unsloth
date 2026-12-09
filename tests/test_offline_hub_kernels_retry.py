@@ -55,6 +55,11 @@ def _raised_in_kernels_package(error):
         return raised
 
 
+class _Norm(types.SimpleNamespace):
+    def forward(self):
+        return "torch"
+
+
 def _fake_pretrained_model(error):
     class PreTrainedModel:
         """from_pretrained's tail as in transformers 5.27: weights in, then set_use_kernels."""
@@ -62,7 +67,7 @@ def _fake_pretrained_model(error):
         def __init__(self):
             self.resets, self._use_kernels = 0, False
             # A submodule with an instance-level forward, which kernelize and its reset delete.
-            self.norm = types.SimpleNamespace(forward = "hook", _old_forward = "custom")
+            self.norm = _Norm(forward = "hook", _old_forward = "custom")
 
         def modules(self):
             return [self, self.norm]
@@ -413,3 +418,21 @@ def test_hub_forwards_are_not_pickled_with_the_model(patched):
     cls = patched(None)
     model = cls.from_pretrained("repo")
     assert not any("hub_kernel" in key for key in vars(model))
+
+
+def test_mode_switch_fallback_unbinds_a_kernel_the_reset_skipped(patched):
+    # A kernel_condition false in training mode makes reset_kernels skip that layer, leaving the old kernel bound.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    old_kernel = model.norm._old_forward
+
+    def reset_skipping_norm():
+        model.resets += 1
+        model._use_kernels = False
+        model.norm._old_forward = old_kernel
+        model.norm._kernel_repo = "kernels-community/rmsnorm"
+
+    model.reset_kernels = reset_skipping_norm
+    model.train(True)
+    assert model.norm._old_forward() == "torch" and "_kernel_repo" not in vars(model.norm)

@@ -1369,6 +1369,19 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     _HUB_KERNEL_FORWARDS.pop(model, None)
     for module, name, forward in forwards:
         setattr(module, name, forward)
+    # reset_kernels skips a layer whose kernel_condition no longer holds: unbind the old kernel left on it.
+    for m in model.modules():
+        for name in ("forward", "_old_forward") if "_kernel_repo" in m.__dict__ else ():
+            forward = m.__dict__.get(name)
+            if (
+                getattr(forward, "__self__", None) is m
+                and getattr(forward, "__func__", None) in hub_forwards
+            ):
+                if name == "forward":
+                    del m.__dict__["forward"]
+                else:
+                    m._old_forward = type(m).forward.__get__(m)
+                m.__dict__.pop("_kernel_repo", None)
     if kernels_device is forwards:
         model.__dict__.pop("_kernels_device", None)
     else:
