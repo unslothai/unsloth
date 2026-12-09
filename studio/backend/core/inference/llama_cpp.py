@@ -33041,7 +33041,7 @@ class LlamaCppBackend:
                         # Tensor-parallel allocation; see _plan_tensor_parallel.
                         target_ctx = (
                             effective_ctx
-                            if explicit_ctx
+                            if explicit_ctx or _pooled_auto_cap
                             else (self._context_length or effective_ctx)
                         )
                         # Weights-only mtp_overhead_fn: pass the flat cushion for unsized KV, or the binary search spends that cushion on context.
@@ -34297,6 +34297,7 @@ class LlamaCppBackend:
                                     not _apple_ctx_unmeasured
                                     and self._moe_cache_on_any_spill(model_path)
                                 ),
+                                _pooled_auto_cap or max_available_ctx,
                             )
                         elif _apple_ctx_unmeasured:
                             # Never publish a ceiling below the launched context.

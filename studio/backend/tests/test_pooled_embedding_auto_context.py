@@ -81,7 +81,7 @@ def _load(
     memory = None,
     **load_kwargs,
 ):
-    backend, _ = _backend(tmp_path, vulkan = False, memory = memory or _FREE)
+    backend, _ = _backend(tmp_path, vulkan = False, memory = _FREE if memory is None else memory)
     gguf = _write_embedding_gguf(tmp_path / "embed.gguf", pooling_type)
     # Real header read and estimators; only the file size is stubbed (0.25 GB of weights).
     backend._read_gguf_metadata = lambda path: LlamaCppBackend._read_gguf_metadata(backend, path)
@@ -120,6 +120,22 @@ def test_last_pooling_keeps_the_native_auto_context(tmp_path):
     cmd = _load(tmp_path, pooling_type = 3, n_ctx = 0, refuse_partial_gpu_fit = True)["cmd"]
     assert _flag(cmd, "-c") == _NATIVE_CTX
     assert _flag(cmd, "--ubatch-size") is None
+
+
+@pytest.mark.parametrize("pooling_type, expected_ctx", [(1, _POOLED_AUTO_MAX_CTX), (3, None)])
+def test_metal_auto_context_keeps_the_ceiling(tmp_path, monkeypatch, pooling_type, expected_ctx):
+    # Metal plans its own Auto context (65536 here); a mean-pooled batch sized to 8192 keeps it.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 16 * 1024**3)
+    )
+    cmd = _load(tmp_path, pooling_type = pooling_type, n_ctx = 0, memory = [])["cmd"]
+    if expected_ctx is None:
+        assert _flag(cmd, "-c") > _POOLED_AUTO_MAX_CTX
+        assert _flag(cmd, "--ubatch-size") is None
+    else:
+        assert _flag(cmd, "-c") == expected_ctx
+        assert _flag(cmd, "--batch-size") == expected_ctx
+        assert _flag(cmd, "--ubatch-size") == expected_ctx
 
 
 def test_a_refusal_prices_what_the_verdict_priced(tmp_path):
