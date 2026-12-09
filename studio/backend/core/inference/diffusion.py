@@ -4823,6 +4823,15 @@ def _denoiser_hooked(pipe: Any) -> bool:
     return False
 
 
+def _retry_single_after_graph_oom(
+    oom: bool, chunk_len: int, *, graphs_held: bool, retried: bool, split_blocked: bool
+) -> bool:
+    """A one-image chunk that ran out of memory cannot split; retry it once when the OOM reset just gave CUDA graph
+    pools back (the batched graphs' among them). Never twice per request, never without graphs to free, and never
+    where the split is blocked (a seeded cohort or race arm: its caller decides)."""
+    return bool(oom and chunk_len == 1 and graphs_held and not retried and not split_blocked)
+
+
 def _torchao_render_needs_no_grad(state: Any) -> bool:
     """inference_mode rejects moving torchao weights between devices, so offloaded quant renders use no_grad.
     Stored fp8 codes too: moved under inference_mode they become unversionable, re-copied to host every offload."""
@@ -19393,6 +19402,7 @@ class DiffusionBackend:
                 try:
                     previewer = _start_previewer()
                     pending = list(chunks)
+                    solo_oom_retried = False
                     while pending:
                         chunk = pending.pop(0)
                         chunk_kwargs = dict(kwargs)
@@ -19581,12 +19591,38 @@ class DiffusionBackend:
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
                             oom = is_oom_error(exc)
+                            graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:
                                 # Drop graphs on ANY OOM before the split decision: empty_cache() cannot reclaim a graph pool.
                                 cuda_graph.reset_all(state.cuda_graphs)
+                            from .diffusion_batched import oom_split_blocked
+
+                            if _retry_single_after_graph_oom(
+                                oom,
+                                len(chunk),
+                                graphs_held = graphs_held,
+                                retried = solo_oom_retried,
+                                split_blocked = oom_split_blocked(),
+                            ):
+                                # One image cannot split, but the reset just gave the graph pools back: retry it once
+                                # (re-seeded like a split half, so the pixels match); a second OOM fails as before.
+                                solo_oom_retried = True
+                                exc.__traceback__ = None
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += steps
+                                logger.warning(
+                                    "diffusion.generate: single image hit OOM with CUDA graphs held; dropped them and "
+                                    "retrying once"
+                                )
+                                continue
                             if len(chunk) < 2 or not oom:
                                 raise
-                            from .diffusion_batched import oom_split_blocked
 
                             if oom_split_blocked():
                                 # Admitted only at this size (a seeded cohort, a race arm): the caller decides.
