@@ -3475,6 +3475,7 @@ export const en = {
         mcp: "MCP",
         skills: "Skills",
         memory: "Memory",
+        enhancePrompt: "Enhance prompt",
         savedPrompts: "Saved prompts",
         compareChat: "Compare chat",
         exportChat: "Export chat",
