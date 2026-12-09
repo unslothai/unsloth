@@ -9098,6 +9098,11 @@ _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 # Decode batches (under CUDA's offload batch of 32) compute this share of misses on CPU, prompt batches never.
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
+# Default share only up to a 16 GB/s link (PCIe 3 x16 / 4 x8): every measured win was at or below it;
+# a B200 on PCIe 5 x16 (63 GB/s) decoded Qwen3-30B-A3B 35% slower with share 1. An explicit env share skips it.
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+# Usable GB/s per lane by PCIe generation (encoding overhead included).
+_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9305,6 +9310,7 @@ def _moe_cache_cpu_share_tokens(
     cmd: Sequence[str],
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
+    link_gbps: Optional[float] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -9319,7 +9325,12 @@ def _moe_cache_cpu_share_tokens(
     raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
     if raw in _MOE_SWITCH_OFF:
         return []
-    if raw in ("", "auto") or raw in _MOE_SWITCH_ON:
+    if raw in ("", "auto"):
+        # Unknown link: keep uploading every miss.
+        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+            return []
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    elif raw in _MOE_SWITCH_ON:
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     try:
         share = float(raw)
@@ -14072,6 +14083,41 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    @staticmethod
+    def _nvidia_max_link_gbps() -> Optional[float]:
+        """Fastest host link of any NVIDIA GPU in GB/s, from max gen and width (the current gen downshifts
+        at idle); None when nvidia-smi cannot answer for every GPU."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return None
+        if result.returncode != 0:
+            return None
+        best: Optional[float] = None
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+            except (IndexError, KeyError, ValueError):
+                return None
+            best = gbps if best is None else max(best, gbps)
+        return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
@@ -38804,7 +38850,9 @@ class LlamaCppBackend:
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     # Measured on NVIDIA CUDA only; other backends keep uploading every miss.
                     _cpu_share = (
-                        _moe_cache_cpu_share_tokens(cmd, server_caps)
+                        _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                        )
                         if self._mtp_draft_gpu_backend(binary) == "cuda"
                         else []
                     )
