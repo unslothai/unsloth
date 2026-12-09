@@ -941,6 +941,52 @@ def _placement_report(plan):
     return summary()
 
 
+def _colocate_per_layer_inputs(device_map):
+    """Gemma 4 adds `per_layer_projection_norm`'s output to `embed_tokens_per_layer`'s with no device move, and the
+    planner may split the two: put the (tiny) norm on the table's card, where its accelerate hook moves the input."""
+    if not isinstance(device_map, dict):
+        return device_map
+    norm_suffix = "per_layer_projection_norm"
+
+    def owner(path):
+        keys = [k for k in device_map if k == "" or k == path or path.startswith(k + ".")]
+        return max(keys, key = len, default = None)
+
+    for key in [k for k in device_map if k == norm_suffix or k.endswith("." + norm_suffix)]:
+        table = owner(key[: -len(norm_suffix)] + "embed_tokens_per_layer")
+        if table is not None and device_map[table] != device_map[key]:
+            device_map[key] = device_map[table]
+    return device_map
+
+
+def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
+    """`plan_device_map` on the caller's meta model and sizes, as `plan_device_map_for_pretrained` runs it."""
+    from unsloth_zoo.device_map_planner import plan_device_map
+
+    model, hf_quantizer, dropped = planner_inputs()
+    accepted = inspect.signature(plan_device_map).parameters
+    kwargs = {k: v for k, v in planner_kwargs.items() if k in accepted and k != "hf_quantizer"}
+    if kwargs.get("no_split_module_classes") is not None:
+        # The sizes are per decoder layer, and the fast forwards need each layer on one device: never split one.
+        from unsloth_zoo.block_swap import find_decoder_layers
+        kwargs["no_split_module_classes"] = sorted(
+            set(kwargs["no_split_module_classes"])
+            | {type(layer).__name__ for layer in find_decoder_layers(model)}
+        )
+    plan = plan_device_map(
+        model,
+        max_memory = max_memory,
+        hf_quantizer = hf_quantizer,
+        **kwargs,
+    )
+    if plan is not None and dropped:
+        from unsloth_zoo.device_map_planner import unmap_dropped_modules
+        plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
+    if plan is not None:
+        plan.device_map = _colocate_per_layer_inputs(plan.device_map)
+    return plan
+
+
 def resolve_unsloth_device_map(
     device_map,
     model_name,
@@ -951,9 +997,10 @@ def resolve_unsloth_device_map(
     skip_reason = None,
     planner_config = None,
     planner_config_reason = None,
+    planner_inputs = None,
     **config_kwargs,
 ):
-    """Plan a head-aware multi-GPU map for `device_map = "unsloth"`, else return as-is. Opt-in only, so nothing an existing caller passes changes meaning, and the plan is built on the meta device: no GPU memory, no weight download. Falls back to "sequential" wherever a plan cannot apply, since a model that loads the old way beats one that refuses to load at all; `DeviceMapInfeasible` is the exception, raised rather than spilling a bitsandbytes model to CPU, and swallowing it would hand the user an OOM instead of a diagnosis. `skip_reason` is the caller's veto, for when only the caller can tell the planner would describe a different model than the load builds."""
+    """Plan a head-aware multi-GPU map for `device_map = "unsloth"`, else return as-is. Opt-in only, so nothing an existing caller passes changes meaning, and the plan is built on the meta device: no GPU memory, no weight download. Falls back to "sequential" wherever a plan cannot apply, since a model that loads the old way beats one that refuses to load at all; `DeviceMapInfeasible` is the exception, raised rather than spilling a bitsandbytes model to CPU, and swallowing it would hand the user an OOM instead of a diagnosis. `skip_reason` is the caller's veto, for when only the caller can tell the planner would describe a different model than the load builds. `planner_inputs`, a callable returning `(meta model, sizes quantizer, dropped module paths)`, is planned in place of a model rebuilt from `model_name`, for loads whose weights only the caller can size (a packed GGUF keeps its layers as GGUF blocks)."""
     # isinstance first: a caller's explicit dict is unhashable, so `in` alone raises.
     if not isinstance(device_map, str) or device_map not in _PLANNED_DEVICE_MAPS:
         return device_map
@@ -1027,7 +1074,7 @@ def resolve_unsloth_device_map(
         return _fallback(f"the planner is unavailable ({error})")
 
     # Older planners without `config` would forward it to AutoConfig and plan the full repo model.
-    if planner_config is not None:
+    if planner_config is not None and planner_inputs is None:
         try:
             _planner_params = inspect.signature(plan_device_map_for_pretrained).parameters
         except (TypeError, ValueError):
@@ -1061,9 +1108,12 @@ def resolve_unsloth_device_map(
         max_memory = budgets
 
     try:
-        plan = plan_device_map_for_pretrained(
-            model_name, max_memory = max_memory, **planner_kwargs, **config_kwargs
-        )
+        if planner_inputs is not None:
+            plan = _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs)
+        else:
+            plan = plan_device_map_for_pretrained(
+                model_name, max_memory = max_memory, **planner_kwargs, **config_kwargs
+            )
     except Exception as error:
         if type(error).__name__ == "DeviceMapInfeasible":
             raise

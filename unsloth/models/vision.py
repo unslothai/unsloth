@@ -309,6 +309,7 @@ from .gguf_packed import (
     _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
+    gguf_packed_planner_inputs,
     gguf_packed_offload_disk,
     gguf_offload_placement_message,
 )
@@ -5298,6 +5299,13 @@ class FastBaseModel:
                 "a caller-supplied config may not describe the repo the planner rebuilds"
             )
 
+        _gguf_hub_kwargs = dict(
+            subfolder = kwargs.get("subfolder"),
+            revision = _revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = local_files_only or None,
+        )
         # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
         device_map = resolve_unsloth_device_map(
             requested_device_map(device_map),
@@ -5308,6 +5316,18 @@ class FastBaseModel:
             skip_reason = _planner_skip_reason,
             planner_config = _planner_config,
             planner_config_reason = _planner_config_reason,
+            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+            planner_inputs = (
+                lambda: gguf_packed_planner_inputs(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
+                    _gguf_hub_kwargs,
+                )
+            )
+            if _gguf_packed_load
+            else None,
             **planner_config_overrides(kwargs),
             token = token,
             trust_remote_code = trust_remote_code,
@@ -5353,11 +5373,7 @@ class FastBaseModel:
                     kwargs.get("gguf_file"),
                     auto_config,
                     torch_dtype,
-                    subfolder = kwargs.get("subfolder"),
-                    revision = _revision,
-                    token = token,
-                    cache_dir = kwargs.get("cache_dir"),
-                    local_files_only = local_files_only or None,
+                    **_gguf_hub_kwargs,
                 )
                 if _gguf_packed_load
                 else ({}, None)
