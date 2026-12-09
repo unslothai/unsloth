@@ -123,7 +123,12 @@ skips optional web search, image viewing, and agent delegation tools.
 | OpenCode | `unsloth start opencode` |
 | Hermes Agent | `unsloth start hermes` |
 | Pi | `unsloth start pi` |
+| Oh My Pi | `unsloth start omp` |
 | OpenClaw | `unsloth start openclaw` |
+
+For Oh My Pi, [install OMP separately](https://github.com/can1357/oh-my-pi) so that
+`omp` is on your PATH. The launcher uses a temporary provider configuration with
+sessions and extensions disabled. It does not install OMP or forward OMP-specific flags.
 
 ## 📥 Install
 Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/download)**, the desktop app; **[Unsloth Studio](https://unsloth.ai/docs/new/studio/)**, the web UI; or **Unsloth Core**, the code based version.
