@@ -698,6 +698,8 @@ export const de = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata benötigt die Vollinstallation von Unsloth Studio.",
+    useLlamaCpp: "llama.cpp verwenden",
     gpu: "GPUs",
     gpuHelp: "Wählen Sie, welche GPUs verwendet werden.",
     parallelism: "Multi-GPU-Modus",
@@ -4218,7 +4220,7 @@ export const de = {
       description: "Dokumentation, Versionshinweise, Feedback und Build-Infos.",
       studioVersion: "Unsloth-Version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Version der Desktop-App",
+      backendVersion: "Backend-Version",
       desktopAppVersionUnavailable: "Nicht verfügbar",
       llamaCppVersion: "llama.cpp-Version",
       audioCppVersion: "audio.cpp-Version",
@@ -4293,6 +4295,11 @@ export const de = {
         repoCheckoutFallback:
           "Wenn Sie den Repository-Checkout noch haben, führen Sie den lokalen Installer daraus aus:",
         restartAfterUpdate: "Starten Sie Unsloth nach dem Update neu.",
+        dockerInstallDetected: "Docker-Installation erkannt. Führen Sie diese Befehle auf dem Host aus, nicht im Container.",
+        dockerUpdateInPlace: "Direkt aktualisieren, mit <container> ersetzt durch den Namen oder die ID des Containers. Unsloth startet von selbst neu, und das Update bleibt erhalten, bis der Container entfernt wird:",
+        dockerUpdateCommand: "Docker-Update-Befehl",
+        dockerPullThenRecreate: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu. Die Volumes behalten die Daten von Unsloth:",
+        dockerPullCommand: "docker pull-Befehl",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:
           "Prüfen Sie, ob eine neuere Version der Desktop-App verfügbar ist.",
@@ -4303,7 +4310,7 @@ export const de = {
         desktopAvailableDescription:
           "Aktualisieren Sie jetzt. Die Desktop-App wird nach Abschluss des Updates neu gestartet.",
         desktopExternalServer:
-          "Verbunden mit einem Unsloth-Server auf Port {port}, den diese App nicht gestartet hat, zum Beispiel `unsloth studio` in einem Terminal. Stoppen Sie ihn dort, wo er gestartet wurde, beenden Sie dann die App und öffnen Sie sie erneut, um das Update zu installieren.",
+          "Verbunden mit einem Unsloth-Server auf Port {port}, den diese App nicht gestartet hat, zum Beispiel `unsloth studio` in einem Terminal. Das Update stoppt diesen Server zuerst.",
         desktopManualInstall:
           "Öffnen Sie die Release-Seite, um das neueste Linux-Paket zu installieren.",
         desktopCheckFailed: "Die Suche nach Updates ist fehlgeschlagen",
@@ -4317,6 +4324,7 @@ export const de = {
         retryCheck: "Erneut versuchen",
         checking: "Wird geprüft...",
         updateNow: "Jetzt aktualisieren",
+        stopServerAndUpdate: "Server stoppen und aktualisieren",
         openReleasePage: "Release-Seite öffnen",
         unknownInstall:
           "Es konnte nicht erkannt werden, wie Unsloth installiert wurde. Verwenden Sie für Installer- oder PyPI-Installationen die obigen Befehle.",

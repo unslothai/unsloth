@@ -310,23 +310,34 @@ def asks_every_time(name: str, app_id: str = "") -> bool:
     return _sensitive_kind(FrontWindow(app = name, app_id = app_id)) is not None
 
 
+def window_or_front(
+    found: Optional[FrontWindow], front: FrontWindow, x: float, y: float
+) -> FrontWindow:
+    if found:
+        return found
+    own = is_own_window(FrontWindow(app = front.app, app_id = front.app_id, title = "-"))
+    return FrontWindow() if own and not front.contains(x, y) else front
+
+
 def _window_at(
     action: dict,
     session: Any,
     backend: Backend,
+    current: FrontWindow,
     prefix: str = "",
-) -> Optional[FrontWindow]:
+) -> FrontWindow:
     from . import screen
 
     frame = session.frame
     if frame is None:
-        return None
+        return current
     try:
         point = (action[f"{prefix}x"], action[f"{prefix}y"])
-        x, y = screen.image_point(frame, session.coordinates, *point)
-        return backend.window_at(*frame.to_desktop(x, y))
+        x, y = frame.to_desktop(*screen.image_point(frame, session.coordinates, *point))
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the run itself reports a bad point
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _resolved_app(name: str, backend: Backend) -> str:
@@ -336,11 +347,13 @@ def _resolved_app(name: str, backend: Backend) -> str:
         return name
 
 
-def _window_under_pointer(backend: Backend) -> Optional[FrontWindow]:
+def _window_under_pointer(backend: Backend, current: FrontWindow) -> FrontWindow:
     try:
-        return backend.window_at(*backend.cursor())
+        x, y = backend.cursor()
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the app in front answers instead
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _targets(
@@ -354,19 +367,18 @@ def _targets(
             current = FrontWindow(app = _resolved_app(action["name"], backend))
             used.append(current)
         elif op in ("click", "drag"):
-            current = _window_at(action, session, backend) or current
+            current = _window_at(action, session, backend, current)
             used.append(current)
             if op == "drag":
                 # A drop is input to the app it lands in, which then also takes the keys.
-                current = _window_at(action, session, backend, "to_") or current
+                current = _window_at(action, session, backend, current, "to_")
                 used.append(current)
         elif op == "scroll":
-            at = (
-                _window_at(action, session, backend)
+            used.append(
+                _window_at(action, session, backend, current)
                 if "x" in action
-                else _window_under_pointer(backend)
+                else _window_under_pointer(backend, current)
             )
-            used.append(at or current)
         elif op in ("type", "key"):
             used.append(current)
     return used

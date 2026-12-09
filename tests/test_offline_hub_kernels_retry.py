@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py
 _NAMES = {
     "_OFFLINE_KERNEL_MISS",
     "_DEFAULT_HUB_KERNELS",
+    "_HUB_KERNEL_FORWARDS",
     "_raised_in_kernels",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
@@ -53,6 +55,16 @@ def _raised_in_kernels_package(error):
         return raised
 
 
+class _Norm:
+    """A layer with a class forward; hashable by identity like nn.Module."""
+
+    def __init__(self, **attrs):
+        vars(self).update(attrs)
+
+    def forward(self):
+        return "torch"
+
+
 def _fake_pretrained_model(error):
     class PreTrainedModel:
         """from_pretrained's tail as in transformers 5.27: weights in, then set_use_kernels."""
@@ -60,7 +72,7 @@ def _fake_pretrained_model(error):
         def __init__(self):
             self.resets, self._use_kernels = 0, False
             # A submodule with an instance-level forward, which kernelize and its reset delete.
-            self.norm = types.SimpleNamespace(forward = "hook", _old_forward = "custom")
+            self.norm = _Norm(forward = "hook", _old_forward = "custom")
 
         def modules(self):
             return [self, self.norm]
@@ -84,13 +96,24 @@ def _fake_pretrained_model(error):
             if use_kernels:
                 self._use_kernels = True
                 vars(self.norm).pop("forward", None)
-                self.norm._old_forward = "kernel"
+                self.norm._old_forward = types.MethodType(lambda norm: "kernel", self.norm)
+                self.norm._kernel_repo = "kernels-community/rmsnorm"
                 self._kernels_device = "cuda"
-                if error is not None:
-                    raise error
+                failure = vars(self).get("fail", error)
+                if failure is not None:
+                    raise failure
+
+        def train(self, mode = True):
+            """transformers' train(): a kernelized model re-kernelizes for the new mode (kernels_mode setter)."""
+            if "child" in vars(self):
+                self.child.train(mode)
+            if self._use_kernels:
+                self.set_use_kernels(True, mode = "training" if mode else "inference")
+            return self
 
         def reset_kernels(self):
             vars(self.norm).pop("forward", None)
+            vars(self.norm).pop("_kernel_repo", None)
             self.norm._old_forward = "class"
             self.resets += 1
             self._use_kernels = False
@@ -124,6 +147,7 @@ def patched(monkeypatch):
             "re": re,
             "contextvars": contextvars,
             "functools": functools,
+            "weakref": weakref,
         }
         exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
         ns["_patch_from_pretrained_offline_kernels"]()
@@ -319,3 +343,124 @@ def test_closed_stdout_stream_still_returns_the_model(patched, monkeypatch):
     monkeypatch.setattr(sys, "stdout", stream)
     model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
     assert model.resets == 1
+
+
+def test_mode_switch_lookup_failure_after_a_default_load_keeps_the_model(patched, capsys):
+    # The load's kernelize resolved; a trainer's later train(False) re-resolves the kernel for the inference mode
+    # and that lookup fails (Windows RTX 5090: rate limited, then publisher trust unverifiable).
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    assert model._use_kernels and model.resets == 0
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    assert model.train(False) is model
+    assert model.resets == 1 and not model._use_kernels
+    # The inference kernel from the load is not put back behind the hook.
+    assert model.norm._old_forward == "class" and "_kernel_repo" not in vars(model.norm)
+    assert "continuing without Hub kernels" in capsys.readouterr().out
+    model.train(True)  # kernels are off now: no further lookup
+    assert model.resets == 1
+
+
+def test_mode_switch_after_an_explicit_use_kernels_load_propagates(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo", use_kernels = True)
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_mode_switch_error_outside_kernels_propagates(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = RuntimeError("CUDA error: an illegal memory access was encountered")
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        model.train(False)
+
+
+def test_direct_mode_request_after_a_default_load_propagates(patched):
+    # Only train() / eval() fall back; a caller's own set_use_kernels(True, mode = ...) keeps its error.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.set_use_kernels(True, mode = "training")
+
+
+def test_mode_switch_fallback_keeps_a_forward_bound_after_the_load(patched):
+    # Another library rebinding a kernelized layer's forward after the load keeps it when the lookup fails.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    patched_forward = types.MethodType(lambda norm: "liger", model.norm)
+    model.norm._old_forward = patched_forward
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    model.train(False)
+    assert model.resets == 1 and model.norm._old_forward is patched_forward
+
+
+def test_explicit_reenable_after_a_fallen_back_load_propagates(patched):
+    # The load fell back; the caller's own later use_kernels = True is theirs, so train()'s lookup error raises.
+    cls = patched(ValueError(_MISS))
+    model = cls.from_pretrained("repo", local_files_only = True)
+    model.fail = None
+    model.set_use_kernels(True)
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_mode_switch_fallback_is_scoped_to_the_model_switching(patched):
+    # A child loaded with use_kernels = True keeps its error inside a default-loaded parent's train().
+    cls = patched(None)
+    parent = cls.from_pretrained("repo")
+    child = cls.from_pretrained("repo", use_kernels = True)
+    child.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    parent.child = child
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        parent.train(False)
+
+
+def test_hub_forwards_are_not_pickled_with_the_model(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    assert not any("hub_kernel" in key for key in vars(model))
+
+
+def test_mode_switch_fallback_unbinds_a_kernel_the_reset_skipped(patched):
+    # A kernel_condition false in training mode makes reset_kernels skip that layer, leaving the old kernel bound.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    old_kernel = model.norm._old_forward
+
+    def reset_skipping_norm():
+        model.resets += 1
+        model._use_kernels = False
+        model.norm._old_forward = old_kernel
+        model.norm._kernel_repo = "kernels-community/rmsnorm"
+
+    model.reset_kernels = reset_skipping_norm
+    model.train(True)
+    assert model.norm._old_forward() == "torch" and "_kernel_repo" not in vars(model.norm)
+
+
+def test_mode_switch_after_another_kernelize_propagates(patched):
+    # kernels.kernelize with another mapping after the load rebinds the layer: its errors are the caller's.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.norm._old_forward = types.MethodType(lambda norm: "other kernel", model.norm)
+    model.norm._kernel_repo = "someone/other-rmsnorm"
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_parent_mode_switch_with_a_kernelized_child_propagates(patched):
+    # A child kernelized on its own keeps its kernel: the parent's failed lookup raises instead of resetting both.
+    cls = patched(None)
+    parent = cls.from_pretrained("repo")
+    parent.child = cls.from_pretrained("repo", use_kernels = True)
+    parent.modules = lambda: [parent, parent.norm, parent.child, parent.child.norm]
+    parent.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        parent.train(False)
+    assert parent.child._use_kernels and "_kernel_repo" in vars(parent.child.norm)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import inspect
 import types
 
 import pytest
@@ -13,6 +14,18 @@ GIB = 1 << 30
 _REAL_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
 
 
+def _gpu_class_stub(gpu):
+    # Takes exactly the arguments the real current_gpu_class takes, so a changed call fails with a clear bind error.
+    sig = inspect.signature(P.current_gpu_class)
+
+    def stub(*args, **kwargs):
+        sig.bind(*args, **kwargs)
+        return gpu
+
+    stub.__signature__ = sig
+    return stub
+
+
 def _model(
     dtype = torch.bfloat16,
     quantized = False,
@@ -21,7 +34,7 @@ def _model(
     model = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = dtype))
     if quantized:
         model[0].weight.quant_state = object()
-    model.config = types.SimpleNamespace(hidden_size = hidden)
+    model.config = types.SimpleNamespace(hidden_size = hidden, model_type = "qwen3")
     return model
 
 
@@ -77,10 +90,14 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
     "change, said",
     [
         (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
-        # Same capabilities as the measured GeForce cards, but datacenter / workstation parts.
-        (dict(name = "NVIDIA L4", cap = (8, 9)), "GeForce"),
+        # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
-        (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "sm_80"),
+        # Same capability as a measured data-center card, but not that card.
+        (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
+        (dict(name = "NVIDIA RTX 6000 Ada Generation", cap = (8, 9)), "data-center"),
+        (dict(name = "NVIDIA A30", cap = (8, 0)), "sm_80"),
+        (dict(name = "NVIDIA A100-SXM4-40GB MIG 3g.20gb", cap = (8, 0)), "sm_80"),
+        (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
@@ -307,3 +324,144 @@ def test_attach_peak_counts_codes_and_the_fp32_chunk():
     )
     # 16 MiB of codes + 4096 x 4096 x 16 bytes of fp32 chunk temporaries
     assert f8t._int8_attach_peak_bytes(model) == (16 << 20) + (256 << 20)
+
+
+def _moe_model(hidden = 4096):
+    model = _model(hidden = hidden)
+    model.config = types.SimpleNamespace(
+        hidden_size = hidden, num_experts = 128, model_type = "qwen3_moe"
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    "name, cap, hidden",
+    [
+        ("NVIDIA A100-SXM4-40GB", (8, 0), 4096),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), 2560),
+        ("NVIDIA L4", (8, 9), 2048),
+        ("NVIDIA L4", (8, 9), 4096),
+    ],
+)
+def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, hidden):
+    geforce.update(name = name, cap = cap)
+    assert f8t.int8_lora_auto_reason(_model(hidden = hidden)) is None
+    assert f8t.int8_lora_from_env(_model(hidden = hidden)) == "int8_lora_rotated"
+    out = capsys.readouterr().out
+    assert name in out and "UNSLOTH_LORA_BASE_INT8=0" in out
+    assert f8t.int8_lora_auto_expected(device = 0)
+
+
+@pytest.mark.parametrize(
+    "name, cap, model, said",
+    [
+        # Under the A100 cutoff (Qwen3-1.7B: hidden 2048) the int8 base was not measured faster.
+        ("NVIDIA A100-SXM4-40GB", (8, 0), _model(hidden = 2048), "below 2560"),
+        ("NVIDIA A100-SXM4-40GB", (8, 0), _moe_model(), "mixture-of-experts"),
+        ("NVIDIA L4", (8, 9), _moe_model(), "mixture-of-experts"),
+    ],
+)
+def test_datacenter_skips_small_and_moe_models(geforce, capsys, name, cap, model, said):
+    geforce.update(name = name, cap = cap)
+    assert said in f8t.int8_lora_auto_reason(model)
+    assert f8t.int8_lora_from_env(model) is None
+    assert capsys.readouterr().out == ""
+
+
+def test_geforce_keeps_its_rule_for_moe_and_small_models(geforce):
+    # The data-center cutoffs do not change the measured GeForce rule.
+    geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
+    assert f8t.int8_lora_auto_reason(_moe_model()) is None
+    assert f8t.int8_lora_auto_reason(_model(hidden = 2048)) is None
+    assert f8t.int8_lora_auto_datacenter_refusal(_moe_model().config, 0) is None
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", "no"])
+def test_datacenter_kill_switch(geforce, value, monkeypatch):
+    geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", value)
+    assert f8t.int8_lora_auto_reason(_model()) == "UNSLOTH_LORA_BASE_INT8=0"
+    assert f8t.int8_lora_from_env(_model()) is None
+    assert not f8t.int8_lora_auto_expected(device = 0)
+
+
+def test_datacenter_explicit_request_still_runs_on_moe(geforce, monkeypatch, capsys):
+    # UNSLOTH_LORA_BASE_INT8=1 is an explicit request: the automatic cutoffs do not apply.
+    geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    monkeypatch.setattr(f8t._precision, "current_gpu_class", _gpu_class_stub("sm80"))
+    assert f8t.int8_lora_from_env(_moe_model()) == "int8_lora_rotated"
+
+
+def test_datacenter_capabilities_are_measured_in_the_registry():
+    from unsloth.kernels.int8_lora import MIN_HIDDEN
+    from unsloth.precision.hardware import gpu_class
+    for cap, (card, min_hidden) in f8t.INT8_LORA_AUTO_DATACENTER.items():
+        assert gpu_class(cap) in f8t.INT8_LORA_AUTO_CLASSES
+        gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
+        assert gate.status == "explicit" and card in gate.evidence
+        assert min_hidden >= MIN_HIDDEN
+
+
+def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (40 * GIB, 80 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 1 * GIB)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
+    )
+    assert f8t._cuda_free_bytes(0) == 41 * GIB
+    # A 2 GiB process cap leaves 1 GiB, though the card has 40 GiB free.
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 2 / 80, raising = False
+    )
+    assert f8t._cuda_free_bytes(0) == 1 * GIB
+
+
+@pytest.mark.parametrize("family", ["gemma4", "gemma3", "llama", "mistral", "qwen3_vl"])
+@pytest.mark.parametrize("name, cap", [("NVIDIA A100-SXM4-80GB", (8, 0)), ("NVIDIA L4", (8, 9))])
+def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, name, cap):
+    # Gemma-4 measured KLD 0.023-0.027 on L4 (Qwen3-4B 0.0036): only measured families turn on automatically.
+    geforce.update(name = name, cap = cap)
+    model = _model()
+    model.config.model_type = family
+    assert "family" in f8t.int8_lora_auto_reason(model)
+    assert f8t.int8_lora_from_env(model) is None
+    assert capsys.readouterr().out == ""
+    geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
+    assert f8t.int8_lora_auto_reason(model) is None
+
+
+def test_strict_engage_lets_an_automatic_pick_convert_nothing(monkeypatch):
+    # DoRA keeps every master on the GPU: the automatic pick converts nothing, which is not a requested recipe failing.
+    from unsloth.kernels import fp8_lora as FL
+
+    monkeypatch.setattr(FL, "offload_supported", lambda: True)
+    monkeypatch.setenv("UNSLOTH_STRICT_ENGAGE", "1")
+    model = _lora(True)
+    model.base_model.model._unsloth_int8_lora_auto = True
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
+    # A requested recipe that converts nothing still fails under strict engagement.
+    with pytest.raises(P.EngagementError):
+        f8t.enable_fp8_lora(torch.nn.Sequential(), f8t.INT8_LORA_RECIPE, allow_cpu = True)
+
+
+def test_free_vram_reads_the_recorded_fraction_without_a_getter(monkeypatch):
+    from unsloth.kernels import dequant_cache
+
+    monkeypatch.delattr(torch.cuda, "get_per_process_memory_fraction", raising = False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (40 * GIB, 80 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 1 * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 1 * GIB)
+    monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 2 / 80)
+    assert f8t._cuda_free_bytes(0) == 1 * GIB
+
+
+def test_recorded_fraction_applies_to_the_current_device(monkeypatch):
+    from unsloth.kernels import dequant_cache
+    from unsloth.models import _utils
+
+    monkeypatch.delattr(torch.cuda, "get_per_process_memory_fraction", raising = False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 0.25)
+    assert _utils._memory_fraction(None) == 0.25

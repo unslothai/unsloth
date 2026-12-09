@@ -698,6 +698,8 @@ export const ptBR = {
     },
   },
   managedEngines: {
+    strataFullInstall: "O Strata requer a instalação completa do Unsloth Studio.",
+    useLlamaCpp: "Usar llama.cpp",
     gpu: "GPUs",
     gpuHelp: "Escolha quais GPUs usar.",
     parallelism: "Modo multi-GPU",
@@ -4182,7 +4184,7 @@ export const ptBR = {
         "Documentação, notas de lançamento, feedback e informações da compilação.",
       studioVersion: "Versão do Unsloth",
       packageVersion: "Versão do pacote",
-      desktopAppVersion: "Versão do aplicativo de desktop",
+      backendVersion: "Versão do backend",
       desktopAppVersionUnavailable: "Indisponível",
       llamaCppVersion: "Versão do llama.cpp",
       audioCppVersion: "Versão do audio.cpp",
@@ -4258,6 +4260,11 @@ export const ptBR = {
         repoCheckoutFallback:
           "Se você ainda tiver a cópia local do repositório, execute o instalador local a partir dela:",
         restartAfterUpdate: "Reinicie o Unsloth após a atualização.",
+        dockerInstallDetected: "Instalação com Docker detectada. Execute estes comandos no host, não dentro do contêiner.",
+        dockerUpdateInPlace: "Atualize no local, substituindo <container> pelo nome ou ID do contêiner. O Unsloth reinicia sozinho, e a atualização dura até o contêiner ser removido:",
+        dockerUpdateCommand: "Comando de atualização do Docker",
+        dockerPullThenRecreate: "Para passar para a imagem mais recente, baixe-a, depois remova o contêiner e inicie-o novamente com o mesmo comando docker run e os mesmos volumes. Os volumes mantêm os dados do Unsloth:",
+        dockerPullCommand: "Comando docker pull",
         desktopReady: "Atualizações do aplicativo de desktop",
         desktopReadyDescription:
           "Verifique se há uma versão mais recente do aplicativo de desktop.",
@@ -4268,7 +4275,7 @@ export const ptBR = {
         desktopAvailableDescription:
           "Atualize agora. O aplicativo de desktop será reiniciado quando a atualização terminar.",
         desktopExternalServer:
-          "Conectado a um servidor Unsloth na porta {port} que este aplicativo não iniciou, como o `unsloth studio` em um terminal. Pare-o onde ele foi iniciado e depois feche e reabra o aplicativo para atualizar.",
+          "Conectado a um servidor Unsloth na porta {port} que este aplicativo não iniciou, como o `unsloth studio` em um terminal. A atualização interrompe esse servidor primeiro.",
         desktopManualInstall:
           "Abra a página de lançamentos para instalar o pacote mais recente para Linux.",
         desktopCheckFailed: "Não foi possível verificar se há atualizações",
@@ -4282,6 +4289,7 @@ export const ptBR = {
         retryCheck: "Tentar novamente",
         checking: "Verificando...",
         updateNow: "Atualizar agora",
+        stopServerAndUpdate: "Parar servidor e atualizar",
         openReleasePage: "Abrir página de lançamentos",
         unknownInstall:
           "Não foi possível detectar como o Unsloth foi instalado. Para instalações via instalador ou PyPI, use os comandos acima.",

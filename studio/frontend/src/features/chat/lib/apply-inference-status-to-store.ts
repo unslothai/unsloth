@@ -37,6 +37,7 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -80,9 +81,11 @@ export function clampLocalReasoningEffort(
 export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
+  reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
   const reasoningStyle: ReasoningStyle =
@@ -95,6 +98,7 @@ export function reasoningCapsFromLoad(resp: {
   return {
     reasoningStyle,
     reasoningEffortLevels,
+    reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
   };
 }
@@ -268,7 +272,8 @@ export function applyActiveModelStatusToStore(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
-          hydratingExistingModel && !options.adoptingExistingServerModel,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
         )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
@@ -481,6 +486,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
@@ -540,6 +546,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -802,6 +809,7 @@ export function applyActiveModelStatusToStore(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,

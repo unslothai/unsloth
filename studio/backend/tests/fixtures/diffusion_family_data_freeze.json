@@ -1758,7 +1758,12 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "modulation",
+     "timestep_embed",
+     "norm_out",
+     "context_embedder"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],

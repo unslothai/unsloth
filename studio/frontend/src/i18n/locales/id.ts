@@ -760,6 +760,8 @@ export const id = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth Studio.",
+    useLlamaCpp: "Gunakan llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",
@@ -4461,7 +4463,7 @@ export const id = {
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
       studioVersion: "Versi Unsloth",
       packageVersion: "Versi Paket",
-      desktopAppVersion: "Versi Aplikasi Desktop",
+      backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
       llamaCppVersion: "Versi llama.cpp",
       audioCppVersion: "Versi audio.cpp",
@@ -4537,6 +4539,11 @@ export const id = {
         repoCheckoutFallback:
           "Jika Anda masih memiliki checkout repo, jalankan penginstal lokal dari sana:",
         restartAfterUpdate: "Mulai ulang Unsloth setelah memperbarui.",
+        dockerInstallDetected: "Instalasi Docker terdeteksi. Jalankan perintah ini di host, bukan di dalam container.",
+        dockerUpdateInPlace: "Perbarui di tempat, dengan <container> diganti nama atau ID container. Unsloth memulai ulang sendiri, dan pembaruan bertahan sampai container dihapus:",
+        dockerUpdateCommand: "Perintah pembaruan Docker",
+        dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
+        dockerPullCommand: "Perintah docker pull",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
           "Periksa apakah versi aplikasi desktop yang lebih baru tersedia.",
@@ -4546,7 +4553,7 @@ export const id = {
         desktopAvailableDescription:
           "Perbarui sekarang dan aplikasi desktop akan dimulai ulang setelah selesai.",
         desktopExternalServer:
-          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Hentikan server itu di tempat ia dijalankan, lalu tutup dan buka kembali aplikasi untuk memperbarui.",
+          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Pembaruan akan menghentikan server itu terlebih dahulu.",
         desktopManualInstall:
           "Buka halaman rilis untuk menginstal paket Linux terbaru.",
         desktopCheckFailed: "Tidak dapat memeriksa pembaruan",
@@ -4559,6 +4566,7 @@ export const id = {
         retryCheck: "Coba lagi",
         checking: "Memeriksa...",
         updateNow: "Perbarui sekarang",
+        stopServerAndUpdate: "Hentikan server dan perbarui",
         openReleasePage: "Buka halaman rilis",
         unknownInstall:
           "Tidak dapat mendeteksi cara Unsloth diinstal. Untuk instalasi melalui penginstal atau PyPI, gunakan perintah di atas.",

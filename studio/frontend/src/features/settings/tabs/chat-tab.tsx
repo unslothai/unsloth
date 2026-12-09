@@ -36,6 +36,7 @@ import {
   Download01Icon,
   LayoutTwoColumnIcon,
   LibrariesIcon,
+  MagicWand01Icon,
   McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
@@ -45,7 +46,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   type CurrentDatePromptSettings,
@@ -160,6 +161,17 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={Brain03Icon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
+  {
+    id: "enhancePrompt",
+    labelKey: "settings.chat.menu.enhancePrompt",
+    icon: (
+      <HugeiconsIcon
+        icon={MagicWand01Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -325,6 +337,17 @@ export function ChatTab() {
   const plusMenuPristine = usePlusMenuPrefsStore((state) =>
     plusMenuAtDefaults(state.pins, state.order),
   );
+  const chatMenuRef = useRef<HTMLElement | null>(null);
+  const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
+  const consumeScrollTarget = useSettingsDialogStore((s) => s.consumeScrollTarget);
+  useEffect(() => {
+    if (scrollTarget !== "chat-menu") return;
+    const frame = window.requestAnimationFrame(() => {
+      chatMenuRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      consumeScrollTarget("chat-menu");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [consumeScrollTarget, scrollTarget]);
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -979,6 +1002,7 @@ export function ChatTab() {
 
 
       <SettingsSection
+        ref={chatMenuRef}
         title={t("settings.chat.groups.menu.title")}
         description={t("settings.chat.menu.description")}
       >

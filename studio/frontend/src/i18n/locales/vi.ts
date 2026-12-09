@@ -761,6 +761,8 @@ export const vi = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth Studio.",
+    useLlamaCpp: "Dùng llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",
     parallelism: "Chế độ nhiều GPU",
@@ -4462,7 +4464,7 @@ export const vi = {
         "Tài liệu, ghi chú phát hành, phản hồi và thông tin bản dựng.",
       studioVersion: "Phiên bản Unsloth",
       packageVersion: "Phiên bản gói",
-      desktopAppVersion: "Phiên bản ứng dụng máy tính",
+      backendVersion: "Phiên bản backend",
       desktopAppVersionUnavailable: "Không khả dụng",
       llamaCppVersion: "Phiên bản llama.cpp",
       audioCppVersion: "Phiên bản audio.cpp",
@@ -4539,6 +4541,11 @@ export const vi = {
         repoCheckoutFallback:
           "Nếu bạn vẫn còn bản checkout của kho mã, hãy chạy trình cài đặt cục bộ từ đó:",
         restartAfterUpdate: "Khởi động lại Unsloth sau khi cập nhật.",
+        dockerInstallDetected: "Đã phát hiện cài đặt bằng Docker. Hãy chạy các lệnh này trên máy chủ, không phải bên trong container.",
+        dockerUpdateInPlace: "Cập nhật tại chỗ, thay <container> bằng tên hoặc ID của container. Unsloth tự khởi động lại, và bản cập nhật được giữ cho đến khi container bị xóa:",
+        dockerUpdateCommand: "Lệnh cập nhật Docker",
+        dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
+        dockerPullCommand: "Lệnh docker pull",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
@@ -4548,7 +4555,7 @@ export const vi = {
         desktopAvailableDescription:
           "Cập nhật ngay, ứng dụng máy tính sẽ khởi động lại khi hoàn tất.",
         desktopExternalServer:
-          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Hãy dừng máy chủ tại nơi đã khởi động nó, rồi thoát và mở lại ứng dụng để cập nhật.",
+          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Việc cập nhật sẽ dừng máy chủ đó trước.",
         desktopManualInstall:
           "Mở trang phát hành để cài đặt gói Linux mới nhất.",
         desktopCheckFailed: "Không thể kiểm tra bản cập nhật",
@@ -4560,6 +4567,7 @@ export const vi = {
         retryCheck: "Thử lại",
         checking: "Đang kiểm tra...",
         updateNow: "Cập nhật ngay",
+        stopServerAndUpdate: "Dừng máy chủ và cập nhật",
         openReleasePage: "Mở trang phát hành",
         unknownInstall:
           "Không thể xác định cách Unsloth được cài đặt. Với bản cài đặt bằng trình cài đặt hoặc PyPI, hãy dùng các lệnh ở trên.",

@@ -1153,6 +1153,26 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 )
 
 
+# What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
+_LAST_AUTO_PLAN = {"expert_lora_note": None}
+
+
+def expert_lora_shortfall_note(plan):
+    """The planner's note when LoRA on every expert stack fit no layer count, so it planned for adapters on the
+    attention / dense linears only; None when the plan covers expert-stack adapters (or this zoo has no such note)."""
+    if "on the dense linears" not in str(getattr(plan, "reserve_basis", "") or ""):
+        return None
+    for note in getattr(plan, "notes", None) or ():
+        if "expert stack" in note and "would need" in note:
+            return note
+    return None
+
+
+def auto_plan_expert_lora_note():
+    """The expert-stack note of the last resolve_auto_block_swap, or None."""
+    return _LAST_AUTO_PLAN["expert_lora_note"]
+
+
 def resolve_auto_block_swap(
     device_map,
     model_name,
@@ -1174,6 +1194,8 @@ def resolve_auto_block_swap(
     def _none(reason):
         print(f"Unsloth: offload_layers = 'auto' loads every layer onto the GPU: {reason}.")
         return 0, device_map, None
+
+    _LAST_AUTO_PLAN["expert_lora_note"] = None
 
     if skip_reason is not None:
         return _none(skip_reason)
@@ -1265,6 +1287,10 @@ def resolve_auto_block_swap(
         "Unsloth: "
         + plan.describe().splitlines()[0].replace("block swap:", "offload_layers = 'auto':")
     )
+    note = expert_lora_shortfall_note(plan)
+    if note is not None:
+        _LAST_AUTO_PLAN["expert_lora_note"] = note
+        print(f"Unsloth: offload_layers = 'auto': {note}")
     embedding = bool(getattr(plan, "offload_embedding", False))
     if distributed:
         # No collective: a loader only some ranks run would hang. Plans may differ per rank.
@@ -2686,7 +2712,12 @@ def _keep_fp8_checkpoint_for_int8(
     if block is None or block.lower() != lower:
         return False
     try:
-        from .float8_training import INT8_LORA_RECIPE, int8_lora_auto_expected
+        from .float8_training import (
+            INT8_LORA_RECIPE,
+            _is_geforce,
+            int8_lora_auto_expected,
+            int8_lora_requested,
+        )
 
         # Another float8_training recipe takes no FP8Linear base.
         if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
@@ -2699,15 +2730,23 @@ def _keep_fp8_checkpoint_for_int8(
         index = _int8_target_cuda_index(device_map)
         if index is None:
             return False
+        # Off GeForce, only UNSLOTH_LORA_BASE_INT8=1 keeps the FP8 checkpoint, as before automatic data-center int8:
+        # that converts the 16-bit copy (an FP8 checkpoint measured slower on L4: 1.09x vs 1.29x).
+        if not int8_lora_requested() and not _is_geforce(index):
+            return False
         if not int8_lora_auto_expected(
             full_finetuning = full_finetuning,
             qat_scheme = qat_scheme,
             fast_inference = fast_inference,
             device = index,
+            explicit = fp8_lora == INT8_LORA_RECIPE,
         ):
             return False
         # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
         if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
+            return False
+        # transformers 4.x validates the FP8 checkpoint against the current GPU, not the mapped one.
+        if tuple(torch.cuda.get_device_capability()) < (8, 9):
             return False
         from transformers import AutoConfig
 
@@ -2719,13 +2758,21 @@ def _keep_fp8_checkpoint_for_int8(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-        from ..kernels.int8_lora import MIN_HIDDEN
+        from ..kernels.int8_lora import min_hidden
+
+        floor = min_hidden(torch.device("cuda", index))
+        # The FP8 base converts only with a host master (_int8_fp8_bases); else it would be rebuilt from FP8.
+        from .float8_training import _load_fp8_lora_kernels
+
+        fp8_kernels = _load_fp8_lora_kernels()
+        if fp8_kernels is None or not fp8_kernels.offload_supported():
+            return False
     except Exception:
         return False
     text = getattr(config, "text_config", None) or config
     hidden = getattr(text, "hidden_size", None)
-    # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
-    if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+    # Below the device's floor the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
+    if not isinstance(hidden, int) or hidden < floor:
         return False
     stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
     if isinstance(stored, str):
@@ -4962,9 +5009,12 @@ def check_and_disable_bitsandbytes_loading(
         inkling2_owns_modelopt_quantization,
         drop_inkling2_quantization_config,
         register_inkling2_expert_dequantization,
+        raise_if_inkling2_unsupported,
     )
 
     if inkling2_owns_modelopt_quantization(model_config):
+        # Without the dequantizing expert mapping the load would fail later on a shape mismatch.
+        raise_if_inkling2_unsupported()
         drop_inkling2_quantization_config(model_config, verbose = verbose, load_in_4bit = load_in_4bit)
         register_inkling2_expert_dequantization()
         from .inkling2_packed import (

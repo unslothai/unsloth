@@ -7087,6 +7087,25 @@ def patch_gradient_accumulation_fix(Trainer):
             Trainer.training_step = _unsloth_training_step_settling_fallbacks
             Trainer._unsloth_settles_eager_fallbacks = True
 
+    # The automatic int8 LoRA base decides at the first step: a micro-batch too small to win goes back to bf16.
+    if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
+        _training_step_before_int8_auto = Trainer.training_step
+
+        @functools.wraps(_training_step_before_int8_auto)
+        def _unsloth_training_step_settling_int8_auto(self, *args, **kwargs):
+            if not self.__dict__.get("_unsloth_int8_lora_auto_settled", False):
+                self.__dict__["_unsloth_int8_lora_auto_settled"] = True
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                try:
+                    from .float8_training import settle_int8_lora_auto
+                    settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                except Exception:
+                    pass
+            return _training_step_before_int8_auto(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_settling_int8_auto
+        Trainer._unsloth_settles_int8_lora_auto = True
+
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__
@@ -11178,18 +11197,28 @@ def _nvfp4_qat_linear_op():
 
     from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
 
-    def quantize(t, per_tensor, swizzled):
+    from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+    def quantize(
+        t,
+        per_tensor,
+        swizzled,
+        weight = False,
+    ):
         scale = None
         if per_tensor:
             from .qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
-            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(nvfp4_amax(t)))
+
+            # A trainable weight's amax is reused until optimizer.step() (micro batches, recomputes).
+            amax = cached_weight_amax(t, nvfp4_amax) if weight else nvfp4_amax(t)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         fused = to_nvfp4_fused(t, scale, swizzled)
         if fused is not None:
             return fused
         return NVFP4Tensor.to_nvfp4(t, per_tensor_scale = scale, is_swizzled_scales = swizzled)
 
     def quantize_weight(weight, per_tensor, swizzled, triton):
-        weight = quantize(weight, per_tensor, swizzled)
+        weight = quantize(weight, per_tensor, swizzled, weight = True)
         weight.use_triton_kernel = triton
         return weight
 
@@ -13716,14 +13745,29 @@ def usable_cuda_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-    try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
-    except Exception:
-        fraction = 1.0
+    fraction = _memory_fraction(device)
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def _memory_fraction(device):
+    """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
+    recorded when it was set."""
+    try:
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        if get_fraction is not None:
+            return float(get_fraction(device))
+        from ..kernels.dequant_cache import _fraction
+
+        if device is not None:
+            device = (
+                torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+            )
+        index = getattr(device, "index", None)
+        return _fraction(index if index is not None else torch.cuda.current_device())
+    except Exception:
+        return 1.0
 
 
 def offload_embedding_if_tight(
@@ -13894,6 +13938,31 @@ def _wrapper_chain(model):
     return chain
 
 
+EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+
+
+def raise_if_expert_lora_shortfall(model, error):
+    """get_peft_model ran out of GPU memory on a model whose offload_layers = 'auto' plan found no layer count that
+    leaves room for LoRA on the expert stacks: raise the plan's reason and the way out instead of a bare OOM."""
+    note = next(
+        (
+            getattr(m, EXPERT_LORA_NOTE_ATTR)
+            for m in _wrapper_chain(model)
+            if getattr(m, EXPERT_LORA_NOTE_ATTR, None)
+        ),
+        None,
+    )
+    if note is None:
+        return
+    # Same exception type, so callers that catch out-of-memory errors still do.
+    raise torch.OutOfMemoryError(
+        "Unsloth: get_peft_model ran out of memory on the GPU creating the adapters. offload_layers = 'auto' "
+        f"warned at load: {note} Pass target_modules = "
+        '["q_proj", "k_proj", "v_proj", "o_proj"] (or other non-expert linears), lower the rank, or use a GPU with '
+        "more memory."
+    ) from error
+
+
 def _replan_load_auto_offload_for_adapters(model, swapper):
     """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
     every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
@@ -13980,6 +14049,10 @@ def install_block_swap(
     if existing is None and (
         not offload_layers or (offload_layers != "auto" and offload_layers <= 0)
     ):
+        if not use_gradient_checkpointing:
+            # A zero-layer "auto" load must not let the trainer swap layers without checkpointing.
+            for m in _wrapper_chain(model):
+                m.__dict__.pop("_unsloth_offload_layers_auto", None)
         return None
     if not use_gradient_checkpointing:
         raise ValueError(

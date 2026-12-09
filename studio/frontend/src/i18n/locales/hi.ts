@@ -698,6 +698,8 @@ export const hi = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata के लिए Unsloth Studio का पूरा इंस्टॉलेशन ज़रूरी है।",
+    useLlamaCpp: "llama.cpp का उपयोग करें",
     gpu: "GPU",
     gpuHelp: "चुनें कि कौन-से GPU इस्तेमाल करने हैं।",
     parallelism: "मल्टी-GPU मोड",
@@ -4174,7 +4176,7 @@ export const hi = {
       description: "दस्तावेज़, रिलीज़ नोट्स, प्रतिक्रिया, और बिल्ड जानकारी।",
       studioVersion: "Unsloth संस्करण",
       packageVersion: "पैकेज संस्करण",
-      desktopAppVersion: "डेस्कटॉप ऐप संस्करण",
+      backendVersion: "बैकएंड संस्करण",
       desktopAppVersionUnavailable: "उपलब्ध नहीं",
       llamaCppVersion: "llama.cpp संस्करण",
       audioCppVersion: "audio.cpp संस्करण",
@@ -4249,6 +4251,11 @@ export const hi = {
         repoCheckoutFallback:
           "यदि आपके पास अभी भी रेपो checkout है, तो उससे स्थानीय इंस्टॉलर चलाएं:",
         restartAfterUpdate: "अपडेट करने के बाद Unsloth को पुनः आरंभ करें।",
+        dockerInstallDetected: "Docker इंस्टॉल मिला। ये कमांड होस्ट पर चलाएँ, कंटेनर के अंदर नहीं।",
+        dockerUpdateInPlace: "वहीं अपडेट करें, <container> की जगह कंटेनर का नाम या ID लिखकर। Unsloth अपने आप फिर से शुरू होता है, और अपडेट तब तक रहता है जब तक कंटेनर हटाया नहीं जाता:",
+        dockerUpdateCommand: "Docker अपडेट कमांड",
+        dockerPullThenRecreate: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes के साथ फिर से शुरू करें। volumes Unsloth का डेटा रखते हैं:",
+        dockerPullCommand: "docker pull कमांड",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:
           "जाँचें कि डेस्कटॉप ऐप का कोई नया संस्करण उपलब्ध है या नहीं।",
@@ -4259,7 +4266,7 @@ export const hi = {
         desktopAvailableDescription:
           "अभी अपडेट करें। अपडेट पूरा होने पर डेस्कटॉप ऐप फिर से शुरू होगा।",
         desktopExternalServer:
-          "पोर्ट {port} पर एक ऐसे Unsloth सर्वर से जुड़ा है जिसे इस ऐप ने शुरू नहीं किया, जैसे टर्मिनल में `unsloth studio`। उसे वहीं रोकें जहाँ से वह शुरू हुआ था, फिर अपडेट करने के लिए ऐप बंद करके दोबारा खोलें।",
+          "पोर्ट {port} पर एक ऐसे Unsloth सर्वर से जुड़ा है जिसे इस ऐप ने शुरू नहीं किया, जैसे टर्मिनल में `unsloth studio`। अपडेट करने पर पहले वह सर्वर बंद किया जाएगा।",
         desktopManualInstall:
           "नवीनतम Linux पैकेज इंस्टॉल करने के लिए रिलीज़ पेज खोलें।",
         desktopCheckFailed: "अपडेट की जाँच नहीं हो सकी",
@@ -4272,6 +4279,7 @@ export const hi = {
         retryCheck: "फिर से कोशिश करें",
         checking: "जाँच हो रही है...",
         updateNow: "अभी अपडेट करें",
+        stopServerAndUpdate: "सर्वर रोकें और अपडेट करें",
         openReleasePage: "रिलीज़ पेज खोलें",
         unknownInstall:
           "यह पता नहीं लगाया जा सका कि Unsloth कैसे इंस्टॉल किया गया था। इंस्टॉलर या PyPI इंस्टॉल के लिए, ऊपर दिए गए कमांड का उपयोग करें।",

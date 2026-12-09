@@ -21,6 +21,7 @@ NAMES = (
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
     "usable_cuda_bytes",
+    "_memory_fraction",
     "_size_auto_checkpoint_skip_for_trainer",
     "_local_numel",
     "_foreign_cuda_bytes",

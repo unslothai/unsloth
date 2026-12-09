@@ -698,6 +698,8 @@ export const ko = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata를 사용하려면 Unsloth Studio를 전체 설치해야 합니다.",
+    useLlamaCpp: "llama.cpp 사용",
     gpu: "GPU",
     gpuHelp: "사용할 GPU를 선택하세요.",
     parallelism: "멀티 GPU 모드",
@@ -4139,7 +4141,7 @@ export const ko = {
       description: "문서, 릴리스 노트, 피드백 및 빌드 정보입니다.",
       studioVersion: "Unsloth 버전",
       packageVersion: "패키지 버전",
-      desktopAppVersion: "데스크톱 앱 버전",
+      backendVersion: "백엔드 버전",
       desktopAppVersionUnavailable: "확인할 수 없음",
       llamaCppVersion: "llama.cpp 버전",
       audioCppVersion: "audio.cpp 버전",
@@ -4214,6 +4216,11 @@ export const ko = {
         repoCheckoutFallback:
           "저장소 체크아웃이 아직 있다면 거기에서 로컬 설치 프로그램을 실행하세요:",
         restartAfterUpdate: "업데이트 후 Unsloth를 다시 시작하세요.",
+        dockerInstallDetected: "Docker 설치가 감지되었습니다. 이 명령은 컨테이너 안이 아니라 호스트에서 실행하세요.",
+        dockerUpdateInPlace: "제자리에서 업데이트합니다. <container>는 컨테이너 이름이나 ID로 바꾸세요. Unsloth는 스스로 다시 시작되며, 업데이트는 컨테이너를 삭제할 때까지 유지됩니다:",
+        dockerUpdateCommand: "Docker 업데이트 명령",
+        dockerPullThenRecreate: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고 같은 docker run 명령과 같은 볼륨으로 다시 시작하세요. 볼륨에 Unsloth 데이터가 남아 있습니다:",
+        dockerPullCommand: "docker pull 명령",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:
           "새로운 데스크톱 앱 버전이 있는지 확인합니다.",
@@ -4223,7 +4230,7 @@ export const ko = {
         desktopAvailableDescription:
           "지금 업데이트하면 완료 후 데스크톱 앱이 다시 시작됩니다.",
         desktopExternalServer:
-          "이 앱이 시작하지 않은 포트 {port}의 Unsloth 서버(예: 터미널의 `unsloth studio`)에 연결되어 있습니다. 서버를 시작한 곳에서 중지한 다음 앱을 종료하고 다시 열어 업데이트하세요.",
+          "이 앱이 시작하지 않은 포트 {port}의 Unsloth 서버(예: 터미널의 `unsloth studio`)에 연결되어 있습니다. 업데이트하면 먼저 이 서버를 중지합니다.",
         desktopManualInstall:
           "릴리스 페이지를 열어 최신 Linux 패키지를 설치하세요.",
         desktopCheckFailed: "업데이트를 확인하지 못했습니다",
@@ -4236,6 +4243,7 @@ export const ko = {
         retryCheck: "다시 시도",
         checking: "확인 중...",
         updateNow: "지금 업데이트",
+        stopServerAndUpdate: "서버 중지 후 업데이트",
         openReleasePage: "릴리스 페이지 열기",
         unknownInstall:
           "Unsloth 설치 방식을 감지할 수 없습니다. 설치 프로그램 또는 PyPI 설치의 경우 위 명령을 사용하세요.",

@@ -760,6 +760,8 @@ export const tr = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata için Unsloth Studio’nun tam kurulumu gerekir.",
+    useLlamaCpp: "llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
     parallelism: "Çoklu GPU modu",
@@ -4460,7 +4462,7 @@ export const tr = {
         "Belgeler, sürüm notları, geri bildirim ve derleme bilgileri.",
       studioVersion: "Unsloth Sürümü",
       packageVersion: "Paket Sürümü",
-      desktopAppVersion: "Masaüstü Uygulaması Sürümü",
+      backendVersion: "Arka uç sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",
       llamaCppVersion: "llama.cpp Sürümü",
       audioCppVersion: "audio.cpp Sürümü",
@@ -4536,6 +4538,11 @@ export const tr = {
         repoCheckoutFallback:
           "Depo checkout'u hâlâ duruyorsa yerel yükleyiciyi oradan çalıştırın:",
         restartAfterUpdate: "Güncellemeden sonra Unsloth'u yeniden başlatın.",
+        dockerInstallDetected: "Docker kurulumu algılandı. Bu komutları kapsayıcının içinde değil, ana makinede çalıştırın.",
+        dockerUpdateInPlace: "Yerinde güncelleyin; <container> yerine kapsayıcının adını veya kimliğini yazın. Unsloth kendiliğinden yeniden başlar ve güncelleme kapsayıcı silinene kadar kalır:",
+        dockerUpdateCommand: "Docker güncelleme komutu",
+        dockerPullThenRecreate: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aynı docker run komutu ve aynı birimlerle yeniden başlatın. Birimler Unsloth'un verilerini korur:",
+        dockerPullCommand: "docker pull komutu",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
           "Daha yeni bir masaüstü uygulaması sürümü olup olmadığını denetleyin.",
@@ -4545,7 +4552,7 @@ export const tr = {
         desktopAvailableDescription:
           "Şimdi güncelleyin; işlem bittiğinde masaüstü uygulaması yeniden başlar.",
         desktopExternalServer:
-          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncellemek için sunucuyu başlatıldığı yerden durdurun, ardından uygulamadan çıkıp yeniden açın.",
+          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncelleme önce bu sunucuyu durdurur.",
         desktopManualInstall:
           "En son Linux paketini kurmak için sürüm sayfasını açın.",
         desktopCheckFailed: "Güncellemeler denetlenemedi",
@@ -4559,6 +4566,7 @@ export const tr = {
         retryCheck: "Yeniden dene",
         checking: "Denetleniyor...",
         updateNow: "Şimdi güncelle",
+        stopServerAndUpdate: "Sunucuyu durdur ve güncelle",
         openReleasePage: "Sürüm sayfasını aç",
         unknownInstall:
           "Unsloth'un nasıl kurulduğu algılanamadı. Yükleyici veya PyPI kurulumları için yukarıdaki komutları kullanın.",

@@ -724,6 +724,8 @@ export const sv = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata kräver en fullständig installation av Unsloth Studio.",
+    useLlamaCpp: "Använd llama.cpp",
     gpu: "GPU:er",
     gpuHelp: "Välj vilka GPU:er som ska användas.",
     parallelism: "Multi-GPU-läge",
@@ -4354,7 +4356,7 @@ export const sv = {
         "Dokumentation, versionsnyheter, återkoppling och bygginformation.",
       studioVersion: "Unsloth-version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Skrivbordsappens version",
+      backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
       llamaCppVersion: "llama.cpp-version",
       audioCppVersion: "audio.cpp-version",
@@ -4429,6 +4431,11 @@ export const sv = {
         repoCheckoutFallback:
           "Om du fortfarande har arkivets checkout kör du det lokala installationsprogrammet därifrån:",
         restartAfterUpdate: "Starta om Unsloth efter uppdateringen.",
+        dockerInstallDetected: "Docker-installation upptäckt. Kör de här kommandona på värden, inte i containern.",
+        dockerUpdateInPlace: "Uppdatera på plats, med <container> ersatt av containerns namn eller ID. Unsloth startar om av sig själv, och uppdateringen finns kvar tills containern tas bort:",
+        dockerUpdateCommand: "Docker-uppdateringskommando",
+        dockerPullThenRecreate: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer. Volymerna behåller Unsloths data:",
+        dockerPullCommand: "docker pull-kommando",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
           "Kontrollera om en nyare version av skrivbordsappen är tillgänglig.",
@@ -4438,7 +4445,7 @@ export const sv = {
         desktopAvailableDescription:
           "Uppdatera nu så startar skrivbordsappen om när den är klar.",
         desktopExternalServer:
-          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Stoppa den där den startades, avsluta sedan appen och öppna den igen för att uppdatera.",
+          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Uppdateringen stoppar först den servern.",
         desktopManualInstall:
           "Öppna utgåvesidan för att installera det senaste Linux-paketet.",
         desktopCheckFailed: "Det gick inte att kontrollera uppdateringar",
@@ -4452,6 +4459,7 @@ export const sv = {
         retryCheck: "Försök igen",
         checking: "Kontrollerar ...",
         updateNow: "Uppdatera nu",
+        stopServerAndUpdate: "Stoppa servern och uppdatera",
         openReleasePage: "Öppna utgåvesida",
         unknownInstall:
           "Det gick inte att identifiera hur Unsloth installerades. För installationer via installationsprogram eller PyPI använder du kommandona ovan.",

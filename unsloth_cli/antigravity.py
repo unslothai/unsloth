@@ -210,8 +210,9 @@ def _gemini_stream(lines):
             delta = choice.get("delta", {})
             if delta.get("reasoning_content"):
                 yield _candidate([{"text": delta["reasoning_content"], "thought": True}])
-            if delta.get("content"):
-                yield _candidate([{"text": delta["content"]}])
+            text = (delta.get("content") or "") + (delta.get("refusal") or "")
+            if text:
+                yield _candidate([{"text": text}])
             for call in delta.get("tool_calls", []):
                 slot = calls.setdefault(call["index"], {"name": "", "arguments": ""})
                 if call.get("id"):

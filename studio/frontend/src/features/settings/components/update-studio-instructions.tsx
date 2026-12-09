@@ -21,6 +21,8 @@ const STUDIO_INSTALL_WINDOWS_CMD = "irm https://unsloth.ai/install.ps1 | iex";
 const STUDIO_LOCAL_PULL_CMD = "git pull --ff-only";
 const STUDIO_LOCAL_INSTALL_UNIX_CMD = "./install.sh --local";
 const STUDIO_LOCAL_INSTALL_WINDOWS_CMD = ".\\install.ps1 --local";
+const STUDIO_DOCKER_UPDATE_CMD =
+  "docker exec <container> unsloth-studio-update";
 
 const DOCS_INSTALL_URL = "https://unsloth.ai/docs/get-started/install";
 const DOCS_UPDATING_URL =
@@ -39,7 +41,9 @@ export type UpdateInstallSource =
   | "local_path"
   | "vcs"
   | "local_repo"
+  | "docker"
   | "unknown";
+export type DockerInstall = { image: string; updater: boolean };
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
 function isLocalInstallSource(
@@ -48,6 +52,7 @@ function isLocalInstallSource(
   return Boolean(
     installSource &&
       installSource !== "pypi" &&
+      installSource !== "docker" &&
       installSource !== "unknown" &&
       installSource !== "loading",
   );
@@ -222,11 +227,13 @@ export function UpdateStudioInstructions({
   className,
   defaultShell,
   installSource,
+  docker,
   showTitle = true,
 }: {
   className?: string;
   defaultShell: UpdateShell;
   installSource?: UpdateInstallSourceState | null;
+  docker?: DockerInstall | null;
   showTitle?: boolean;
 }): ReactElement {
   const t = useT();
@@ -254,6 +261,40 @@ export function UpdateStudioInstructions({
   const fadeExit = prefersReducedMotion
     ? { opacity: 1 }
     : { opacity: 0, y: -2 };
+
+  if (installSource === "docker" && docker) {
+    return (
+      <div className={cn("flex flex-col gap-3", className)}>
+        {showTitle ? (
+          <p className="shrink-0 whitespace-nowrap text-sm font-semibold font-heading">
+            {t("settings.about.update.title")}
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("settings.about.update.dockerInstallDetected")}
+        </p>
+        {docker.updater ? (
+          <>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t("settings.about.update.dockerUpdateInPlace")}
+            </p>
+            <CopyableCommand
+              command={STUDIO_DOCKER_UPDATE_CMD}
+              copyLabel={t("settings.about.update.dockerUpdateCommand")}
+            />
+          </>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("settings.about.update.dockerPullThenRecreate")}
+        </p>
+        <CopyableCommand
+          command={`docker pull ${docker.image}`}
+          copyLabel={t("settings.about.update.dockerPullCommand")}
+        />
+        <UpdateDocsLinks />
+      </div>
+    );
+  }
 
   if (desktopManaged) {
     return (

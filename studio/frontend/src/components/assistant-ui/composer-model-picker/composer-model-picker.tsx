@@ -261,6 +261,7 @@ import {
   type PickerRow,
   RECOMMENDED_TAB,
   SECTION_LABEL,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   discoverListsCheckpoints,
@@ -279,6 +280,7 @@ import {
   pickerSide,
   expandQuantFavorites,
   favoritePinKey,
+  quantUpdateCachePath,
   readBounded,
   repoSection,
   sectionsHaveRows,
@@ -1221,6 +1223,15 @@ function QuantStatus({
   onUpdate?: () => void;
 }) {
   const tags: ReactNode[] = [];
+  const update = (loaded || variant.downloaded) && variant.update_available;
+  const wideOnly = (tag: ReactNode) =>
+    update ? (
+      <span key="state" className="contents max-md:hidden">
+        {tag}
+      </span>
+    ) : (
+      tag
+    );
   if (onDevice && loaded) {
     tags.push(
       <Hint key="loaded" label="Loaded">
@@ -1233,17 +1244,28 @@ function QuantStatus({
     // No tag: everything here is downloaded.
   } else if (loaded) {
     tags.push(
-      <StatusTag
-        key="loaded"
-        tone="loaded"
-        label="Loaded"
-        lead={
-          <span className="size-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-current" />
-        }
-      />,
+      wideOnly(
+        <StatusTag
+          key="loaded"
+          tone="loaded"
+          label="Loaded"
+          lead={
+            <span className="size-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-current" />
+          }
+        />,
+      ),
     );
+    if (update) {
+      tags.push(
+        <span key="loaded-dot" className="contents md:hidden">
+          <LoadedDot />
+        </span>,
+      );
+    }
   } else if (variant.downloaded) {
-    tags.push(<StatusTag key="downloaded" tone="green" label="Downloaded" />);
+    tags.push(
+      wideOnly(<StatusTag key="downloaded" tone="green" label="Downloaded" />),
+    );
   } else if (variant.partial === true) {
     tags.push(
       <StatusTag
@@ -1258,7 +1280,7 @@ function QuantStatus({
       <StatusTag key="recommended" tone="accent" label="Recommended" />,
     );
   }
-  if ((loaded || variant.downloaded) && variant.update_available) {
+  if (update) {
     tags.push(
       <StatusTag
         key="update"
@@ -1750,8 +1772,10 @@ export function ComposerModelPicker({
     [rawSource],
   );
   const navigate = useNavigate();
-  const reasoning = useComposerReasoning();
   const pane = source?.selection;
+  const reasoning = useComposerReasoning(
+    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+  );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
@@ -3470,7 +3494,8 @@ export function ComposerModelPicker({
     const abort = new AbortController();
     const updateGeneration = pickerUpdates.generation(row.id);
     const recordOfferUpdates =
-      row.kind === "gguf" &&
+      (row.kind === "gguf" ||
+        (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf)) &&
       target.remote &&
       target.everyQuant &&
       online &&
@@ -4095,12 +4120,14 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const showEffort = !pane && reasoning.isEffort && reasoning.levels.length > 1;
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
+  const showEffort =
+    ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
-    !pane && reasoning.supportsReasoning && !showEffort;
+    ownsReasoning && reasoning.supportsReasoning && !showEffort;
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
-  const reasoningChip = pane ? null : reasoning.chipLabel;
+  const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
   const hasFoot =
     showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
@@ -4366,15 +4393,28 @@ export function ComposerModelPicker({
     openConfig(modelConfigTarget(row.id, meta, row.label));
   };
 
+  const cachedGgufById = useMemo(
+    () =>
+      new Map(
+        inventory.cachedGguf.map((repo) => [repo.repo_id.toLowerCase(), repo]),
+      ),
+    [inventory.cachedGguf],
+  );
+
   const startUpdate = async (
     repoId: string,
     variant: GgufVariantDetail,
   ): Promise<void> => {
+    const updateCachePath = quantUpdateCachePath(
+      variant,
+      cachedGgufById.get(repoId.toLowerCase()),
+    );
     const outcome = await downloadManager.requestStart({
       kind: "model",
       repoId,
       variant: variant.quant,
       expectedBytes: quantBytes(variant),
+      ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
     });
     if (outcome === "started") {
       pickerUpdates.forget(repoId, variant.quant);
@@ -4389,8 +4429,12 @@ export function ComposerModelPicker({
     }
   };
 
-  const updateFor = (row: Row, variant: GgufVariantDetail | undefined) =>
-    variant?.update_available && row.gguf
+  const updateFor = (
+    row: Row,
+    variant: GgufVariantDetail | undefined,
+    isGguf = true,
+  ) =>
+    variant && canUpdateGgufVariant(row, variant, isGguf)
       ? {
           title: "Update cached model?",
           description: (
@@ -4677,6 +4721,13 @@ export function ComposerModelPicker({
       row.kind === "hub" && sizeFilter ? hubSizeOf(row.id) : undefined;
     const sizeLabel = sizeBytes ? formatBytes(sizeBytes) : null;
     const onDisk = deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS;
+    const hubCached =
+      row.kind === "hub" && row.onDevice && row.hub?.isGguf
+        ? cachedGgufById.get(row.id.toLowerCase())
+        : undefined;
+    const updateCandidates = hubCached
+      ? (deviceQuants.get(`gguf:${hubCached.repo_id}`) ?? NO_QUANTS)
+      : onDisk;
     const partials = partialsOf(row);
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
@@ -4692,7 +4743,7 @@ export function ComposerModelPicker({
             ? onDisk[0]
             : undefined;
     const headerUpdates = pickerRowUpdates(
-      onDisk,
+      updateCandidates,
       row.favoriteQuant ? (savedVariant ?? null) : undefined,
     );
     const pressHeaderUpdate = headerUpdates.length === 1
@@ -4731,6 +4782,7 @@ export function ComposerModelPicker({
           rowActive,
           offerOpen,
           onDisk,
+          updateCandidates,
           resolving === row.key,
           npuProgress,
           fit,
@@ -4941,7 +4993,12 @@ export function ComposerModelPicker({
                         />
                       ) : undefined
                     }
-                    update={updateFor(row, savedVariant)}
+                    update={updateFor(
+                      row,
+                      headerUpdates.length === 1
+                        ? headerUpdates[0]
+                        : savedVariant,
+                    )}
                     pin={
                       canStar
                         ? {
@@ -5216,15 +5273,29 @@ export function ComposerModelPicker({
     ];
   };
 
+  const quantMenuShown = (
+    row: Row,
+    variant: GgufVariantDetail,
+    onDisk: boolean,
+    isGguf = true,
+  ) => {
+    const exportedGguf =
+      row.lora?.source === "exported" && row.lora.exportType === "gguf";
+    return (
+      (onDisk && (row.gguf || exportedGguf)) ||
+      (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ||
+      (onDisk && canUpdateGgufVariant(row, variant, isGguf))
+    );
+  };
+
   const renderQuantActions = (
     row: Row,
     variant: GgufVariantDetail,
     onDisk: boolean,
     isGguf = true,
     hasVision: boolean | undefined = row.gguf?.has_vision,
+    reserveMenu = false,
   ) => {
-    const exportedGguf =
-      row.lora?.source === "exported" && row.lora.exportType === "gguf";
     const key = `${row.id}::${variant.quant}`;
     const starred = pinned.includes(key);
     const button = ACTION_ROUND;
@@ -5237,12 +5308,11 @@ export function ComposerModelPicker({
     );
     return (
       <span className="flex shrink-0 items-center">
-        {(onDisk && (row.gguf || exportedGguf)) ||
-        (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ? (
+        {quantMenuShown(row, variant, onDisk, isGguf) ? (
           <ModelRowMenu
             ariaLabel={`More options for ${row.label} ${variant.quant}`}
             cachePath={
-              row.gguf
+              row.gguf || (onDisk && row.kind === "hub" && isGguf)
                 ? {
                     repoId: row.id,
                     variant: variant.quant,
@@ -5250,13 +5320,18 @@ export function ComposerModelPicker({
                   }
                 : undefined
             }
-            update={updateFor(row, variant)}
+            update={onDisk ? updateFor(row, variant, isGguf) : undefined}
             del={deleteQuantFor(row, variant)}
             runSettings={quantConfigTarget}
             items={ejectCopyItems(row, variant)}
             buttonClassName={cn(ACTION_DOTS, reveal, TOUCH_ACTION)}
             iconClassName="composer-row-dots"
             contentClassName="composer-row-menu"
+          />
+        ) : reserveMenu ? (
+          <span
+            aria-hidden={true}
+            className="w-[calc(15px*var(--ui-space-scale,1))] shrink-0 max-md:w-8"
           />
         ) : null}
         <ModelLoadSettingsAction
@@ -5452,14 +5527,23 @@ export function ComposerModelPicker({
         </div>
       );
     }
+    const offerAnswer = answers.get(
+      (row.kind === "gguf" ? row.key : `gguf:${row.id}`).toLowerCase(),
+    );
+    const tracksUpdates =
+      row.kind === "gguf" ||
+      (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf === true);
     const { ordered, recommended } = pickerOrderedGgufVariants(
-      row.kind === "gguf"
-        ? applyPickerUpdates(offer.quants, answers.get(row.key.toLowerCase()))
+      tracksUpdates
+        ? applyPickerUpdates(offer.quants, offerAnswer)
         : offer.quants,
       offer.defaultVariant,
       quantBudget,
     );
     const loadedQuants = loadedQuantsOf(row);
+    const reserveMenu = ordered.some((variant) =>
+      quantMenuShown(row, variant, variant.downloaded === true, !offer.mlx),
+    );
     return (
       <div className="flex shrink-0 flex-col">
         {ordered.map((variant) =>
@@ -5474,8 +5558,13 @@ export function ComposerModelPicker({
               variant.downloaded === true,
               !offer.mlx,
               offer.hasVision ?? row.gguf?.has_vision,
+              reserveMenu,
             ),
-            onUpdate: pressUpdateFor(row, variant),
+            // The tag's confirm reads the store, so a Discover row without an answer keeps the menu only.
+            onUpdate:
+              offer.mlx || (row.kind === "hub" && !offerAnswer)
+                ? undefined
+                : pressUpdateFor(row, variant),
           }),
         )}
       </div>

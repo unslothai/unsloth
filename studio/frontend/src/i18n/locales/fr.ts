@@ -698,6 +698,8 @@ export const fr = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata nécessite l’installation complète d’Unsloth Studio.",
+    useLlamaCpp: "Utiliser llama.cpp",
     gpu: "GPU",
     gpuHelp: "Choisissez les GPU à utiliser.",
     parallelism: "Mode multi-GPU",
@@ -4220,7 +4222,7 @@ export const fr = {
         "Documentation, notes de version, retours et informations de compilation.",
       studioVersion: "Version d'Unsloth",
       packageVersion: "Version du paquet",
-      desktopAppVersion: "Version de l’application de bureau",
+      backendVersion: "Version du backend",
       desktopAppVersionUnavailable: "Indisponible",
       llamaCppVersion: "Version de llama.cpp",
       audioCppVersion: "Version d'audio.cpp",
@@ -4295,6 +4297,11 @@ export const fr = {
         repoCheckoutFallback:
           "Si vous avez encore le checkout du dépôt, lancez l'installateur local depuis celui-ci :",
         restartAfterUpdate: "Redémarrez Unsloth après la mise à jour.",
+        dockerInstallDetected: "Installation Docker détectée. Exécutez ces commandes sur l'hôte, pas dans le conteneur.",
+        dockerUpdateInPlace: "Mettre à jour sur place, en remplaçant <container> par le nom ou l'ID du conteneur. Unsloth redémarre tout seul, et la mise à jour dure jusqu'à la suppression du conteneur :",
+        dockerUpdateCommand: "Commande de mise à jour Docker",
+        dockerPullThenRecreate: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes. Les volumes conservent les données d'Unsloth :",
+        dockerPullCommand: "Commande docker pull",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:
           "Vérifiez si une version plus récente de l’application de bureau est disponible.",
@@ -4306,7 +4313,7 @@ export const fr = {
         desktopAvailableDescription:
           "Effectuez la mise à jour maintenant. L’application de bureau redémarrera une fois l’opération terminée.",
         desktopExternalServer:
-          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. Arrêtez-le là où il a été démarré, puis quittez et rouvrez l’application pour effectuer la mise à jour.",
+          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. La mise à jour arrête d’abord ce serveur.",
         desktopManualInstall:
           "Ouvrez la page des versions pour installer le dernier paquet Linux.",
         desktopCheckFailed: "Impossible de rechercher les mises à jour",
@@ -4320,6 +4327,7 @@ export const fr = {
         retryCheck: "Réessayer",
         checking: "Vérification...",
         updateNow: "Mettre à jour maintenant",
+        stopServerAndUpdate: "Arrêter le serveur et mettre à jour",
         openReleasePage: "Ouvrir la page des versions",
         unknownInstall:
           "Impossible de détecter le mode d'installation d'Unsloth. Pour les installations via installateur ou PyPI, utilisez les commandes ci-dessus.",

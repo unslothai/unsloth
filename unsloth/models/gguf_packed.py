@@ -28,6 +28,7 @@ import functools
 import math
 import os
 import re
+import sys
 import threading
 import types
 import warnings
@@ -43,6 +44,7 @@ from .._gguf_load import (
     recorded_gguf_retry_kwargs,
 )
 from ..kernels import dequant_cache as _dequant_cache
+from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -56,7 +58,11 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_packed_offload_disk",
+    "gguf_packed_disk_reason",
+    "gguf_offload_placement_message",
     "gguf_dense_load_goes_packed",
+    "gguf_packed_offload_default",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -797,10 +803,20 @@ class UnslothGGUFLinear(nn.Linear):
         dtype = _compute_dtype(x)
         if x.dtype != dtype:
             x = x.to(dtype)
+        # Training only: eval and rollouts (codes kept, blocks restored) read the packed blocks, eager or compiled.
+        # Blocks still in host RAM keep the codes.
+        if _gguf_int8_wanted(self) and (
+            self.training or "_unsloth_gguf_packed_home" in self.__dict__
+        ):
+            # A LoRA base outside Unsloth's fused kernels (FastModel's PEFT forward, bias = "all", dropout): the
+            # same int8 GEMMs, called here.
+            y = self._int8_forward(x, bias)
+            if y is not None:
+                return y
         packed = self.weight_packed
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
         if offloaded:
-            # Blocks in host RAM (int8 codes on the GPU): the fused LoRA kernels never come here; other callers
+            # Blocks in host RAM (int8 codes on the GPU): the int8 path above never comes here; other callers
             # use a device copy of the blocks, which backward keeps (not a decoded weight).
             packed = _resident_packed(self)
         inverse = self._inverse_permutation()
@@ -844,6 +860,26 @@ class UnslothGGUFLinear(nn.Linear):
                 keep_weight,
             )
         return _cached_matmul(x, packed, self.ggml_type, self.shape, inverse, bias, False)
+
+    def _int8_forward(self, x, bias):
+        """x @ W.T (+ bias) on the int8 codes, input gradient on them too; None when the int8 kernels decline x."""
+        shape = x.shape
+        # A width the weight does not have keeps the packed path's shape error (the kernels would misread wq).
+        # in_features, not self.shape: that reads the ggml type, a Dynamo guard that splits shared graphs.
+        if not shape or shape[-1] != self.in_features:
+            return None
+        state = self.mxfp4_quant_state()
+        x2 = x.reshape(-1, shape[-1])
+        if not isinstance(state, GgufInt8PackedState) or not state._int8(x2):
+            return None
+        wq, ws = state._codes()
+        if torch.is_grad_enabled() and x.requires_grad:
+            y = _GGUFInt8LinearFunction.apply(x2, wq, ws)
+        else:
+            y = _int8_kernels().int8_lora_fwd(x2, wq, ws)
+        # Viewed outside the Function: callers (PEFT mixed adapter batches) update the output in place.
+        y = y.view(*shape[:-1], y.shape[-1])
+        return y if bias is None else y + bias.to(y.dtype)
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -1030,8 +1066,9 @@ class GgufPackedState:
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
-# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, "1" = any
-# GPU that runs the kernels, "0" = never.
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, bases
+# under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every LoRA base (the others through
+# forward); "0" = never.
 def _gguf_int8_mode(value):
     """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
@@ -1041,11 +1078,22 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86),
+# "datacenter" = the measured card only (A100 80GB, Qwen3-8B Q4_K_M, bs 4 x 2048: 1.24x packed 16-bit, A/A 0.2%).
+# sm_75: T4 1.21x and RTX 2080 Ti 1.28x on Qwen3-4B Q4_K_M (2048-row steps), last-10 loss within 0.2%.
+# sm_120: RTX 5090 1.59x on Qwen3-8B Q4_K_M (2 x 2048), loss within 0.3%; +3.2 GB peak, so the margin rule matters.
+# sm_121: GB10 1.27x on Qwen3-4B Q4_K_M (2 x 2048, 3 interleaved repeats), last-10 loss within 0.2%.
+_GGUF_INT8_AUTO_CAPS = {
+    (8, 9): True,
+    (8, 6): False,
+    (8, 0): "datacenter",
+    (7, 5): True,
+    (12, 0): True,
+    (12, 1): True,
+}
 
 
-def _gguf_int8_auto_class_ok(device):
+def _gguf_int8_auto_class_ok(device, model = None):
     try:
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -1053,11 +1101,29 @@ def _gguf_int8_auto_class_ok(device):
     any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
     if any_card is None:
         return False
-    if any_card:
+    if any_card is True:
         return True
     try:
-        from .float8_training import _is_geforce
-        return bool(_is_geforce(torch.device(device).index or 0))
+        from .float8_training import _datacenter_entry, _is_geforce
+
+        index = torch.device(device).index or 0
+        if any_card == "datacenter":
+            from .float8_training import int8_lora_auto_datacenter_refusal
+
+            # Wrappers (DDP, PPO value heads) carry no config of their own.
+            config = next(
+                (
+                    r.config
+                    for r in _gguf_int8_roots(model)
+                    if getattr(r, "config", None) is not None
+                ),
+                None,
+            )
+            return (
+                _datacenter_entry(index, capability) is not None
+                and int8_lora_auto_datacenter_refusal(config, index) is None
+            )
+        return bool(_is_geforce(index))
     except Exception:
         return False
 
@@ -1076,9 +1142,9 @@ def _gguf_int8_capped_total(device):
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:
         return 0
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
+        from ._utils import _memory_fraction
+        fraction = _memory_fraction(device)
     except Exception:
         fraction = 1.0
     return int(total * min(fraction, 1.0))
@@ -1103,7 +1169,8 @@ def _gguf_int8_auto_margin(device):
 
 
 def _gguf_int8_fused_bases(model):
-    """ids of base Linears under Unsloth's fused LoRA kernels, the only int8 GEMM callers; None if unknown."""
+    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: the
+    other LoRA bases (FastModel's PEFT forward, e.g. Gemma 4) gained less and lost more accuracy when measured."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1126,8 +1193,9 @@ def _gguf_int8_fused_bases(model):
     return ids
 
 
-# With int8 codes on the GPU, the fused LoRA kernels never read the packed GGUF blocks, so prepare_gguf_int8 moves
-# them to (pinned) host RAM: the base then holds 1 byte per weight on the GPU, not 1 + the GGUF bytes.
+# With int8 codes on the GPU, the int8 GEMMs (fused LoRA kernels or forward) never read the packed GGUF blocks, so
+# prepare_gguf_int8 moves them to (pinned) host RAM: the base then holds 1 byte per weight on the GPU, not 1 + the
+# GGUF bytes.
 # UNSLOTH_GGUF_LORA_INT8_OFFLOAD=0 keeps them on the GPU. Readers that still need the blocks decode a device copy
 # (dequantize_weight); for_inference, densify (merge / export), a device move and a reload bring them back.
 def _gguf_offload_wanted():
@@ -1497,15 +1565,27 @@ def prepare_gguf_int8(model):
         swapped = _block_swapped_modules(model)
     except Exception:
         swapped = set()
-    fused = _gguf_int8_fused_bases(model)
     bases = []
     returned = []
     marked = False
+    fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
+    fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
+        if decided is False and "_unsloth_gguf_packed_home" in base.__dict__:
+            # A restore that ran out of memory when the layer was turned off: its blocks come back first.
+            _restore_gguf_packed(base)
+        if decided is True and fused is not None and id(base) not in fused:
+            # Accepted under =1, now Auto: back to packed (a switch back to =1 prepares it again, also after an
+            # OOM restoring its blocks).
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+            unforced.append(base)
+            marked = True
+            continue
         if decided is True and "_unsloth_gguf_packed_home" not in base.__dict__:
             # Back from a rollout or a reload: its codes are on the GPU again, so its blocks can leave.
             returned.append(base)
@@ -1516,15 +1596,23 @@ def prepare_gguf_int8(model):
             continue
         base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
-        ok = (
-            id(base) not in swapped
-            and (fused is None or id(base) in fused)
-            and _gguf_int8_refusal(base) is None
-        )
+        ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
+        if ok and fused is not None and id(base) not in fused:
+            # Auto (or FSDP): only under the fused LoRA kernels; UNSLOTH_GGUF_LORA_INT8=1 runs the others through
+            # forward.
+            ok = False
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
         marked = True
         if ok:
             bases.append(base)
+    if unforced:
+        # Every code freed before any block comes back: one layer's blocks can outweigh its codes.
+        for base in unforced:
+            base.__dict__["_unsloth_gguf_int8_ok"] = False
+            base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            base.__dict__.pop("_unsloth_packed_state", None)
+        _drop_gguf_int8(unforced)
     if marked:
         for root in _gguf_int8_roots(model):
             root.__dict__[_GGUF_INT8_MARKED] = True
@@ -1535,7 +1623,7 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
@@ -1612,6 +1700,32 @@ def prepare_gguf_int8(model):
     return len(bases)
 
 
+# Set on a model FSDP wraps: from then on only bases under the fused LoRA kernels run int8, also under =1.
+_GGUF_INT8_FSDP = "_unsloth_gguf_int8_fsdp"
+
+
+def mark_gguf_int8_fsdp(model):
+    for root in _gguf_int8_roots(model):
+        root.__dict__[_GGUF_INT8_FSDP] = True
+
+
+def drop_gguf_int8_outside_fused(model):
+    """FSDP shards the packed bases; only the fused LoRA kernels gather them before use, so other bases (int8
+    through forward) would keep full codes on every rank: free those, now and in later prepares."""
+    mark_gguf_int8_fsdp(model)
+    fused = _gguf_int8_fused_bases(model)
+    if not fused:
+        drop_gguf_int8_codes(model)
+        return
+    _drop_gguf_int8(
+        [
+            m
+            for m in model.modules()
+            if isinstance(m, UnslothGGUFLinear) and _gguf_int8_wanted(m) and id(m) not in fused
+        ]
+    )
+
+
 def _drop_gguf_int8(bases):
     """Turn the int8 base off on these layers and free any codes already made."""
     for base in bases:
@@ -1619,6 +1733,32 @@ def _drop_gguf_int8(bases):
         base.__dict__.pop("_unsloth_gguf_int8_codes", None)
         base.__dict__.pop("_unsloth_packed_state", None)
         _restore_gguf_packed(base)
+
+
+def _no_storage(t):
+    try:
+        t.data_ptr()
+    except RuntimeError:
+        return True
+    return False
+
+
+class _GGUFInt8LinearFunction(torch.autograd.Function):
+    """Frozen GGUF base on its int8 codes, x [M, K]: int8 forward, int8 input gradient, no weight gradient."""
+
+    @staticmethod
+    def forward(ctx, x, wq, ws):
+        ctx.save_for_backward(wq, ws)
+        return _int8_kernels().int8_lora_fwd(x, wq, ws)
+
+    @staticmethod
+    def backward(ctx, dy):
+        wq, ws = ctx.saved_tensors
+        i8 = _int8_kernels()
+        if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
+            # A batched grad (is_grads_batched: functorch hides its level here) has no storage for raw pointers.
+            return dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True), None, None
+        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
 
 
 class GgufInt8PackedState(GgufPackedState):
@@ -2123,6 +2263,8 @@ def check_gguf_packed_request(
     load_in_fp8 = False,
     qat_scheme = None,
     token = None,
+    model_name = None,
+    revision = None,
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
@@ -2166,11 +2308,78 @@ def check_gguf_packed_request(
         )
     reason = gguf_packed_supported()
     if reason is not None:
+        arch = _gguf_header_arch(
+            model_name,
+            kwargs["gguf_file"],
+            token,
+            revision,
+            kwargs.get("cache_dir"),
+            bool(kwargs.get("local_files_only")),
+        )
+        if arch in ("inkling2", "inkling2_loop"):  # 5.18 cannot load it either, dense or packed
+            from ._transformers_minimum import transformers_minimum_error
+            raise transformers_minimum_error("Inkling 2", "5.24.0")
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
     return True
+
+
+def _read_gguf_arch(file):
+    # general.architecture from the header alone (older transformers lack a GGUF reader); converters write it first.
+    import struct
+
+    if file.read(4) != b"GGUF" or struct.unpack("<I", file.read(4))[0] < 2:
+        return None
+    _, kv_count = struct.unpack("<QQ", file.read(16))
+    scalar = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    for _ in range(min(kv_count, 16)):
+        key = file.read(struct.unpack("<Q", file.read(8))[0]).decode("utf-8", "replace")
+        kind = struct.unpack("<I", file.read(4))[0]
+        if kind == 8:
+            value = file.read(struct.unpack("<Q", file.read(8))[0])
+            if key == "general.architecture":
+                return value.decode("utf-8", "replace")
+        elif kind in scalar:
+            file.read(scalar[kind])
+        else:
+            return None  # an array before the architecture: give up
+    return None
+
+
+def _gguf_header_arch(
+    model_name,
+    gguf_file,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """The GGUF's general.architecture, or None when it cannot be read cheaply (fails open)."""
+    if not isinstance(model_name, (str, os.PathLike)) or not isinstance(gguf_file, str):
+        return None
+    try:
+        name = os.fspath(model_name)
+        path = os.path.join(name, gguf_file)
+        if not os.path.isfile(path):
+            from huggingface_hub import try_to_load_from_cache
+            path = try_to_load_from_cache(name, gguf_file, cache_dir = cache_dir, revision = revision)
+        if isinstance(path, str) and os.path.isfile(path):
+            with open(path, "rb") as file:
+                return _read_gguf_arch(file)
+        from huggingface_hub import constants
+
+        if local_files_only or constants.HF_HUB_OFFLINE or os.path.isdir(name):
+            return None
+        from huggingface_hub import HfFileSystem
+
+        # Ranged reads: only the header leaves the Hub.
+        remote = f"{name}@{revision}/{gguf_file}" if revision else f"{name}/{gguf_file}"
+        with HfFileSystem(token = token).open(remote, "rb", block_size = 1 << 16) as file:
+            return _read_gguf_arch(file)
+    except Exception:
+        return None
 
 
 # A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU.
@@ -2261,6 +2470,75 @@ def gguf_dense_load_goes_packed(
     return True
 
 
+_AUTO_OFFLOAD_VRAM_SHARE = 0.6
+
+
+def gguf_packed_offload_default(
+    model_name,
+    kwargs,
+    device_map = None,
+    full_finetuning = False,
+    fast_inference = False,
+    use_gradient_checkpointing = "unsloth",
+    token = None,
+    revision = None,
+):
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or not kwargs.get(GGUF_PACKED_KWARG):
+        return False
+    if kwargs.get("offload_layers") is not None or kwargs.get("block_swap_layers") is not None:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_OFFLOAD", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or not use_gradient_checkpointing:
+        return False
+    if isinstance(
+        use_gradient_checkpointing, str
+    ) and use_gradient_checkpointing.strip().lower() in (
+        "false",
+        "0",
+        "no",
+        "none",
+        "off",
+    ):
+        return False
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            return False
+        from ._utils import block_swap_load_device
+        from ._uma_safetensors import is_integrated_unified_memory_gpu
+
+        device = block_swap_load_device(device_map)
+        if device is None or is_integrated_unified_memory_gpu():
+            return False
+        # ROCm keeps the old default until measured on discrete AMD cards.
+        if getattr(torch.version, "hip", None):
+            return False
+        free = int(torch.cuda.mem_get_info(device)[0])
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        need = sum(os.path.getsize(path) for path in paths)
+    except Exception:
+        return False
+    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+        return False
+    kwargs["offload_layers"] = "auto"
+    print(
+        f"Unsloth: `{gguf_file}` is {need / 2**30:.1f} GiB packed with {free / 2**30:.1f} GiB free on the GPU, so it "
+        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM). Pass "
+        "offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
+    )
+    return True
+
+
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
 # Open model loads in this context (a depth: overlapping loads may end out of order). Only they scan, or fetch,
 # split GGUF shards: a tokenizer read in any thread never does.
@@ -2312,10 +2590,11 @@ _UNREADABLE_GGUF_ARCH = re.compile(
 )
 
 
-def packed_only_gguf_arch(error):
+def packed_only_gguf_arch(error, stop = None):
     archs = None
     seen = set()
-    while error is not None and id(error) not in seen:
+    # `stop`: the error the caller was already handling when the load began; not this load's.
+    while error is not None and error is not stop and id(error) not in seen:
         seen.add(id(error))
         match = _UNREADABLE_GGUF_ARCH.search(str(error))
         if match is not None:
@@ -2351,10 +2630,19 @@ def _packed_config_archs():
     return frozenset()
 
 
-def gguf_packed_retry_kwargs(error, kwargs):
-    arch = packed_only_gguf_arch(error)
+def gguf_packed_retry_kwargs(
+    error,
+    kwargs,
+    stop = None,
+):
+    if getattr(error, "_unsloth_transformers_minimum", False):
+        return None  # the installed transformers lacks the model type: a packed load cannot help
+    arch = packed_only_gguf_arch(error, stop)
     if arch is None:
         return None
+    if arch.startswith("inkling2"):
+        from .inkling2 import raise_if_inkling2_unsupported
+        raise_if_inkling2_unsupported()  # a packed load would need transformers 5.24 too
     gguf_file = kwargs.get("gguf_file")
     what = (
         f"Unsloth: `{gguf_file}` is a `{arch}` GGUF. transformers cannot read this architecture's GGUFs, so "
@@ -2490,10 +2778,14 @@ def gguf_packed_config_scope(fn):
         model_name = kwargs.get("model_name", args[0] if args else None)
         if not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
+        handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         if not kwargs.get("gguf_file"):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # A saved adapter's base config is probed inside the loader, after its own minimum check.
+                # Before the recorded GGUF retry: its own failure (e.g. a renamed file) would hide this one.
+                raise_if_transformers_too_old_in_chain(error, handling)
                 # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
@@ -2548,7 +2840,9 @@ def gguf_packed_config_scope(fn):
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
-                    packed = gguf_packed_retry_kwargs(error, kwargs)
+                    # A saved adapter's base config is probed in here too: name the minimum before any retry.
+                    raise_if_transformers_too_old_in_chain(error, handling)
+                    packed = gguf_packed_retry_kwargs(error, kwargs, handling)
                     if packed is None:
                         flush_gguf_dense_notes()
                         raise
@@ -2563,6 +2857,9 @@ def gguf_packed_config_scope(fn):
                 finally:
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
+        except Exception as error:
+            raise_if_transformers_too_old_in_chain(error, handling)
+            raise
         finally:
             scan.__exit__(None, None, None)
             _GGUF_CONFIG_SOURCE.reset(token)
@@ -3879,6 +4176,124 @@ def gguf_packed_no_disk_spill(active = True):
             os.environ[key] = saved
 
 
+# Kill switch: UNSLOTH_GGUF_OFFLOAD_DISK=0 keeps packed loads off the disk tier (offloaded layers must fit host RAM).
+_GGUF_DISK_ENV = "UNSLOTH_GGUF_OFFLOAD_DISK"
+# Set while a packed load may put offloaded layers on the disk tier: the .gguf files they are read from in place.
+_GGUF_DISK_LOAD = contextvars.ContextVar("_unsloth_gguf_disk_load", default = None)
+
+
+def _scaled_dense_weights(header, scales = None):
+    """Names of 2-D blk weights whose GGUF scale the load folds in by making them dense after the load."""
+    if scales is None:
+        try:
+            scales = _weight_scale_tensors(header)
+        except NotImplementedError:
+            return []
+    shapes = {info.name: info.shape for info in header.tensors}
+    return [n for n in scales if n.startswith("blk.") and len(shapes.get(n, ())) != 3]
+
+
+def gguf_packed_disk_reason(paths = None):
+    """Why offloaded layers of a packed GGUF load that do not fit host RAM cannot be served from disk, or None. Their
+    packed blocks are read in place from the .gguf files (no copy), except weights the load rebuilt (a spill)."""
+    value = os.environ.get(_GGUF_DISK_ENV, "1").strip().lower()
+    if value in ("0", "false", "no", "off", "never"):
+        return f"{_GGUF_DISK_ENV}=0"
+    try:
+        from unsloth_zoo import block_swap_disk as disk
+    except ImportError:
+        return "this unsloth_zoo has no disk tier"
+    if not hasattr(disk, "checkpoint_index") or not hasattr(disk, "disk_tier_reason"):
+        return "this unsloth_zoo cannot read checkpoint files in place"
+    reason = disk.disk_tier_reason()
+    if reason is not None:
+        return reason
+    if paths:
+        try:
+            with _gguf_reader_types():
+                header, _ = _merged_header(paths[0])
+        except Exception as error:
+            return f"the GGUF header could not be read ({type(error).__name__})"
+        scaled = _scaled_dense_weights(header)
+        if scaled:
+            return f"{scaled[0]} has a GGUF weight scale the load folds in after loading"
+    return None
+
+
+@contextlib.contextmanager
+def gguf_packed_offload_disk(active = True):
+    """Around a packed GGUF load with offload_layers: layers that fit neither the GPU nor host RAM go to the disk tier,
+    their packed blocks read in place from the .gguf files (they need no conversion). Without a disk tier (or with
+    UNSLOTH_GGUF_OFFLOAD_DISK=0) this is gguf_packed_no_disk_spill, the offloaded layers must fit host RAM."""
+    if not active:
+        yield
+        return
+    if gguf_packed_disk_reason() is not None:
+        with gguf_packed_no_disk_spill():
+            yield
+        return
+    key = "UNSLOTH_OFFLOAD_DISK"
+    saved = os.environ.get(key)
+    token = _GGUF_DISK_LOAD.set({})
+    try:
+        yield
+    finally:
+        _GGUF_DISK_LOAD.reset(token)
+        # read_header turns the tier off for a file it cannot serve; the caller's setting comes back.
+        if saved is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = saved
+
+
+def _gguf_disk_load_header(header, scales):
+    """At read_header: a file whose layers the disk tier cannot serve keeps the whole load off it."""
+    state = _GGUF_DISK_LOAD.get()
+    if state is None:
+        return
+    scaled = _scaled_dense_weights(header, scales)
+    if scaled:
+        state["refused"] = f"{scaled[0]} has a GGUF weight scale the load folds in after loading"
+        os.environ["UNSLOTH_OFFLOAD_DISK"] = "0"
+
+
+def _gguf_disk_load_files(quantizer, model, checkpoint_file):
+    """Before the weights load: name the .gguf files on the model, so a layer the disk tier takes is read from them."""
+    state = _GGUF_DISK_LOAD.get()
+    if (
+        state is None
+        or state.get("refused")
+        or getattr(model, "_unsloth_gguf_load_args", None) is not None
+    ):
+        return
+    path = getattr(getattr(quantizer, "header", None), "path", None) or checkpoint_file
+    try:
+        path = os.path.abspath(os.fspath(path))
+    except TypeError:
+        return
+    if os.path.isfile(path):
+        model._unsloth_gguf_load_args = {"gguf_file": path, "gguf_packed": True}
+        state["path"] = path
+
+
+def gguf_offload_placement_message(state):
+    """Where offload_layers put the layers of a load whose host RAM fell short (some on disk), else None."""
+    disk = sorted(getattr(state, "disk", ()) or ())
+    layers = getattr(state, "layers", None)
+    if not disk or layers is None:
+        return None
+    swapped = list(getattr(state, "indices", ()) or ())
+    ram = [i for i in swapped if i not in set(disk)]
+    ram_bytes = sum(getattr(state, "done_bytes", ()) or ())
+    disk_bytes = sum(getattr(state, "disk_sizes", ()) or ())
+    return (
+        f"Unsloth: offload_layers keeps {len(layers) - len(swapped)} of {len(layers)} decoder layers on the GPU, "
+        f"{len(ram)} in host RAM ({ram_bytes / 2**30:.2f} GiB) and {len(disk)} on disk ({disk_bytes / 2**30:.2f} GiB, "
+        "read in place from the GGUF), since host RAM could not hold them all. Each training step reads the disk "
+        "layers from the drive, so a fast local SSD matters."
+    )
+
+
 _INPUT_EMBEDDING_ON_HOST = contextvars.ContextVar(
     "_unsloth_gguf_input_embedding_on_host", default = False
 )
@@ -4103,8 +4518,11 @@ def gguf_packed_block_swap_plan_kwargs(
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
     out = {"model": model, "hf_quantizer": sizes}
-    # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
-    # not halfway through the load.
+    if gguf_packed_disk_reason(paths) is None:
+        # Layers host RAM cannot hold go to the disk tier at load, read in place from the GGUF: no host RAM cap here.
+        return out
+    # No disk tier for this load (gguf_packed_no_disk_spill): size the count against host RAM at plan time, not
+    # halfway through the load.
     try:
         from unsloth_zoo.block_swap import host_offload_budget_bytes
     except ImportError:
@@ -4446,6 +4864,7 @@ def _gguf_packed_patches():
                             fused_rows.setdefault(source, []).append(int(info.shape[0]))
                 self._unsloth_fused_rows = fused_rows
                 scales = _weight_scale_tensors(header)
+                _gguf_disk_load_header(header, scales)
                 if scales:
                     drop = {info.name for info in scales.values()}
                     header = header._replace(
@@ -4471,6 +4890,7 @@ def _gguf_packed_patches():
             return result
 
         def get_state_dict(self, checkpoint_file, model):
+            _gguf_disk_load_files(self, model, checkpoint_file)
             _finish_arch_tables(self, model, checkpoint_file)
             _ignore_folded_keys(self, model)
             owners = getattr(self, "_unsloth_tensor_owner", None)
@@ -4623,6 +5043,36 @@ def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
     return module
 
 
+def _disk_backed(param):
+    return param is not None and getattr(param, "_unsloth_disk", None) is not None
+
+
+def _refuse_disk_backed(param, name):
+    """A weight the conversion must read cannot be on the disk tier (its data is a placeholder there)."""
+    if _disk_backed(param):
+        raise RuntimeError(
+            f"Unsloth: {name} was put on disk by offload_layers while loading, but the packed GGUF load must convert "
+            "it. Set UNSLOTH_GGUF_OFFLOAD_DISK=0 (the offloaded layers must then fit host RAM)."
+        )
+
+
+def _carry_disk_ref(old, new):
+    """A weight offload_layers left on disk while loading keeps its DiskRef in its new parameter, which holds the same
+    placeholder: the swap still reads it from disk."""
+    if _disk_backed(old) and new is not None:
+        if (
+            new.data.data_ptr() != old.data.data_ptr()
+            or new.shape != old.shape
+            or new.dtype != old.dtype
+        ):
+            raise RuntimeError(
+                "Unsloth: a GGUF weight offload_layers put on disk while loading was changed by the packed "
+                "conversion. Set UNSLOTH_GGUF_OFFLOAD_DISK=0 (the offloaded layers must then fit host RAM)."
+            )
+        new._unsloth_disk = old._unsloth_disk
+    return new
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -4639,6 +5089,7 @@ def convert_gguf_packed_model(model, dtype = None):
     for name, module in list(model.named_modules()):
         if isinstance(module, GgufEmbedding):
             key = module.weight
+            _refuse_disk_backed(key, name)
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
             on_host = module is host_embedding
             if key not in dense_of:
@@ -4684,6 +5135,7 @@ def convert_gguf_packed_model(model, dtype = None):
                 )
                 continue
             if module is output_embeddings or name.endswith("lm_head") or weight_scale is not None:
+                _refuse_disk_backed(module.weight, name)
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
                 key = module.weight
@@ -4717,7 +5169,11 @@ def convert_gguf_packed_model(model, dtype = None):
                 continue
             bias = module.bias
             if bias is not None:
-                bias = nn.Parameter(bias.detach().to(dtype), requires_grad = False)
+                if _disk_backed(bias) and bias.dtype != dtype:
+                    _refuse_disk_backed(bias, f"{name}.bias")
+                bias = _carry_disk_ref(
+                    module.bias, nn.Parameter(bias.detach().to(dtype), requires_grad = False)
+                )
             new = _packed_linear_of(
                 module.weight,
                 module.ggml_type,
@@ -4727,6 +5183,7 @@ def convert_gguf_packed_model(model, dtype = None):
                 input_permutation = module.input_permutation,
                 compute_dtype = dtype,
             )
+            _carry_disk_ref(module.weight, new.weight_packed)
             model.set_submodule(name, new)
             census["packed_linear"] += 1
             census["types"][new.ggml_type_name] = census["types"].get(new.ggml_type_name, 0) + 1
@@ -4777,7 +5234,7 @@ def convert_gguf_packed_model(model, dtype = None):
                     setattr(new, tpn._EXPERT_PRELOAD, mark)
                     kept = new.numel() * new.element_size()
                     tpn.ep_packed_load_count(kept * E // (hi - lo), kept)
-                module._parameters[param_name] = new
+                module._parameters[param_name] = _carry_disk_ref(param, new)
                 if scale is not None:
                     census["scaled_experts"] = census.get("scaled_experts", 0) + 1
                 census["packed_experts"] += 1

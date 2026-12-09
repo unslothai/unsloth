@@ -41,6 +41,7 @@ export {
   fetchModelOverrides,
   modelOverrideKey,
   putModelOverride,
+  resolvePickConfig,
   syncModelOverride,
   type ApiModelOverride,
   type ApiModelOverrides,

@@ -7,6 +7,8 @@ import type { MemoryEstimateRequest } from "../api/memory-estimate.ts";
 type ResidentState = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   | "modelLoading"
+  | "loadedEngramPrecision"
+  | "loadedEffectiveKvCacheDtype"
   | "loadedKvCacheDtype"
   | "loadedNParallel"
   | "loadedNBatch"
@@ -44,7 +46,8 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     return null;
   }
   return {
-    cacheTypeKv: state.loadedKvCacheDtype,
+    engramPrecision: state.loadedEngramPrecision,
+    cacheTypeKv: state.loadedEffectiveKvCacheDtype ?? state.loadedKvCacheDtype,
     nParallel: state.loadedNParallel,
     nBatch: state.loadedNBatch,
     nUbatch: state.loadedNUbatch,
