@@ -4974,7 +4974,13 @@ def start_early_probe_prewarm(
     try:
         from .diffusion_convrot_quant import probe_prewarm_enabled
 
-        if int8_gemm_mode() == "off" or not probe_prewarm_enabled():
+        if not probe_prewarm_enabled():
+            return False
+        import torch
+
+        if torch.cuda.is_available() and is_rocm_torch(torch):
+            return _start_rdna_parity_prewarm(index)
+        if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
 
@@ -4999,6 +5005,47 @@ def start_early_probe_prewarm(
             )
             # Start before releasing the lock: a joiner that sees the entry must find a started thread
             # (``join()`` on an unstarted one raises and would return before the warm-up ran).
+            try:
+                thread.start()
+            except Exception:  # noqa: BLE001
+                return False
+            _EARLY_PREWARM[index] = thread
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rdna_parity_run(index: int) -> None:
+    try:
+        import torch
+
+        from .diffusion_native_w8a8_rdna import prepare
+
+        prepare(torch.device("cuda", int(index)))
+        _EARLY_DONE[index] = ("rdna_parity",)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_rdna_parity_prewarm(index: int) -> bool:
+    """ROCm RDNA: the W8A8 kernels' parity probe (``diffusion_native_w8a8_rdna.prepare``: its Triton compiles take
+    ~7 s on a cold gfx1151 cache) in a thread beside the encoder and denoiser reads, instead of inside the first
+    native Linear's build. The same probe, the same verdict (``prepare`` holds its lock; the load's own call waits
+    for it). Registered like the CUDA warm-up, so unload and the pre-timing joins wait for it. Never raises."""
+    try:
+        from .diffusion_native_w8a8_rdna import rdna_triton_disabled
+
+        if rdna_triton_disabled():
+            return False
+        with _EARLY_LOCK:
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                return False
+            thread = threading.Thread(
+                target = _rdna_parity_run,
+                args = (index,),
+                name = "unsloth-rdna-parity-early",
+                daemon = True,
+            )
             try:
                 thread.start()
             except Exception:  # noqa: BLE001
