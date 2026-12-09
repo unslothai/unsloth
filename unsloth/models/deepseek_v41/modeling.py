@@ -1833,6 +1833,9 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     _unsloth_checkpoint_conversion_mapping = _released_key_renames()
     # accelerate's hooks rebuild dict kwargs; `shared` must stay one object
     _skip_keys_device_placement = ["past_key_values", "shared"]
+    # DeepseekV41TextModel.forward moves every packed document (position_ids restarting at 0) to its own row before
+    # the engram hash, compressors, indexer and sliding window run, so packed rows train exactly.
+    _unsloth_packed_rows_per_document = True
     _supports_flash_attn = False
     _supports_flash_attn_2 = False
     _supports_sdpa = False
@@ -2327,37 +2330,81 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             )
         bsz, seqlen, hidden = inputs_embeds.shape
         device = inputs_embeds.device
-        longest = max(length for _, _, length in segments)
-        idx = torch.full((len(segments), longest), -1, dtype = torch.long)
-        for k, (row, start, length) in enumerate(segments):
-            idx[k, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
-        idx = idx.to(device)
-        valid = idx >= 0
-        safe = idx.clamp(min = 0)
-        embeds = inputs_embeds.reshape(bsz * seqlen, hidden)[safe]
-        ids = None
-        if input_ids is not None:
-            ids = input_ids.reshape(-1)[safe].masked_fill(~valid, 0)
-        out = self.forward(
-            input_ids = ids,
-            attention_mask = valid.long(),
-            position_ids = None,
-            inputs_embeds = embeds,
-            output_hidden_states = output_hidden_states,
-            **kwargs,
-        )
-        dst = idx[valid]
+        flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
+        # Token ids can stay on the input device while a device map runs the embeddings elsewhere.
+        flat_ids = input_ids.reshape(-1).to(device) if input_ids is not None else None
+        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents. Drop
+        # only such a tail (every token past the lengths a one-token run); a real document there means the lengths
+        # do not cover the row (e.g. a dispatcher sliced them), so every segment stays.
+        packed = kwargs.pop("packed_seq_lengths", None)
+        if packed is not None and bsz == 1:
+            total = int(torch.as_tensor(packed).reshape(-1).sum())
+            # The lengths must tile the row's head too: a left-padded row's live tokens sit past `total`.
+            if (
+                0 < total < seqlen
+                and sum(length for _, start, length in segments if start < total) == total
+                and all(
+                    length == 1 if start >= total else start + length <= total
+                    for _, start, length in segments
+                )
+            ):
+                segments = [segment for segment in segments if segment[1] < total]
+        dsts, lasts, layers = [], [], None
+        # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
+        # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
+        # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
+        # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
+        from unsloth.utils.packing import relayout_groups
 
-        def back(h):
+        # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
+        min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
+        lengths = [length for _, _, length in segments]
+        groups = (
+            relayout_groups(lengths, bsz * seqlen)
+            if min_rows is None
+            else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
+        )
+        for group in groups:
+            longest = max(segments[k][2] for k in group)
+            idx = torch.full((len(group), longest), -1, dtype = torch.long)
+            for j, k in enumerate(group):
+                row, start, length = segments[k]
+                idx[j, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
+            idx = idx.to(device)
+            valid = idx >= 0
+            safe = idx.clamp(min = 0)
+            ids = flat_ids[safe].masked_fill(~valid, 0) if flat_ids is not None else None
+            out = self.forward(
+                input_ids = ids,
+                attention_mask = valid.long(),
+                position_ids = None,
+                inputs_embeds = flat_embeds[safe],
+                output_hidden_states = output_hidden_states,
+                **kwargs,
+            )
+            dsts.append(idx[valid])
+            # A device map can leave the last (or an intermediate) hidden state on another GPU than the embeddings.
+            lasts.append(out.last_hidden_state[valid.to(out.last_hidden_state.device)])
+            if out.hidden_states is not None:
+                states = [h[valid.to(h.device)] for h in out.hidden_states]
+                layers = (
+                    [[h] for h in states]
+                    if layers is None
+                    else [a + [h] for a, h in zip(layers, states)]
+                )
+        dst = torch.cat(dsts) if len(dsts) > 1 else dsts[0]
+
+        def back(parts):
+            h = torch.cat(parts) if len(parts) > 1 else parts[0]
             full = h.new_zeros(bsz * seqlen, h.shape[-1])
-            full = full.index_put((dst,), h[valid])
+            full = full.index_put((dst.to(h.device),), h)
             return full.view(bsz, seqlen, h.shape[-1])
 
         hidden_states = None
-        if out.hidden_states is not None:
-            hidden_states = tuple(back(h) for h in out.hidden_states)
+        if layers is not None:
+            hidden_states = tuple(back(parts) for parts in layers)
         return BaseModelOutputWithPast(
-            last_hidden_state = back(out.last_hidden_state),
+            last_hidden_state = back(lasts),
             past_key_values = None,
             hidden_states = hidden_states,
         )
@@ -2421,6 +2468,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             inputs_embeds = inputs_embeds,
             output_hidden_states = output_hidden_states,
             engram_left_context = kwargs.pop("engram_left_context", None),
+            packed_seq_lengths = kwargs.pop("packed_seq_lengths", None),
         )
         hidden = out.last_hidden_state
         sl = (

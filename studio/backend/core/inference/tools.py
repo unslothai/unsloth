@@ -5842,6 +5842,198 @@ def _cmd_reading(command: str) -> str:
     return _CMD_CONTROL_RE.sub(" & ", text)
 
 
+# Each alternative starts on a distinct character, so matching stays linear; an open quote runs to the end.
+_CMD_OPERAND = r'(?=\S)(?:"[^"]*"|[^\s"])*(?:"[^"]*)?'
+_CMD_CONDITION = (
+    rf"(?:/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+{_CMD_OPERAND}"
+    rf'|(?=[^\s=])(?:"[^"]*"|[^\s"=])*\s*==\s*{_CMD_OPERAND}'
+    rf"|{_CMD_OPERAND}\s+(?:equ|neq|lss|leq|gtr|geq)\s+{_CMD_OPERAND})"
+)
+_CMD_PREFIX_RE = re.compile(
+    rf"(?i)(?:\s*@+|\s*(?:if\s+{_CMD_CONDITION}|call|else|for\s[^&|()]*\([^()]*\)\s*do)(?=\s))+"
+)
+
+
+# Arguments split on space and tab only, as Windows splits them (a no-break space is part of a name).
+_CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^ \t"<>])+')
+# Escaped metacharacters stay one word; an escaped quote becomes a placeholder, not a quote.
+_CMD_ESCAPES = {"&": "", "|": "", "(": "", ")": "", "<": "", ">": "", '"': "\ue006"}
+_CMD_UNESCAPES = {v: k for k, v in _CMD_ESCAPES.items()}
+_CMD_ESCAPE_RE = re.compile(r'"[^"]*"?|\^(.?)')
+_CMD_CONSOLE_NAMES = frozenset({"con", "con:", "conin$"})
+_CMD_DEVICE_NAMES = frozenset({"con", "conin$", "nul", "aux", "prn"})
+_CMD_STDIN_READERS = frozenset({"more", "sort", "find", "findstr"})
+_CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
+_CMD_MAX_NESTING = 16
+# cmd.exe refuses a longer line, so it cannot wait on one.
+_CMD_MAX_LINE = 8191
+_CMD_COPY_LIST_RE = re.compile(r'(?:"[^"]*"?|[^,;"])+')
+_CMD_COPY_JOIN_RE = re.compile(r'(?:"[^"]*"?|[^+"])+')
+
+
+def _is_cmd_console(word: str) -> bool:
+    return word.strip('"').lower() in _CMD_CONSOLE_NAMES
+
+
+def _cmd_unescape(match: "re.Match[str]") -> str:
+    if match.group(0).startswith('"'):
+        return match.group(0)
+    char = match.group(1)
+    return _CMD_ESCAPES.get(char, char)
+
+
+def _cmd_segments(text: str) -> "list[tuple[str, bool]]":
+    """(command, piped_in) per simple command, prefixes stripped; ( ) group only at a command start."""
+    segments, current, piped, blank, depth, quoted = [], [], False, True, 0, False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if blank and not quoted and not ch.isspace():
+            prefix = _CMD_PREFIX_RE.match(text, i)
+            if prefix and prefix.end() > i:
+                i = prefix.end()
+                continue
+        boundary = None
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in "&|":
+            double = text[i + 1 : i + 2] == ch
+            boundary, step = ch == "|" and not double, 2 if double else 1
+        elif not quoted and ch == "(" and blank:
+            depth, boundary, step = depth + 1, False, 1
+        elif not quoted and ch == ")" and depth:
+            depth, boundary, step = depth - 1, False, 1
+        if boundary is None:
+            current.append(ch)
+            blank = blank and ch.isspace()
+            i += 1
+            continue
+        if blank and ch == "(":
+            # `a | (b)` still pipes into b.
+            boundary = piped
+        segments.append(("".join(current), piped))
+        current, piped, blank = [], boundary, True
+        i += step
+    segments.append(("".join(current), piped))
+    return [(segment, piped_in) for segment, piped_in in segments if segment.strip()]
+
+
+def _more_pauses(names: "list[str]") -> bool:
+    """True when more pauses between files; files are never read, so each one counts as text."""
+    for index, name in enumerate(names):
+        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
+            return False
+        if any(ch in name for ch in "*?") or index < len(names) - 1:
+            return True
+    return False
+
+
+def _cmd_start_target(args: "list[str]") -> "list[str]":
+    rest = list(args)
+    if rest and rest[0].startswith('"'):
+        rest.pop(0)
+    while rest and rest[0].startswith("/"):
+        flag = rest.pop(0).lower()
+        if flag in ("/d", "/node", "/affinity") and rest:
+            rest.pop(0)
+    return rest
+
+
+def _cmd_waits_for_a_key(
+    command: str,
+    isolated: bool = True,
+    console_stdin: bool = False,
+    depth: int = 0,
+) -> bool:
+    """True when cmd would block on a key press. Reads only the text, before any sandbox grant."""
+    if len(command) > _CMD_MAX_LINE:
+        return False
+    if depth > _CMD_MAX_NESTING:
+        return True
+    text = _CMD_ESCAPE_RE.sub(_cmd_unescape, command)
+    for segment, piped_in in _cmd_segments(text):
+        words = _CMD_WORD_RE.findall(segment)
+        operands, stdin_console, redirected_in, i = [], False, False, 0
+        while i < len(words):
+            word = words[i]
+            if word.lstrip("0123456789").startswith(("<", ">")):
+                if "<" in word and i + 1 < len(words):
+                    redirected_in = True
+                    stdin_console = _is_cmd_console(words[i + 1])
+                i += 2
+                continue
+            operands.append(word)
+            i += 1
+        if console_stdin and not redirected_in and not piped_in:
+            stdin_console = True
+        if not operands:
+            continue
+        program, _, glued = operands[0].strip('"').partition("/")
+        name, extension = ntpath.splitext(ntpath.basename(program))
+        # A .bat or .cmd is a script, not the pager; cmd still reads `type.bat` as the builtin type.
+        if extension.lower() in (".bat", ".cmd") and name.lower() not in ("type", "copy", "set"):
+            continue
+        name = name.lower()
+        args = ([f"/{glued}"] if glued else []) + operands[1:]
+        flags = [a.lower() for a in args if a.startswith("/")]
+        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
+            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
+            nested = " ".join(rest)
+            # cmd /c drops one outer quote pair; escapes inside it are left for the inner cmd to consume.
+            quoted = len(nested) > 1 and nested[0] == nested[-1] == '"'
+            if quoted:
+                nested = nested[1:-1]
+            for placeholder, char in _CMD_UNESCAPES.items():
+                nested = nested.replace(placeholder, f"^{char}" if quoted else char)
+            if _cmd_waits_for_a_key(nested, isolated, stdin_console, depth + 1):
+                return True
+            continue
+        if name == "start":
+            # On the host a started more can keep the console (and the call) waiting; MXC has none.
+            target = _cmd_start_target(args)
+            if (
+                not isolated
+                and target
+                and _cmd_waits_for_a_key(" ".join(target), isolated, False, depth + 1)
+            ):
+                return True
+            continue
+        if name == "sort":
+            files, skip_value = [], False
+            for a in args:
+                if skip_value:
+                    skip_value = False
+                elif a.lower() in _CMD_SORT_VALUE_FLAGS:
+                    skip_value = True
+                elif not a.startswith("/"):
+                    files.append(a)
+        else:
+            files = [a for a in args if not a.startswith(("/", "+"))]
+        if name in ("find", "findstr") and not any(f.startswith(("/c:", "/g:")) for f in flags):
+            files = files[1:]
+        # Windows find reads the console only inside MXC; on the host it gets end of input.
+        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"find"}
+        if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
+            return True
+        if name == "copy":
+            parts = [p for f in files for p in _CMD_COPY_LIST_RE.findall(f)]
+            if (
+                parts
+                and len(parts) <= 2
+                and any(_is_cmd_console(src) for src in _CMD_COPY_JOIN_RE.findall(parts[0]))
+            ):
+                return True
+        elif name == "type" and any(_is_cmd_console(f) for f in files):
+            return True
+        elif name == "sort" and len(files) == 1 and _is_cmd_console(files[0]):
+            return True
+        elif name == "more":
+            plain = [a.strip('"') for a in args]
+            if _more_pauses([a for a in plain if not a.startswith(("/", "+"))]):
+                return True
+    return False
+
+
 # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
 _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
     "unsloth_classifying_sandbox_level", default = None
@@ -7049,6 +7241,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "deep_research",
         "mcp_tool_search",
         "view_image",
+        # Reads, waits for or stops only the python/terminal calls this chat already started.
+        "background_task",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -7060,7 +7254,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -10420,6 +10614,16 @@ def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     ):
         return "cancelled"
     return "finished"
+
+
+def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) -> None:
+    """A background task's exit, plus the sandbox note its result would have led with."""
+    task.exit_code = proc.returncode
+    if timed_out and task.stopped_by is None:
+        task.stopped_by = "ceiling"
+    task.note = (
+        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+    ).strip()
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -15464,6 +15668,107 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+def _run_code_tool_backgroundable(
+    name: str,
+    arguments: dict,
+    *,
+    cancel_event,
+    effective_timeout,
+    session_id: "str | None",
+    thread_id: str,
+    disable_sandbox: bool,
+    output_callback,
+    tool_execution_mode: str,
+    host_access_approved: bool,
+    python_analyses: "PythonCallAnalyses | None",
+) -> str:
+    """python/terminal in a chat with background tasks: past the window the call keeps running."""
+    from . import tool_tasks
+
+    source = arguments.get("code" if name == "python" else "command", "")
+
+    def _call(task, timeout, cancel, callback) -> str:
+        if name == "python":
+            return _python_exec(
+                source,
+                cancel,
+                timeout,
+                session_id,
+                disable_sandbox = disable_sandbox,
+                output_callback = callback,
+                thread_id = thread_id,
+                tool_execution_mode = tool_execution_mode,
+                host_access_approved = host_access_approved,
+                task = task,
+            )
+        return _bash_exec(
+            source,
+            cancel,
+            timeout,
+            session_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = callback,
+            thread_id = thread_id,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            use_host_gh_config = arguments.get("use_host_gh_config") is True,
+            task = task,
+        )
+
+    def _enter():
+        stack = contextlib.ExitStack()
+        stack.enter_context(_session_in_flight(session_id))
+        if name == "python":
+            stack.enter_context(using_python_call_analyses(python_analyses))
+        return stack
+
+    usable = (
+        isinstance(source, str) and bool(source.strip()) and not tool_tasks.background_disabled()
+    )
+    if usable:
+        # Before the window is chosen: under Max a retry would otherwise run a second copy.
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            refusal = (
+                f"Not started: the same {name} call is already running as background task "
+                f'{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} {{"task_id": '
+                f'"{duplicate.label}"}}, or stop it first to run it again.'
+            )
+            # The id is the model's only handle on the running copy, so it outlasts the wording.
+            shorter = (f"Already running as task {duplicate.label}.", duplicate.label)
+            return next(
+                (text for text in (refusal, *shorter) if _model_text_fits(text)), duplicate.label
+            )
+    explicit = arguments.get("background") is True
+    if effective_timeout is None:
+        window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
+    else:
+        window = (
+            min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
+        )
+    if not usable or window is None:
+        with _enter():
+            return _call(None, effective_timeout, cancel_event, output_callback)
+    if explicit and not tool_tasks.has_room(thread_id):
+        # Asked for the background with no slot free: holding the reply for the grace is pointless.
+        return _truncate(
+            "Not started: this chat already has the most background tasks running at once. Stop "
+            f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
+        )
+    return tool_tasks.run_backgroundable(
+        name,
+        source,
+        lambda task: _call(task, window, task.proc_cancel, task.tee),
+        thread_id = thread_id,
+        session_id = session_id,
+        window_s = window,
+        explicit = explicit,
+        turn_cancel = cancel_event,
+        card_callback = output_callback,
+        enter = _enter,
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15487,6 +15792,7 @@ def execute_tool(
     mcp_image = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    background_tasks: bool = False,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15794,6 +16100,30 @@ def execute_tool(
             name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
+    if name == "background_task":
+        from . import tool_tasks
+        result = tool_tasks.execute_background_task(
+            arguments,
+            thread_id = thread_id,
+            cancel_event = cancel_event,
+            timeout = effective_timeout,
+            output_callback = output_callback,
+        )
+        return _fit_result_to_room(result, name)
+    if name in ("python", "terminal") and background_tasks and thread_id:
+        return _run_code_tool_backgroundable(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            effective_timeout = effective_timeout,
+            session_id = session_id,
+            thread_id = thread_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = output_callback,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            python_analyses = python_analyses,
+        )
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -23271,6 +23601,31 @@ def _truncate(
     return head + common + f" -- continue with:\n  {resume})" + hint
 
 
+def _model_text_fits(text: str) -> bool:
+    """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
+    room = _request_result_room()
+    if room is None:
+        return True
+    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+
+
+def _split_ui_envelope(result: str) -> "tuple[str, str]":
+    """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
+    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    if not starts:
+        return result, ""
+    return result[: min(starts)], result[min(starts) :]
+
+
+def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
+    """`note` after the model-visible text, only if the whole still fits the request's room."""
+    body, envelope = _split_ui_envelope(result)
+    candidate = f"{body.rstrip(chr(10))}\n\n{note}"
+    if not _model_text_fits(candidate):
+        return result, False
+    return candidate + envelope, True
+
+
 def _fit_result_to_room(text, name = None):
     """Cap a tool that does not cap its own output, when this request priced its room.
 
@@ -24407,8 +24762,12 @@ def _drain_process_output(
     cancel_event = None,
     *,
     pgid = None,
+    handoff = None,
 ) -> "tuple[str, bool, tuple[int, int]]":
-    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head."""
+    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head.
+
+    `handoff` (a background task) is asked at the timeout; when it accepts, waiting goes on to its
+    ceiling instead of stopping the call."""
     chunks: list[str] = []
     tail: "deque[str]" = deque()
     kept = joined = tail_chars = omitted_chars = omitted_lines = 0
@@ -24452,10 +24811,37 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
+    # Leader ended past the window: only the grace and busy caps bound the rest of the read.
+    exited_late = False
     try:
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
+
+        def _still_running() -> bool:
+            try:
+                return proc.poll() is None
+            except Exception:  # noqa: BLE001 - unknown counts as running, as before
+                return True
+
+        if handoff is not None and handoff.try_handoff(_still_running):
+            timeout = handoff.ceiling_s
+            try:
+                _wait_process(
+                    proc,
+                    None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
+                )
+                timed_out = False
+                exited_late = True
+            except subprocess.TimeoutExpired:
+                pass
+        elif handoff is not None and not _still_running():
+            # Ended while the handoff was decided: a finished call, not a timeout.
+            timed_out = False
+            timeout = None
+            exited_late = True
+            handoff.declined = "exited"
+    if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
@@ -24489,8 +24875,11 @@ def _drain_process_output(
                 timed_out = True
                 _killpg_captured(pgid)
                 break
+            if give_up and exited_late:
+                # Something outside the group still holds stdout; stop waiting for it.
+                break
             reader.join(timeout = 0.25)
-    reader.join(timeout = 5)
+    reader.join(timeout = 0.5 if exited_late else 5)
     output = "".join(chunks) + "".join(tail)
     if background_stopped:
         output += ("\n" if output and not output.endswith("\n") else "") + _BACKGROUND_STOPPED_NOTE
@@ -24573,10 +24962,24 @@ def _volume_timestamps_finely(workdir: str) -> bool:
     return True
 
 
+# Openings of a background handoff notice (tool_tasks._handoff_statuses), which the card parses.
+_HANDOFF_OPENINGS = (
+    "[Still running after ",
+    "[Started in the background as task ",
+    "[In the background as task ",
+)
+
+
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__ and __IMAGES__ lines, so the program cannot fake them."""
+    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
+    if "[" in text:
+        for opening in _HANDOFF_OPENINGS:
+            if opening in text:
+                text = text.replace("\n" + opening, "\n " + opening)
+                if text.startswith(opening):
+                    text = " " + text
     return text
 
 
@@ -24969,6 +25372,7 @@ def _python_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25086,7 +25490,8 @@ def _python_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
                     private_temp_dir = private_temp_dir,
@@ -25122,8 +25527,10 @@ def _python_exec(
 
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25203,6 +25610,11 @@ _CMD_MULTILINE_REFUSED = (
     "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
     "command. Send one line per call and chain dependent commands with &&."
 )
+_CMD_KEYPRESS_REFUSED = (
+    "Execution error: the Terminal runs cmd, and this command waits for a key press it can never "
+    "get (more pauses between files; con reads the keyboard), so it would hang until the timeout. "
+    "Print files with type, e.g. type a.txt b.txt, or run more on one file at a time."
+)
 
 
 def _bash_exec(
@@ -25217,6 +25629,7 @@ def _bash_exec(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     use_host_gh_config: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25251,6 +25664,13 @@ def _bash_exec(
         command = command.strip()
         if "\n" in command or "\r" in command:
             return _CMD_MULTILINE_REFUSED
+    if profile in _CMD_PROFILES:
+        try:
+            waits = _cmd_waits_for_a_key(command, profile == "cmd_isolated")
+        except (ValueError, RecursionError):
+            waits = False
+        if waits:
+            return _CMD_KEYPRESS_REFUSED
 
     # Block dangerous commands (skipped when the sandbox is disabled)
     contained: set[str] = set()
@@ -25389,7 +25809,8 @@ def _bash_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
@@ -25442,8 +25863,10 @@ def _bash_exec(
 
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:

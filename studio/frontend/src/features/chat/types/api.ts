@@ -247,6 +247,7 @@ export interface LoadModelResponse {
   is_vision: boolean;
   is_lora: boolean;
   is_gguf?: boolean;
+  gguf_variant?: string | null;
   is_local_model?: boolean;
   /** Unknown-typed so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
@@ -288,6 +289,7 @@ export interface LoadModelResponse {
   reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -456,6 +458,7 @@ export interface InferenceStatusResponse {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -647,6 +650,7 @@ export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
   | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
+  | { type: "video_url"; video_url: { url: string } }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -740,6 +744,7 @@ export interface OpenAIChatCompletionsRequest {
   compaction_headroom_ratio?: number;
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
+  background_tool_calls?: boolean;
   session_id?: string;
   /** The user message that started this turn; keys the turn's file checkpoints for /rewind. */
   user_message_id?: string;
@@ -771,6 +776,7 @@ export interface OpenAIChatDelta {
   role?: string;
   /** Magistral streams structured content parts: read through extractDeltaText. */
   content?: string | unknown[] | null;
+  refusal?: string | null;
   tool_calls?: OpenAIToolCallPart[];
   extra_content?: Record<string, unknown>;
 }

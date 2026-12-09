@@ -2794,6 +2794,23 @@ def _pipe_denoisers_hold_packed(pipe: Any) -> bool:
     return False
 
 
+def _pipe_denoisers_hold_native_int8(pipe: Any) -> bool:
+    """Whether a denoiser holds native int8 ``weight_q`` buffers (not parameters, so the packed check misses them)."""
+    try:
+        import torch
+        for name in ("transformer", "transformer_2", "unconditional_transformer"):
+            module = getattr(pipe, name, None)
+            buffers = getattr(module, "named_buffers", None)
+            if callable(buffers) and any(
+                key.rsplit(".", 1)[-1] == "weight_q" and b.dtype == torch.int8
+                for key, b in buffers()
+            ):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def plan_fits_total_capacity(plan: Any) -> bool:
     """Separates a free-memory dip from a too-small device; False on any missing input so unknown sizes keep current behaviour."""
     try:
@@ -3956,7 +3973,13 @@ _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
     "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
     # FLUX.2 klein 4B (7393 MiB DiT; not the 9B), 4 steps, sliced untiled decode: RTX 4090 2349, L4 2382-2409
     "flux.2-klein": ({"default": 2560}, 7800),
+    # Z-Image(-Turbo) (11735 MiB DiT), 8 steps, sliced untiled decode: L4 1995 learned; seeded at the family's measured
+    # untiled-decode worst (2666, _MEASURED_IMAGE_PEAK_MIB), so a fresh 24 GB load keeps part of its 7.3 GiB encoder
+    "z-image": ({"default": 2666}, 12000),
 }
+# Dense bf16 families whose encoders beside the resident transformer also take the wider room (free less the 10% slack,
+# as torchao denoisers do). Z-Image-Turbo on an L4: 5141 of 7480 MiB encoder resident, peak 19.8 of 22.5 GiB.
+_DENSE_BF16_WIDE_TE_FAMILIES = frozenset({"z-image"})
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -4104,6 +4127,7 @@ def measured_image_runtime_mib(
     small_host_int8: bool = False,
     streamed: bool = False,
     small_host_dense: bool = False,
+    rocm_native_int8: bool = False,
 ) -> Optional[int]:
     """Measured runtime headroom for ``family`` at this size, or None (unmeasured: use the flat estimate).
     ``streamed``: use ``_MEASURED_STREAMED_IMAGE_PEAK_MIB`` (window excluded) where present.
@@ -4144,6 +4168,9 @@ def measured_image_runtime_mib(
         seed = _small_host_int8_seed_mib(
             family, speed_mode, int(dense_transformer_mib), max(2, int(compute_bytes or 2))
         )
+    elif rocm_native_int8 and dense_transformer_mib is not None and phase is None:
+        from .diffusion_rocm_discrete import rocm_native_int8_seed_mib
+        seed = rocm_native_int8_seed_mib(family, speed_mode)
     elif static_seed and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES:
         seed = _MEASURED_IMAGE_PEAK_MIB.get(str(family or "").lower())
         if streamed and phase is None and not _env_off(MEASURED_ACTIVATION_STREAMED_ENV):
@@ -5626,6 +5653,14 @@ def _refine_plan_from_loaded_weights(
         )
         if small_host_dense:
             static_seed = False
+        rocm_native_int8 = bool(
+            dense_mib is not None
+            and not fp8_stored
+            and not small_host_int8
+            and not small_host_dense
+            and bool(getattr(pipe, "_unsloth_rocm_native_int8_seed", False))
+            and _pipe_denoisers_hold_native_int8(pipe)
+        )
         quant = learned_peak_label(pipe, attention, model, vae, te, cache, graphs)
         try:
             pipe._unsloth_peak_identity = (family, quant, speed_mode)
@@ -5644,6 +5679,7 @@ def _refine_plan_from_loaded_weights(
             dense_bf16 = dense_bf16,
             small_host_int8 = small_host_int8,
             small_host_dense = small_host_dense,
+            rocm_native_int8 = rocm_native_int8,
         )
         if headroom is None:
             return plan
@@ -5665,6 +5701,7 @@ def _refine_plan_from_loaded_weights(
             measured_static_seed = static_seed,
             measured_dense_bf16 = dense_bf16,
             measured_small_host_int8 = small_host_int8,
+            measured_rocm_native_int8 = rocm_native_int8,
             measured_small_host_dense = small_host_dense,
             measured_learned_cfg_off = bool(cfg_off_only and learned),
             # tier / phase seed measured on text-to-image: unpriced references size flat (measured_request_extra_mib)
@@ -5890,8 +5927,16 @@ def _refine_plan_from_loaded_weights(
         if (
             whole_beside
             and te_room < encoders
-            # torchao only (slack measured there); an edit's encoder cut stays sized on the flat room
-            and dense_mib is None
+            # torchao, or a bf16 family measured there (the slack's source); an edit's cut stays on the flat room
+            and (
+                dense_mib is None
+                or (
+                    dense_bf16
+                    and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES
+                    # only at the DiT size the seed was measured on, learned peaks included
+                    and int(dit) <= _MEASURED_DENSE_BF16_TIER_PEAK_MIB[str(family or "").lower()][1]
+                )
+            )
             and not reference_cut
         ):
             wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
@@ -7486,6 +7531,7 @@ EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
 MEASURED_RESERVE_REFERENCE_INDEX = 14
 # Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
 MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
+MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX = 16
 
 
 def edit_load_placement_enabled() -> bool:
@@ -7762,6 +7808,10 @@ def _measured_request_extra_mib(
         len(reserve) > MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
         and reserve[MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX]
     )
+    sized["rocm_native_int8"] = bool(
+        len(reserve) > MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX
+        and reserve[MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX]
+    )
     need = measured_image_runtime_mib(family, speed_mode, **sized)
     learned = reserve[5] if len(reserve) > 5 else None
     # placed from a peak recorded without CFG: a request that runs it doubles the denoiser batch no measurement covers
@@ -7802,6 +7852,7 @@ def _measured_request_extra_mib(
             or need is None
             or sized["dense_bf16"]
             or sized["small_host_int8"]
+            or sized["rocm_native_int8"]
             or sized["small_host_dense"]
         )
         and (

@@ -598,6 +598,7 @@ class CfgBatchRouter:
         self.prev_calls = 0
         self.last_shape: Optional[_Shape] = None
         self.render_off: Optional[str] = None
+        self.request_plain: Optional[str] = None
         self.render_checked = False
         self.offloaded = False
         self.pending_disable: Optional[str] = None
@@ -636,6 +637,7 @@ class CfgBatchRouter:
             "displaced": self._displaced(),
             "compiled_resident": self.compiled_resident,
             "render_off": self.render_off,
+            "request_plain": self.request_plain,
             **self.stats,
         }
 
@@ -662,6 +664,7 @@ class CfgBatchRouter:
         self.prev_latent = None
         self.prev_calls = 0
         self.render_off = None
+        self.request_plain = None
         self.render_checked = False
         self.guided_step = None
         self._reset_step()
@@ -759,7 +762,7 @@ class CfgBatchRouter:
                                 shape, "the denoiser was compiled after this shape's trial"
                             )
             self.render_checked = True
-        if self.render_off is not None:
+        if self.render_off is not None or self.request_plain is not None:
             return self._plain(args, kwargs)
         if self.prev_latent is not None and latent is self.prev_latent:
             self.branch += 1
@@ -1638,6 +1641,36 @@ def set_guided_step_probe(pipe: Any, probe: Optional[Any]) -> None:
     router = router_for(pipe)
     if router is not None:
         router.guided_step = probe
+
+
+def hold_plain_for_render(
+    pipe: Any,
+    reason: str,
+    logger: Any = None,
+) -> bool:
+    router = router_for(pipe)
+    if router is None:
+        return False
+    routers = list(router.routers.values()) if isinstance(router, CfgExpertRouters) else [router]
+    held = False
+    for r in routers:
+        if r.disabled is None and r.request_plain is None:
+            r.request_plain = reason
+            r._reset_step()
+            r.prev_latent = None
+            r.template = None
+            held = True
+    if held and logger is not None:
+        logger.info("diffusion.cfg_batch: plain for this render (%s)", reason)
+    return held
+
+
+def release_plain_for_render(pipe: Any) -> None:
+    router = router_for(pipe)
+    if router is None:
+        return
+    for r in list(router.routers.values()) if isinstance(router, CfgExpertRouters) else [router]:
+        r.request_plain = None
 
 
 def end_cfg_batch_render(pipe: Any) -> None:

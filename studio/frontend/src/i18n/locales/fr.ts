@@ -698,6 +698,8 @@ export const fr = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata nécessite l’installation complète d’Unsloth.",
+    useLlamaCpp: "Utiliser llama.cpp",
     gpu: "GPU",
     gpuHelp: "Choisissez les GPU à utiliser.",
     parallelism: "Mode multi-GPU",
@@ -1089,6 +1091,10 @@ export const fr = {
       audio: "Audio",
       tasks: "Planifiées",
       translate: "Traduire",
+      imagesDescription: "Générer des images",
+      videoDescription: "Générer des vidéos",
+      audioDescription: "Générer de l’audio",
+      exportDescription: "Exporter des modèles",
       trainChecking: "Vérification de la prise en charge de l'entraînement sur cette machine...",
       videoChecking: "Vérification de la prise en charge de la vidéo sur cette machine...",
       more: "Plus",
@@ -1200,6 +1206,32 @@ export const fr = {
       title: "Page introuvable",
       description: "{path} n'existe pas.",
       backToChat: "Retour à la discussion",
+    },
+    sleep: {
+      sleep: "Mettre en veille",
+      inHour: "Dans 1 heure",
+      inThreeHours: "Dans 3 heures",
+      thisEvening: "Ce soir",
+      tomorrow: "Demain",
+      nextWeek: "La semaine prochaine",
+      whenFinished: "Quand cette discussion se termine",
+      custom: "Personnalisé…",
+      sleeping: "En veille",
+      sleepingCount: "En veille, {count}",
+      wake: "Réveiller",
+      wakeChat: "Réveiller {title}",
+      untilFinished: "Jusqu’à la fin",
+      toastUntil: "En veille jusqu’à {time}",
+      toastUntilFinished: "En veille jusqu’à la fin de cette discussion",
+      undo: "Annuler",
+      failedToSleep: "Impossible de mettre la discussion en veille",
+      failedToWake: "Impossible de réveiller la discussion",
+      dialogTitle: "Mettre en veille jusqu’au",
+      dialogTitleAt: "Mettre en veille jusqu’au {date} à {time}",
+      dialogNoTimeLeft: "Plus de temps aujourd’hui. Choisissez un jour ultérieur.",
+      dialogTime: "Heure",
+      confirm: "Mettre en veille",
+      cancel: "Annuler",
     },
     selection: {
       pinProjects: "Épingler les projets",
@@ -2631,6 +2663,8 @@ export const fr = {
           "Réparation recommandée : cette installation a PyTorch {torch}, plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge.",
         recommendedDriver:
           "PyTorch {torch} est plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge, mais ce pilote GPU ne prend pas en charge CUDA 13. Mettez d'abord à jour le pilote GPU, puis réparez l'installation.",
+        recommendedMpsTorch:
+          "Réparation recommandée : ce Mac utilise PyTorch {torch}, qui n'a pas de noyau d'attention fusionné pour le GPU Apple. La réparation le met à niveau vers {managedTorch}, ce qui rend l'attention des images et des vidéos bien plus rapide.",
       },
       resetPreferences: {
         sectionTitle: "Zone de danger",
@@ -3496,6 +3530,7 @@ export const fr = {
         mcp: "MCP",
         skills: "Compétences",
         memory: "Mémoire",
+        enhancePrompt: "Améliorer l’invite",
         savedPrompts: "Invites enregistrées",
         compareChat: "Comparer le chat",
         exportChat: "Exporter le chat",
@@ -4220,7 +4255,7 @@ export const fr = {
         "Documentation, notes de version, retours et informations de compilation.",
       studioVersion: "Version d'Unsloth",
       packageVersion: "Version du paquet",
-      desktopAppVersion: "Version de l’application de bureau",
+      backendVersion: "Version du backend",
       desktopAppVersionUnavailable: "Indisponible",
       llamaCppVersion: "Version de llama.cpp",
       audioCppVersion: "Version d'audio.cpp",
@@ -4295,6 +4330,11 @@ export const fr = {
         repoCheckoutFallback:
           "Si vous avez encore le checkout du dépôt, lancez l'installateur local depuis celui-ci :",
         restartAfterUpdate: "Redémarrez Unsloth après la mise à jour.",
+        dockerInstallDetected: "Installation Docker détectée. Exécutez ces commandes sur l'hôte, pas dans le conteneur.",
+        dockerUpdateInPlace: "Mettre à jour sur place, en remplaçant <container> par le nom ou l'ID du conteneur. Unsloth redémarre tout seul, et la mise à jour dure jusqu'à la suppression du conteneur :",
+        dockerUpdateCommand: "Commande de mise à jour Docker",
+        dockerPullThenRecreate: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes. Les volumes conservent les données d'Unsloth :",
+        dockerPullCommand: "Commande docker pull",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:
           "Vérifiez si une version plus récente de l’application de bureau est disponible.",
@@ -4306,7 +4346,7 @@ export const fr = {
         desktopAvailableDescription:
           "Effectuez la mise à jour maintenant. L’application de bureau redémarrera une fois l’opération terminée.",
         desktopExternalServer:
-          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. Arrêtez-le là où il a été démarré, puis quittez et rouvrez l’application pour effectuer la mise à jour.",
+          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. La mise à jour arrête d’abord ce serveur.",
         desktopManualInstall:
           "Ouvrez la page des versions pour installer le dernier paquet Linux.",
         desktopCheckFailed: "Impossible de rechercher les mises à jour",
@@ -4320,6 +4360,7 @@ export const fr = {
         retryCheck: "Réessayer",
         checking: "Vérification...",
         updateNow: "Mettre à jour maintenant",
+        stopServerAndUpdate: "Arrêter le serveur et mettre à jour",
         openReleasePage: "Ouvrir la page des versions",
         unknownInstall:
           "Impossible de détecter le mode d'installation d'Unsloth. Pour les installations via installateur ou PyPI, utilisez les commandes ci-dessus.",

@@ -8128,7 +8128,11 @@ def _installed_llama_backend() -> Optional[str]:
     from utils.llama_cpp_freshness import read_install_marker
     from utils.prebuilt.llama_backend import marker_backend
 
-    return marker_backend(read_install_marker(LlamaCppBackend._find_llama_server_binary()))
+    binary = LlamaCppBackend._find_llama_server_binary()
+    backend = marker_backend(read_install_marker(binary))
+    if backend or not binary or get_device() != DeviceType.CPU:
+        return backend
+    return "cuda" if "cuda" in LlamaCppBackend._installed_ggml_backends(binary) else None
 
 
 # Readings the utilization probes already return, passed through for the Live monitor's detailed view.
