@@ -1014,15 +1014,15 @@ def _int8_masters_fit_on_device(
 
 def _int8_masters_to_device(bases):
     """Bring every offloaded 16-bit master back to the GPU while the int8 codes stay attached: each layer is
-    a working int8 layer throughout. On OutOfMemoryError the masters already moved go back to host RAM and
-    the error is raised, leaving the int8 base exactly as it was."""
+    a working int8 layer throughout. On any error the masters already moved go back to host RAM and the error
+    is raised, leaving the int8 base exactly as it was."""
     moved = []
     try:
         for module in bases:
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is not None and getattr(state, "offloaded", False) and state.restore(module):
                 moved.append((module, state))
-    except torch.cuda.OutOfMemoryError:
+    except BaseException:
         _int8_masters_back_to_host(moved)
         raise
     return moved
@@ -1076,7 +1076,7 @@ def settle_int8_lora_auto(model, inputs):
         return "int8"
     try:
         restore_fp8_lora_for_inference(model)
-    except torch.cuda.OutOfMemoryError:
+    except BaseException:
         if owner.__dict__.get("_unsloth_fp8_lora_bases"):
             _int8_masters_back_to_host(moved)
         raise
