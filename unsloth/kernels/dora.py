@@ -352,7 +352,14 @@ if _assume_constant is not None:
 
 
 @torch.no_grad()
-def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = None):
+def factored_dora_weight_norm(
+    weight,
+    lora_A_weight,
+    lora_B_weight,
+    scaling,
+    dtype,
+    base_norm = None,
+):
     """Row norm of weight + scaling * lora_B_weight @ lora_A_weight, without forming the product.
 
     weight: (d_out, d_in), float16 / bfloat16. lora_A_weight: (r, d_in). lora_B_weight: (d_out, r).
@@ -366,7 +373,11 @@ def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dty
         B = lora_B_weight.to(acc)
         WA = _cross_term_fp32(weight, lora_A_weight).to(acc)
         if base_norm is None:
-            base = torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32).to(acc).square_()
+            base = (
+                torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32)
+                .to(acc)
+                .square_()
+            )
         else:
             base = base_norm.to(acc).square()
         cross = (WA.t() * B).sum(1).mul_(2.0 * scaling)
