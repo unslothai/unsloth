@@ -31,6 +31,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { GRPO_REASONING_SYSTEM_PROMPT } from "@/config/training";
 import {
+  MAX_GRPO_REWARDS,
   type RewardPreviewScore,
   type RewardRecord,
   type RuleType,
@@ -466,6 +467,7 @@ export function RewardsSection(): ReactElement {
   const selectedNames = new Set(rewards.map((r) => r.name));
   const addable = active.filter((r) => r.valid && !selectedNames.has(r.name));
 
+  const atLimit = rewards.length >= MAX_GRPO_REWARDS;
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
@@ -520,7 +522,7 @@ export function RewardsSection(): ReactElement {
     const added = names
       .filter((name) => !current.some((r) => r.name === name))
       .map((name) => ({ name, weight: 1 }));
-    setRewards([...current, ...added].slice(0, 16));
+    setRewards([...current, ...added].slice(0, MAX_GRPO_REWARDS));
   };
 
   const exportSelected = async () => {
@@ -744,9 +746,9 @@ export function RewardsSection(): ReactElement {
         <Select
           value=""
           onValueChange={(name) =>
-            setRewards([...rewards, { name, weight: 1 }].slice(0, 16))
+            setRewards([...rewards, { name, weight: 1 }].slice(0, MAX_GRPO_REWARDS))
           }
-          disabled={addable.length === 0}
+          disabled={addable.length === 0 || atLimit}
         >
           <SelectTrigger
             size="sm"
@@ -795,6 +797,11 @@ export function RewardsSection(): ReactElement {
           <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
           {t("rl.rewards.exportSelected")}
         </Button>
+        {atLimit && (
+          <span className="text-ui-11p5 text-muted-foreground/85">
+            {t("rl.rewards.atLimit", { max: MAX_GRPO_REWARDS })}
+          </span>
+        )}
       </div>
 
       {usesPython && (

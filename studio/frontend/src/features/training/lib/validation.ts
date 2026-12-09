@@ -35,6 +35,8 @@ export type StartValidationResult =
   | { ok: false; errorKey: TranslationKey };
 
 export const RL_SYSTEM_PROMPT_MAX_CHARS = 8000;
+/** The backend's `grpo_rewards` max_length. */
+export const MAX_GRPO_REWARDS = 16;
 
 function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
@@ -265,6 +267,10 @@ export function validateTrainingConfig(
     }
     if (config.grpoRewards.every((r) => !r.weight)) {
       return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    }
+    // An imported YAML can list more than the picker allows.
+    if (config.grpoRewards.length > MAX_GRPO_REWARDS) {
+      return { ok: false, errorKey: "rl.rewards.tooMany" };
     }
     // Matches the backend's max_length on rl_system_prompt.
     if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {

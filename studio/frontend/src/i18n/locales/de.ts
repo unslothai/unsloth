@@ -6061,6 +6061,8 @@ export const de = {
       description: "Wie jede generierte Antwort bewertet wird",
       empty: "Keine Belohnungen ausgewählt. GRPO braucht mindestens eine.",
       allZeroWeights: "Alle Belohnungsgewichte sind 0. Gib mindestens einer Belohnung ein Gewicht ungleich 0.",
+      atLimit: "Ein Lauf nimmt höchstens {max} Belohnungen. Entferne eine, um eine weitere hinzuzufügen.",
+      tooMany: "Ein Lauf nimmt höchstens 16 Belohnungen. Entferne einige, um zu starten.",
       unavailable: "Diese Belohnungen fehlen oder sind ungültig: {names}. Entferne sie aus diesem Lauf.",
       add: "Belohnung hinzufügen",
       import: "Importieren",
