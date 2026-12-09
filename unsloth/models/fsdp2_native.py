@@ -1674,15 +1674,18 @@ def _skip_free_unsharded_param():
 
 
 def _block_never_graphed(module):
-    """MoE blocks never record graphs; keeping their gathered weights would hold every expert unsharded."""
+    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    unsafe_moe = getattr(block_compile, "_graphs_unsafe_moe", None)
-    if not callable(unsafe_moe):
-        return False
-    try:
-        return bool(unsafe_moe(module))
-    except Exception:
-        return False
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+        check = getattr(block_compile, name, None)
+        if not callable(check):
+            continue
+        try:
+            if check(module, note = False):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _compiled_block_modules(model, roots = None):
@@ -3447,6 +3450,19 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 # --------------------------------------------------------------------------------------------------
 
 
+def _group_reduces_cpu(dist, group = None):
+    from torch.distributed import distributed_c10d as c10d
+    try:
+        pg = group if group is not None else c10d._get_default_group()
+        get = getattr(pg, "_get_backend", None)
+        if get is not None:
+            get(torch.device("cpu"))
+            return True
+    except Exception:
+        return False
+    return dist.get_backend(group) != "nccl"
+
+
 def native_clip_grad_norm_(
     parameters,
     max_norm,
@@ -3492,10 +3508,12 @@ def native_clip_grad_norm_(
             device = device or g.device
     if device is None:
         return torch.tensor(0.0)
-    if device.type == "cpu" and torch.cuda.is_available() and dist.is_initialized():
-        if dist.get_backend() == "nccl":
-            device = torch.device("cuda", torch.cuda.current_device())
     initialized = dist.is_available() and dist.is_initialized()
+    if device.type == "cpu" and torch.cuda.is_available() and initialized:
+        # Probe for a CPU backend, not the backend string: NCCL-only groups can't reduce host tensors.
+        reduce_groups = [None] + [mesh.get_group(dim) for mesh, dims in groups for dim in dims]
+        if not all(_group_reduces_cpu(dist, group) for group in reduce_groups):
+            device = torch.device("cuda", torch.cuda.current_device())
     p = norm_type
 
     def _per_tensor(grads):

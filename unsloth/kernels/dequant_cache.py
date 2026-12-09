@@ -416,9 +416,11 @@ def _checkpoint_skip_pending():
 
 def _on_optimizer_step(optimizer, args, kwargs):
     """Safe point: the step's activations are freed; size every device's budget from what is free now."""
-    if _MODE is None or _DISABLED or not _SEEN:
+    # Host-side bookkeeping: a compiled optimizer step must not trace it (torch.cuda.device_count and
+    # mem_get_info return ints, a graph break per step); the next eager step sizes the budget.
+    if _MODE is None or _DISABLED or not _SEEN or torch.compiler.is_compiling():
         return
-    if (_MODE == "auto" and not _auto_allowed()) or not _ACTIVE:
+    if not _ACTIVE or (_MODE == "auto" and not _auto_allowed()):
         if _CACHE:
             clear_dequant_cache(release = True)
         return

@@ -31,6 +31,7 @@ export interface ExternalProviderConfig {
   baseUrl: string;
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
+  requestUsage?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
@@ -795,6 +796,7 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
       raw.apiType !== "responses" && raw.decisionsOnly !== true
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
+    requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),

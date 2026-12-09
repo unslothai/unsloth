@@ -21,6 +21,7 @@ from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
     _is_kimi_k3,
+    with_studio_timings,
 )
 
 
@@ -187,7 +188,7 @@ class OAICompatTransport:
                     self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
-            return self._client.stream_chat_completion(
+            lines = self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,
                 tools = tools,
@@ -195,6 +196,12 @@ class OAICompatTransport:
                 continue_final_message = continue_final_message,
                 **request_kwargs,
             )
+            # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
+            if getattr(self._client, "_managed_loopback", False) or getattr(
+                self._client, "folds_unseen_reasoning", False
+            ):
+                return lines
+            return with_studio_timings(lines)
 
         async def _recover(send_tools = tools, send_choice = tool_choice):
             fit = None

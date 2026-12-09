@@ -16,6 +16,7 @@ import collections
 import weakref
 import contextlib
 import contextvars
+import copy
 import ctypes
 import errno
 import functools
@@ -73,14 +74,15 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
     prompt_budget,
-    compact_completed_tool_arguments,
     compact_executed_call_arguments,
+    compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
     evicted_messages,
+    first_changed_message,
     fit_rolling_context,
     has_unpriced_media,
     image_dimensions,
@@ -90,6 +92,7 @@ from core.inference.context_window import (
     fit_oversized_attachments,
     tool_result_budget,
     turn_is_servable,
+    turn_overflow_tokens,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -792,6 +795,22 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
     return any(marker in text for marker in _GPU_DEVICE_LOST_MARKERS)
 
 
+class _SinceEpochCancelEvent:
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
+
+    __slots__ = ("_backend", "_epoch", "_request")
+
+    def __init__(self, backend, epoch: int, request: Optional[threading.Event]):
+        self._backend = backend
+        self._epoch = epoch
+        self._request = request
+
+    def is_set(self) -> bool:
+        if self._request is not None and self._request.is_set():
+            return True
+        return self._backend._unload_epoch != self._epoch and self._backend._cancel_event.is_set()
+
+
 class _CombinedCancelEvent:
     __slots__ = ("_events",)
 
@@ -1083,6 +1102,10 @@ _GPU_BUFFER_RE = re.compile(
     r"\b(?:CUDA|ROCm|ROCM|HIP|SYCL)(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*"
     r"([0-9]+(?:\.[0-9]+)?)\s+MiB\b",
     re.IGNORECASE,
+)
+# Vulkan<i> is the ordinal --device Vulkan<i> selects, kept under a pin; Vulkan_Host is host RAM.
+_VULKAN_BUFFER_RE = re.compile(
+    r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
 _DEVICE_ROW_RE = re.compile(
     # MTL: ggml-metal names its devices MTL0, MTL1 (GGML_METAL_NAME), never "Metal".
@@ -1724,6 +1747,19 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     """The extra-trim share this request's rolling fit actually used."""
     ratio = clamp_compaction_headroom_ratio(compaction_headroom_ratio)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+
+
+def _compaction_change_note(
+    before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
+) -> str:
+    index = first_changed_message(before, after)
+    if index is None:
+        return ""
+    try:
+        tokens = f", about token {int(count_prefix(after[:index]))}" if index else ", token 0"
+    except Exception:
+        tokens = ""
+    return f"; the prompt now changes from message {index} of {len(after)}{tokens}"
 
 
 def _boundary_metadata(
@@ -2455,6 +2491,164 @@ def _finalize_reasoning_only_cumulative(
         else ""
     )
     return cumulative + "</think>" + visible_fallback
+
+
+# #22104: the client's replay of a tool turn drops model-only messages (hidden nudges, withheld
+# reasoning), busting the prompt cache at that turn; replay the turn as last sent instead.
+_LIVE_TOOL_TURNS_LOCK = threading.Lock()
+_LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
+_LIVE_TOOL_TURN_THREADS = 32
+_LIVE_TOOL_TURNS_PER_THREAD = 64
+
+
+def _exact_tool_replay_enabled() -> bool:
+    value = os.environ.get("UNSLOTH_STUDIO_EXACT_TOOL_REPLAY", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _message_digest(message: Any) -> str:
+    try:
+        raw = json.dumps(message, sort_keys = True, ensure_ascii = False, default = str)
+    except (TypeError, ValueError):
+        raw = repr(message)
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+def _tool_result_ids(messages: list) -> Optional[collections.Counter]:
+    """The turn's tool result ids; None when one has no id, so an unmatched result never splices."""
+    ids: collections.Counter = collections.Counter()
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "tool":
+            call_id = message.get("tool_call_id")
+            if not isinstance(call_id, str) or not call_id:
+                return None
+            ids[call_id] += 1
+    return ids or None
+
+
+def _open_live_tool_turn(
+    thread_id: Optional[str], incoming: Optional[list[str]], conversation: list, model_key: Any
+) -> Optional[dict]:
+    """Registers this request's turn; the loop stores each prompt it sends in ``sent``."""
+    if not thread_id or incoming is None:
+        return None
+    turn = {
+        "prefix": tuple(incoming),
+        "start": tuple(_message_digest(message) for message in conversation),
+        "model": model_key,
+        "sent": None,
+    }
+    with _LIVE_TOOL_TURNS_LOCK:
+        turns = _LIVE_TOOL_TURNS.pop(thread_id, None) or {}
+        # Same prefix length: a retry or an edit of this turn replaces it.
+        turns.pop(len(incoming), None)
+        # Earlier turns keep only their tail: a whole prompt per turn grows quadratically.
+        for key, other in list(turns.items()):
+            if "sent" in other:
+                tail = _live_tool_turn_tail(other)
+                if tail is None:
+                    del turns[key]
+                    continue
+                other["tail"] = tail
+                del other["sent"], other["start"]
+        turns[len(incoming)] = turn
+        while len(turns) > _LIVE_TOOL_TURNS_PER_THREAD:
+            turns.pop(next(iter(turns)))
+        _LIVE_TOOL_TURNS[thread_id] = turns
+        while len(_LIVE_TOOL_TURNS) > _LIVE_TOOL_TURN_THREADS:
+            _LIVE_TOOL_TURNS.popitem(last = False)
+    return turn
+
+
+def _live_tool_turn_tail(turn: dict) -> Optional[list]:
+    """What the turn's last prompt added after the request's own messages, or None if unknown."""
+    if "sent" not in turn:
+        return turn.get("tail")
+    sent, start = turn["sent"], turn["start"]
+    if not sent or len(sent) <= len(start):
+        return None
+    if tuple(_message_digest(message) for message in sent[: len(start)]) != start:
+        return None  # compacted or fitted: the sent prompt no longer extends the request
+    tail = sent[len(start) :]
+    last = tail[-1]
+    if not isinstance(last, dict) or (
+        last.get("role") == "assistant" and not last.get("tool_calls")
+    ):
+        return None  # ends in a continued answer the client holds as its final message
+    return tail
+
+
+def _assistant_texts(messages: list) -> list[str]:
+    """Whitespace-normalised assistant content pieces; not reasoning, which a re-prompt may drop."""
+    texts = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            pieces = [part.get("text") for part in content if isinstance(part, dict)]
+        else:
+            pieces = [content]
+        texts += [" ".join(p.split()) for p in pieces if isinstance(p, str) and p.strip()]
+    return texts
+
+
+def _splice_live_tool_turns(
+    thread_id: Optional[str], messages: list, incoming: list[str], model_key: Any
+) -> list:
+    """Each replayed earlier tool turn whose prefix and tool result ids match a recorded one goes
+    back to the messages that turn last sent; its final answer and everything else stay as sent."""
+    if not thread_id:
+        return messages
+    with _LIVE_TOOL_TURNS_LOCK:
+        turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
+    plans = []
+    for turn in turns:
+        prefix = turn["prefix"]
+        start = len(prefix)
+        if turn["model"] != model_key or start >= len(messages):
+            continue
+        if tuple(incoming[:start]) != prefix:
+            continue
+        user_at = next(
+            (
+                index
+                for index in range(start, len(messages))
+                if isinstance(messages[index], dict) and messages[index].get("role") == "user"
+            ),
+            None,
+        )
+        if user_at is None or user_at - 1 <= start:
+            continue
+        final = messages[user_at - 1]
+        if (
+            not isinstance(final, dict)
+            or final.get("role") != "assistant"
+            or final.get("tool_calls")
+        ):
+            continue
+        tail = _live_tool_turn_tail(turn)
+        if tail is None:
+            continue
+        replayed = messages[start : user_at - 1]
+        ids = _tool_result_ids(tail)
+        if ids is None or ids != _tool_result_ids(replayed):
+            continue
+        # A prose edit keeps the tool ids; answer text the turn never sent means one.
+        sent_text = "\n".join(_assistant_texts(tail))
+        if any(text not in sent_text for text in _assistant_texts(replayed)):
+            continue
+        plans.append((start, user_at - 1, tail))
+    if not plans:
+        return messages
+    spliced = list(messages)
+    for start, stop, tail in sorted(plans, key = lambda plan: plan[0], reverse = True):
+        spliced[start:stop] = copy.deepcopy(tail)
+    logger.info(
+        "Replaying %d earlier tool turn(s) as sent, so the prompt cache prefix holds",
+        len(plans),
+    )
+    return spliced
 
 
 def _single_text(content: Any) -> Optional[str]:
@@ -4961,13 +5155,16 @@ _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 _KV_STEP_AUTO_TARGET_CTX = 131072
 _QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
 _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
-# A resident Qwen4 plan under this context yields to a spill reaching at least _QWEN4_SPILL_CTX_GAIN x it.
+# A resident Qwen4 plan under this context yields to a capped spill reaching _QWEN4_SPILL_CTX_GAIN x it.
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
+# above the worst loser; shares from 0.5 up to a full fit are unmeasured.
+_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
@@ -5642,6 +5839,34 @@ _LLAMA_ARG_FALSE_VALUES = frozenset({"off", "disabled", "false", "0"})
 _LLAMA_ARG_AUTO_VALUES = frozenset({"auto", "-1"})
 _LLAMA_ARG_TRUE_OR_AUTO_VALUES = _LLAMA_ARG_TRUE_VALUES | _LLAMA_ARG_AUTO_VALUES
 _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES = _LLAMA_ARG_TRUE_OR_AUTO_VALUES | _LLAMA_ARG_FALSE_VALUES
+
+
+def _args_put_experts_on_cpu(argv: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    """--cpu-moe or --n-cpu-moe N > 0 (argv, else their LLAMA_ARG_* twins): routed experts stay in host RAM."""
+    argv = list(argv or ())
+    if _extra_args_set_any_flag(argv, {"--cpu-moe", "-cmoe"}):
+        return True
+    raw = _extra_args_device(argv, frozenset({"--n-cpu-moe", "-ncmoe"}))
+    if raw is None:
+        if env.get("LLAMA_ARG_CPU_MOE") in _LLAMA_ARG_TRUE_VALUES:
+            return True
+        raw = env.get("LLAMA_ARG_N_CPU_MOE")
+    return _is_positive_int(raw)
+
+
+def _args_keep_target_on_cpu(argv: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    """-ngl 0 (argv, else LLAMA_ARG_N_GPU_LAYERS) or a CPU device pick: no target layer is offloaded."""
+    argv = list(argv or ())
+    if _device_selection_is_cpu(argv, env):
+        return True
+    try:
+        requested = parse_gpu_layers_override(argv)
+    except ValueError:
+        return False
+    if requested is None:
+        raw = (env.get("LLAMA_ARG_N_GPU_LAYERS") or "").strip()
+        requested = int(raw) if raw.lstrip("-").isdigit() else None
+    return requested == 0
 
 
 def _extra_args_set_any_flag(extra_args: Optional[Iterable[str]], flags: Collection[str]) -> bool:
@@ -6532,8 +6757,45 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
+# Not 3: 3 wins ~1-6% at d0 but loses 2-11% at 16K on every device measured (PR #22210).
+_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 2
+# Conservative: nothing between d0 and 16K is measured.
+_QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
+_QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
+_QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
+_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
+# DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
+# RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
+# (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
+# The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
+# Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
+_DFLASH_DRAFT_N_MAX_SPILLED = 3
+_DFLASH_DRAFT_N_MAX_FALLBACK = 3
+
+
+def _dflash_block_size(path: Optional[str]) -> Optional[int]:
+    """dflash.block_size from the drafter header, None when unreadable."""
+    if not path:
+        return None
+    try:
+        from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+        value = read_gguf_ints(str(path), {"dflash.block_size"}).get("dflash.block_size")
+        return int(value) if value else None
+    except Exception:
+        return None
+
+
+def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: bool) -> int:
+    n = (
+        _DFLASH_DRAFT_N_MAX_SPILLED
+        if spilled
+        else _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+    )
+    block = _dflash_block_size(path)
+    return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
@@ -6573,17 +6835,96 @@ def _is_qwen4_family(
     )
 
 
+def _qwen4_new_head_draft_n_max(planned_ctx: Optional[int] = None) -> int:
+    raw = str(os.environ.get(_QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV) or "").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 0
+    if n > 0:
+        return n
+    if planned_ctx and 0 < int(planned_ctx) <= _QWEN4_NEW_HEAD_SHORT_CTX_MAX:
+        return _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX
+    return _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX
+
+
 def _mtp_default_draft_n_max(
     has_gpu: bool,
     model_names: Iterable[Optional[str]] = (),
     header_names: Iterable[Optional[str]] = (),
+    *,
+    new_head: bool = False,
+    planned_ctx: Optional[int] = None,
 ) -> int:
-    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 2 everywhere. Measured on
-    Qwen4, depth 2 beat 1 on Apple Silicon code (1.40x vs 1.33x) and datacenter GPU chat (216-219 vs 195-196
-    tok/s), while depths 3 and 4 were slower than 2 on every device tested."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
     if _is_qwen4_family(model_names, header_names):
+        if new_head and has_gpu:
+            return _qwen4_new_head_draft_n_max(planned_ctx)
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
+
+
+# Qwen4's 12-07 MTP regraft kept the GGUF header byte-identical, so the head is told apart by one F32[128]
+# norm's bytes. "off" keeps the old depths, "on" assumes the new head, unset reads the file.
+_QWEN4_MTP_NEW_HEAD_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD"
+_QWEN4_MTP_HEAD_TENSOR = b"blk.40.indexer.k_norm.weight"
+_QWEN4_MTP_HEAD_SHAPE = (128,)
+# sha256 of that tensor in the 12-07 head (the 12-04 head hashes to c5c5166e08c3984b...).
+_QWEN4_NEW_MTP_HEAD_SHA256 = "871dd0254ed1662b16a25c1c3db349da073d8f11723a8dd15480397c016ade0b"
+
+
+@functools.lru_cache(maxsize = 64)
+def _qwen4_mtp_head_sha256(path: str, _size: int, _mtime_ns: int) -> Optional[str]:
+    """sha256 of the head's F32[128] norm in one GGUF, "" when the tensor is there in another type or shape,
+    None when it is absent. Cached per file identity: one header walk plus 512 bytes."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            return None
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        alignment = 32  # GGUF's default when general.alignment is absent
+        for _ in range(n_kv):
+            key = f.read(struct.unpack("<Q", f.read(8))[0])
+            value_type = struct.unpack("<I", f.read(4))[0]
+            if key == b"general.alignment" and value_type == 4:
+                alignment = max(1, struct.unpack("<I", f.read(4))[0])
+                continue
+            LlamaCppBackend._gguf_skip_value(f, value_type)
+        hit = None
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0])
+            n_dims = struct.unpack("<I", f.read(4))[0]
+            dims = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims))
+            ggml_type, offset = struct.unpack("<IQ", f.read(12))
+            if name == _QWEN4_MTP_HEAD_TENSOR:
+                hit = (ggml_type, dims, offset)
+        if hit is None:
+            return None
+        if hit[0] != 0 or hit[1] != _QWEN4_MTP_HEAD_SHAPE:  # F32 in every published quant
+            return ""
+        f.seek(-(-f.tell() // alignment) * alignment + hit[2])
+        data = f.read(4 * _QWEN4_MTP_HEAD_SHAPE[0])
+        return hashlib.sha256(data).hexdigest() if len(data) == 4 * _QWEN4_MTP_HEAD_SHAPE[0] else ""
+
+
+def _qwen4_mtp_head_updated(path: Optional[str]) -> bool:
+    """True when the GGUF llama-server drafts from (every shard of a split) carries Qwen4's 12-07 MTP head;
+    an old, unknown, missing or unreadable head is False. _QWEN4_MTP_NEW_HEAD_ENV overrides."""
+    switch = _moe_switch(_QWEN4_MTP_NEW_HEAD_ENV)
+    if switch != "auto":
+        return switch == "on"
+    if not path:
+        return False
+    from core.inference.offload_layout import split_shard_paths
+
+    for shard in split_shard_paths(path) or [path]:
+        try:
+            st = os.stat(shard)
+            digest = _qwen4_mtp_head_sha256(shard, st.st_size, st.st_mtime_ns)
+        except Exception:  # noqa: BLE001 -- unreadable shard: not proven new
+            continue
+        if digest is not None:
+            return digest == _QWEN4_NEW_MTP_HEAD_SHA256
+    return False
 
 
 # Nemotron-H also zeroes head_count_kv on its MLP/MoE layers; its SSM layers have no FFN.
@@ -8689,6 +9030,60 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+# unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
+# are flushed: garbage output (#22062) once the mapped experts exceed 1.2x free RAM. Exact tags only:
+# the -mix- hash covers the pins, and the fixed set reuses the same b130xx bases.
+_MOE_CACHE_DIRECT_IO_ENV = "LLAMA_MOE_CACHE_DIRECT_IO"
+_MOE_CACHE_DIRECT_IO_GUARD_ENV = "UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD"
+_MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
+    {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
+)
+
+
+def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
+    """Whether the installed managed prebuilt is a build with the #268 direct-I/O seed bug. Never raises."""
+    if not binary:
+        return False
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+
+        marker = read_install_marker(binary) or {}
+        repo = marker.get("binary_repo") or marker.get("published_repo")
+        tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+        return repo == _CUDA_SPARSE_QUANT_KV_REPO and tag in _MOE_CACHE_DIRECT_IO_BAD_TAGS
+    except Exception as exc:  # noqa: BLE001 -- unknown build: leave llama.cpp's default
+        logger.debug("MoE cache direct-I/O build probe failed: %s", exc)
+        return False
+
+
+def _guard_moe_cache_direct_io(
+    cmd: Sequence[str],
+    env: dict,
+    binary: Optional[str] = None,
+) -> bool:
+    """Set LLAMA_MOE_CACHE_DIRECT_IO=0 (cache stays on) when cmd uses the MoE cache on an affected
+    prebuilt (#22062). A non-empty user value wins (llama.cpp reads empty as unset).
+    UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD=off disables it, =on forces it for any build."""
+    switch = _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV)
+    if switch == "off" or env.get(_MOE_CACHE_DIRECT_IO_ENV):
+        return False
+    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        return False
+    if switch != "on" and not _prebuilt_moe_cache_direct_io_broken(
+        binary or (cmd[0] if cmd else None)
+    ):
+        return False
+    env[_MOE_CACHE_DIRECT_IO_ENV] = "0"
+    logger.info(
+        "MoE cache: this llama.cpp build can fill the expert cache with garbage when direct I/O "
+        "turns on (low free RAM, #22062); launching with %s=0, the cache stays on. "
+        "%s=off to skip.",
+        _MOE_CACHE_DIRECT_IO_ENV,
+        _MOE_CACHE_DIRECT_IO_GUARD_ENV,
+    )
+    return True
+
+
 def _spilled_moe_auto_ctx(
     floor: int,
     ceiling: int,
@@ -8759,6 +9154,11 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
+# Fewer decode threads than this and a spilled head's verify rows cost more host expert work than the drafts save.
+# MTP n1 vs no drafting, Qwen4-35B-A3B UD-Q4_K_XL, Studio's 16 GB plan with the expert cache: Kaggle T4 (2 threads)
+# -7% d0 / -12% 16K; RTX 5060 Ti on an EPYC host +8% / -2% at 23 threads, -3% / -11% held to 2. DFlash2 n3 did not
+# move with the thread count there (+26% / +8% at both), so only embedded MTP stands down.
+_SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
 def _moe_cache_share_admits(
@@ -8797,6 +9197,18 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     else:
         floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
     return resident_share is not None and resident_share < floor
+
+
+def _spill_mtp_host_too_weak(
+    resident_share: Optional[float], decode_threads: Optional[int]
+) -> bool:
+    """Whether the host has too few decode threads for a spilled MoE head to draft; unpriceable = no."""
+    return (
+        resident_share is not None
+        and resident_share < 1.0
+        and decode_threads is not None
+        and decode_threads < _SPILLED_MOE_MTP_MIN_DECODE_THREADS
+    )
 
 
 def _moe_spill_raise_keeps_experts(
@@ -9679,6 +10091,17 @@ def _apple_wired_headroom_bytes_for_load() -> Optional[int]:
 _VULKAN_INVENTORY_TTL_S = 30.0
 _vulkan_inventory_lock = threading.Lock()
 _vulkan_inventory_cache: dict = {}
+# Same rule for the HIP --list-devices inventory (#22093): one llama-server spawn per window.
+_HIP_INVENTORY_TTL_S = 30.0
+_hip_inventory_lock = threading.Lock()
+_hip_inventory_cache: dict = {}
+# Any of these renumbers HIP ordinals, so a listed ROCm<i> would no longer be physical id i.
+_HIP_ORDINAL_MASK_ENV = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+)
 
 # Discrete by construction: `_weights_in_host_memory` classifies them upstream. Vulkan
 # gets the shared-memory probe; SYCL/OpenCL/MUSA/CANN may be integrated, so they decline.
@@ -9701,6 +10124,9 @@ _DEVICE_VISIBILITY_ENV = (
 # No internal spaces in the id excludes ggml_cuda_init's '  Device 0:' lines.
 _LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s(.*)$")
 _LIST_DEVICES_HEADER = "Available devices:"
+# A --list-devices row: "ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)".
+_LISTED_ROCM_ID_RE = re.compile(r"^ROCm(\d+)$")
+_LISTED_DEVICE_MEMORY_RE = re.compile(r"^(.*?)\s*\((\d+) MiB, (\d+) MiB free\)\s*$")
 
 
 class _ExitedProcess:
@@ -10557,9 +10983,30 @@ class LlamaCppBackend:
         picked = scanned[which]
         return dict(picked) if picked else None
 
+    def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
+        """Every device buffer a Vulkan llama-server logged, by Vulkan ordinal (the index of
+        /api/system's inference_gpu devices); None without a live child or Vulkan buffers. Which
+        of those cards the Live monitor displays is /api/system's call (is_displayed_gpu)."""
+        process = self._process
+        if process is None or process.poll() is not None:
+            return None
+        cached = getattr(self, "_vulkan_footprint_cache", None)
+        if cached is not None and cached[0] is process:
+            return dict(cached[1]) or None
+        healthy = bool(getattr(self, "_healthy", False))
+        _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
+        if self._process is not process or process.poll() is not None:
+            return None
+        if healthy:
+            self._vulkan_footprint_cache = (process, dict(total or {}))
+        return dict(total) if total else None
+
     def _scan_gpu_buffers(
-        self, physical_ids: list
+        self,
+        physical_ids: Optional[list],
+        pattern: "re.Pattern[str]" = _GPU_BUFFER_RE,
     ) -> "tuple[Optional[dict[int, float]], Optional[dict[int, float]]]":
+        """``physical_ids`` maps the child's ordinals to physical ids; None keys by the ordinal itself."""
         model: dict[int, float] = {}
         total: dict[int, float] = {}
         # Peak compute per (allocator, GPU) per llama_context (target, drafter). Sizes in a context's first
@@ -10567,7 +11014,7 @@ class LlamaCppBackend:
         contexts: list[dict[tuple[str, int], float]] = [{}]
         reserves = 0
         for line in list(self._stdout_lines):
-            match = _GPU_BUFFER_RE.search(line)
+            match = pattern.search(line)
             if match is None:
                 if "constructing llama_context" in line:
                     contexts.append({})
@@ -10576,9 +11023,12 @@ class LlamaCppBackend:
                     reserves += 1
                 continue
             ordinal = int(match.group(1))
-            if ordinal >= len(physical_ids):
+            if physical_ids is None:
+                physical = ordinal
+            elif ordinal >= len(physical_ids):
                 return None, None
-            physical = int(physical_ids[ordinal])
+            else:
+                physical = int(physical_ids[ordinal])
             kind = match.group(2).strip().lower()
             gb = float(match.group(3)) / 1024.0
             if kind == "compute":
@@ -13372,6 +13822,82 @@ class LlamaCppBackend:
     def _ple_path_for(self, model_path: Optional[str]) -> Optional[str]:
         launch = getattr(self, "_launch_ple", None)
         return launch[1] if launch and model_path and launch[0] == model_path else None
+
+    def _qwen4_draft_placement_resident(
+        self,
+        extra_args: Optional[Iterable[str]],
+        env: Mapping[str, str],
+        gpu_memory_mode: Optional[str] = None,
+        gpu_layers: Optional[int] = None,
+        n_cpu_moe: Optional[int] = None,
+    ) -> bool:
+        """No placement that keeps main's depth (_build_speculative_flags' spilled): the target, a layer range,
+        routed experts or the drafter on CPU. Fit verdicts are handled where the fit runs."""
+        manual = gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0
+        argv = [
+            *(["--gpu-layers", str(gpu_layers)] if manual else []),
+            *(["--n-cpu-moe", str(n_cpu_moe)] if manual and n_cpu_moe else []),
+            *(extra_args or []),
+        ]
+        return not (
+            _args_keep_target_on_cpu(argv, env)
+            or _args_put_experts_on_cpu(argv, env)
+            or _extra_args_draft_offloaded_to_cpu(argv, env = env)
+            or self._partially_offloads_layers(argv, env, fit_implies_partial = False)
+        )
+
+    def _qwen4_new_mtp_head(
+        self,
+        model_names: Iterable[Optional[str]],
+        model_path: Optional[str],
+        mtp_draft_path: Optional[str] = None,
+        *,
+        binary: Optional[str] = None,
+        extra_args: Optional[Iterable[str]] = None,
+    ) -> bool:
+        """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
+        _QWEN4_NEW_HEAD_DEEPER_BACKENDS. The drafter is the launch's: an extras draft (a repo id is never
+        proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
+        else an env draft the child keeps (_child_spec_env), else the model."""
+        if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
+            return False
+        sidecar = (
+            mtp_draft_path
+            if mtp_draft_path
+            and not self._nextn_predict_layers
+            and not _extra_args_set_spec_type(extra_args)
+            else None
+        )
+        user_draft, user_remote = _extra_args_mtp_draft_source(extra_args, env = {})
+        if user_draft is None and sidecar is None:
+            user_draft, user_remote = _extra_args_mtp_draft_source(
+                (), env = _child_spec_env(extra_args)
+            )
+        if user_remote:
+            return False
+        drafter = user_draft or sidecar or model_path
+        return _qwen4_mtp_head_updated(drafter) and (
+            self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
+        )
+
+    def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        """GPU family a draft runs on: "metal", "vulkan", "sycl", "unified" (any visible integrated CUDA SoC or
+        AMD APU, as _discrete_gpu_for_expert_spill tells them apart), "rocm" or "cuda"."""
+        if _metal_capable_host():
+            return "metal"
+        if self._is_vulkan_backend(binary):
+            return "vulkan"
+        if self._is_sycl_only_backend(binary):
+            return "sycl"
+        if self._amd_apu_wants_unified_memory() or self._integrated_cuda_unified_memory():
+            return "unified"
+        if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
+            return "rocm"
+        return "cuda"
+
+    def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        kind = self._mtp_draft_gpu_backend(binary)
+        return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -17622,6 +18148,9 @@ class LlamaCppBackend:
             if _GPU_MEMORY_SKIP_TORCH.get()
             else LlamaCppBackend._get_gpu_memory_torch(binary, for_llama_server)
         )
+        if not gpus and not _GPU_MEMORY_SKIP_TORCH.get():
+            # No ROCm torch to ask (chat-only install): the HIP build enumerates its own cards (#22093).
+            gpus = LlamaCppBackend._get_gpu_memory_hip_list_devices(binary)
         if not gpus and mig_card_rows:
             LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = True
             return LlamaCppBackend._cap_windows_discrete_commit_rows(
@@ -17743,6 +18272,112 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"torch GPU probe failed: {e}")
             return []
+
+    @staticmethod
+    def _get_gpu_memory_hip_list_devices(binary: Optional[str]) -> list[tuple[int, int, int]]:
+        """The HIP --list-devices arm of ``_get_gpu_memory``: physical ids, as the inventory
+        declines under any mask; [] whenever ``hip_device_inventory`` does not apply."""
+        rows = LlamaCppBackend.hip_device_inventory(binary)
+        if not rows:
+            return []
+        # HIP ordinals with no mask in force, as the torch arm reports them.
+        LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
+        logger.info(
+            "ROCm GPU memory from llama-server --list-devices (no ROCm PyTorch): "
+            + ", ".join(f"ROCm{r['index']}={r['free_mib']}MiB" for r in rows)
+        )
+        return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
+
+    @staticmethod
+    def hip_device_inventory(binary: Optional[str] = None, *, display: bool = False) -> list[dict]:
+        """Discrete ROCm cards a HIP llama.cpp build enumerates itself (``--list-devices``), for a
+        host where no ROCm PyTorch can: a chat-only (no-torch) Windows install runs llama-server on
+        the bundled HIP runtime, but the amd-smi and torch arms both need ROCm torch, so the load was
+        planned blind and Settings showed no GPU (#22093). Rows ``{index, name, free_mib,
+        total_mib}``. [] (keep the old behaviour) for a non-HIP build, a ROCm torch (its arms own the
+        arch gate and APU pools), any visibility mask (ordinals would not be physical ids), an APU
+        (its pool is host RAM), a failed probe, or ``UNSLOTH_LLAMA_HIP_LIST_DEVICES=0``."""
+        if os.environ.get("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return []
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+            return []
+        try:
+            import torch
+            if LlamaCppBackend._torch_is_rocm(torch):
+                return []
+        except Exception:  # noqa: BLE001 - no torch at all is the case this serves
+            pass
+        if any(os.environ.get(name) is not None for name in _HIP_ORDINAL_MASK_ENV):
+            return []
+        memo = _load_probe_memo_get("hip_list_devices", binary)
+        if memo is not None:
+            return [dict(row) for row in memo]
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        # Placement and settle reads always spawn; ``display`` is the Settings inventory, polled
+        # outside display_reads().
+        use_cache = (
+            (display or gpu_query.display_cache_allowed())
+            and not gpu_query.fresh_reads_active()
+            and not _load_probe_memo_armed()
+        )
+        generation = gpu_memory_events.generation()
+        if use_cache:
+            with _hip_inventory_lock:
+                entry = _hip_inventory_cache.get(binary)
+            if (
+                entry is not None
+                and time.monotonic() - entry[0] < _HIP_INVENTORY_TTL_S
+                and entry[1] == generation
+            ):
+                return [dict(row) for row in entry[2]]
+        from types import SimpleNamespace
+
+        from core.training.worker import _rocm_classify_unified_memory
+
+        listed = LlamaCppBackend._run_list_device_rows(binary)
+        rows: list[dict] = []
+        for ident, description in listed or ():
+            id_match = _LISTED_ROCM_ID_RE.match(ident)
+            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
+            if not id_match or not mem_match:
+                continue
+            name = mem_match.group(1).strip()
+            total_mib = int(mem_match.group(2))
+            free_mib = min(int(mem_match.group(3)), total_mib)
+            if total_mib <= 0:
+                continue
+            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
+                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
+                continue
+            rows.append(
+                {
+                    "index": int(id_match.group(1)),
+                    "name": name or ident,
+                    "free_mib": free_mib,
+                    "total_mib": total_mib,
+                }
+            )
+        rows.sort(key = lambda row: row["index"])
+        _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
+        # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
+        with _hip_inventory_lock:
+            if listed is not None:
+                _hip_inventory_cache[binary] = (
+                    time.monotonic(),
+                    generation,
+                    [dict(row) for row in rows],
+                )
+            else:
+                _hip_inventory_cache.pop(binary, None)
+        return rows
 
     @staticmethod
     def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
@@ -28561,6 +29196,7 @@ class LlamaCppBackend:
             logger.warning(f"Could not open llama-server log file: {e}")
             self._llama_log_path = None
 
+        _guard_moe_cache_direct_io(cmd, env)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -28635,6 +29271,7 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        _load_entry_epoch = self._unload_epoch
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -28667,7 +29304,8 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
-                    cancel_event = download_cancel_event,
+                    # Not download_cancel_event: the clear below has not consumed a prior unload yet.
+                    cancel_event = _SinceEpochCancelEvent(self, _load_entry_epoch, load_cancel_event),
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
@@ -29505,6 +30143,10 @@ class LlamaCppBackend:
                 # Seed safe defaults before probing so the except path has valid state.
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
+                # Taken before any fit shrinks the context, so pricing and launch share one depth.
+                _qwen4_planned_ctx = (
+                    requested_ctx if requested_ctx > 0 else (self._context_length or 0)
+                )
                 swa_full = _swa_full_from_args_or_env(extra_args)
 
                 # Size from the emitted batch (floor max(slots, 2)), not the requested one.
@@ -30547,17 +31189,48 @@ class LlamaCppBackend:
                             )
                     elif _mtp_eff_n_max is None:
                         _mtp_eff_n_max = spec_draft_n_max
+                    _mtp_new_head = False
                     if _mtp_eff_n_max is None:
+                        _depth_env = dict(os.environ)
+                        if gpu_memory_mode == "manual":
+                            self._clear_manual_placement_env(_depth_env)
+                        _depth_extras = extra_args
+                        if _gpu_ids_own_device_flags:
+                            _depth_extras = self._strip_device_extra_args(extra_args)
+                            self._clear_device_placement_env(_depth_env)
+                        _mtp_new_head = (
+                            _mtp_effective not in ("dspark", "dflash")
+                            and self._qwen4_draft_placement_resident(
+                                _depth_extras, _depth_env, gpu_memory_mode, gpu_layers, n_cpu_moe
+                            )
+                        ) and self._qwen4_new_mtp_head(
+                            (model_identifier, hf_repo, self._gguf_path),
+                            model_path,
+                            mtp_draft_path,
+                            binary = binary,
+                            extra_args = extra_args,
+                        )
                         # _detected_gpus, not gpus: manual empties gpus but still uses the GPU draft depth.
+                        # DFlash prices its resident depth, the deepest it launches at (_resolved_draft_n_max).
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
                             if _mtp_effective == "dspark"
+                            else _dflash_default_draft_n_max(
+                                mtp_draft_path,
+                                backend = self._dflash_draft_gpu_backend(binary),
+                                spilled = False,
+                            )
+                            if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
                                 getattr(self, "_gguf_general_names", ()),
+                                new_head = _mtp_new_head,
+                                planned_ctx = _qwen4_planned_ctx,
                             )
                         )
+                    # A spill keeps main's depth: 3 lost to 2 under every spill measured.
+                    _mtp_spill_n_max = _QWEN4_MTP_DRAFT_N_MAX if _mtp_new_head else _mtp_eff_n_max
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
                     _studio_draft_for_budget = (
@@ -31850,6 +32523,33 @@ class LlamaCppBackend:
                                     int(_spill_shares[0] * 100),
                                     int(_spill_shares[1] * 100),
                                 )
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "auto"
+                            and mtp_draft_path
+                            and self.n_moe_layers > 0
+                            and getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+                            and not self._is_qwen4_model(model_path)
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if (
+                                _spill_shares is not None
+                                and _spill_shares[0] < _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned MTP off for this load. "
+                                    "The GPU holds about %d%% of the model's MoE experts (%d%% "
+                                    "with the drafter's VRAM taken), and each drafted token "
+                                    "fetches more of the rest from system RAM than it saves. "
+                                    "Select MTP in Settings to force it.",
+                                    int(_spill_shares[0] * 100),
+                                    int(_spill_shares[1] * 100),
+                                )
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
                     _flat_mtp_engages = _mtp_will_engage and (
@@ -32220,7 +32920,7 @@ class LlamaCppBackend:
 
                             def _qwen4_spill_ctx(resident_ctx: int) -> int:
                                 try:
-                                    return self._spilled_moe_context(
+                                    reach = self._spilled_moe_context(
                                         model_path,
                                         min(_AUTO_OFFLOAD_CTX, resident_ctx),
                                         _ctx_before_fit,
@@ -32247,6 +32947,7 @@ class LlamaCppBackend:
                                     )
                                 except Exception:
                                     return 0
+                                return min(reach, _QWEN4_SPILL_CTX_CAP)
 
                             _qwen4_spills = False
                             for n_gpus, subset in _subsets:
@@ -32257,15 +32958,16 @@ class LlamaCppBackend:
                                     _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and capped < _QWEN4_RESIDENT_MIN_CTX
-                                    and _qwen4_spill_ctx(capped) >= capped * _QWEN4_SPILL_CTX_GAIN
+                                    and (_spill_reach := _qwen4_spill_ctx(capped))
+                                    >= capped * _QWEN4_SPILL_CTX_GAIN
                                 ):
                                     if not quiet:
                                         logger.info(
                                             "Auto: Qwen4 keeps %d tokens with every weight on the GPU; "
-                                            "spilling routed experts to host RAM reaches %d, so it "
-                                            "spills (%s=off keeps it resident).",
+                                            "spilling routed experts to host RAM reaches an estimated "
+                                            "%d (capped), so it spills (%s=off keeps it resident).",
                                             capped,
-                                            _qwen4_spill_ctx(capped),
+                                            _spill_reach,
                                             _QWEN4_CTX_POLICY_ENV,
                                         )
                                     _qwen4_spills = True
@@ -32339,6 +33041,8 @@ class LlamaCppBackend:
                                                 and _extra_n_max is None
                                             ):
                                                 _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            else:
+                                                _mtp_eff_n_max = _mtp_spill_n_max
                                             mtp_overhead_fn = functools.partial(
                                                 mtp_overhead_fn,
                                                 _n = _mtp_eff_n_max,
@@ -32845,7 +33549,7 @@ class LlamaCppBackend:
                                             if _spec_canon == "auto"
                                             and spec_draft_n_max is None
                                             and _extra_n_max is None
-                                            else _mtp_eff_n_max
+                                            else _mtp_spill_n_max
                                         ),
                                         _scratch = _spill_scratch * 1024 * 1024,
                                     )
@@ -36654,12 +37358,17 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(
-                        _spill_mtp_share,
-                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                        cached = bool(
-                            _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                        ),
+                    and (
+                        _spill_mtp_below_floor(
+                            _spill_mtp_share,
+                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                            cached = bool(
+                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                            ),
+                        )
+                        or _spill_mtp_host_too_weak(
+                            _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                        )
                     )
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
@@ -36985,8 +37694,24 @@ class LlamaCppBackend:
                     _spec_placement_extras, _spec_placement_env
                 ):
                     _spec_split_gpus = 1
+                _spec_args = [*cmd, *(_spec_placement_extras or [])]
                 spec_flags = self._build_speculative_flags(
+                    planned_ctx = _qwen4_planned_ctx,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
+                    spilled = bool(
+                        self._partially_offloads_layers(
+                            _spec_args,
+                            _spec_placement_env,
+                            fit_implies_partial = (
+                                gpu_memory_mode != "manual" and _placement_verdict_partial
+                            ),
+                        )
+                        or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                        or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
+                        or _extra_args_draft_offloaded_to_cpu(
+                            _spec_placement_extras, env = _spec_placement_env
+                        )
+                    ),
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -39084,6 +39809,7 @@ class LlamaCppBackend:
                                 "checkpoints on earlier this session; launching with %s 0.",
                                 _ckpt_flag,
                             )
+                        _guard_moe_cache_direct_io(run_cmd, env, binary)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
@@ -41454,6 +42180,8 @@ class LlamaCppBackend:
         eagle3_draft_path: Optional[str] = None,
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
+        spilled: bool = False,
+        planned_ctx: Optional[int] = None,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -41587,6 +42315,30 @@ class LlamaCppBackend:
 
         # Depth a spilled Qwen4 drafts at when nothing names one; not recorded as a requested depth.
         spill_draft_n_max: Optional[int] = None
+        new_head_logged = False
+
+        def _qwen4_new_head() -> bool:
+            return self._spec_drafter_kind == "mtp" and self._qwen4_new_mtp_head(
+                (model_identifier, model_path),
+                model_path,
+                mtp_draft_path,
+                binary = binary,
+                extra_args = extra_args,
+            )
+
+        def _note_new_head(n: int, applied: bool) -> int:
+            nonlocal new_head_logged
+            if applied and not new_head_logged and _extra_args_spec_draft_n_max(extra_args) is None:
+                new_head_logged = True
+                logger.info(
+                    "Qwen4 MTP head is the 12-07 update: drafting %d tokens (3 when the planned "
+                    "context is at most %d tokens; %s sets the depth, %s=off ignores the head).",
+                    n,
+                    _QWEN4_NEW_HEAD_SHORT_CTX_MAX,
+                    _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV,
+                    _QWEN4_MTP_NEW_HEAD_ENV,
+                )
+            return n
 
         def _resolved_draft_n_max() -> int:
             # Like DSpark, the sidecar borrows target token_embd/output, so llama.cpp cannot size its ~1.5 GB.
@@ -41598,6 +42350,14 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
+            if self._spec_drafter_kind == "dflash" and gpus:
+                # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
+                # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
+                return _dflash_default_draft_n_max(
+                    dflash_draft_path,
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
+                )
             if (
                 split_across_gpus
                 and self._spec_drafter_kind == "mtp"
@@ -41606,10 +42366,14 @@ class LlamaCppBackend:
                 )
             ):
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
-            return _mtp_default_draft_n_max(
-                bool(gpus),
-                (model_identifier, model_path),
-                getattr(self, "_gguf_general_names", ()),
+            names = (model_identifier, model_path)
+            headers = getattr(self, "_gguf_general_names", ())
+            new_head = bool(gpus) and not spilled and _qwen4_new_head()
+            return _note_new_head(
+                _mtp_default_draft_n_max(
+                    bool(gpus), names, headers, new_head = new_head, planned_ctx = planned_ctx
+                ),
+                new_head,
             )
 
         def _emit_dspark() -> None:
@@ -46535,6 +47299,14 @@ class LlamaCppBackend:
           {"type": "content", "text": "token"}            -- streamed content tokens (cumulative)
           {"type": "reasoning", "text": "token"}          -- streamed reasoning tokens (cumulative)
         """
+        _model_key = getattr(self, "_model_identifier", None)
+        _incoming_digests = (
+            [_message_digest(message) for message in messages]
+            if thread_id and _exact_tool_replay_enabled()
+            else None
+        )
+        if _incoming_digests is not None:
+            messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
@@ -46593,6 +47365,7 @@ class LlamaCppBackend:
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
         conversation = restore_replayed_tool_results(messages)
+        _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
         # Recall once per request, or each refit stacks more recalled turns.
@@ -47007,6 +47780,8 @@ class LlamaCppBackend:
         _markup_cache = _sweep_cache()
 
         def _sendable(messages, markup_cache):
+            if _live_turn is not None:
+                _live_turn["sent"] = list(messages)
             return neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
@@ -47684,18 +48459,32 @@ class LlamaCppBackend:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
                         if _prompt_now is not None and _prompt_now > _reply_target:
-                            _roomy, _n_roomy = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                            _roomy, _n_roomy = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _prompt_now - _reply_target,
+                                fits = lambda fitted: _fit_count_tokens(
+                                    fitted, safe_tools, _reasoning_kw
+                                )
+                                <= _reply_target,
                             )
                             if _n_roomy:
+                                _where = _compaction_change_note(
+                                    conversation,
+                                    _roomy,
+                                    lambda prefix: _fit_count_tokens(
+                                        prefix, safe_tools, _reasoning_kw
+                                    ),
+                                )
                                 conversation[:] = _roomy
                                 payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
-                                    "prompt was %d tokens against a %d-token budget",
+                                    "prompt was %d tokens against a %d-token budget%s",
                                     _n_roomy,
                                     _prompt_now,
                                     _reply_target,
+                                    _where,
                                 )
                 _budget = self._window_thinking_budget(
                     conversation,
@@ -49278,16 +50067,37 @@ class LlamaCppBackend:
                                     break
                                 if _attempt == 0:
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
-                                    _compacted, _n = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                    _compacted, _n = compact_newest_tool_arguments(
+                                        conversation,
+                                        protect_last = 1,
+                                        tokens_to_free = turn_overflow_tokens(
+                                            self._effective_context_length, _turn_tokens
+                                        ),
+                                        fits = lambda fitted: turn_is_servable(
+                                            self._effective_context_length,
+                                            max_tokens,
+                                            _fit_count_tokens(
+                                                [*fitted, _probe_message],
+                                                safe_tools,
+                                                _reasoning_kw,
+                                            ),
+                                        ),
                                     )
                                     if _n:
+                                        _where = _compaction_change_note(
+                                            conversation,
+                                            _compacted,
+                                            lambda prefix: _fit_count_tokens(
+                                                prefix, safe_tools, _reasoning_kw
+                                            ),
+                                        )
                                         conversation[:] = _compacted
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
-                                            "to fit the context window",
+                                            "to fit the context window%s",
                                             _n,
+                                            _where,
                                         )
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
@@ -49588,10 +50398,39 @@ class LlamaCppBackend:
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _roomier, _n_roomier = compact_completed_tool_arguments(
-                                            conversation, protect_last = 1
+                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
+                                        _roomier, _n_roomier = compact_newest_tool_arguments(
+                                            conversation,
+                                            protect_last = 1,
+                                            # Unclamped: the budget above stops at zero however far over the prompt is.
+                                            tokens_to_free = _wanted
+                                            + _spent
+                                            + _pending_args
+                                            - tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                0,
+                                            ),
+                                            fits = lambda fitted: tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _fit_count_tokens(
+                                                    [*fitted, _size_probe],
+                                                    safe_tools,
+                                                    _reasoning_kw,
+                                                )
+                                                + _pending_args,
+                                            )
+                                            >= _wanted,
                                         )
                                         if _n_roomier:
+                                            _where = _compaction_change_note(
+                                                conversation,
+                                                _roomier,
+                                                lambda prefix: _fit_count_tokens(
+                                                    prefix, safe_tools, _reasoning_kw
+                                                ),
+                                            )
                                             conversation[:] = _roomier
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
@@ -49624,11 +50463,15 @@ class LlamaCppBackend:
                                                 ) // (len(_pending) + 1)
                                                 logger.info(
                                                     "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d",
+                                                    "%d completed call(s) and it is now %d; "
+                                                    "prompt %d -> %d tokens%s",
                                                     decision.tool_name,
                                                     _result_budget,
                                                     _n_roomier,
                                                     _rescued,
+                                                    _spent,
+                                                    _spent_after,
+                                                    _where,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
                                     if (

@@ -119,6 +119,10 @@ from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.card_names import (
+    normalized_card_name as _normalized_card_name,
+    without_driver_tag as _without_driver_tag,
+)
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -330,31 +334,12 @@ def _apple_performance_cores() -> Optional[int]:
     return total or _sysctl("hw.perflevel0.physicalcpu") or _sysctl("hw.physicalcpu")
 
 
-def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
-    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
-    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
-    mask or the topology is unreadable."""
-    try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
-        return None
-    cores: set[str] = set()
-    for cpu in allowed:
-        try:
-            with open(f"{sysfs}/cpu{cpu}/topology/thread_siblings_list", encoding = "utf-8") as f:
-                siblings = f.read().strip()
-        except OSError:
-            return None
-        if not siblings:
-            return None
-        cores.add(siblings)
-    return len(cores) or None
+from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
-# 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
+# 0 keeps one sd.cpp thread per physical core on a small SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
-# Many-core servers keep one thread per core: ggml's per-op barrier across many threads outweighs SMT gains.
-SD_CPP_CPU_SMT_MAX_CORES = 16
+SD_CPP_CPU_SMT_MAX_CORES = 4
 
 
 def _linux_hybrid_cpu(sysfs: str = "/sys/devices") -> bool:
@@ -428,9 +413,8 @@ def _smt_threads(physical: int, allowed: Optional[int], hybrid: bool, smt: bool)
 
 
 def _default_threads(smt: bool = True) -> int:
-    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a small non-hybrid SMT host, else physical
-    cores, else ``os.cpu_count() // 2``; capped by the cgroup quota. SMT measured 1.06-1.26x faster, pixel-identical,
-    on 2-4 core VMs; hybrid hosts keep the core count (ggml's even split would wait on E cores)."""
+    """Hybrid hosts keep one thread per core: ggml's even split would wait on E cores. SMT only pays up to
+    ``SD_CPP_CPU_SMT_MAX_CORES`` physical cores (measured 1.06-1.26x there, slower on 16 cores)."""
     try:
         configured = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:
@@ -1007,24 +991,6 @@ def sd_cpp_vulkan_device_is_uma(
 
 # Every namespace ggml names a device in; the narrower list above is physical-index schemes only.
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
-
-
-_TRADEMARK_RE = re.compile(r"\((?:tm|r)\)|[\u2122\u00ae]", re.IGNORECASE)
-
-
-def _normalized_card_name(text: str) -> str:
-    """Letters and digits only, lowercased, trademark marks dropped (HIP's `AMD Radeon(TM) Graphics` is RADV's
-    `AMD Radeon Graphics`): `AMD Radeon RX 7900 XTX (RADV NAVI31)` then contains `AMD Radeon RX 7900 XTX`."""
-    text = _TRADEMARK_RE.sub(" ", text)
-    return "".join(character for character in text.lower() if character.isalnum())
-
-
-_DRIVER_TAG_RE = re.compile(r"\s*\([^()]*\)\s*$")
-
-
-def _without_driver_tag(text: str) -> str:
-    """The ICD's trailing driver tag removed, so the rest can be compared for EQUALITY: containment cannot, `RX 7600` is inside `RX 7600 XT`."""
-    return _DRIVER_TAG_RE.sub("", text).strip()
 
 
 # ROCR filters agents, then HIP (CUDA_VISIBLE_DEVICES) indexes the rest; GPU_DEVICE_ORDINAL is declined.
@@ -4778,7 +4744,10 @@ class SdCppDiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             if self._load_token != _load_token:
                 return
-            logger.error("sd_cpp.load_failed: %s", exc)
+            try:
+                logger.error("sd_cpp.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 # Displaced pipeline: give its account back GPU residency, drop its records.
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account

@@ -155,6 +155,7 @@ function generalTab(initialToken: string) {
     },
     "@/lib/time-format": {
       TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
+      TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",
       setTimeFormat: noop,
       useTimeFormat: () => "system",
     },
@@ -213,6 +214,7 @@ function generalTab(initialToken: string) {
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
     "../components/language-select": componentStub,
+    "../components/time-zone-select": componentStub,
     "../components/download-speed-limit-row": componentStub,
     "../components/download-transport-row": componentStub,
     "../components/developer-mode-section": componentStub,

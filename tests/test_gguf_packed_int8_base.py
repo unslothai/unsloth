@@ -372,7 +372,7 @@ def _auto(
 
 
 def test_auto_only_on_a_measured_gpu_class(monkeypatch, fake):
-    _auto(monkeypatch, (8, 0), 1 << 40)
+    _auto(monkeypatch, (9, 0), 1 << 40)
     base = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
     assert fake.calls == [] and type(base.mxfp4_quant_state()) is gp.GgufPackedState
@@ -398,23 +398,52 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
 
 
 @pytest.mark.parametrize(
-    "capability, geforce, ok",
+    "capability, name, ok",
     [
-        ((8, 9), False, True),
-        ((8, 9), True, True),
-        ((8, 6), True, True),
-        ((8, 6), False, False),
-        ((8, 0), True, False),
-        ((12, 0), True, False),
-        ((7, 5), True, False),
+        ((8, 9), "NVIDIA L40S", True),
+        ((8, 9), "NVIDIA GeForce RTX 4090", True),
+        ((8, 6), "NVIDIA GeForce RTX 3090", True),
+        ((8, 6), "NVIDIA RTX A6000", False),
+        ((8, 0), "NVIDIA A100-SXM4-80GB", True),
+        ((8, 0), "NVIDIA A100 80GB PCIe", True),
+        ((8, 0), "NVIDIA A30", False),
+        ((9, 0), "NVIDIA H100 80GB HBM3", False),
+        ((12, 0), "NVIDIA GeForce RTX 5090", False),
+        ((7, 5), "NVIDIA GeForce RTX 2080 Ti", False),
     ],
 )
-def test_auto_classes(monkeypatch, capability, geforce, ok):
-    from unsloth.models import float8_training
-
+def test_auto_classes(monkeypatch, capability, name, ok):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
-    monkeypatch.setattr(float8_training, "_is_geforce", lambda index: geforce)
-    assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: name)
+    qwen3 = types.SimpleNamespace(
+        config = types.SimpleNamespace(model_type = "qwen3", hidden_size = 4096)
+    )
+    assert gp._gguf_int8_auto_class_ok("cuda:0", qwen3) is ok
+
+
+@pytest.mark.parametrize(
+    "model_type, hidden, ok",
+    [("qwen3", 4096, True), ("qwen3", 1024, False), ("gemma4", 4096, False), (None, 4096, False)],
+)
+def test_auto_on_a100_only_for_measured_families(monkeypatch, model_type, hidden, ok):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SXM4-80GB")
+    config = types.SimpleNamespace(model_type = model_type, hidden_size = hidden)
+    model = types.SimpleNamespace(config = config)
+    assert gp._gguf_int8_auto_class_ok("cuda:0", model) is ok
+    # sm_89 stays any family, as measured before.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    assert gp._gguf_int8_auto_class_ok("cuda:0", model) is True
+
+
+def test_auto_on_a100_reads_the_config_through_wrappers(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SXM4-80GB")
+    inner = nn.Module()
+    inner.config = types.SimpleNamespace(model_type = "qwen3", hidden_size = 4096)
+    wrapper = nn.Module()
+    wrapper.module = inner
+    assert gp._gguf_int8_auto_class_ok("cuda:0", wrapper) is True
 
 
 def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
@@ -626,7 +655,7 @@ def test_forcing_decides_again_after_an_auto_refusal(monkeypatch, fake):
     base = _packed_linear(prepared = False)
     model = nn.ModuleList([_Lora(base)])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
-    monkeypatch.setattr(gp, "_gguf_int8_auto_class_ok", lambda device: False)
+    monkeypatch.setattr(gp, "_gguf_int8_auto_class_ok", lambda device, model = None: False)
     monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "auto")
     assert gp.prepare_gguf_int8(model) == 0 and base.__dict__["_unsloth_gguf_int8_ok"] is False
     monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
