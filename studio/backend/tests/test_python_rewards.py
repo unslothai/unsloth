@@ -1398,3 +1398,36 @@ def test_the_disk_quota_counts_allocated_blocks_not_only_the_length():
     assert python_rewards._disk_bytes(Stat()) == 8192 * 512
     Stat.st_size, Stat.st_blocks = 10, 0
     assert python_rewards._disk_bytes(Stat()) == 10
+
+
+def test_a_worker_whose_host_went_quiet_removes_its_folder(tmp_path, monkeypatch):
+    from core.training import reward_worker_main as worker_main
+
+    (tmp_path / "rewards.json").write_text(json.dumps({"specs": []}))
+    (tmp_path / "alive").write_text("{}")
+    old = time.time() - worker_main.ALIVE_TIMEOUT_SECONDS - 5
+    os.utime(tmp_path / "alive", (old, old))
+    monkeypatch.chdir(tmp_path)
+    out, err = sys.stdout, sys.stderr
+    try:
+        assert worker_main.main() == 0
+    finally:
+        sys.stdout, sys.stderr = out, err
+    assert not tmp_path.exists()
+
+
+def test_start_sweeps_folders_left_by_a_host_that_died(tmp_path, monkeypatch):
+    monkeypatch.setattr(python_rewards.tempfile, "gettempdir", lambda: str(tmp_path))
+    dead = tmp_path / "unsloth-rewards-dead"
+    live = tmp_path / "unsloth-rewards-live"
+    other = tmp_path / "something-else"
+    for d in (dead, live, other):
+        d.mkdir()
+        (d / "alive").write_text("{}")
+    old = time.time() - 10 * 60
+    os.utime(dead / "alive", (old, old))
+    os.utime(other / "alive", (old, old))
+    python_rewards._sweep_orphan_workdirs()
+    assert not dead.exists()
+    assert live.exists() and other.exists()
+
