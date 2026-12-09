@@ -176,8 +176,9 @@ _CURL_USER = re.compile(
     r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?:--user|--proxy-user)(?:\s+|=))"
     r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:|:\S)"""
     r"|--(?:proxy-)?pass(?:\s+|=)\S"
-    # --cert file:password; a Windows drive ("C:\\certs") is not a password.
-    r"|(?:-E|--cert|--proxy-cert)(?:\s+|=)['\"]?(?![A-Za-z]:[\\/])[^\s:'\"]+:[^\s'\"]"
+    # --cert file:password; a Windows drive ("C:\\certs") is part of the file name.
+    r"|(?:-E(?:\s+|=)?|(?:--cert|--proxy-cert)(?:\s+|=))['\"]?"
+    r"(?:[A-Za-z]:[\\/][^\s:'\"]+|(?![A-Za-z]:[\\/])[^\s:'\"]+):[^\s'\"]"
     r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
     r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
