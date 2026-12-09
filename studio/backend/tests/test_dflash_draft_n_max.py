@@ -51,6 +51,7 @@ def _dflash_flags(
 ):
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
+    backend._model_identifier = "org/qwen4-test-gguf"
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     drafter = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf", block_size)
@@ -70,7 +71,9 @@ def _dflash_flags(
 
 
 def test_the_measured_depths():
-    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 5, "unified": 5, "apu": 3}
+    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 == {"cuda": 5, "unified": 5, "apu": 3}
+    # Other DFlash targets keep the earlier table: only Qwen4 was measured at 5.
+    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 3, "unified": 5, "apu": 3}
     assert lc._DFLASH_DRAFT_N_MAX_SPILLED == 3
     assert lc._DFLASH_DRAFT_N_MAX_SPLIT == 3
     assert lc._DFLASH_DRAFT_N_MAX_FALLBACK == 3
@@ -106,7 +109,10 @@ def test_the_launch_drafts_the_class_depth(
 @pytest.mark.parametrize("block_size, expected", [(4, 3), (2, 1), (8, 5), (16, 5), (None, 5)])
 def test_the_depth_is_clamped_to_the_block(tmp_path, block_size, expected):
     drafter = _dflash_gguf(tmp_path / "dflash-x-Q8_0.gguf", block_size)
-    assert lc._dflash_default_draft_n_max(drafter, backend = "unified", spilled = False) == expected
+    assert (
+        lc._dflash_default_draft_n_max(drafter, backend = "unified", spilled = False, qwen4 = True)
+        == expected
+    )
 
 
 def test_the_clamp_reaches_the_launch(monkeypatch, tmp_path):
@@ -118,9 +124,9 @@ def test_an_unreadable_drafter_keeps_the_class_depth(tmp_path):
     bad = tmp_path / "dflash-x-Q8_0.gguf"
     bad.write_bytes(b"not a gguf")
     assert lc._dflash_block_size(str(bad)) is None
-    assert lc._dflash_default_draft_n_max(str(bad), backend = "cuda", spilled = False) == 5
-    assert lc._dflash_default_draft_n_max(str(bad), backend = "rocm", spilled = False) == 3
-    assert lc._dflash_default_draft_n_max(None, backend = "unified", spilled = False) == 5
+    assert lc._dflash_default_draft_n_max(str(bad), backend = "cuda", spilled = False, qwen4 = True) == 5
+    assert lc._dflash_default_draft_n_max(str(bad), backend = "rocm", spilled = False, qwen4 = True) == 3
+    assert lc._dflash_default_draft_n_max(None, backend = "unified", spilled = False, qwen4 = True) == 5
 
 
 @pytest.mark.parametrize(
@@ -313,3 +319,37 @@ def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, am
     assert "draft-dflash" in cmd
     assert priced and set(priced) == {expected}
     assert _depth(cmd) == expected
+
+
+@pytest.mark.parametrize(
+    "backend, spilled, split, expected",
+    [
+        ("cuda", False, False, 3),
+        ("cuda", True, False, 3),
+        ("cuda", False, True, 3),
+        ("unified", False, False, 5),
+        ("rocm", False, False, 3),
+        ("apu", False, False, 3),
+    ],
+)
+def test_other_dflash_targets_keep_the_earlier_depths(
+    monkeypatch, backend, spilled, split, expected
+):
+    """Only Qwen4 was measured at 5: Flash-Next, Gemma and other DFlash drafters keep the pre-change table."""
+    monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
+    assert (
+        lc._dflash_default_draft_n_max(None, backend = backend, spilled = spilled, split = split)
+        == expected
+    )
+
+
+def test_the_env_override_is_qwen4_only(monkeypatch):
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "6")
+    assert lc._dflash_default_draft_n_max(None, backend = "cuda", spilled = False, qwen4 = True) == 6
+    assert lc._dflash_default_draft_n_max(None, backend = "cuda", spilled = False) == 3
+
+
+def test_a_non_qwen4_launch_drafts_3_on_resident_cuda(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_is_qwen4_model", lambda self, model_path = None: False)
+    _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda", spilled = False)
+    assert _depth(flags) == 3

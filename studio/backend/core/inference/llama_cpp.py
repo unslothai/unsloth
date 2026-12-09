@@ -6858,11 +6858,13 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
 # Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
-_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 5, "unified": 5, "apu": 3}
+# Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
+_DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# A positive integer here replaces the class default above (not an explicit depth, which always wins).
+# Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 
 
@@ -6884,20 +6886,23 @@ def _dflash_default_draft_n_max(
     backend: str,
     spilled: bool,
     split: bool = False,
+    qwen4: bool = False,
 ) -> int:
-    raw = str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
-    try:
-        override = int(raw)
-    except ValueError:
-        override = 0
-    if override > 0:
-        return override
+    if qwen4:
+        raw = str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        try:
+            override = int(raw)
+        except ValueError:
+            override = 0
+        if override > 0:
+            return override
     if spilled:
         n = _DFLASH_DRAFT_N_MAX_SPILLED
-    elif split:
+    elif split and qwen4:
         n = _DFLASH_DRAFT_N_MAX_SPLIT
     else:
-        n = _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+        table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
+        n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
@@ -31439,6 +31444,7 @@ class LlamaCppBackend:
                                 mtp_draft_path,
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
+                                qwen4 = self._is_qwen4_model(model_path),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -42675,6 +42681,7 @@ class LlamaCppBackend:
                     backend = self._dflash_draft_gpu_backend(binary),
                     spilled = spilled,
                     split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
                 )
             if (
                 split_across_gpus
