@@ -1027,6 +1027,14 @@
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
     },
     {
+      "file": "unsloth/models/tp_native.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Vocab-parallel RL install: imports unsloth_zoo.fused_losses.* modules named in a fixed, hard-coded (module, attribute, wrapper) table in the same function; no caller-controlled module name."
+    },
+    {
       "file": "unsloth/optimizers/auto_fit.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
