@@ -11213,7 +11213,9 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
         k_type, v_type = getattr(
             backend, "_requested_cache_types", None
         ) or _planned_main_cache_types(intent.cache_type_kv, extras)
-        launched["kv_cache_dtype"] = k_type if k_type == v_type else None
+        # An Auto load plans the same pair as a pinned f16 but may run q8_0, so it serves no named type.
+        pinned = getattr(backend, "cache_types_pinned", True)
+        launched["kv_cache_dtype"] = k_type if pinned and k_type == v_type else None
     if (
         "max_seq_length" in named
         and extras

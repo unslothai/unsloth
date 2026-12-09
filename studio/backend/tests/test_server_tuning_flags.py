@@ -313,23 +313,36 @@ def test_dedupe_reads_auto_and_unset_as_the_same_load():
     assert _normalized_load_mode("AUTO ") is None
 
 
-def test_dedupe_reloads_a_stepped_auto_load_for_a_pinned_f16(monkeypatch):
+_F16_FLAGS = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+
+
+@pytest.mark.parametrize("stepped", [True, False])
+def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped):
     for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
         monkeypatch.delenv(name, raising = False)
     backend = _loaded_backend()
-    # An Auto request stepped to q8_0 records the requested f16 pair, like a pinned f16 does.
+    # Auto and a pinned f16 both record the requested (f16, f16) pair, whatever the launch ran:
+    # a step to q8_0, or a flash-attn crash recovery that keeps K at q8_0 and clears the step flag.
     backend._requested_cache_types = ("f16", "f16")
-    backend._cache_type_kv_auto_stepped = True
+    backend._cache_type_kv_auto_stepped = stepped
+    backend._cache_types_pinned = False
     assert backend._runtime_matches_intent(_intent(), None) is True
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
-    assert (
-        backend._runtime_matches_intent(
-            _intent(), ["--cache-type-k", "f16", "--cache-type-v", "f16"]
-        )
-        is False
-    )
+    assert backend._runtime_matches_intent(_intent(), _F16_FLAGS) is False
+
     backend._cache_type_kv_auto_stepped = False
+    backend._cache_types_pinned = True
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+    # Auto must replan: a fresh Auto load may step to q8_0 and reach a longer context.
+    assert backend._runtime_matches_intent(_intent(), None) is False
+
+
+def test_unload_forgets_a_pinned_cache_type():
+    backend = _loaded_backend()
+    backend._cache_types_pinned = True
+    backend._process = None
+    backend.unload_model()
+    assert backend.cache_types_pinned is False
 
 
 @pytest.mark.parametrize(

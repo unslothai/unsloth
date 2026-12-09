@@ -311,6 +311,7 @@ class _AliasLoadRecorder(_LoadRecorder):
         self.backend.requested_spec_mode = request.speculative_type or "auto"
         self.backend.requested_extra_args = request.llama_extra_args
         self.backend._requested_cache_types = (request.cache_type_kv or "f16",) * 2
+        self.backend.cache_types_pinned = request.cache_type_kv is not None
 
 
 def _loaded_with_other_settings(monkeypatch, *, enabled):
@@ -555,6 +556,20 @@ def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch)
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
     _run_alias_hook(monkeypatch, alias = {**_FAST, "load_settings": {"max_seq_length": 4096}})
     assert rec.calls == []
+
+
+@pytest.mark.parametrize("pinned, reloads", [(False, True), (True, False)])
+def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch, pinned, reloads):
+    # Auto plans the same (f16, f16) pair as a pinned f16 but may have stepped the cache to q8_0.
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
+    )
+    rec.backend.cache_types_pinned = pinned
+    alias = {**_FAST, "load_settings": {**_FAST_ALIAS, "kv_cache_dtype": "f16"}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [c.cache_type_kv for c in rec.calls] == (["f16"] if reloads else [])
 
 
 def _alias_request(
