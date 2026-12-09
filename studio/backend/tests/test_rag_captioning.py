@@ -339,3 +339,36 @@ def test_caption_none_follows_config(rag_conn, stub_embeddings, monkeypatch, tmp
     _figure_pdf(pdf_on)
     _ingest_with_caption(rag_conn, "t2", pdf_on, None)
     assert seen
+
+
+def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
+    import contextvars
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+    from routes import inference
+
+    calls, caller = [], contextvars.ContextVar("caller", default = None)
+
+    def generate(**kwargs):
+        calls.append({**kwargs, "caller": caller.get()})
+        yield from ("TEXT:", "TEXT: Revenue  ")
+
+    backend = SimpleNamespace(active_model_name = "mlx-vlm", models = {"mlx-vlm": {"is_vision": True}})
+    backend._serves_mlx, backend.generate_chat_response = lambda: True, generate
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
+
+    endpoint, _ = captioner.vision_endpoint(), caller.set("account")
+    assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
+    [call] = calls
+    assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
+    assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
+    assert call["enable_thinking"] is False and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
+    backend.models["mlx-vlm"]["is_vision"] = False
+    assert captioner.vision_endpoint() is None
+    switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
+    backend.generate_chat_response = switch  # another model is active once the slot frees
+    assert captioner.describe_image(png.getvalue(), endpoint) is None
