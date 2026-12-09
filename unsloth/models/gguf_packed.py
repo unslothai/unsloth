@@ -2309,9 +2309,9 @@ def gguf_packed_offload_default(
             return False
         from ._utils import block_swap_load_device
         from ._uma_safetensors import is_integrated_unified_memory_gpu
-        from .loader_utils import requested_device_map
 
-        device = block_swap_load_device(requested_device_map(device_map))
+        # The caller's map, as FastBaseModel checks it: the default "sequential" on one card loads to that card.
+        device = block_swap_load_device(device_map)
         if device is None or is_integrated_unified_memory_gpu():
             return False
         if getattr(torch.version, "hip", None) and not _hip_auto_offload_default():

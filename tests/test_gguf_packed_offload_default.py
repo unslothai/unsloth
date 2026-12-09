@@ -16,6 +16,7 @@ from unsloth.models import _uma_safetensors as uma_mod
 from unsloth.models import gguf_packed as gp
 
 GIB = 2**30
+_real_block_swap_load_device = utils_mod.block_swap_load_device
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -54,6 +55,38 @@ def test_a_gguf_larger_than_the_card_loads_with_auto(tmp_path, card, capsys):
     assert _call(tmp_path, kwargs) is True
     assert kwargs["offload_layers"] == "auto"
     assert "UNSLOTH_GGUF_AUTO_OFFLOAD=0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "device_map", ["default", "sequential", "auto", None, 0, "cuda:0", {"": 0}]
+)
+def test_the_default_device_map_on_one_card_counts(tmp_path, card, monkeypatch, device_map):
+    # The real device check, not the fixture's: FastLanguageModel's default map must resolve to the one card.
+    from unsloth.models.loader_utils import DEFAULT_DEVICE_MAP
+
+    if device_map == "default":
+        device_map = DEFAULT_DEVICE_MAP
+    monkeypatch.setattr(utils_mod, "block_swap_load_device", _real_block_swap_load_device)
+    monkeypatch.setattr(utils_mod, "DEVICE_TYPE_TORCH", "cuda", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs, device_map = device_map) is True
+    assert kwargs["offload_layers"] == "auto"
+
+
+def test_a_map_over_two_cards_is_left_alone(tmp_path, card, monkeypatch):
+    monkeypatch.setattr(utils_mod, "block_swap_load_device", _real_block_swap_load_device)
+    monkeypatch.setattr(utils_mod, "DEVICE_TYPE_TORCH", "cuda", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs, device_map = "sequential") is False
+    assert "offload_layers" not in kwargs
 
 
 def test_a_gguf_that_fits_loads_as_before(tmp_path, card):
