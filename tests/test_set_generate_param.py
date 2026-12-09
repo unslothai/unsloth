@@ -18,6 +18,8 @@
 
 import ast
 import copy
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,11 +104,44 @@ def test_a_raw_kwarg_next_to_a_config_still_wins_and_moves_onto_it():
 
 
 def test_an_explicit_none_next_to_a_config_still_wins():
+    # On the config, None would be refilled from the model's generation_config (static) by the merge.
     generation_config = SimpleNamespace(cache_implementation = "static")
     kwargs = {"generation_config": generation_config, "cache_implementation": None}
     set_generate_param(kwargs, "cache_implementation", "static")
-    assert "cache_implementation" not in kwargs
-    assert kwargs["generation_config"].cache_implementation is None
+    assert kwargs["cache_implementation"] is None
+    assert kwargs["generation_config"].cache_implementation == "static"
+
+
+def test_real_generation_config_merge_keeps_caller_and_unsloth_values():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.LlamaConfig(
+        vocab_size = 16,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+        num_key_value_heads = 1,
+    )
+    model = transformers.LlamaForCausalLM(config)
+    model.generation_config.cache_implementation = "static"
+    model.generation_config.pad_token_id = 5
+
+    def merged(kwargs):
+        kwargs = dict(kwargs)
+        return model._prepare_generation_config(kwargs.pop("generation_config"), **kwargs)[0]
+
+    kwargs = {"generation_config": transformers.GenerationConfig(), "cache_implementation": None}
+    set_generate_param(kwargs, "cache_implementation", "static")
+    assert merged(kwargs).cache_implementation is None
+
+    caller = transformers.GenerationConfig(pad_token_id = 7)
+    kwargs = {"generation_config": caller}
+    set_generate_param(kwargs, "pad_token_id", 2, overwrite = False)
+    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+    assert list(kwargs) == ["generation_config"]
+    merged_config = merged(kwargs)
+    assert (merged_config.pad_token_id, merged_config.cache_implementation) == (7, "dynamic")
+    assert caller.cache_implementation is None
 
 
 def test_a_forced_value_beats_a_raw_kwarg_next_to_a_config():

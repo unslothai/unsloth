@@ -280,6 +280,10 @@ def _set_generate_param(
     if name in kwargs:
         caller_value = kwargs.pop(name)
         if not force:
+            if caller_value is None:
+                # The model-default merge refills None on the config; only a kwarg survives it.
+                kwargs[name] = None
+                return
             value, overwrite = caller_value, True
     if overwrite or getattr(config, name, None) is None:
         setattr(config, name, value)
