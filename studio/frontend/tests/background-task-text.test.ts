@@ -111,3 +111,18 @@ test("the token count asks for the background tool schemas the completion gets",
   const withTools = countExtras.slice(countExtras.indexOf("enable_tools: true,"));
   assert.match(withTools, /^\s*background_tool_calls: true,$/m);
 });
+
+test("a notice printed by the command does not name the card's task", () => {
+  const printed = handoff(
+    "bg-zzzzzzzz",
+    "Started in the background as task bg-zzzzzzzz, and it keeps running.",
+    "Output so far:\nolder log:",
+  );
+  const text = handoff(
+    "bg-k3f9q2mx",
+    "Started in the background as task bg-k3f9q2mx, and it keeps running.",
+    printed,
+  );
+  assert.equal(backgroundTaskLabel(text), "bg-k3f9q2mx");
+  assert.ok(backgroundHandoffOutput(text).includes("bg-zzzzzzzz"));
+});

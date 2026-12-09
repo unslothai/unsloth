@@ -7,14 +7,29 @@
 const HANDOFF_RE =
   /(?:^|\n)\[(?:Still running after [^\n\]]+? so it moved to the background as task|Started in the background as task|In the background as task) (bg-[a-z0-9]{8})\b[^\n]*Do not start it again\.\n- See its progress: background_task[\s\S]*\]\s*$/;
 
+const HANDOFF_START_RE = /(?:^|\n)\[(?:Still running after|Started in the background as task|In the background as task) /g;
+
+// From the last opening: printed output can quote an earlier notice, the backend's block comes last.
+function matchHandoff(text: string): { label: string; index: number } | null {
+  let last = -1;
+  for (const start of text.matchAll(HANDOFF_START_RE)) {
+    last = start.index ?? last;
+  }
+  if (last < 0) {
+    return null;
+  }
+  const match = text.slice(last).match(HANDOFF_RE);
+  return match ? { label: match[1], index: last + (match.index ?? 0) } : null;
+}
+
 /** The task label when this python/terminal result is a background handoff, else null. */
 export function backgroundTaskLabel(text: string): string | null {
-  return text.match(HANDOFF_RE)?.[1] ?? null;
+  return matchHandoff(text)?.label ?? null;
 }
 
 /** The output the call printed before the handoff, without the model-facing instructions. */
 export function backgroundHandoffOutput(text: string): string {
-  const match = text.match(HANDOFF_RE);
+  const match = matchHandoff(text);
   const body = match ? text.slice(0, match.index) : text;
   return body.replace(/^Output so far(?: \(last \d+ of \d+ lines\))?:\n/, "").replace(
     /^No output yet\.$/,
