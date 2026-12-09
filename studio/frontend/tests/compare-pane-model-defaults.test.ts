@@ -290,6 +290,8 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
     }),
     { temperature: 0.7, topP: 0.8, topK: 20 },
   );
+  const q4 = (on: boolean) => withComparePaneQwenSampling({ ...base, params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" }, activeGgufVariant: "UD-IQ1_S", reasoningEnabled: on } as typeof base, "model1").params;
+  for (const on of [true, false]) assert.deepEqual([q4(on).minP, q4(on).presencePenalty], [0.01, 1.5]);
 });
 
 test("a pane set to Off loads Qwen with non-thinking sampling after an always-thinking model", () => {

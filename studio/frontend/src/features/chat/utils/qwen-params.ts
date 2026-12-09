@@ -40,6 +40,7 @@ export function withComparePaneQwenSampling<
   T extends Pick<
     ReturnType<typeof useChatRuntimeStore.getState>,
     | "params"
+    | "activeGgufVariant"
     | "supportsReasoning"
     | "reasoningEnabled"
     | "reasoningAlwaysOn"
@@ -54,11 +55,11 @@ export function withComparePaneQwenSampling<
   const model = runtime.params.checkpoint?.toLowerCase() ?? "";
   const thinkingOn = runtime.reasoningEnabled || runtime.reasoningAlwaysOn;
   const values = recommendedValuesForPick(
-    resolveQwenThinkingParams(model, thinkingOn),
+    resolveQwenThinkingParams(model, thinkingOn, runtime.activeGgufVariant),
     runtime.activePresetSource,
     [
       ...runtime.presetEditedKeys,
-      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn) ?? {}),
+      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn, runtime.activeGgufVariant) ?? {}),
     ],
   );
   return values ? { ...runtime, params: { ...runtime.params, ...values } } : runtime;
