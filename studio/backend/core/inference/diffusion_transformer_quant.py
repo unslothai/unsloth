@@ -1761,6 +1761,31 @@ _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8"
 
 # Only archs with measured W8A8 rows (kernels accept all gfx11/12); others stay weight-only. Widen per measurement.
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
+# Explicit W8A8 rows measured on the compiled tier only; the eager tier (no compile) keeps them weight-only.
+RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
+# W8A8 built from host-resident dense shards (Krea-2 always, Z-Image without its hosted ConvRot file): the fp32
+# rotation ran 137 s on the host for Krea-2's 258 Linears (gfx1151 Windows); built on the card one Linear at a time it
+# takes 18-25 s.
+RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
+
+
+def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
+    """The card a host-resident W8A8 build of ``family`` quantises on, else None (built where it lies).
+    Kill switch UNSLOTH_NATIVE_QUANT_ON_DEVICE=0."""
+    if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
+        return None
+    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
 
 
 def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
@@ -1830,6 +1855,8 @@ def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     name = str(family or "").strip().lower()
     if name not in _FAMILY_RDNA_EXPLICIT_W8A8 and name not in _FAMILY_RDNA_AUTO_W8A8:
+        return None
+    if name in RDNA_EXPLICIT_W8A8_COMPILED_ONLY:
         return None
     if not _rocm_cuda(target) or not native_quant_host(target) or int8_act_disabled():
         return None
