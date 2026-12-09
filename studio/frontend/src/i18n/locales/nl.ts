@@ -6420,6 +6420,7 @@ export const nl = {
       description: "Hoe elk gegenereerd antwoord wordt beoordeeld",
       empty: "Geen beloningen geselecteerd. GRPO heeft er minstens één nodig.",
       allZeroWeights: "Alle beloningsgewichten zijn 0. Geef minstens één beloning een gewicht anders dan 0.",
+      unavailable: "Deze beloningen ontbreken of zijn ongeldig: {names}. Haal ze uit deze run.",
       add: "Beloning toevoegen",
       import: "Importeren",
       importTitle: "Een beloning importeren",

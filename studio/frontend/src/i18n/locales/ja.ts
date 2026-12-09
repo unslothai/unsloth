@@ -5915,6 +5915,7 @@ export const ja = {
       description: "生成された各回答の採点方法",
       empty: "報酬が選択されていません。GRPO には少なくとも 1 つ必要です。",
       allZeroWeights: "すべての報酬の重みが 0 です。少なくとも 1 つの報酬に 0 以外の重みを設定してください。",
+      unavailable: "次の報酬が見つからないか無効です: {names}。この実行から外してください。",
       add: "報酬を追加",
       import: "インポート",
       importTitle: "報酬をインポート",

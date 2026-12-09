@@ -6420,6 +6420,7 @@ export const pl = {
       description: "Jak oceniana jest każda wygenerowana odpowiedź",
       empty: "Nie wybrano żadnych nagród. GRPO potrzebuje co najmniej jednej.",
       allZeroWeights: "Wszystkie wagi nagród wynoszą 0. Nadaj co najmniej jednej nagrodzie wagę różną od 0.",
+      unavailable: "Tych nagród brakuje lub są nieprawidłowe: {names}. Usuń je z tego przebiegu.",
       add: "Dodaj nagrodę",
       import: "Importuj",
       importTitle: "Importuj nagrodę",
