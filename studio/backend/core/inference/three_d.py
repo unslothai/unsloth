@@ -134,10 +134,10 @@ def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
     import trimesh
 
     mesh = trimesh.Trimesh(
-        vertices=np.asarray(vertices, dtype=np.float64),
-        faces=np.asarray(faces, dtype=np.int64),
-        vertex_colors=np.asarray(vertex_colors, dtype=np.uint8),
-        process=False,
+        vertices = np.asarray(vertices, dtype = np.float64),
+        faces = np.asarray(faces, dtype = np.int64),
+        vertex_colors = np.asarray(vertex_colors, dtype = np.uint8),
+        process = False,
     )
     data = mesh.export(file_type = "glb")
     if not isinstance(data, (bytes, bytearray)):
@@ -420,7 +420,6 @@ class StableFast3DEngine:
     def _rembg_session(self) -> Any:
         if self._rembg_model is None:
             import rembg
-
             try:
                 self._rembg_model = rembg.new_session()
             except Exception as error:  # noqa: BLE001 - session download can fail offline
@@ -446,7 +445,11 @@ class StableFast3DEngine:
         foreground = utils_module.remove_background(rgba, session)
         return utils_module.resize_foreground(foreground, SF3D_FOREGROUND_RATIO)
 
-    def generate_glb(self, image: Image.Image, hf_token: Optional[str] = None) -> bytes:
+    def generate_glb(
+        self,
+        image: Image.Image,
+        hf_token: Optional[str] = None,
+    ) -> bytes:
         """One image in, one GLB out. Raises ThreeDError subclasses with user-facing detail.
 
         Anything the pinned sf3d code raises that is not already a ThreeDError becomes a
@@ -462,7 +465,11 @@ class StableFast3DEngine:
                 f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
             ) from error
 
-    def _generate_glb(self, image: Image.Image, hf_token: Optional[str] = None) -> bytes:
+    def _generate_glb(
+        self,
+        image: Image.Image,
+        hf_token: Optional[str] = None,
+    ) -> bytes:
         import torch
         from contextlib import nullcontext
 

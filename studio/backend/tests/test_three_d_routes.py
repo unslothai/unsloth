@@ -44,12 +44,20 @@ def _client() -> TestClient:
 class _FakeEngine:
     """Stands in for the real engine; raises whatever the test told it to raise."""
 
-    def __init__(self, result: bytes = b"", error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        result: bytes = b"",
+        error: Exception | None = None,
+    ) -> None:
         self._result = result
         self._error = error
         self.calls: list = []
 
-    def generate_glb(self, image, hf_token = None) -> bytes:
+    def generate_glb(
+        self,
+        image,
+        hf_token = None,
+    ) -> bytes:
         self.calls.append((image, hf_token))
         if self._error is not None:
             raise self._error
@@ -123,9 +131,7 @@ def test_status_route_reports_engine_state() -> None:
 
 
 def test_generate_rejects_empty_upload() -> None:
-    response = _client().post(
-        "/three-d/generate", files = {"file": ("a.png", b"", "image/png")}
-    )
+    response = _client().post("/three-d/generate", files = {"file": ("a.png", b"", "image/png")})
     assert response.status_code == 400
     assert "empty" in response.json()["detail"].lower()
 
@@ -186,9 +192,7 @@ def test_build_colored_glb_roundtrip() -> None:
 
     vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     faces = np.array([[0, 2, 1], [0, 1, 3], [0, 2, 3], [1, 2, 3]])
-    colors = np.array(
-        [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], dtype = np.uint8
-    )
+    colors = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], dtype = np.uint8)
 
     data = three_d.build_colored_glb(vertices, faces, colors)
     assert data[:4] == b"glTF"
@@ -197,6 +201,7 @@ def test_build_colored_glb_roundtrip() -> None:
     assert reloaded.vertices.shape[0] == 4
     assert reloaded.faces.shape[0] == 4
     assert reloaded.visual.vertex_colors is not None
+
 
 def _fake_transformers(monkeypatch, *, with_pruning: bool, with_head_mask: bool):
     """Installs a minimal transformers stand-in so the shims run without the real package."""

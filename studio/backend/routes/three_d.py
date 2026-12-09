@@ -43,7 +43,6 @@ class ThreeDStatusResponse(BaseModel):
 def _engine() -> Any:
     # Imported per call so a machine without the extras can still serve /three-d/status.
     from core.inference import three_d
-
     return three_d.get_engine()
 
 
