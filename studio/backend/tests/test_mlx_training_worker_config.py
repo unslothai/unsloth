@@ -136,9 +136,31 @@ def test_mlx_studio_optimizer_aliases_are_explicit(monkeypatch):
     assert _normalize_mlx_studio_optimizer("adafactor") == "adafactor"
 
 
+@pytest.mark.parametrize(
+    "name",
+    (
+        "adamw_torch_8bit",
+        "adamw_4bit_unsloth",
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
+        "muon_8bit",
+    ),
+)
+def test_mlx_studio_runs_cuda_only_ui_optimizers_as_adamw(monkeypatch, name):
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.trainer", None)
+    assert _normalize_mlx_studio_optimizer(name) == "adamw"
+
+
 def test_mlx_studio_rejects_unknown_optimizer():
     with pytest.raises(ValueError, match = "Supported"):
         _normalize_mlx_studio_optimizer("adamw_typo")
+
+
+@pytest.mark.parametrize("name", ["linear", "cosine", "constant", "constant_with_warmup"])
+def test_mlx_studio_accepts_every_ui_scheduler(name):
+    assert _normalize_mlx_studio_scheduler(name) == name
 
 
 def test_mlx_studio_rejects_unknown_scheduler():

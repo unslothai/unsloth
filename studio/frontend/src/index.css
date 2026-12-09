@@ -71,6 +71,59 @@
 }
 
 @layer components {
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
+	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
+	.shortcut-kbd {
+		display: inline-flex;
+		align-items: center;
+		height: 1.6em;
+		padding-inline: 0.5em;
+		border-radius: 9999px;
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
+		font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		font-size: 1em !important;
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0.04em;
+		white-space: nowrap;
+		color: inherit;
+		font-variant-ligatures: none;
+	}
+	.dark .shortcut-kbd {
+		background: rgb(255 255 255 / calc(0.16 * var(--contrast-wash-gain, 1)));
+	}
+
 	.media-header-layout {
 		/* Header column, settings rail and resize handle share this boundary. */
 		--media-header-min-width: calc(14rem * var(--ui-space-scale, 1) + var(--studio-chat-header-right-inset, var(--studio-window-control-inset, 0px)));
@@ -2348,6 +2401,11 @@ html[data-chat-font] .aui-root {
 		border-radius: 2px;
 	}
 
+	/* Edge/WebView2 draws its own reveal eye; hide it only where the app renders a toggle. */
+	input[type="password"][data-own-reveal]::-ms-reveal {
+		display: none;
+	}
+
 	input[type="number"] {
 		appearance: textfield;
 		-moz-appearance: textfield;
@@ -2773,6 +2831,15 @@ html[data-chat-font] .aui-root {
 	/* Queue hints must not block menu actions. */
 	[data-radix-popper-content-wrapper]:has(> .prompt-queue-option-tooltip) {
 		pointer-events: none;
+	}
+
+	/* Keep the Files list under the pointer when its side preview opens or closes. */
+	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
+		@variant sm {
+			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
+			width: var(--chat-files-expanded-width);
+			pointer-events: none;
+		}
 	}
 
 	.dialog-soft-surface {
@@ -4847,7 +4914,8 @@ html[data-chat-font] .aui-root {
 		max-width: calc(100% + 1.25rem * var(--ui-space-scale, 1));
 	}
 
-	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"] {
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > [data-streamdown="code-block"] {
 		margin-left: 0;
 		margin-right: calc(-1.25rem * var(--ui-space-scale, 1));
 	}
@@ -5067,6 +5135,28 @@ html[data-chat-font] .aui-root {
 
 [data-sonner-toast][data-styled='true']:has([data-button]):has([data-icon]) [data-button] {
 	grid-column: 2;
+}
+
+/* Two actions share one row instead of stacking. The class is set where the toast is shown, so no :has(). */
+[data-sonner-toast][data-styled='true'].toast-action-pair {
+	grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-content] {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-button] {
+	grid-column: 1;
+	grid-row: 2;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-cancel] {
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: start;
+	margin: 0 !important;
 }
 
 [data-sonner-toast][data-styled='true']:has([data-close-button]) {
@@ -7070,11 +7160,41 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 	syntax: "*";
 	inherits: false;
 }
+@property --thread-composer-reveal {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 1;
+}
+/* Share the queue's insets with the tool status immediately above it. */
+:where(.aui-composer-root, [data-queue-frame]) {
+  --prompt-queue-margin: --spacing(3);
+  --prompt-queue-padding: --spacing(1.5);
+  --prompt-queue-handle-width: --spacing(4);
+
+  @variant sm {
+    --prompt-queue-margin: --spacing(5);
+    --prompt-queue-padding: --spacing(2);
+  }
+
+  @variant pointer-coarse {
+    --prompt-queue-handle-width: --spacing(8);
+  }
+}
+
+[data-slot="composer-tool-status"]:has(+ [data-queue-frame]) {
+  /* Match the drag SVG's leading edge, including the wider touch target. */
+  padding-inline-start: calc(
+    var(--prompt-queue-margin) + 1px + var(--prompt-queue-padding)
+    + (var(--prompt-queue-handle-width) - --spacing(4)) / 2
+  );
+}
+
 /* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
 html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
   --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
   --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
   --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
+  --thread-composer-reveal: 0;
   mask-image:
     linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
     linear-gradient(#000, #000);
@@ -7092,21 +7212,24 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     radial-gradient(circle at 100% 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
-    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px));
+    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
+    linear-gradient(#000, #000);
   mask-size:
     100% 100%,
     min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%,
-    var(--thread-composer-left, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
-    var(--thread-composer-right, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
-    var(--radius) var(--radius),
-    var(--radius) var(--radius);
+    calc(var(--thread-composer-left, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--thread-composer-right, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    min(var(--thread-scrollbar-gutter, 10px), var(--thread-composer-right, 0px)) var(--thread-composer-bottom, 0px);
   mask-position:
     0 0,
     right,
     left 0 bottom var(--thread-composer-bottom, 0px),
     right 0 bottom var(--thread-composer-bottom, 0px),
     left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
-    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius));
+    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right bottom;
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
@@ -7430,14 +7553,12 @@ html[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .149), rgb(255 255 255 / .02) 30%, transparent 55%, rgb(255 255 255 / .02) 80%, rgb(255 255 255 / .089));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .347);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .06), transparent 55%, transparent 75%, rgb(255 255 255 / .044));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .297), rgb(255 255 255 / .069) 62%, rgb(255 255 255 / .139));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .396), inset 0 -1px 0 rgb(255 255 255 / .149), inset 0 0 0 1px rgb(255 255 255 / .099);
 }
 html.dark[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .059), rgb(255 255 255 / .01) 30%, transparent 55%, rgb(255 255 255 / .01) 80%, rgb(255 255 255 / .035));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .109);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .018), transparent 55%, transparent 75%, rgb(255 255 255 / .009));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .099), rgb(255 255 255 / .02) 62%, rgb(255 255 255 / .04));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .139), inset 0 -1px 0 rgb(255 255 255 / .03), inset 0 0 0 1px rgb(255 255 255 / .035);
 }
 /* The composer and files panel keep the full sheen. */
@@ -7453,14 +7574,12 @@ html[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .165), rgb(255 255 255 / .022) 30%, transparent 55%, rgb(255 255 255 / .022) 80%, rgb(255 255 255 / .099));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .385), inset 0 0 0 1px color-mix(in srgb, var(--foreground) 9%, transparent);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .066), transparent 55%, transparent 75%, rgb(255 255 255 / .049));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .33), rgb(255 255 255 / .077) 62%, rgb(255 255 255 / .154));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .44), inset 0 -1px 0 rgb(255 255 255 / .165), inset 0 0 0 1px rgb(255 255 255 / .11);
 }
 html.dark[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card) {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .066), rgb(255 255 255 / .011) 30%, transparent 55%, rgb(255 255 255 / .011) 80%, rgb(255 255 255 / .039));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .121);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .019), transparent 55%, transparent 75%, rgb(255 255 255 / .01));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .11), rgb(255 255 255 / .022) 62%, rgb(255 255 255 / .044));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .154), inset 0 -1px 0 rgb(255 255 255 / .033), inset 0 0 0 1px rgb(255 255 255 / .039);
 }
 /* The sheen fades a few percent of white out across half the surface. Chromium dithers that gradient smooth;
@@ -7551,10 +7670,6 @@ html[data-glass="liquid-3d"] .wallpaper-preview-composer::before {
   background: var(--glass-edge);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
-}
-html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface .unsloth-composer-plus:not(:hover, [data-state="open"], :focus-visible) {
-  background-image: var(--glass-bead);
-  box-shadow: var(--glass-bead-rim);
 }
 html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface :is(.composer-pill-btn, .unsloth-thinking-pill)[data-active="true"]:not([data-state="open"], :focus-visible) {
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--primary) 20%, rgb(255 255 255 / .3)), color-mix(in srgb, var(--primary) 12%, rgb(255 255 255 / .072)));
@@ -7951,6 +8066,9 @@ html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
+}
+html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
+  --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
 }
 /* The base dropdown shadows are !important inside @layer utilities, which beats any unlayered !important; only a more specific rule in that layer wins. */
 @layer utilities {
@@ -8685,3 +8803,31 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
   --glass-glow: linear-gradient(rgb(255 255 255 / .06), rgb(255 255 255 / .016) 12px, transparent 26px), linear-gradient(to top, rgb(255 255 255 / .032), transparent 24px);
 }
 
+
+@keyframes prompt-enhance-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+.unsloth-composer-input[data-enhancing] {
+	animation: prompt-enhance-breathe 1.4s ease-in-out infinite;
+	cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+	.unsloth-composer-input[data-enhancing] {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

@@ -88,8 +88,8 @@ _UNRELATED = {
     ),
     "a comment in the Triton launch": (
         "gemm",
-        "            ACT = int(act),\n",
-        "            ACT = int(act),  # tanh GELU epilogue\n",
+        "            ACT = int(act),\n            num_warps = warps,\n",
+        "            ACT = int(act),  # tanh GELU epilogue\n            num_warps = warps,\n",
     ),
     "a docstring of the race": (
         "cut",
@@ -146,8 +146,8 @@ _RACE_CHANGING = {
     "the probe's tie operands": ("gemm", "    k2 = 128\n", "    k2 = 256\n"),
     "the probed tile set": (
         "cut",
-        "ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))",
-        "ok = tuple(t for t in range(1, len(tiles(fam))) if _probe_tile(index, fam, t, pairs))",
+        "ok = tuple(t for t in range(len(tiles(fam))) if part.get(t))",
+        "ok = tuple(t for t in range(1, len(tiles(fam))) if part.get(t))",
     ),
     # the live race writes its winners into the cached entry a later load reads back
     "the live race's force pick": (

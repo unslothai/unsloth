@@ -475,9 +475,7 @@ def test_text_path_builds_diffusion_trainer_before_cpt_and_sft():
     assert (
         diffusion
         < src.index("elif is_cpt:")
-        < src.index(
-            '"args": SFTConfig(**config_args),\n                    }\n                    if eval_dataset'
-        )
+        < src.index("sft_args = build_training_args(SFTConfig, **config_args)")
     )
     assert 'require_diffusion_api("DiffusionTrainer")' in src
     assert 'require_diffusion_api("DiffusionConfig")' in src

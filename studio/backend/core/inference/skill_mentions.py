@@ -204,7 +204,12 @@ def load_mentioned_skills(
         known = list_skills()
     except (SkillError, OSError):
         known = []
-    known_names = {s["name"] for s in known}
+    agent_only = {
+        s["name"]
+        for s in known
+        if s["valid"] and not s["shadowed"] and s.get("user_invocable") is False
+    }
+    known_names = {s["name"] for s in known} - agent_only
     loadable = {s["name"] for s in known if s["valid"] and not s["shadowed"] and s["enabled"]}
     request_permissions = normalize_tool_permissions(permission_mode, bypass_permissions)
     budget = (

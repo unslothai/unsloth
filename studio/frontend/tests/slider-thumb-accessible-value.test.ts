@@ -49,7 +49,7 @@ test("Auto announces a current value only once one exists", () => {
   // Pre-load autoValue is a fallback seed, not a selection; announcing it misleads users.
   assert.match(
     panel,
-    /activeLoadedContext != null \? `Auto, currently \$\{autoValue\.toLocaleString\(\)\} tokens` : "Auto"/,
+    /activeLoadedContext != null && autoValue != null\s*\? `Auto, currently \$\{autoValue\.toLocaleString\(\)\} tokens`\s*: "Auto"/,
   );
 });
 

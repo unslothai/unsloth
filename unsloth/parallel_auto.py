@@ -25,6 +25,7 @@ import importlib
 import importlib.util
 import math
 import os
+import re
 
 __all__ = [
     "AUTO",
@@ -1190,6 +1191,42 @@ def _is_quantizable(key, shape):
     )
 
 
+_NGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?ple_embedding\.ngram_embedding)\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
+)
+_ENGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
+)
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+_SMALL_TABLE_BYTES = 256 << 20
+
+
+def _off_gpu_table_keys(tensors, full_finetuning = False):
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
+        return set()
+    engram_off = os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ngram_off = not (full_finetuning and mode not in ("disk", "ram"))
+    tables = {}
+    for key, dt, shape in tensors:
+        m = (_NGRAM_TABLE_KEY.match(key) if ngram_off else None) or (
+            _ENGRAM_TABLE_KEY.match(key) if engram_off else None
+        )
+        if m:
+            keys, nbytes = tables.get(m["table"], ([], 0))
+            keys.append(key)
+            tables[m["table"]] = (
+                keys,
+                nbytes + (math.prod(shape) if shape else 1) * _DTYPE_BYTES.get(dt, 2),
+            )
+    return {
+        k
+        for keys, nbytes in tables.values()
+        if mode != "auto" or nbytes > _SMALL_TABLE_BYTES
+        for k in keys
+    }
+
+
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
                         hidden_size = None, fp8 = "kept"):  # fmt: skip
@@ -1213,7 +1250,10 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
         raise ValueError("quantizing on load is not sized without the loader's skip modules")
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
+    off_gpu = _off_gpu_table_keys(tensors, full_finetuning)
     for key, dt, shape in tensors:
+        if key in off_gpu:
+            continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)
         if dt in _PACKED:
@@ -1960,7 +2000,27 @@ def _trainer_state_bytes(training_args, optimizer = None):
     )
 
 
-def _check_load_offload_credit(training_args, optimizer = None):
+def _adamw_4bit_embedding_bytes(
+    training_args,
+    model,
+    optim,
+    optimizer = None,
+):
+    """{element count: state bytes per element} of the embeddings adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    if optim != "adamw_4bit_unsloth" or optimizer is not None:
+        return {}
+    from .optimizers.state_size import _adamw_4bit_options
+
+    _, numels, bits = _adamw_4bit_options(training_args, model, None)
+    per = {8: 2 + 8 / 256, 32: 8.0}.get(bits)
+    return {n: per for n in numels} if per else {}
+
+
+def _check_load_offload_credit(
+    training_args,
+    optimizer = None,
+    model = None,
+):
     """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
     Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
     credit = _STATE.get("offload_credit")
@@ -1968,7 +2028,15 @@ def _check_load_offload_credit(training_args, optimizer = None):
         return
     optim = _trainer_optim(training_args, optimizer)
     per = _trainer_state_bytes(training_args, optimizer)
-    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    moments, largest = credit["trainable"] * per, credit["largest"] * per
+    if model is not None:
+        emb = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        for p in {
+            id(p): p for p in model.parameters() if p.requires_grad and p.numel() in emb
+        }.values():
+            moments += p.numel() * (emb[p.numel()] - per)
+            largest = max(largest, p.numel() * emb[p.numel()])
+    actual = _offloaded_state_bytes(moments, optim, largest)
     if actual - credit["charged"] <= credit["headroom"]:
         return
     raise ValueError(
@@ -1986,7 +2054,7 @@ def resolve_for_trainer(
 ):
     """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
     `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
-    _check_load_offload_credit(training_args, optimizer)
+    _check_load_offload_credit(training_args, optimizer, model)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
@@ -2002,6 +2070,7 @@ def resolve_for_trainer(
         bucket_copy = not full or _full_finetune_bucket_copy()
         optim = _trainer_optim(training_args, optimizer)
         per_param = _trainer_state_bytes(training_args, optimizer)
+        per_embedding = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
         moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
@@ -2012,6 +2081,7 @@ def resolve_for_trainer(
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
+                per = per_embedding.get(p.numel(), per_param)
                 trainable += (
                     training_state_bytes(
                         p.numel(),
@@ -2019,10 +2089,10 @@ def resolve_for_trainer(
                         "sgd",  # gradient + bucket only; the moments are per_param
                         bucket_copy = bucket_copy,
                     )
-                    + p.numel() * per_param
+                    + p.numel() * per
                 )
-                moments += p.numel() * per_param
-                largest = max(largest, p.numel() * per_param)
+                moments += p.numel() * per
+                largest = max(largest, p.numel() * per)
         state = _state_with_offload(trainable, moments, optim, largest)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights

@@ -232,13 +232,21 @@ def build_plan(
         else ("UNSLOTH_DIFFUSION_ROCM_COMPILE=0" if rocm_off else None),
     )
     tf32_tier = mode in (SPEED_DEFAULT, SPEED_MAX)
-    tf32_on = ds.tf32_enabled()
+    tf32_on = ds.tf32_wanted(family)
     add(
         "tf32",
         tf32_tier and on_cuda and tf32_on,
         None
         if tf32_tier and tf32_on
-        else (f"{ds.TF32_ENV}=0" if tf32_tier else "compiled tiers only"),
+        else (
+            (
+                f"{ds.TF32_ENV}=0"
+                if not ds.tf32_enabled()
+                else "family keeps its fp32 layers strict (UNSLOTH_DIFFUSION_TF32=1 turns TF32 on)"
+            )
+            if tf32_tier
+            else "compiled tiers only"
+        ),
     )
     if not getattr(family, "cudnn_benchmark", True):
         add(

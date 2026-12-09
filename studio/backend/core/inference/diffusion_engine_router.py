@@ -32,6 +32,7 @@ from core.inference.sd_cpp_backend import (
     _card_lookup_inventory,
     _install_allowed,
     _managed_tree_in_use,
+    _accelerator_changed,
     _pin_moved,
     _server_binary_runnable,
     NATIVE_FAILURE_DLL,
@@ -42,6 +43,7 @@ from core.inference.sd_cpp_backend import (
     last_native_start_failure,
     note_native_start_failure,
     ensure_sd_server_binary,
+    image_family_install_accelerator,
     note_unlaunchable_accelerator_build,
     off_torch_build_mismatch,
     preferred_accelerator,
@@ -303,8 +305,12 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
     return _hardware_vulkan_driver(rendering_vendors) and _vulkan_loader_loads()
 
 
-# Each vendor's ICD manifests (RADV, AMDVLK, ANV); software or other vendors list none.
-_VENDOR_ICD_NEEDLES = {"amd": ("radeon", "radv", "amd"), "intel": ("intel",)}
+# Substrings of each vendor's Vulkan ICD manifest names (RADV, ANV, NVIDIA's nv-vk*).
+_VENDOR_ICD_NEEDLES = {
+    "amd": ("radeon", "radv", "amd"),
+    "intel": ("intel",),
+    "nvidia": ("nv-vk", "nvidia"),
+}
 
 
 def _hardware_vulkan_driver(vendors) -> bool:
@@ -383,18 +389,66 @@ def _cuda_gpu_for_cpu_torch() -> bool:
     )
 
 
+def _windows_arm64_vulkan_gpu() -> bool:
+    """A Windows arm64 GPU takes the win-vulkan-arm64 bundle; without NVIDIA, only an explicit Vulkan request does."""
+    if not sd_cpp_vulkan_fallback_enabled():
+        return False
+    if (sys.platform, platform.machine().lower()) != ("win32", "arm64"):
+        return False
+    try:
+        from core.inference.sd_cpp_backend import _installer_module
+        ships = _installer_module().pinned_release_ships(
+            system = "Windows", machine = "ARM64", accelerator = "vulkan"
+        )
+    except Exception:  # noqa: BLE001
+        ships = None
+    if ships is not True:
+        return False
+    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
+    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+        return False
+    inventory = _physical_inventory()
+    if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):
+        return False
+    devices = [d for d in inventory.get("devices") or () if isinstance(d, dict)]
+    vendors = {d.get("vendor") for d in devices if d.get("vendor") in ("nvidia", "amd", "intel")}
+    if vendors & _masked_vendors():
+        return False
+    if "nvidia" not in vendors:
+        from utils.prebuilt.llama_backend import environment_backend_override
+        requested = environment_backend_override(
+            os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
+        )
+        if requested != "vulkan":
+            return False
+    return _hardware_vulkan_driver(vendors) and _vulkan_loader_loads()
+
+
 def image_install_accelerator(backend: str) -> str:
     """The sd.cpp build the IMAGE engine wants: the off-torch card's when one is set, else torch's,
-    else Vulkan for an eligible AMD or Intel GPU, or CUDA beside an NVIDIA card llama.cpp already
-    renders on. Video keeps ``_install_accelerator_for``, since torch places its loads."""
+    else Vulkan for an eligible GPU. Video keeps ``_install_accelerator_for``, since torch places its loads."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator
     if backend == "cpu" and _vulkan_gpu_for_cpu_torch():
         return "vulkan"
+    # CUDA torch on Windows arm64: native loads would otherwise ask for a CUDA build that does not exist.
+    if backend in ("cpu", "cuda") and _windows_arm64_vulkan_gpu():
+        return "vulkan"
     if backend == "cpu" and _cuda_gpu_for_cpu_torch():
         return "cuda"
     return _install_accelerator_for(backend)
+
+
+def image_build_accelerator(
+    backend: str,
+    card: Optional[str] = None,
+    fam: Optional[DiffusionFamily] = None,
+) -> str:
+    """The sd.cpp build an image load of ``fam`` installs, shared by every image site so none reinstalls another's."""
+    return image_family_install_accelerator(
+        preferred_accelerator(image_install_accelerator(backend), card), fam, card
+    )
 
 
 # The engine the current load committed to, and why a non-native choice was made. Mutated only under _lock.
@@ -932,9 +986,7 @@ def select_and_activate_engine(
     if policy_eligible and fam_ok:
         # Once, so server and CLI cannot disagree.
         selected_card = _selected_card(gpu_ordinal)
-        install_accelerator = preferred_accelerator(
-            image_install_accelerator(backend), selected_card
-        )
+        install_accelerator = image_build_accelerator(backend, selected_card, fam)
         if off_torch is not None:
             install_accelerator = preferred_accelerator(off_torch.accelerator, selected_card)
         # Offline an ensure returns the condemned ROCm build; a deferred upgrade keeps native.
@@ -998,7 +1050,7 @@ def select_and_activate_engine(
                 note_unlaunchable_accelerator_build(
                     unlaunchable_cli or unlaunchable_server, card = selected_card
                 )
-                stepped = preferred_accelerator(image_install_accelerator(backend), selected_card)
+                stepped = image_build_accelerator(backend, selected_card, fam)
                 if (
                     backend == "cpu"
                     and off_torch is None
@@ -1216,15 +1268,18 @@ def refuse_engine_pick(
 
 
 def native_binary_installed(
-    *, gpu_ordinal: Optional[int] = None, fam: Optional[DiffusionFamily] = None
+    *,
+    gpu_ordinal: Optional[int] = None,
+    fam: Optional[DiffusionFamily] = None,
+    build_for: Optional[DiffusionFamily] = None,
 ) -> bool:
-    """Whether a runnable sd.cpp binary is on disk; never installs one, unlike the prediction."""
+    """Whether a runnable sd.cpp binary exists; never installs one. ``build_for`` (default ``fam``) picks the build."""
     backend = resolve_diffusion_device_target().backend
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         gpu_ordinal = None
     selected_card = _selected_card(gpu_ordinal)
-    install_accelerator = preferred_accelerator(image_install_accelerator(backend), selected_card)
+    install_accelerator = image_build_accelerator(backend, selected_card, build_for or fam)
 
     def _usable(candidate):
         if off_torch_build_mismatch(off_torch, candidate):
@@ -1246,17 +1301,25 @@ def native_binary_installed(
     return bool(binary and SdCppEngine(binary = binary).version() is not None)
 
 
-def _resident_build_upgrades_on_load(gpu_ordinal: Optional[int]) -> bool:
+def _resident_build_upgrades_on_load(
+    gpu_ordinal: Optional[int], fam: Optional[DiffusionFamily] = None
+) -> bool:
     backend = resolve_diffusion_device_target().backend
     if off_torch_sd_cpp_device(backend) is not None:
         gpu_ordinal = None
-    accelerator = preferred_accelerator(
-        image_install_accelerator(backend), _selected_card(gpu_ordinal)
-    )
+    card = _selected_card(gpu_ordinal)
+    accelerator = image_build_accelerator(backend, card, fam)
     resident = ensure_sd_server_binary(
         allow_install = False, accelerator = accelerator
     ) or ensure_sd_cpp_binary(allow_install = False, accelerator = accelerator)
-    return bool(resident) and _pin_moved(resident, accelerator)
+    if not resident:
+        return False
+    if _pin_moved(resident, accelerator):
+        return True
+    # The family's mirror build replaces a resident build of the plain request (the upstream ROCm one).
+    return accelerator != preferred_accelerator(
+        image_install_accelerator(backend), card
+    ) and _accelerator_changed(resident, accelerator)
 
 
 def predict_engine(
@@ -1337,8 +1400,8 @@ def predict_engine(
     native_available = native_binary_installed(gpu_ordinal = gpu_ordinal, fam = fam) or (
         _install_allowed()
         and (
-            not native_binary_installed(gpu_ordinal = gpu_ordinal)
-            or _resident_build_upgrades_on_load(gpu_ordinal)
+            not native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
+            or _resident_build_upgrades_on_load(gpu_ordinal, fam)
         )
     )
     choice = select_diffusion_engine(
@@ -1346,7 +1409,7 @@ def predict_engine(
     )
     if choice != ENGINE_SD_CPP and cpu_gguf_native_only(fam, model_kind, backend):
         # Same refusal as selection, so the plan never stages the dense diffusers set.
-        installed = native_binary_installed(gpu_ordinal = gpu_ordinal)
+        installed = native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
         raise ValueError(
             cpu_gguf_refusal(
                 f"the installed sd.cpp build predates '{fam.name}' support"

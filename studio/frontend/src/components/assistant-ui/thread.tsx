@@ -2,7 +2,7 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -190,6 +190,8 @@ import {
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { usePromptEnhanceRun } from "@/features/chat/prompt-enhance";
+import { PromptEnhanceSubmenu } from "./prompt-enhance-menu";
 import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
@@ -438,6 +440,8 @@ import {
 } from "@/features/chat/utils/mic-target";
 import {
   isRagClientError,
+  knowledgeBaseUploadCount,
+  listKnowledgeBaseDocuments,
   listProjectDocuments,
   listThreadDocuments,
   projectWorkCount,
@@ -479,6 +483,7 @@ import {
   BranchPickerPrimitive,
   ComposerPrimitive,
   ErrorPrimitive,
+  MessagePartPrimitive,
   MessagePrimitive,
   TextMessagePartProvider,
   ThreadPrimitive,
@@ -506,7 +511,6 @@ import {
   VolumeMute02Icon,
   WorkflowCircle05Icon,
   Clock01Icon,
-  SlidersHorizontalIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
@@ -611,6 +615,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
+  knowledgeBaseId: string | null;
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   /** whether a research run now holds this queue's thread. */
@@ -802,6 +807,13 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
+function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+  const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
+  return (
+    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+  );
+}
+
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
   if (item.target.isIndexing()) {
     return true;
@@ -811,6 +823,21 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     if (threadId && item.target.usesThreadDocuments) {
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
+        return true;
+      }
+    }
+    const kbId = item.target.knowledgeBaseId;
+    if (kbId) {
+      if (knowledgeBaseUploadCount(kbId) > 0) {
+        return true;
+      }
+      const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
+        (error: unknown) => {
+          if (isRagClientError(error)) return [];
+          throw error;
+        },
+      );
+      if (kbDocuments.some(indexingDocument)) {
         return true;
       }
     }
@@ -2685,6 +2712,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2759,10 +2797,9 @@ const ThreadComposerDock: FC<{
       const surface = threadIsEmpty
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
-      const statusRow = surface?.previousElementSibling;
-      const statusTop = statusRow?.matches('[data-slot="composer-tool-status"]')
-        ? statusRow.getBoundingClientRect().top
-        : null;
+      // The queue can sit between the status row and the input surface.
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
+      const statusTop = statusRow?.getBoundingClientRect().top ?? null;
       viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
         for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
@@ -4764,6 +4801,11 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
+    const knowledgeBaseIdAtQueueStart =
+      chatStateAtQueueStart.ragEnabled &&
+      chatStateAtQueueStart.ragSource.type === "kb"
+        ? chatStateAtQueueStart.ragSource.kbId
+        : null;
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -5035,9 +5077,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
+        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
+      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,
@@ -5763,6 +5807,11 @@ const Composer: FC<{
   // Keep the mic clickable: if the engine cannot run, explain and point to the local model.
   const startDictation = useCallback(() => {
     if (audioUpload.busy || dictationEntryDisabled) return;
+    // Rewrite chunks would overwrite the transcript.
+    if (usePromptEnhanceRun.getState().running) {
+      toast.error("Wait for the prompt rewrite to finish");
+      return;
+    }
     if (currentDictationEntryMode() === "recording-file") {
       if (micRecordsForModel()) {
         pickAudioForModel((file) => aui.composer().addAttachment(file));
@@ -5947,6 +5996,12 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
+      // Later rewrite chunks would refill the cleared composer.
+      if (usePromptEnhanceRun.getState().running) {
+        event.preventDefault();
+        toast.error("Wait for the prompt rewrite to finish");
+        return;
+      }
       if (isResearchActive) {
         event.preventDefault();
         return;
@@ -5965,7 +6020,6 @@ const Composer: FC<{
         });
         return;
       }
-      // Never sent: only a card under the last message.
       if (!overlay && !hasAttachments && isContextCommand(composerText)) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
@@ -5985,10 +6039,6 @@ const Composer: FC<{
         }
         if (!runtime.params.checkpoint || runtime.loadedContextLength == null) {
           toast.info(translate("context.noModel"));
-          return;
-        }
-        if (aui.thread().getState().messages.length === 0) {
-          toast.info(translate("context.emptyChat"));
           return;
         }
         aui.composer().setText("");
@@ -6327,8 +6377,13 @@ const Composer: FC<{
     () => rightControlHandlersRef.current.startDictation(),
     [],
   );
+  const enhanceRunning = usePromptEnhanceRun((s) => s.running);
   const rightControlsDisabled =
-    disabled || !hasSendableContent || isComposing || hasPendingAttachments;
+    disabled ||
+    !hasSendableContent ||
+    isComposing ||
+    hasPendingAttachments ||
+    enhanceRunning;
   // disableQueue makes running threads show Stop instead of Queue.
   const rightControlsQueueDisabled =
     disableQueue ||
@@ -6556,6 +6611,7 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
@@ -6569,7 +6625,6 @@ const Composer: FC<{
           onClose={() => setYoutubeLink(null)}
         />
       ) : null}
-      {!isDictating ? toolStatus : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
           {composerContent}
@@ -7056,9 +7111,9 @@ const ToolStatusDisplay: FC = () => {
     <div
       data-slot="composer-tool-status"
       data-testid="composer-tool-status"
-      className="mb-1.5 flex w-full px-2"
+      className="mb-1.5 flex w-full px-5"
     >
-      <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2 py-1.5 text-xs text-muted-foreground">
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
@@ -7246,6 +7301,9 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
+  const composerHasText = useAuiState(
+    ({ composer }) => composer.text.trim().length > 0,
+  );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
@@ -7355,8 +7413,23 @@ const ComposerToolsMenu: FC<{
     [startQueue, generatedImageOverlay, menuIsDictating, audioUploadBusy, setPromptStorageOpen],
   );
 
+  const enhancePromptNode = (
+    <PromptEnhanceSubmenu
+      inputRef={inputRef}
+      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      disabledHint={
+        !modelLoaded
+          ? "Rewrites your message with the loaded model. Load a model first."
+          : !composerHasText
+            ? "Rewrites your message with the loaded model: fix spelling and phrasing, or make it a clearer prompt. Type a message first."
+            : undefined
+      }
+      onClose={() => setPlusMenuOpen(false)}
+    />
+  );
   // Adjustable "+" menu items: pinned ones render top level, the rest go under "More".
   const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
+    enhancePrompt: enhancePromptNode,
     deepResearch: researchAvailable ? (
       <DropdownMenuItem
         disabled={researchDisabled && !deepResearchEnabled}
@@ -7694,13 +7767,13 @@ const ComposerToolsMenu: FC<{
             {overflowPlusItems.map((id) => (
               <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
             ))}
-            {overflowPlusItems.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
-                scrollTarget: "chat-composer",
+                scrollTarget: "chat-menu",
               })}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
               {t("composerSettings.settings")}
             </DropdownMenuItem>
           </DropdownMenuSubContent>
@@ -8535,12 +8608,22 @@ const ReadSkillToolUIConfirmable = withToolConfirmation((props) => (
 ));
 const ToolFallbackConfirmable = withToolConfirmation(ToolFallback);
 
+function AssistantImagePart() {
+  const { part } = useAui();
+  const index =
+    part.source === "message" && part.query.type === "index"
+      ? part.query.index
+      : undefined;
+  return <MessagePartPrimitive.Image data-chat-image-part={index} />;
+}
+
 /**
  * Module scope on purpose: `MessagePrimitivePartByIndex` compares `components.tools` by
  * identity, so entries here must stay referentially stable.
  */
 const ASSISTANT_PART_COMPONENTS = {
   Text: MarkdownText,
+  Image: AssistantImagePart,
   Reasoning: Reasoning,
   ReasoningGroup: ReasoningGroup,
   Source: Sources,

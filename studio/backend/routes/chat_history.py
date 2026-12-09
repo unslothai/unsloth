@@ -42,6 +42,7 @@ from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import is_owner_context, via_api_key_context
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -218,6 +219,8 @@ class ChatThread(BaseModel):
     scheduledTaskId: Optional[str] = None
     # Server-set on rename, move or (un)archive.
     modifiedAt: Optional[int] = None
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
 
     @field_serializer("settings")
@@ -313,6 +316,9 @@ class ChatThreadPatch(BaseModel):
     updatedAt: Optional[SqliteInt] = None
     openaiCodeExecContainerId: Optional[str] = None
     anthropicCodeExecContainerId: Optional[str] = None
+    # Null wakes the chat.
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
     # Apply explicit edits, with fallback values for fields this chat has never saved.
@@ -462,6 +468,7 @@ class ChatSidebarRowsRequest(BaseModel):
     manualOrder: Optional[list[str]] = None
     limit: int = Field(default = 20, ge = 1, le = SIDEBAR_ROWS_MAX_LIMIT)
     cursor: Optional[str] = Field(default = None, max_length = 4096)
+    sleeping: bool = False
 
 
 class ChatSidebarRow(BaseModel):
@@ -479,6 +486,10 @@ class ChatSidebarRow(BaseModel):
     isScheduled: Optional[bool] = None
     threadTitles: Optional[list[str]] = None
     projectId: Optional[str] = None
+    sleepUntil: Optional[int] = None
+    sleepEvent: Optional[str] = None
+    # An awake row whose sleep ended and no client has cleared yet.
+    wokeAt: Optional[int] = None
 
 
 class ChatSidebarRowsResponse(BaseModel):
@@ -487,6 +498,8 @@ class ChatSidebarRowsResponse(BaseModel):
     hasMore: bool
     total: int
     threadPatchGuards: bool = False
+    # Advertised so a client hides Sleep on a server without it.
+    sleep: bool = False
 
 
 class ChatSidebarThreadRowsResponse(BaseModel):
@@ -895,10 +908,11 @@ def list_sidebar_rows(
             manual_order = payload.manualOrder,
             limit = payload.limit,
             cursor = payload.cursor,
+            sleeping = payload.sleeping,
         )
     except SidebarCursorError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
-    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS)
+    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS, sleep = True)
 
 
 _SIDEBAR_THREAD_ROWS_MAX = 500
@@ -1512,11 +1526,15 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         if payload.reuseExisting:
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
-                path, (device, inode) = working_folder
-                if existing.get("workingFolderIdentity") != f"{device}:{inode}":
+                path, identity = working_folder
+                stable_identity = project_working_folder_stable_identity(path, identity)
+                # Refresh device:inode too: the fallback for a failed stable probe compares against it.
+                if (
+                    stable_identity != existing.get("workingFolderStableIdentity")
+                    or existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
+                ):
                     existing = (
-                        set_chat_project_working_folder(existing["id"], path, (device, inode))
-                        or existing
+                        set_chat_project_working_folder(existing["id"], path, identity) or existing
                     )
                 return _project_out(existing)
         return _project_out(upsert_chat_project(project, working_folder = working_folder))

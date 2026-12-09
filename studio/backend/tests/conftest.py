@@ -173,6 +173,33 @@ def _plain_structlog_tracebacks():
             setattr(renderer, attr, formatter)
 
 
+@functools.lru_cache(maxsize = 1)
+def _unsloth_zoo_installed() -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("unsloth_zoo")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse = True)
+def _muon_stand_in_without_unsloth():
+    """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
+    (the Studio backend shards) importing it raises in unsloth/_gpu_init.py, the worker logs that
+    instead of building a config, and trainer tests see none. Real modules already loaded win."""
+    if "unsloth.optimizers.muon" in sys.modules or _unsloth_zoo_installed():
+        yield
+        return
+    try:
+        from ._muon_stand_in import use_muon_stand_in
+    except ImportError:
+        from _muon_stand_in import use_muon_stand_in
+    with pytest.MonkeyPatch.context() as mp:
+        use_muon_stand_in(mp)
+        yield
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     """Tests fake the host's RAM; on a Windows runner the real commit headroom would otherwise leak
@@ -203,6 +230,12 @@ def _dspark_auto_build_gate_open(request):
 def _no_vae_structural_verdict_cache(monkeypatch):
     """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
+
+
+@pytest.fixture(autouse = True)
+def _no_stored_vae_decode_plans(monkeypatch):
+    """Kept Wan decode plans persist in Studio's cache root; tests opt in with their own file."""
+    monkeypatch.setenv("UNSLOTH_VIDEO_VAE_PLAN_STORE", "0")
 
 
 def _cuda_device_info_from_the_test_torch():
@@ -679,6 +712,7 @@ _HUB_SETTINGS_ENV = (
     "HF_DATASETS_SERVER",
     "NO_PROXY",
     "no_proxy",
+    "USE_HUB_KERNELS",
 )
 
 

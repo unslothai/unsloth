@@ -18,6 +18,13 @@ import torch
 
 from core.inference import video_ltx25_qk_rope as Q
 
+
+@pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 ltx2 = pytest.importorskip("diffusers.models.transformers.transformer_ltx2")
 
 BACKEND = Path(__file__).resolve().parents[1]

@@ -40,7 +40,7 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -216,7 +216,7 @@ def _rollout(home, name, meta, lines):
 
 def test_codex_forks_share_one_rollout_scan(tmp_path, monkeypatch, studio):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     _rollout(home, "base", {"id": "base", "cwd": "/w"}, [("Hello", 1), ("Hi", 2)])
     for k in range(4):
         meta = {
@@ -231,14 +231,14 @@ def test_codex_forks_share_one_rollout_scan(tmp_path, monkeypatch, studio):
 
     assert run_import(codex.SOURCE).new_chats == 5
 
-    assert len(scans) == 2
+    assert scans.count(home) == 2
     fork = studio_db.list_chat_messages(thread_id_for(codex.SOURCE, "f0"))
     assert sorted(m["content"][0]["text"] for m in fork) == ["Fork 0", "Hello", "Hi", "Ok"]
 
 
 def test_codex_fork_base_moved_since_the_scan_is_found_again(tmp_path, monkeypatch, studio):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     base = _rollout(home, "base", {"id": "base", "cwd": "/w"}, [("Hello", 1), ("Hi", 2)])
     meta = {
         "id": "f",

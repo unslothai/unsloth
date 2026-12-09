@@ -134,11 +134,22 @@ def _modes_active():
                 return True
         except Exception:
             return True
+    try:
+        # vmap / grad / functionalize: wrapped tensors have no real data_ptr, so no raw-pointer launch
+        level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
+        if level is not None and level() is not None:
+            return True
+        if torch.jit.is_tracing():
+            return True
+    except Exception:
+        return True
     length = getattr(torch._C, "_len_torch_function_stack", None)
     at = getattr(torch._C, "_get_function_stack_at", None)
     try:
         n = length() if length is not None else 0
-        if n and at is None:
+        if not n:
+            return False
+        if at is None:
             return True
         from torch.utils._device import DeviceContext
 
@@ -427,6 +438,7 @@ def _multi_tensor_step(
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
             plan.launch(group_scalars)
+            kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
             plans.clear()
@@ -474,8 +486,10 @@ def _overlapping(params):
 
 
 def _state_ids(st):
+    # address too: Tensor.set_ / `.data =` keep the object but move the memory the plan points at
     return tuple(
-        id(st.get(k)) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+        (id(t), t.data_ptr() if torch.is_tensor(t) else None)
+        for t in (st.get(k) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2"))
     )
 
 
@@ -699,6 +713,16 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
+        if any(
+            _unsupported(c)
+            for d in (self.mng.index2config, self.mng.pid2config)
+            for c in d.values()
+        ):
+            # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is not None:
+                        _refuse_unsupported(self.get_config(gindex, pindex, group))
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):
@@ -894,6 +918,7 @@ class Optimizer2State(Optimizer8bit):
             if not state[key].is_contiguous():
                 state[key] = _flat_state(state[key], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         if self.optimizer_name == "ademamix":
             state["step"] += 1
@@ -1119,6 +1144,7 @@ class Optimizer1State(Optimizer8bit):
         if not state["state1"].is_contiguous():
             state["state1"] = _flat_state(state["state1"], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         state["step"] += 1
         step = state["step"]
@@ -1148,6 +1174,18 @@ class Optimizer1State(Optimizer8bit):
             )  # fmt: skip
         else:
             lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
+
+
+def _unsupported(config):
+    return config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False)
+
+
+def _refuse_unsupported(config):
+    if _unsupported(config):
+        raise ValueError(
+            "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
+            "supports max_unorm=0.0, skip_zeros=False (also as a per-parameter override)."
+        )
 
 
 _NOTICED = set()
