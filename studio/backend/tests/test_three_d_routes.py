@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Image-to-3D routes and engine helpers: spec shape, error mapping, GLB assembly.
+
+Everything here runs without torch extras, without the SF3D weights and without a GPU:
+the heavy imports live inside engine functions, so only the pure helpers and the route
+wiring are exercised. The fake engine covers the ThreeDError to HTTP-status mapping.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import core.inference.three_d as three_d
+import routes.three_d as three_d_routes
+from auth.authentication import get_current_subject
+from routes import three_d_router
+from utils.third_party_source import SF3D_SOURCE
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _png_bytes() -> bytes:
+    Image = pytest.importorskip("PIL.Image")
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), "white").save(buf, format = "PNG")
+    return buf.getvalue()
+
+
+def _client() -> TestClient:
+    app = FastAPI()
+    app.include_router(three_d_routes.router)
+    app.dependency_overrides[get_current_subject] = lambda: "test-subject"
+    return TestClient(app)
+
+
+class _FakeEngine:
+    """Stands in for the real engine; raises whatever the test told it to raise."""
+
+    def __init__(self, result: bytes = b"", error: Exception | None = None) -> None:
+        self._result = result
+        self._error = error
+        self.calls: list = []
+
+    def generate_glb(self, image, hf_token = None) -> bytes:
+        self.calls.append((image, hf_token))
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+def test_sf3d_source_spec_shape() -> None:
+    assert SF3D_SOURCE.package == "sf3d"
+    assert re.fullmatch(r"[0-9a-f]{40}", SF3D_SOURCE.revision)
+    assert SF3D_SOURCE.archive_url is not None
+    assert SF3D_SOURCE.revision in SF3D_SOURCE.archive_url
+    assert SF3D_SOURCE.required_files, "required_files must not be empty"
+    for relative in SF3D_SOURCE.required_files:
+        assert relative.startswith("sf3d/"), relative
+    assert _SHA256_RE.fullmatch(SF3D_SOURCE.source_tree_digest or "")
+    assert _SHA256_RE.fullmatch(SF3D_SOURCE.runtime_tree_digest or "")
+    assert SF3D_SOURCE.generated_files == (("sf3d/__init__.py", ""),)
+
+
+def test_dependency_remedy_names_every_missing_package() -> None:
+    missing = [("trimesh", "trimesh", "mesh"), ("rembg", "rembg", "background removal")]
+    remedy = three_d.three_d_dependency_remedy(missing)
+    assert remedy == "pip install trimesh rembg"
+
+
+def test_missing_dependencies_entries_are_triples() -> None:
+    missing = three_d.missing_three_d_dependencies()
+    assert isinstance(missing, list)
+    for entry in missing:
+        assert len(entry) == 3
+        assert all(isinstance(part, str) and part for part in entry)
+
+
+def test_tets_gate_rejects_unshipped_resolutions(tmp_path) -> None:
+    runtime = tmp_path / "runtime-v1"
+    runtime.mkdir()
+    with pytest.raises(three_d.ThreeDSetupError) as caught:
+        three_d._tets_override_path(runtime, 128)
+    assert str(three_d.SF3D_TETS_RESOLUTION) in str(caught.value)
+
+
+def test_tets_cache_hit_skips_download(tmp_path, monkeypatch) -> None:
+    runtime = tmp_path / "runtime-v1"
+    runtime.mkdir()
+    tets_dir = tmp_path / "tets"
+    tets_dir.mkdir()
+    payload = b"fake tets grid"
+    (tets_dir / f"{three_d.SF3D_TETS_RESOLUTION}_tets.npz").write_bytes(payload)
+    monkeypatch.setattr(three_d, "SF3D_TETS_SHA256", hashlib.sha256(payload).hexdigest())
+
+    def _fail_download(*args, **kwargs):
+        raise AssertionError("the verified cache hit must not download")
+
+    monkeypatch.setattr("urllib.request.urlretrieve", _fail_download)
+    path = three_d._tets_override_path(runtime, three_d.SF3D_TETS_RESOLUTION)
+    assert path == tets_dir / f"{three_d.SF3D_TETS_RESOLUTION}_tets.npz"
+
+
+def test_router_is_exported_with_expected_paths() -> None:
+    paths = {route.path for route in three_d_router.routes}
+    assert paths == {"/three-d/status", "/three-d/generate"}
+
+
+def test_status_route_reports_engine_state() -> None:
+    response = _client().get("/three-d/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model"] == three_d.SF3D_REPOSITORY
+    assert body["loaded"] is False
+    assert isinstance(body["missing_dependencies"], list)
+
+
+def test_generate_rejects_empty_upload() -> None:
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", b"", "image/png")}
+    )
+    assert response.status_code == 400
+    assert "empty" in response.json()["detail"].lower()
+
+
+def test_generate_rejects_non_image() -> None:
+    response = _client().post(
+        "/three-d/generate",
+        files = {"file": ("a.png", b"this is not an image", "image/png")},
+    )
+    assert response.status_code == 400
+    assert "image" in response.json()["detail"].lower()
+
+
+def test_generate_rejects_oversized_upload(monkeypatch) -> None:
+    monkeypatch.setattr(three_d_routes, "THREE_D_INPUT_IMAGE_MAX_BYTES", 8)
+    response = _client().post(
+        "/three-d/generate",
+        files = {"file": ("a.png", b"x" * 32, "image/png")},
+    )
+    assert response.status_code == 400
+    assert "too large" in response.json()["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (three_d.ThreeDSetupError("setup"), 503),
+        (three_d.ThreeDModelAccessError("gated"), 403),
+        (three_d.ThreeDGenerationError("empty mesh"), 422),
+    ],
+)
+def test_generate_maps_engine_errors(monkeypatch, error, status) -> None:
+    fake = _FakeEngine(error = error)
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == status
+    assert response.json()["detail"] == error.detail
+
+
+def test_generate_returns_glb_bytes(monkeypatch) -> None:
+    payload = b"glTF" + b"\x00" * 20
+    fake = _FakeEngine(result = payload)
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "model/gltf-binary"
+    assert response.headers["content-disposition"] == 'attachment; filename="mesh.glb"'
+    assert response.content == payload
+
+
+def test_build_colored_glb_roundtrip() -> None:
+    trimesh = pytest.importorskip("trimesh")
+    import numpy as np
+
+    vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    faces = np.array([[0, 2, 1], [0, 1, 3], [0, 2, 3], [1, 2, 3]])
+    colors = np.array(
+        [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], dtype = np.uint8
+    )
+
+    data = three_d.build_colored_glb(vertices, faces, colors)
+    assert data[:4] == b"glTF"
+
+    reloaded = trimesh.load(io.BytesIO(data), file_type = "glb", force = "mesh")
+    assert reloaded.vertices.shape[0] == 4
+    assert reloaded.faces.shape[0] == 4
+    assert reloaded.visual.vertex_colors is not None
