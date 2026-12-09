@@ -234,7 +234,7 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
             except Exception:  # noqa: BLE001 - a diagnostic may never fail a load
                 pass
         return (SDPA_MATH,)
-    available = _run_rocm_sdpa_children(device, dtype)
+    available = _rocm_sdpa_children_stored(device, dtype)
     if available:
         _ROCM_PROBE_INCOMPLETE.pop(key, None)
         _ROCM_PROBE_FORCED_MATH.discard(key)
@@ -262,6 +262,62 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
                 return (SDPA_MATH,)
             except Exception:  # noqa: BLE001 - a diagnostic may never fail a load
                 pass
+    return available
+
+
+_SDPA_CHILD_SOURCES = ("diffusion_attention.py", "rocm_sdpa_probe.py")
+_SDPA_CHILD_STORE: list = []  # [Namespace or None]
+# Namespace tables are not thread-safe and two dtypes may probe one card at once; never held across the children.
+_SDPA_CHILD_STORE_LOCK = threading.Lock()
+
+
+def _sdpa_child_store() -> Any:
+    if not _SDPA_CHILD_STORE:
+        try:
+            from .diffusion_probe_cache import Namespace
+            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+        except Exception:  # noqa: BLE001
+            _SDPA_CHILD_STORE.append(None)
+    return _SDPA_CHILD_STORE[0]
+
+
+def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
+    """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
+    source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
+    arch = _rocm_device_arch(device)
+    slot = (
+        f"{arch}:{str(dtype).removeprefix('torch.')}:experimental={int(_rocm_children_experimental(device))}"
+        if arch
+        else None
+    )
+    with _SDPA_CHILD_STORE_LOCK:
+        ns = _sdpa_child_store() if slot else None
+        try:
+            hit = None if ns is None else ns.get(str(device), slot)
+        except Exception:  # noqa: BLE001
+            hit = None
+    if ns is not None:
+        known = (SDPA_MATH, SDPA_FLASH, SDPA_MEM_EFFICIENT)
+        if (
+            isinstance(hit, list)
+            and hit
+            and hit[0] == SDPA_MATH
+            and all(isinstance(name, str) and name in known for name in hit)
+        ):
+            _module_logger().info(
+                "diffusion.attention: ROCm SDPA kernels on %s (%s) from the probe cache: %s",
+                device,
+                str(dtype),
+                ", ".join(hit),
+            )
+            return tuple(hit)
+    available = _run_rocm_sdpa_children(device, dtype)
+    if available and ns is not None:
+        try:
+            with _SDPA_CHILD_STORE_LOCK:
+                ns.put(str(device), slot, list(available))
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            pass
     return available
 
 

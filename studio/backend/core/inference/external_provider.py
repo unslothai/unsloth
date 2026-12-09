@@ -33,7 +33,12 @@ from core.inference.openai_responses_shared import (
     responses_usage_to_chat,
     response_event_type,
 )
-from core.inference.sse_control_frames import sanitize_provider_sse_line
+from core.inference.sse_control_frames import (
+    is_sse_error,
+    sanitize_provider_sse_line,
+    PEER_UI_FRAME_TYPES,
+    UI_EVENTS_HEADER,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.openai_realtime_speech import (
     create_openai_realtime_speech,
@@ -50,11 +55,12 @@ from models.providers import (
 _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom", "lemonade"})
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
-CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
+CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
 
 # Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
     {
+        "unsloth_studio",
         "vllm",
         "llama_cpp",
         "ollama",
@@ -1788,6 +1794,10 @@ class ExternalProviderClient:
                 return True
         return info.get("openai_compatible", True)
 
+    def _peer_reports_generation(self) -> bool:
+        from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+        return self.provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
+
     @property
     def folds_unseen_reasoning(self) -> bool:
         """Usage counts hidden or summarized thinking with no reasoning split (Anthropic, Copilot)."""
@@ -2152,12 +2162,29 @@ class ExternalProviderClient:
             model,
         )
 
+        peer_reports_generation = self._peer_reports_generation()
+        headers = self._chat_headers(thread_id)
+        if peer_reports_generation:
+            headers[UI_EVENTS_HEADER] = "1"
+            if not tools:
+                # A peer launched with --enable-tools overrides the flag, not an empty allow-list.
+                body["enable_tools"] = False
+                body["enabled_tools"] = []
+            # With a catalog, leave enable_tools unset so the catalog still reaches the peer.
+            for field, value in (
+                ("enable_thinking", enable_thinking),
+                ("reasoning_effort", reasoning_effort),
+                ("preserve_thinking", preserve_thinking),
+            ):
+                if value is not None:
+                    body[field] = value
+
         try:
             async with _stream_post_with_compat_fallbacks(
                 _loopback_http_client if getattr(self, "_managed_loopback", False) else _client(),
                 url,
                 body,
-                headers = self._chat_headers(thread_id),
+                headers = headers,
                 timeout = self._stream_timeout_for(read_timeout),
             ) as response:
                 if response.status_code != 200:
@@ -2243,13 +2270,15 @@ class ExternalProviderClient:
                         }
                     )
 
-                def _build_web_search_tool_end() -> str:
+                def _build_web_search_tool_end(*, interrupted: bool = False) -> str:
                     blocks: list[str] = []
                     for cit in web_search_citations:
                         line = f"Title: {cit['title']}\nURL: {cit['url']}"
                         if cit.get("snippet"):
                             line += f"\nSnippet: {cit['snippet']}"
                         blocks.append(line)
+                    if interrupted:
+                        blocks.append("(search interrupted by provider error)")
                     return _emit_synthetic_tool_event(
                         {
                             "type": "tool_end",
@@ -2296,13 +2325,17 @@ class ExternalProviderClient:
                                     parsed = None
                                 if isinstance(parsed, dict):
                                     # Mid-stream error event: OpenRouter returns 200 then surfaces the failure as an SSE error event.
-                                    if "error" in parsed:
+                                    error = parsed.get("error")
+                                    if is_sse_error(error):
                                         event_counts["error"] = event_counts.get("error", 0) + 1
                                         logger.warning(
                                             "%s SSE error event: %s",
                                             self.provider_type,
-                                            parsed.get("error"),
+                                            error,
                                         )
+                                        if web_search_tool_started and not web_search_tool_ended:
+                                            web_search_tool_ended = True
+                                            yield _build_web_search_tool_end(interrupted = True)
                                     else:
                                         event_counts["delta"] = event_counts.get("delta", 0) + 1
                                     # Latch the first non-empty chunk `model` (the router-picked model) so logs and proxy callers see it.
@@ -2331,7 +2364,12 @@ class ExternalProviderClient:
                             else:
                                 line = _with_fastflowlm_timings(line)
                         # Strip Unsloth's UI control frames so an echoing endpoint cannot forge a tool card.
-                        relayed = sanitize_provider_sse_line(line)
+                        relayed = sanitize_provider_sse_line(
+                            line,
+                            allow_types = PEER_UI_FRAME_TYPES
+                            if peer_reports_generation
+                            else frozenset(),
+                        )
                         if relayed is None:
                             continue
                         yield relayed
@@ -6639,14 +6677,14 @@ class ExternalProviderClient:
                                 return _extract_reasoning_text(payload.get("text"))
                         return ""
 
-                    def _chunk_with_text(text: str) -> str:
+                    def _chunk_with_text(text: str, field: str = "content") -> str:
                         chunk = {
                             "id": completion_id,
                             "object": "chat.completion.chunk",
                             "choices": [
                                 {
                                     "index": 0,
-                                    "delta": {"content": text},
+                                    "delta": {field: text},
                                     "finish_reason": None,
                                 }
                             ],
@@ -6759,7 +6797,7 @@ class ExternalProviderClient:
                                     if reasoning_open:
                                         yield _chunk_with_text("</think>")
                                         reasoning_open = False
-                                    yield _chunk_with_text(refusal_delta)
+                                    yield _chunk_with_text(refusal_delta, "refusal")
 
                             elif event_type == "response.output_text.annotation.added":
                                 ann = event.get("annotation")

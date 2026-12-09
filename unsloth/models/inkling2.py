@@ -22,6 +22,8 @@ __all__ = [
     "inkling2_owns_modelopt_quantization",
     "drop_inkling2_quantization_config",
     "register_inkling2_expert_dequantization",
+    "inkling2_expert_dequantization_available",
+    "raise_if_inkling2_unsupported",
     "patch_inkling2_model",
     "checkpoint_inkling2_message_inputs",
     "inkling2_lora_target_modules",
@@ -830,6 +832,27 @@ def _has_dequant_op(transform) -> bool:
         type(op).__name__ == "Inkling2LoopDequantizeExperts"
         for op in getattr(transform, "operations", ())
     )
+
+
+def inkling2_expert_dequantization_available() -> bool:
+    """True when transformers ships the dequantizing expert converters of ``inkling2_loop_text`` (5.24 onwards).
+    Probed, not version-gated: dev builds report a version above the release whether or not they carry them."""
+    try:
+        from transformers import conversion_mapping as cm
+        loop_text = cm.get_checkpoint_conversion_mapping("inkling2_loop_text")
+    except Exception:
+        return False
+    dequant = [t for t in loop_text or () if _is_expert_transform(t)]
+    return len(dequant) == 2 and all(_has_dequant_op(t) for t in dequant)
+
+
+def raise_if_inkling2_unsupported() -> None:
+    """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
+    if inkling2_expert_dequantization_available():
+        return
+    from ._transformers_minimum import transformers_minimum_error
+
+    raise transformers_minimum_error("Inkling 2", "5.24.0")
 
 
 def register_inkling2_expert_dequantization() -> bool:

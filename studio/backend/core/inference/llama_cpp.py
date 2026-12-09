@@ -21,6 +21,7 @@ import ctypes
 import errno
 import functools
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -74,9 +75,11 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
     prompt_budget,
+    compact_completed_tool_arguments,
     compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
+    _last_index_with_call,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -793,6 +796,22 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
     """True when llama-server reported a lost GPU device (500 body or SSE error, #11453)."""
     text = str(exc)
     return any(marker in text for marker in _GPU_DEVICE_LOST_MARKERS)
+
+
+class _SinceEpochCancelEvent:
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
+
+    __slots__ = ("_backend", "_epoch", "_request")
+
+    def __init__(self, backend, epoch: int, request: Optional[threading.Event]):
+        self._backend = backend
+        self._epoch = epoch
+        self._request = request
+
+    def is_set(self) -> bool:
+        if self._request is not None and self._request.is_set():
+            return True
+        return self._backend._unload_epoch != self._epoch and self._backend._cancel_event.is_set()
 
 
 class _CombinedCancelEvent:
@@ -1731,6 +1750,12 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     """The extra-trim share this request's rolling fit actually used."""
     ratio = clamp_compaction_headroom_ratio(compaction_headroom_ratio)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+
+
+def _message_with_call(messages: list[dict], call_id: str, current: dict) -> dict:
+    """The live assistant message carrying `call_id` once a compaction rebuilt it; else `current`."""
+    index = _last_index_with_call(messages, call_id) if call_id else -1
+    return messages[index] if index >= 0 else current
 
 
 def _compaction_change_note(
@@ -3458,29 +3483,45 @@ def _extract_model_size_b(model_id: str):
 # Ordered weakest -> strongest. Must stay in sync with REASONING_EFFORT_SCALE in
 # studio/frontend/src/features/chat/provider-capabilities.ts.
 _REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
 # Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
 
 
-def _extract_reasoning_effort_levels(chat_template: str) -> list:
+def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFFORT_SCALE) -> list:
     """Reports only the levels the template quotes, in canonical order, not the whole scale."""
     return [
-        level
-        for level in _REASONING_EFFORT_SCALE
-        if f"'{level}'" in chat_template or f'"{level}"' in chat_template
+        level for level in levels if f"'{level}'" in chat_template or f'"{level}"' in chat_template
     ]
 
 
 # Only a validation guard: a plain membership branch can group levels or reject the ones it names.
 _REASONING_EFFORT_ALLOWLIST_RE = re.compile(
-    r"\{%-?\s*if\s+reasoning_effort\s+not\s+in\s+\[([^\]]*)\]\s*-?%\}\s*\{\{-?\s*raise_exception\("
+    r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
+    r"reasoning_effort\s+not\s+in\s+(?:\[([^\]]*)\]|\(([^)]*)\))\s*-?%\}\s*"
+    r"(?:\{%-?\s*if\s+reasoning_effort\s+is\s+none\s*-?%\}\s*)?"
+    r"\{\{-?\s*raise_exception\("
 )
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
     match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
-    return _extract_reasoning_effort_levels(match.group(1)) if match else []
+    levels = (match.group(1) or match.group(2) or "") if match else ""
+    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
+    return _extract_reasoning_effort_levels(levels, scale)
+
+
+def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
+    allowed = _reasoning_effort_allowlist(chat_template or "")
+    if "none" in allowed:
+        return None
+    return next((level for level in _TEMPLATE_OFF_EFFORT_ALIASES if level in allowed), None)
+
+
+def reasoning_effort_is_off(effort) -> bool:
+    effort = effort.strip().lower() if isinstance(effort, str) else effort
+    return not isinstance(effort, bool) and effort in ("none", 0, *_TEMPLATE_OFF_EFFORT_ALIASES)
 
 
 # Log each substitution once per (levels, requested) pair.
@@ -3510,11 +3551,14 @@ def _fit_reasoning_effort_to_template(
 ):
     """A level the template's raising allowlist rejects becomes one it accepts, so the render cannot fail."""
     allowed = _reasoning_effort_allowlist(chat_template or "")
+    effort_off = reasoning_effort_is_off(effort)
+    if thinking_off or (effort_off and effort not in allowed):
+        for level in (*_TEMPLATE_OFF_EFFORT_ALIASES, "none"):
+            if level in allowed:
+                return level
     if not allowed or effort in allowed:
         return effort
-    if thinking_off and "none" in allowed:
-        return "none"
-    return _clamp_reasoning_effort_to_levels(effort, allowed) or effort
+    return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
 
 
 def _thinking_off_effort(chat_template: Optional[str]) -> str:
@@ -3624,6 +3668,7 @@ def detect_reasoning_flags(
         flags["reasoning_style"] = "reasoning_effort"
         scanned = _extract_reasoning_effort_levels(tpl)
         allowed = _reasoning_effort_allowlist(tpl)
+        allowed = [level for level in allowed if level not in _TEMPLATE_OFF_EFFORT_ALIASES]
         if any(level != "none" for level in allowed):
             flags["reasoning_effort_levels"] = allowed
         elif "low" in scanned and "high" in scanned:
@@ -6260,6 +6305,40 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+# nvcc stamps every fatbin it builds with this line, prebuilt or source build alike.
+_CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
+
+
+@functools.lru_cache(maxsize = 16)
+def _lib_cuda_toolkit(path: str, _mtime_ns: int, _size: int) -> Optional[tuple[int, int]]:
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
+            match = _CUDA_TOOLKIT_STAMP_RE.search(data)
+            return (int(match.group(1)), int(match.group(2))) if match else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
+    """CUDA toolkit (major, minor) the ggml CUDA library beside llama-server was built with; None if unknown."""
+    for pattern in _GGML_GPU_LIB_GLOBS["cuda"]:
+        try:
+            candidates = sorted(lib_dir.glob(pattern))
+        except OSError:
+            continue
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+                st = resolved.stat()
+            except OSError:
+                continue
+            if resolved.is_file():
+                found = _lib_cuda_toolkit(str(resolved), st.st_mtime_ns, st.st_size)
+                if found is not None:
+                    return found
+    return None
+
+
 def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
     """Whether the ggml CUDA / HIP library beside llama-server has the quantized banded kernel; fails closed."""
     return _lib_dir_matches(
@@ -6278,6 +6357,28 @@ def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
     return all(
         _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, marker) for marker in _INKLING2_BANDED_POS_RES
     )
+
+
+def _llama_lib_reuses_pageable_moe_cache(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether libllama beside ``binary`` copies cached experts for prompt micro-batches when the
+    host experts are pageable (_MOE_CACHE_PAGEABLE_ENV), and the launch env does not turn that
+    off; fails closed."""
+    if not binary:
+        return False
+    raw = str((os.environ if env is None else env).get(_MOE_CACHE_PROMPT_REUSE_ENV) or "").strip()
+    if raw:
+        # llama.cpp reads it with atoi: only a value that parses to 0 turns the reuse off.
+        match = re.match(r"[+-]?\d+", raw)
+        if match and int(match.group(0)) == 0:
+            return False
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_PROMPT_REUSE_RE
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable lib dir is "not known"
+        return False
 
 
 class _Inkling2BandedSupport(NamedTuple):
@@ -6753,9 +6854,9 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
 # RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
 # (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
-# (3090 1.16-1.22, 4090 1.13-1.14, 5060 Ti 1.10-1.13); the integrated RTX Spark peaks at 5. Studio's MTP rule gave 2.
+# The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
 # Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
-_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5}
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 
@@ -8996,10 +9097,34 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
+# The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
+# build, or on a CUDA build that cannot map them (toolkit before 12.8, or RAM too short for llama.cpp
+# to copy them into host memory). A prompt micro-batch then reuses the cache only on a libllama with
+# the prompt reuse change (LLAMA_MOE_CACHE_PROMPT_REUSE); older builds re-upload every routed expert
+# of every prompt micro-batch. R9700 ROCm, Qwen4-35B-A3B UD-Q4_K_XL, 30 GB RAM, Studio's mmap plan:
+# no cache 16K prompt 10.2 s, decode 33.9 tok/s; + cache, reuse build 7.0 s, 64.6 tok/s;
+# + cache, older build 12.7 s. "on" admits it on any build, "off" never, else auto (reuse builds).
+_MOE_CACHE_PAGEABLE_ENV = "UNSLOTH_MOE_CACHE_PAGEABLE"
+# Only a libllama with the reuse change reads this variable (=0 turns the change off again).
+_MOE_CACHE_PROMPT_REUSE_ENV = "LLAMA_MOE_CACHE_PROMPT_REUSE"
+_MOE_CACHE_PROMPT_REUSE_RE = re.compile(rb"LLAMA_MOE_CACHE_PROMPT_REUSE\x00")
+# llama.cpp copies memory-mapped experts into host memory for the device lookup only when they plus
+# max(2 GiB, 1/16 of them) fit the available RAM (llama-moe-cache.cpp materialize_mapped).
+_MOE_CACHE_MATERIALIZE_MIN_MARGIN = 2 * 1024**3
+# cudaMemcpyBatchAsync (CUDA 12.8) is what lets mapped host memory join the batched copy.
+_CUDA_BATCH_COPY_TOOLKIT = (12, 8)
+# =0 on either leaves the mapped experts pageable on CUDA too (no device lookup, or no host copy).
+_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", "LLAMA_MOE_CACHE_MATERIALIZE")
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
+# Default serving slots for a MoE whose weights do not fit the discrete GPUs (experts spill to host RAM).
+# At 2 slots one chat decodes and prefills as fast as at 4 (Qwen4-35B-A3B with MTP, DFlash2 or no
+# drafter, gemma-4-26B-A4B with MTP; RTX 5060 Ti 16 GB and RTX 4090 24 GB) and Qwen4 gets 12-19% more
+# context; 1 slot lost 4-32% on two concurrent chats. "off" keeps the requested count; a number sets it.
+_MOE_SPILL_SLOTS_ENV = "UNSLOTH_MOE_SPILL_SLOTS"
+_MOE_SPILL_DEFAULT_SLOTS = 2
 _MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
 _MOE_SWITCH_OFF = frozenset({"0", "off", "false", "no", "never"})
 
@@ -9138,6 +9263,11 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
+# Fewer decode threads than this and a spilled head's verify rows cost more host expert work than the drafts save.
+# MTP n1 vs no drafting, Qwen4-35B-A3B UD-Q4_K_XL, Studio's 16 GB plan with the expert cache: Kaggle T4 (2 threads)
+# -7% d0 / -12% 16K; RTX 5060 Ti on an EPYC host +8% / -2% at 23 threads, -3% / -11% held to 2. DFlash2 n3 did not
+# move with the thread count there (+26% / +8% at both), so only embedded MTP stands down.
+_SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
 def _moe_cache_share_admits(
@@ -9176,6 +9306,39 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     else:
         floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
     return resident_share is not None and resident_share < floor
+
+
+def _spill_mtp_host_too_weak(
+    resident_share: Optional[float], decode_threads: Optional[int]
+) -> bool:
+    """Whether the host has too few decode threads for a spilled MoE head to draft; unpriceable = no."""
+    return (
+        resident_share is not None
+        and resident_share < 1.0
+        and decode_threads is not None
+        and decode_threads < _SPILLED_MOE_MTP_MIN_DECODE_THREADS
+    )
+
+
+def _moe_spill_default_slots(
+    n_parallel: int,
+    resident_share: Optional[float],
+    *,
+    slots_from_default: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """The slot count for a default-slot MoE load whose routed experts spill (``resident_share``, the
+    share of the weights the GPUs hold, below 1), or None to keep ``n_parallel``. An unpriceable share
+    keeps it unless the switch is "on"."""
+    raw = str((os.environ if env is None else env).get(_MOE_SPILL_SLOTS_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    target = int(raw) if raw.isdigit() and int(raw) >= 1 else _MOE_SPILL_DEFAULT_SLOTS
+    if not slots_from_default or n_parallel <= target:
+        return None
+    if resident_share is None:
+        return target if raw in _MOE_SWITCH_ON and not raw.isdigit() else None
+    return target if resident_share < 1.0 else None
 
 
 def _moe_spill_raise_keeps_experts(
@@ -11898,7 +12061,7 @@ class LlamaCppBackend:
         if self._supports_reasoning and not self._reasoning_always_on:
             if self._reasoning_style == "enable_thinking_effort":
                 # GLM-5.2 style: effort only matters while thinking is on; never coerce off into 'low'.
-                thinking_off = enable_thinking is False or reasoning_effort == "none"
+                thinking_off = enable_thinking is False or reasoning_effort_is_off(reasoning_effort)
                 # Clamp unsupported levels to avoid template defaults or errors.
                 effort = (
                     None
@@ -11916,17 +12079,18 @@ class LlamaCppBackend:
                             f"template {list(self._reasoning_effort_levels)}; using '{effort}'"
                         )
                 # A named effort implies thinking on, else the template defaults it off.
-                if enable_thinking is not None or reasoning_effort == "none" or effort is not None:
+                if enable_thinking is not None or thinking_off or effort is not None:
                     kwargs["enable_thinking"] = not thinking_off
+                if thinking_off and (off := _template_off_alias(_rendered_chat_template(self))):
+                    effort = off
                 if effort is not None:
                     kwargs["reasoning_effort"] = effort
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
                 reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
-                if reasoning_effort in ("none", "low", "medium", "high") or (
-                    reasoning_effort in _levels
-                ):
+                basic = ("none", "low", "medium", "high")
+                if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
@@ -13861,6 +14025,10 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        kind = self._mtp_draft_gpu_backend(binary)
+        return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -19964,9 +20132,10 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]] = None,
         env: Optional[Mapping[str, str]] = None,
         lazy_read_bytes: int = 0,
-        announce: bool = True,
+        announce: Optional[bool] = True,
     ) -> Optional[str]:
         """``"none"`` when the fit proves the load needs no demand paging, else None.
+        ``announce`` None is the launch's own pricing with the log deferred to its caller.
 
         mmap exists to demand-page a footprint the machine cannot hold, and llama.cpp
         builds its async pinned-buffer upload path ONLY when mmap is off
@@ -21899,6 +22068,75 @@ class LlamaCppBackend:
         if arch != _MOE_CACHE_ANY_SPILL_ARCH or self._is_qwen4_model(model_path):
             return False
         return self._moe_cache_all_moe(model_path)
+
+    @staticmethod
+    def _cuda_mapped_experts_stay_pageable(
+        binary: Optional[str],
+        host_expert_bytes: int,
+        avail_bytes: Optional[int],
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether a CUDA build leaves memory-mapped routed experts pageable, so prompt micro-batches
+        cannot take them in the batched copy: a toolkit before 12.8, the device lookup or its copy
+        into host memory turned off, or RAM too short for llama.cpp to make that copy. Unknown
+        answers False (the plan measured on CUDA)."""
+        view = os.environ if env is None else env
+        for name in _MOE_CACHE_MAPPING_ENVS:
+            match = re.match(r"[+-]?\d+", str(view.get(name) or "").strip())
+            if match and int(match.group(0)) == 0:
+                return True
+        try:
+            toolkit = _ggml_cuda_toolkit(
+                _llama_lib_dir(binary or LlamaCppBackend._find_llama_server_binary())
+            )
+        except Exception as e:  # noqa: BLE001 -- unknown toolkit: judge RAM alone
+            logger.debug(f"CUDA toolkit probe failed: {e}")
+            toolkit = None
+        if toolkit is not None and toolkit < _CUDA_BATCH_COPY_TOOLKIT:
+            return True
+        need = max(0, int(host_expert_bytes or 0))
+        if not need or avail_bytes is None:
+            return False
+        return need + max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, need // 16) > avail_bytes
+
+    def _moe_cache_pageable_admits(
+        self,
+        binary: Optional[str],
+        *,
+        rocm: bool,
+        is_vulkan_backend: bool,
+        host_expert_bytes: int,
+        growth_bytes: int,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether the expert cache may ride a memory-mapped load (_MOE_CACHE_PAGEABLE_ENV): always
+        where the experts get mapped for the batched copy, else only on a prompt reuse build.
+        Vulkan, Metal and other non-CUDA builds keep their plan (no batched device copy there)."""
+        if is_vulkan_backend:
+            return True
+        if not rocm:
+            from utils.hardware import is_apple_silicon
+
+            try:
+                backends = LlamaCppBackend._installed_ggml_backends(binary)
+            except Exception:  # noqa: BLE001 -- unknown build: judged as CUDA, as the plan was
+                backends = frozenset()
+            if is_apple_silicon() or (backends and "cuda" not in backends):
+                return True
+            avail = self._available_system_memory_mib()
+            avail_bytes = (
+                None if avail is None else max(0, int(avail) * 1024 * 1024 - max(0, growth_bytes))
+            )
+            if not LlamaCppBackend._cuda_mapped_experts_stay_pageable(
+                binary, host_expert_bytes, avail_bytes, env
+            ):
+                return True
+        switch = _moe_switch(_MOE_CACHE_PAGEABLE_ENV)
+        if switch != "auto":
+            return switch == "on"
+        return _llama_lib_reuses_pageable_moe_cache(
+            binary or LlamaCppBackend._find_llama_server_binary(), env
+        )
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
@@ -29234,6 +29472,7 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        _load_entry_epoch = self._unload_epoch
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -29266,7 +29505,8 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
-                    cancel_event = download_cancel_event,
+                    # Not download_cancel_event: the clear below has not consumed a prior unload yet.
+                    cancel_event = _SinceEpochCancelEvent(self, _load_entry_epoch, load_cancel_event),
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
@@ -31178,7 +31418,7 @@ class LlamaCppBackend:
                             if _mtp_effective == "dspark"
                             else _dflash_default_draft_n_max(
                                 mtp_draft_path,
-                                backend = self._mtp_draft_gpu_backend(binary),
+                                backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
@@ -32573,6 +32813,74 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+                    # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
+                    # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
+                    # walk so the plan is the one Studio makes for that count; a chosen count stays.
+                    _spill_slots = None
+                    _spill_budget_mib = sum(
+                        max(0.0, _gpu_usable(g, _pin_fraction))
+                        for g in gpus
+                        if total_by_idx.get(g[0], 0) > 0
+                    )
+                    if (
+                        self.n_moe_layers > 0
+                        and n_parallel > 1
+                        and gpus
+                        and gpu_memory_mode != "manual"
+                        and not intent.cpu_fallback
+                        and not tensor_parallel
+                        and not _device_selection_is_cpu(extra_args, os.environ)
+                        and not _extra_args_set_any_flag(extra_args, _MOE_CACHE_USER_OWNED_FLAGS)
+                        and intent.n_parallel_from_default
+                        and _extra_args_n_parallel(extra_args, env = {}) is None
+                        and _spill_budget_mib > 0
+                        and self._discrete_gpu_for_expert_spill(
+                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        )
+                    ):
+                        _spill_slots = _moe_spill_default_slots(
+                            n_parallel,
+                            min(1.0, _spill_budget_mib * 1024 * 1024 / max(1, model_size_fit)),
+                            slots_from_default = True,
+                        )
+                    if _spill_slots is not None:
+                        logger.info(
+                            "Auto: serving slots reduced %d -> %d; the MoE experts spill to host "
+                            "RAM, where more slots only take VRAM from the expert cache and "
+                            "context. Set Parallel Slots to keep %d (%s=off).",
+                            n_parallel,
+                            _spill_slots,
+                            n_parallel,
+                            _MOE_SPILL_SLOTS_ENV,
+                        )
+                        if _host_ram_slots_asked is None:
+                            _host_ram_slots_asked = n_parallel
+                        n_parallel = _spill_slots  # allow-slot-clamp: MoE experts spill to host RAM
+                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                        _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
+                        _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                            n_ubatch = _effective_ubatch,
+                            n_parallel = n_parallel,
+                            per_device_tensor = True,
+                        ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                        planned_kv_unified = _kv_unified_from_args(
+                            extra_args,
+                            default = n_parallel > 1
+                            and server_caps.get("supports_kv_unified", False),
+                        )
+                        if mtp_overhead_fn is not None:
+                            # Its defaults were bound at the requested count.
+                            _spill_mtp_kw = {"_np": n_parallel, "_n_ubatch": _effective_ubatch}
+                            if "_kv_unified" in inspect.signature(mtp_overhead_fn).parameters:
+                                _spill_mtp_kw["_kv_unified"] = planned_kv_unified
+                            mtp_overhead_fn = functools.partial(mtp_overhead_fn, **_spill_mtp_kw)
+                        model_size_fit = (
+                            model_size
+                            - _host_input_embd
+                            + _compute_buffer_pipeline
+                            + _soft_overhead
+                            + _shared_pool_mmproj
+                        )
 
                     def _subset_model_size(n_gpus: int) -> int:
                         return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
@@ -36186,7 +36494,11 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
-                    _fit_load_mode = self._fit_derived_load_mode(**_fit_load_mode_kwargs)
+                    # Announced only once the growth check below keeps it: a "using --load-mode none"
+                    # line followed by "keeping mmap" read as a flag the launch then dropped.
+                    _fit_load_mode = self._fit_derived_load_mode(
+                        **_fit_load_mode_kwargs, announce = None
+                    )
                     if _fit_load_mode == self._FIT_LOAD_MODE:
                         _growth_cache = _prompt_cache_host_bytes(
                             cache_ram,
@@ -36206,6 +36518,8 @@ class LlamaCppBackend:
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
+                        elif not self._rocm_pin_past_share:
+                            self._fit_derived_load_mode(**_fit_load_mode_kwargs)
                         _rocm_pin_for_cache_only = self._rocm_pin_past_share
                     if self._moe_cache_on_any_spill(model_path):
                         _spill_mtp_share = _moe_resident_share_now()
@@ -36253,10 +36567,11 @@ class LlamaCppBackend:
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                         # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                         _moe_host_short = None
-                        # Pin-for-cache plans (pin, host share, mapped cache) were measured on CUDA only.
-                        _moe_pin_for_cache = self._moe_pins_for_cache(
-                            model_path
-                        ) and not self._llama_server_runs_on_rocm(binary)
+                        # Pin-for-cache plans (pin, host share) were measured on CUDA only; ROCm gets
+                        # the mapped cache too, on a build that reuses it from pageable experts.
+                        _moe_on_rocm = self._llama_server_runs_on_rocm(binary)
+                        _moe_map_for_cache = self._moe_pins_for_cache(model_path)
+                        _moe_pin_for_cache = _moe_map_for_cache and not _moe_on_rocm
                         if _moe_pin_for_cache:
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
@@ -36377,21 +36692,42 @@ class LlamaCppBackend:
                                     "smaller prompt cache."
                                 )
                         elif (
-                            _cache_mmap_left
-                            and _pin_refused
-                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
-                            and _moe_pin_for_cache
-                            and _moe_prompt_cache_bytes is not None
-                            and self._fit_derived_load_mode(
-                                **{
-                                    **_fit_load_mode_kwargs,
-                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                    + _cache_growth_floor,
-                                    "announce": False,
-                                }
+                            _mapped_cache_fits := (
+                                _cache_mmap_left
+                                and _pin_refused
+                                and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                                and _moe_map_for_cache
+                                and _moe_prompt_cache_bytes is not None
+                                and self._fit_derived_load_mode(
+                                    **{
+                                        **_fit_load_mode_kwargs,
+                                        "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                        + _cache_growth_floor,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
                             )
-                            == self._FIT_LOAD_MODE
+                        ) and not self._moe_cache_pageable_admits(
+                            binary,
+                            rocm = _moe_on_rocm,
+                            is_vulkan_backend = is_vulkan_backend,
+                            host_expert_bytes = _moe_host_expert_bytes,
+                            growth_bytes = _cache_growth_floor,
+                            env = _fit_env,
                         ):
+                            # Pageable experts on a build that re-uploads them for every prompt
+                            # micro-batch: the cache would cost prompt time (_MOE_CACHE_PAGEABLE_ENV).
+                            _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                            logger.info(
+                                "MoE cache: the routed experts stay in pageable memory on this "
+                                "memory-mapped load%s, and this llama.cpp build re-uploads every "
+                                "expert for each prompt batch; launching without --moe-cache-mib "
+                                "(update llama.cpp, or set %s=on to add it anyway).",
+                                " (ROCm)" if _moe_on_rocm else "",
+                                _MOE_CACHE_PAGEABLE_ENV,
+                            )
+                        elif _mapped_cache_fits:
                             # RAM holds the whole mapped load plus the server's baseline: no thrash.
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = False
@@ -37319,12 +37655,17 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(
-                        _spill_mtp_share,
-                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                        cached = bool(
-                            _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                        ),
+                    and (
+                        _spill_mtp_below_floor(
+                            _spill_mtp_share,
+                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                            cached = bool(
+                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                            ),
+                        )
+                        or _spill_mtp_host_too_weak(
+                            _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                        )
                     )
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
@@ -37864,9 +38205,9 @@ class LlamaCppBackend:
                     reasoning_kw = self._reasoning_kwargs(
                         thinking_default, _reasoning_effort_from_env(env)
                     )
-                    # An effort ladder thinks at every level but "none" (Inkling: 0), low included.
                     self._reasoning_default = reasoning_kw.get(
-                        "enable_thinking", reasoning_kw.get("reasoning_effort") not in ("none", 0)
+                        "enable_thinking",
+                        not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                     # preserve_thinking is independent of the thinking gate.
                     # Qwen3.8 defaults it on; Qwen3.6, Gemma 4, and every other
@@ -38439,8 +38780,9 @@ class LlamaCppBackend:
                             ),
                         )
                     logger.info(
-                        "MoE experts spill to pinned system RAM on one GPU; adding "
-                        "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM."
+                        "MoE experts spill to %s system RAM on one GPU; adding "
+                        "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM.",
+                        "memory-mapped" if _moe_cache_on_mmap else "pinned",
                     )
                 elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
                     # The cache the full raise counted on is not added (not pinned, not the fitter's
@@ -42310,7 +42652,9 @@ class LlamaCppBackend:
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
                 return _dflash_default_draft_n_max(
-                    dflash_draft_path, backend = self._mtp_draft_gpu_backend(binary), spilled = spilled
+                    dflash_draft_path,
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
                 )
             if (
                 split_across_gpus
@@ -49972,6 +50316,8 @@ class LlamaCppBackend:
                     _compact_after_execution = False
                     # Exact count of the prompt compaction WILL produce, so the result budget below is priced against it.
                     _compacted_turn_tokens: Optional[int] = None
+                    # Prompt ceiling the rescue priced this result against; set inside the worker-thread closure.
+                    _rescue_ceiling: list = [None]
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
                         _room_target = prompt_budget(
@@ -50046,6 +50392,10 @@ class LlamaCppBackend:
                                             ),
                                         )
                                         conversation[:] = _compacted
+                                        # A batch adds its next calls to this handle, so point it at the rebuilt message.
+                                        assistant_msg = _message_with_call(
+                                            conversation, decision.tool_call_id, assistant_msg
+                                        )
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
@@ -50283,7 +50633,6 @@ class LlamaCppBackend:
                                                 _over_cap, _MAX_TOOL_CALLS_PER_TURN
                                             )
                                         )
-                                    # A near-zero budget yields only a truncation notice the model reads as a failure and retries; compact first, since compaction reclaims that room.
                                     _pending_args = 0
                                     _pending_exact = True
                                     if _pending_msgs:
@@ -50347,87 +50696,54 @@ class LlamaCppBackend:
                                         _result_max_tokens,
                                         _spent + _pending_args,
                                     ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice; compact first.
+                                    # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
-                                        _roomier, _n_roomier = compact_newest_tool_arguments(
-                                            conversation,
-                                            protect_last = 1,
-                                            # Unclamped: the budget above stops at zero however far over the prompt is.
-                                            tokens_to_free = _wanted
-                                            + _spent
-                                            + _pending_args
-                                            - tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                0,
-                                            ),
-                                            fits = lambda fitted: tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                _fit_count_tokens(
-                                                    [*fitted, _size_probe],
-                                                    safe_tools,
-                                                    _reasoning_kw,
-                                                )
-                                                + _pending_args,
-                                            )
-                                            >= _wanted,
+                                        _every, _n_every = compact_completed_tool_arguments(
+                                            conversation, protect_last = 1
                                         )
-                                        if _n_roomier:
-                                            _where = _compaction_change_note(
-                                                conversation,
-                                                _roomier,
-                                                lambda prefix: _fit_count_tokens(
-                                                    prefix, safe_tools, _reasoning_kw
-                                                ),
-                                            )
-                                            conversation[:] = _roomier
+                                        _spent_every = None
+                                        if _n_every:
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
-                                                _spent_after = self.count_chat_tokens(
-                                                    neutralize_control_markup_in_messages(
-                                                        self._countable_messages(
-                                                            [*conversation, _size_probe]
-                                                        ),
-                                                        _markup_cache,
-                                                        self.markup_profile,
-                                                    ),
-                                                    None,
+                                                _spent_every = _fit_count_tokens(
+                                                    [*_every, _size_probe],
                                                     safe_tools,
-                                                    strict = True,
-                                                    chat_template_kwargs = _reasoning_kw,
+                                                    _reasoning_kw,
                                                 )
                                             except Exception:
                                                 logger.debug(
                                                     "result budget rescue: count failed",
                                                     exc_info = True,
                                                 )
-                                                _spent_after = None
-                                            if _spent_after is not None:
-                                                _rescued = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    # Same cap as the first pricing, else the rescue
-                                                    # measures a different request.
-                                                    _result_max_tokens,
-                                                    _spent_after + _pending_args,
-                                                ) // (len(_pending) + 1)
+                                        if _spent_every is not None:
+                                            _rescued = tool_result_budget(
+                                                self._effective_context_length,
+                                                # Same cap as the first pricing, else the rescue
+                                                # measures a different request.
+                                                _result_max_tokens,
+                                                _spent_every + _pending_args,
+                                            ) // (len(_pending) + 1)
+                                            if _rescued > _result_budget:
                                                 logger.info(
-                                                    "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d; "
-                                                    "prompt %d -> %d tokens%s",
+                                                    "Result budget for %s was %d; it is %d against "
+                                                    "the prompt with %d completed call(s) compacted "
+                                                    "(%d -> %d tokens)",
                                                     decision.tool_name,
                                                     _result_budget,
-                                                    _n_roomier,
                                                     _rescued,
+                                                    _n_every,
                                                     _spent,
-                                                    _spent_after,
-                                                    _where,
+                                                    _spent_every,
                                                 )
-                                                _result_budget = max(_result_budget, _rescued)
+                                                _result_budget = _rescued
+                                                _rescue_ceiling[0] = tool_result_budget(
+                                                    self._effective_context_length,
+                                                    _result_max_tokens,
+                                                    _pending_args,
+                                                )
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
@@ -50629,7 +50945,55 @@ class LlamaCppBackend:
                     _forced_choice_resolved = True
                     _tool_end = completion.tool_end_event()
                     yield _tool_end
-                    conversation.append(completion.tool_message())
+                    _tool_message = completion.tool_message()
+                    _rebuilt_turn = False
+                    _result_ceiling = _rescue_ceiling[0]
+                    # The rescue priced this result against room only compaction frees: free what it took.
+                    if _result_ceiling is not None:
+
+                        def _with_result(fitted, _message = _tool_message):
+                            return _fit_count_tokens([*fitted, _message], safe_tools, _reasoning_kw)
+
+                        try:
+                            _with_result_tokens = _with_result(conversation)
+                        except Exception:
+                            logger.debug("rescued result: prompt count failed", exc_info = True)
+                            _with_result_tokens = None
+                        if _with_result_tokens is None:
+                            # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
+                            _fitted, _n_fitted = compact_completed_tool_arguments(
+                                conversation, protect_last = 1
+                            )
+                            _why = "its prompt could not be counted"
+                        elif _with_result_tokens > _result_ceiling:
+                            _fitted, _n_fitted = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _with_result_tokens - _result_ceiling,
+                                fits = lambda fitted: _with_result(fitted) <= _result_ceiling,
+                            )
+                            _why = (
+                                f"prompt was {_with_result_tokens} tokens against a "
+                                f"{_result_ceiling}-token ceiling"
+                            )
+                        else:
+                            _n_fitted = 0
+                        if _n_fitted:
+                            _where = _compaction_change_note(
+                                conversation,
+                                _fitted,
+                                lambda prefix: _fit_count_tokens(prefix, safe_tools, _reasoning_kw),
+                            )
+                            conversation[:] = _fitted
+                            _rebuilt_turn = True
+                            logger.info(
+                                "Compacted %d completed tool call(s) for the %s result: %s%s",
+                                _n_fitted,
+                                decision.tool_name,
+                                _why,
+                                _where,
+                            )
+                    conversation.append(_tool_message)
                     if _tool_end.get("tool_call_id"):
                         _tool_card_by_message[id(conversation[-1])] = _tool_end["tool_call_id"]
                     # Parse images only for a model shown them; the marker test runs first.
@@ -50641,7 +51005,6 @@ class LlamaCppBackend:
                     if _completion_images:
                         batch_mcp_images.append(_completion_images)
                     if _compact_after_execution and decision.tool_call_id:
-                        # Compaction rebuilds the messages, so rebind to the live message carrying this call; scan backwards because ids restart at call_0 every turn.
                         _before_len = len(json.dumps(conversation, default = str))
                         conversation[:] = compact_executed_call_arguments(
                             conversation, decision.tool_call_id
@@ -50652,16 +51015,11 @@ class LlamaCppBackend:
                             _before_len,
                             len(json.dumps(conversation, default = str)),
                         )
-                        # The loop also ends on the outer iteration range that no-op and continuation turns consume; missing it causes a retry and a no-tools user turn.
-                        for _msg in reversed(conversation):
-                            if _msg.get("role") != "assistant":
-                                continue
-                            if any(
-                                (_tc or {}).get("id") == decision.tool_call_id
-                                for _tc in (_msg.get("tool_calls") or [])
-                            ):
-                                assistant_msg = _msg
-                                break
+                        _rebuilt_turn = True
+                    if _rebuilt_turn:
+                        assistant_msg = _message_with_call(
+                            conversation, decision.tool_call_id, assistant_msg
+                        )
 
                     if _forced_tool_call_pending:
                         _forced_tool_call_pending = False

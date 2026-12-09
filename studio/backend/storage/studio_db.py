@@ -2824,6 +2824,30 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
         END
         """
     )
+    # Reads backfill root_path and folder identities; only what a user sees counts as a change.
+    project_changed = " OR ".join(
+        f"OLD.{column} IS NOT NEW.{column}"
+        for column in (
+            "name",
+            "instructions",
+            "mcp_server_ids",
+            "archived",
+            "working_folder",
+            "sandbox_working_folder",
+            "created_at",
+            "updated_at",
+        )
+    )
+    for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", "")):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS chat_history_revision_project_{event.lower()}
+            AFTER {event} ON chat_projects {when}
+            BEGIN
+                {everything}
+            END
+            """
+        )
 
 
 _chat_revision_probe: ContextVar[Optional[dict]] = ContextVar("chat_revision_probe", default = None)

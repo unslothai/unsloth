@@ -329,6 +329,11 @@ class _StackSources(ConversionOps):
 
 
 def _inkling2(config):
+    # Packed weight loads only (GPU and CPU; the tokenizer reads the config builder alone): older transformers
+    # lack the 5.24 layout and would fail later on shape mismatches.
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()
     text = _text(config)
     renamings = [
         WeightRenaming(r"^token_embd_norm\.", "model.embed_tokens.embed_norm."),
@@ -404,6 +409,9 @@ def _inkling2(config):
 
 
 def _inkling2_loop(config):
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()  # before reading the 5.24 loop config fields
     text = _text(config)
     renamings = []
     for gguf_leaf, hf_leaf in (("q", "q"), ("k", "k"), ("v", "v"), ("ffn", "mlp")):

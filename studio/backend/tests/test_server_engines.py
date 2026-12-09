@@ -794,6 +794,9 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
         assert any(str(x).endswith("python.exe") for x in argv)
         assert command.env["LOCALAPPDATA"] == str(launch.workdir)
         assert argv[argv.index("--data-dir") + 1] == str(launch.env_path / "models")
+        assert command.env["APPDATA"] == str(launch.env_path / "config")
+    else:
+        assert "APPDATA" not in command.env
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
@@ -1142,3 +1145,55 @@ def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):
         _link_catalog_file(source, dest, 5, hashlib.sha256(b"part1").hexdigest(), lambda: True)
     assert not dest.exists()
     assert source.read_bytes() == b"part1"
+
+
+def test_strata_chat_only_explains_the_upgrade_before_resolving_gpu_ids(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import managed_engine
+    from core.inference.engine_specs import SERVER_ENGINES
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda *a, **k: [("550.0", "8.9")])
+    assert SERVER_ENGINES["strata"].support_reason("cuda") is None
+    assert "Upgrade to full install" in engine_install.support_reason("strata")
+    for ids in ([], [0]):
+        with pytest.raises(ValueError, match = "Upgrade to full install"):
+            managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = ids))
+
+
+def test_strata_status_only_offers_full_install_for_the_install_blocker(monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda *a, **k: [("550.0", "8.9")])
+    assert engine_install.status("strata")["requires_full_install"] is True
+
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Darwin")
+    status = engine_install.status("strata")
+    assert status["unsupported_reason"] and status["requires_full_install"] is False
+
+
+def test_strata_chat_only_without_a_gpu_does_not_offer_full_install(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core.inference import managed_engine
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda *a, **k: [])
+    status = engine_install.status("strata")
+    assert status["unsupported_reason"] == "Strata requires an NVIDIA GPU."
+    assert status["requires_full_install"] is False
+    with pytest.raises(ValueError, match = "requires an NVIDIA GPU"):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = []))

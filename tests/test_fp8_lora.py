@@ -735,7 +735,7 @@ def test_resolve_refusals_and_names():
 @pytest.mark.parametrize("gpu", [None, "sm75", "rocm"])
 def test_loader_refuses_before_any_load(monkeypatch, gpu):
     from unsloth.models import loader
-    monkeypatch.setattr(P, "current_gpu_class", lambda: gpu)
+    monkeypatch.setattr(P, "current_gpu_class", lambda device = None: gpu)
     for cls in (loader.FastLanguageModel, loader.FastModel):
         with pytest.raises(P.PrecisionRefused, match = "load_in_4bit = False"):
             cls.from_pretrained(
