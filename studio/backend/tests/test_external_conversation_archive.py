@@ -382,7 +382,6 @@ def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
 
 @pytest.mark.parametrize("marked", [True, False])
 def test_tools_off_recall_after_earlier_studio_tool_calls(monkeypatch, marked):
-    # A chat that searched the web earlier replays that call; the chat tab marks it as Studio's own.
     monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: True)
 
     async def connected(self) -> bool:

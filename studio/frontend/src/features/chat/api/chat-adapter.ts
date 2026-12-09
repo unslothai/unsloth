@@ -7201,8 +7201,7 @@ export function createOpenAIStreamAdapter(
             return {
               model: externalSelection.modelId,
               messages: outboundMessages,
-              // Unmarked Studio tool calls read as a client tool contract, which keeps a Tools-off
-              // connection chat from getting search_conversation (#21920).
+              // Unmarked Studio tool calls read as a client contract and hide search_conversation (#21920).
               ...studioToolHistoryRequestFieldsAfterReplay(
                 survivingMessages as unknown as ToolHistoryMessage[],
               ),
