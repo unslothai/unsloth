@@ -431,28 +431,26 @@ _KTAIL = 64
 _KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
 _KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
 _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
-_KTAIL_DEVICES = None
 
 
-def _ktail_devices():
-    """Visible ROCm gfx12 device indices, read once (eagerly, before any traced backward needs it)."""
-    global _KTAIL_DEVICES
-    if _KTAIL_DEVICES is None:
-        found = set()
-        if not _KTAIL_OFF and torch.version.hip is not None:
-            try:
-                for index in range(torch.cuda.device_count()):
-                    arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
-                    if arch.startswith("gfx12"):
-                        found.add(index)
-            except Exception:
-                pass
-        _KTAIL_DEVICES = frozenset(found)
-    return _KTAIL_DEVICES
+def _ktail_device_indices():
+    """Visible ROCm gfx12 device indices. Read once at import: the backward runs inside traced autograd
+    Functions, where filling a module global lazily is a graph break on every LoRA block."""
+    if _KTAIL_OFF or torch.version.hip is None:
+        return frozenset()
+    try:
+        return frozenset(
+            index
+            for index in range(torch.cuda.device_count())
+            if str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "")).startswith(
+                "gfx12"
+            )
+        )
+    except Exception:
+        return frozenset()
 
 
-if torch.version.hip is not None:
-    _ktail_devices()
+_KTAIL_DEVICES = _ktail_device_indices()
 
 
 def _ktail_pad(x):
@@ -460,7 +458,7 @@ def _ktail_pad(x):
         return False
     if _KTAIL_FORCE:
         return True
-    return x.is_cuda and x.device.index in _ktail_devices()
+    return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
 
 
 def _tokens_addmm_(out, a, b, alpha):

@@ -238,20 +238,41 @@ def test_shared_lora_backward_padded(ktail):
     ],
 )
 def test_gate_reads_gcn_arch(monkeypatch, arch, picked):
-    monkeypatch.setattr(fast_lora, "_KTAIL_DEVICES", None)
     monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
     monkeypatch.setattr(torch.version, "hip", "7.13.0")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = arch)
     )
-    assert (0 in fast_lora._ktail_devices()) is picked
+    assert (0 in fast_lora._ktail_device_indices()) is picked
 
 
 def test_gate_off_on_cuda_and_cpu(monkeypatch):
-    monkeypatch.setattr(fast_lora, "_KTAIL_DEVICES", None)
     monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", False)
     monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
     monkeypatch.setattr(torch.version, "hip", None)
-    assert fast_lora._ktail_devices() == frozenset()
+    assert fast_lora._ktail_device_indices() == frozenset()
     assert not fast_lora._ktail_pad(torch.zeros(1))
+
+
+def test_gate_resolved_at_import():
+    # A backward traced inside the LoRA autograd Functions only reads it: no lazy fill, no graph break.
+    assert isinstance(fast_lora._KTAIL_DEVICES, frozenset)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_compiled_lora_backward_has_no_graph_break(ktail, force):
+    ktail(force)
+    torch._dynamo.reset()
+    g = torch.Generator().manual_seed(2)
+    X = torch.randn(BSZ, SEQ, D, generator = g).requires_grad_(True)
+    W = torch.randn(H, D, generator = g) / D**0.5
+    A = (torch.randn(R, D, generator = g) / D**0.5).requires_grad_(True)
+    B = (torch.randn(H, R, generator = g) / R**0.5).requires_grad_(True)
+
+    def step(X, A, B):
+        y = fast_lora._apply(LoRA_W, X, W, None, A, B, 0.5)
+        return torch.autograd.grad(y.square().sum(), (X, A, B))
+
+    explained = torch._dynamo.explain(step)(X, A, B)
+    assert explained.graph_break_count == 0, [r.reason for r in explained.break_reasons]
