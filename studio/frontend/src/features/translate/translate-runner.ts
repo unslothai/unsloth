@@ -540,16 +540,20 @@ async function spellNames(
     const spelled = await spell(source);
     if (spelled) names.push(spelled);
   }
-  // The name's own spelling counts when the longer spelling contains it. When it
-  // does not (Way read as a common word), take what the rest of the longer
+  // The name's own spelling counts when the longer spelling contains it. A
+  // different one may be a misreading (Way as a common word) or another
+  // referent (Jordan the country beside Michael Jordan), so the name is left to
+  // the passage. With no spelling of its own, take what the rest of the longer
   // name's own spelling leaves behind.
   const fromLonger = async (
     source: string,
     longer: readonly NameSpelling[],
   ): Promise<string | null> => {
     const alone = await ask(source);
-    if (alone && longer.some(({ target }) => spellingWithin(alone, target))) {
-      return alone;
+    if (alone) {
+      return longer.some(({ target }) => spellingWithin(alone, target))
+        ? alone
+        : null;
     }
     const nameWords = source.split(" ").length;
     for (const { source: other, target } of longer) {
