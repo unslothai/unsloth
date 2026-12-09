@@ -935,3 +935,50 @@ def test_other_families_keep_their_rocm_auto_tables():
         "ltx-2.5",
     ]
     assert ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})
+
+
+@pytest.mark.parametrize("site", ["read_fails", "streamed"])
+@pytest.mark.parametrize("torchao", [True, False], ids = ["linux", "windows_stub"])
+def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path, site, torchao):
+    """bf16 does not stay resident either: with torchao the fit pick stands (base behavior); under the stub Auto
+    loads a bf16 DiT, never a refusal for an int8 the user did not ask for."""
+    import dataclasses
+
+    monkeypatch.setattr(
+        h3i, "_auto_scheme_by_fit", lambda *a, **k: ("int8", "auto: bf16 does not fit")
+    )
+    if site == "read_fails":
+        monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
+    else:
+        monkeypatch.setattr(
+            R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
+        )
+        real_plan = h3i.plan_placement
+        monkeypatch.setattr(
+            h3i,
+            "plan_placement",
+            lambda **k: dataclasses.replace(real_plan(**k), placement = h3i.PLACE_STREAM),
+        )
+    torchao_loads: list = []
+    try:
+        pipe, _ = _pipeline(
+            monkeypatch,
+            release,
+            tmp_path,
+            reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+            quant = None,
+            torchao = torchao,
+            torchao_loads = torchao_loads,
+            resolve = lambda req, **k: ("int8", R.RDNA_H3_IMAGE_AUTO_REASON),
+        )
+    except RuntimeError as exc:  # torchao arm: the mocked torchao read returns nothing
+        assert torchao, exc
+        assert torchao_loads == [1]
+        return
+    report = pipe._unsloth_h3_report.as_dict()
+    if torchao:
+        assert torchao_loads == [1]
+    else:
+        assert torchao_loads == []
+        assert report["transformer_quant"] == "bf16"
+        assert report["transformer_quant_reason"] == "torchao unavailable: bf16"

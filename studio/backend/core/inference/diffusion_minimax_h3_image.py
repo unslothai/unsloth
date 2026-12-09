@@ -4411,6 +4411,16 @@ def _rdna_auto_reason_text() -> str:
     return RDNA_H3_IMAGE_AUTO_REASON
 
 
+def _rdna_auto_fallback(*fit_args: Any) -> tuple[Optional[str], str]:
+    """Auto's pick once the RDNA route drops out: the fit pick, but never int8 without torchao (the stub)."""
+    from .diffusion_precision import torchao_quantize_importable
+
+    scheme, why = _auto_scheme_by_fit(*fit_args)
+    if scheme in QUANT_SCHEMES and not torchao_quantize_importable():
+        return None, "torchao unavailable: bf16"
+    return scheme, why
+
+
 def _rdna_auto_may_apply(requested: Optional[str], device: Any = None) -> bool:
     """Auto on ROCm with the route on; with ``device``, also a measured card (no probe): gates the Hub lookup."""
     if (requested or "auto").strip().lower() in (*QUANT_SCHEMES, "bf16", "none", "off", "dense"):
@@ -6821,7 +6831,7 @@ def load_minimax_h3_image_pipeline(
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
         # Auto took int8 for the native route only (fp16, a failed probe or a streamed placement drop it)
         te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
-        scheme, scheme_reason = _auto_scheme_by_fit(
+        scheme, scheme_reason = _rdna_auto_fallback(
             vram, plan_width, plan_height, host, te_gb_now, inflight
         )
         plan_args["dit_gb"] = dit_gb_for(scheme, table)
@@ -6884,7 +6894,7 @@ def load_minimax_h3_image_pipeline(
                 te_gb_now = (
                     te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
                 )
-                scheme, scheme_reason = _auto_scheme_by_fit(
+                scheme, scheme_reason = _rdna_auto_fallback(
                     vram, plan_width, plan_height, host, te_gb_now, inflight
                 )
                 plan_args["dit_gb"] = dit_gb_for(scheme, table)
