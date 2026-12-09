@@ -3666,6 +3666,23 @@ def _strata_local_pack_ready(path: Path) -> bool:
         return False
 
 
+def _refuse_incomplete_strata_pack(path: str) -> None:
+    """A pack the readiness check rejected must not fall through to the Transformers path."""
+    p = Path(path)
+    try:
+        packs = [p] if p.is_file() else list(_iter_strata_files(p)) if p.is_dir() else []
+    except OSError:
+        return
+    for pack in packs:
+        if _is_main_strata_filename(pack.name) and not _strata_local_pack_ready(pack):
+            raise ValueError(
+                f"{pack.name} needs its PLE table (Qwen4-35B-A3B-PLE-Q4.gguf) in the same "
+                "folder. Download it from the model's Hugging Face repository."
+                if _is_nonempty_file(pack)
+                else f"{pack.name} is empty or unreadable."
+            )
+
+
 def _strata_snapshot_expected_files_ready(snap: Path, expected_files) -> bool:
     for ef in expected_files:
         target = snap / ef.path
@@ -4987,6 +5004,8 @@ class ModelConfig:
                 gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
             else:
                 gguf_file = detect_gguf_model(path)
+            if not gguf_file:
+                _refuse_incomplete_strata_pack(path)
             if gguf_file:
                 gguf_lora_config = cls._from_gguf_lora(
                     identifier,

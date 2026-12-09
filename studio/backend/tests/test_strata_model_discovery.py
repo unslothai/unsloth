@@ -777,3 +777,13 @@ def test_online_variant_is_not_downloaded_without_its_ple_table(monkeypatch, tmp
     (snapshot / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 32)
     inventory_scan.invalidate_hf_cache_scans()
     assert _row().downloaded is True
+
+
+def test_local_qwen4_pack_without_ple_table_is_refused_not_routed_elsewhere(tmp_path):
+    pack = tmp_path / "Qwen4-35B-A3B-Compact.strata"
+    pack.write_bytes(b"x" * 64)
+    for target in (pack, tmp_path):
+        with pytest.raises(ValueError, match = "PLE table"):
+            model_config.ModelConfig.from_identifier(str(target))
+    (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 64)
+    assert model_config.ModelConfig.from_identifier(str(pack)).is_strata
