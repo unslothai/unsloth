@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF load that names no offload_layers gets offload_layers = "auto" when the file would not leave a
-training step's room on the one GPU it loads to; an explicit value, the kill switch, or a load Block Swap cannot
-serve keeps the old behaviour."""
-
 import ast
 import os
 
@@ -28,7 +24,6 @@ def _sparse(path, size):
 
 @pytest.fixture
 def card(monkeypatch):
-    """One discrete CUDA card with `free` GiB free (no real GPU needed)."""
     state = {"free": 10, "device": 0, "integrated": False, "hip": None}
     monkeypatch.setattr(utils_mod, "block_swap_load_device", lambda device_map: state["device"])
     monkeypatch.setattr(uma_mod, "is_integrated_unified_memory_gpu", lambda: state["integrated"])

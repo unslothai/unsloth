@@ -1760,7 +1760,6 @@ class FastLanguageModel(FastLlamaModel):
             qat_scheme = qat_scheme,
             token = token,
         )
-        # A packed GGUF the card cannot hold streams its layers (offload_layers = "auto") unless the caller chose.
         if _gguf_packed:
             gguf_packed_offload_default(
                 model_name,
@@ -2906,7 +2905,6 @@ class FastModel(FastBaseModel):
             qat_scheme = qat_scheme,
             token = token,
         )
-        # A packed GGUF the card cannot hold streams its layers (offload_layers = "auto") unless the caller chose.
         if _gguf_packed:
             gguf_packed_offload_default(
                 model_name,

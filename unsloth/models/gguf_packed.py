@@ -2262,8 +2262,6 @@ def gguf_dense_load_goes_packed(
     return True
 
 
-# A packed load at or under this share of the card's free memory loads as before; above it, offload_layers = "auto"
-# plans the swap (none when the packed blocks, embeddings and a training step's reserve still fit).
 _AUTO_OFFLOAD_VRAM_SHARE = 0.6
 
 
@@ -2277,9 +2275,6 @@ def gguf_packed_offload_default(
     token = None,
     revision = None,
 ):
-    """Sets offload_layers = "auto" (one log line) when a packed GGUF load that named no offload_layers would not
-    leave its training reserve free on the one GPU it loads to; returns whether it did. UNSLOTH_GGUF_AUTO_OFFLOAD=0
-    opts out, as does any offload_layers the caller passes (0 = off)."""
     gguf_file = kwargs.get("gguf_file")
     if not gguf_file or not kwargs.get(GGUF_PACKED_KWARG):
         return False
@@ -2310,11 +2305,10 @@ def gguf_packed_offload_default(
         from ._utils import block_swap_load_device
         from ._uma_safetensors import is_integrated_unified_memory_gpu
 
-        # The caller's map, as FastBaseModel checks it: the default "sequential" on one card loads to that card.
         device = block_swap_load_device(device_map)
         if device is None or is_integrated_unified_memory_gpu():
             return False
-        # ROCm keeps the old default until measured on discrete AMD cards; an explicit "auto" works there.
+        # ROCm keeps the old default until measured on discrete AMD cards.
         if getattr(torch.version, "hip", None):
             return False
         free = int(torch.cuda.mem_get_info(device)[0])
