@@ -190,7 +190,7 @@ _CURL_USER = re.compile(
 _SUBSCRIPT_LABEL = re.compile(
     r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))"""
     # ... and so does a header setter call: headers.set("X-API-Key", "...").
-    r"""|\.(?:set|append|add|put|header|setRequestHeader|setHeader|addHeader)\(\s*"""
+    r"""|\.(?i:set|append|add|put|header|setRequestHeader|setHeader|addHeader)\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
 # Any HAR object naming Authorization, whatever members sit between its name and value.
@@ -233,10 +233,12 @@ _QUERY_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _QUERY_PRIVATE_ID = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _QUERY_OPAQUE_TOKEN = re.compile(
     r"\b(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}"
     r"|hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})|glpat-[A-Za-z0-9_-]{20,}"
     r"|AKIA[A-Z0-9]{16})\b"
+    # A Google key may end in "-", where \b cannot close it.
+    r"|\bAIza[0-9A-Za-z_-]{35}(?![\w-])"
 )
 # Requires separators or '+' so bare numeric research terms are not redacted.
 _QUERY_PHONE = re.compile(
