@@ -15,6 +15,7 @@ import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { toast } from "@/lib/toast";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useEffect, useState } from "react";
+import { composeChatInstructions } from "@/features/chat/utils/agents-md";
 import { prepareCharacterRun, type CharacterRun } from "../chat-runtime";
 import { textOf } from "../prompt/round";
 import { useAskBridge } from "./ask-bridge";
@@ -27,13 +28,26 @@ const ROLE_LABEL: Record<string, TranslationKey> = {
 
 type Inspected =
   | { status: "loading" }
-  | { status: "ready"; run: CharacterRun; project: string }
+  | { status: "ready"; run: CharacterRun; parts: InstructionParts }
   | { status: "error"; message: string };
 
+type InstructionParts = Omit<Parameters<typeof composeChatInstructions>[0], "systemPrompt">;
+const NO_PARTS: InstructionParts = { projectInstructions: "" };
+
 // Loaded when the dialog opens: the chat adapter imports this feature, so a static import would be a cycle.
-async function projectBlock(threadId: string): Promise<string> {
-  const { projectInstructionsFor } = await import("@/features/chat/api/chat-adapter");
-  return projectInstructionsFor(threadId);
+async function instructionParts(threadId: string): Promise<InstructionParts> {
+  const { characterInstructionParts } = await import("@/features/chat/api/chat-adapter");
+  return characterInstructionParts(threadId);
+}
+
+/** Each block as the send composes it, under its own name: AGENTS.md is global as well as per project. */
+function instructionSections(parts: InstructionParts): { label: string; text: string }[] {
+  const empty = { projectInstructions: "", systemPrompt: "" };
+  return [
+    { label: "Custom instructions", text: composeChatInstructions({ ...empty, agentsMd: parts.agentsMd }) },
+    { label: "Project instructions", text: composeChatInstructions({ ...empty, projectInstructions: parts.projectInstructions }) },
+    { label: "Global system prompt", text: composeChatInstructions({ ...empty, globalSystemPrompt: parts.globalSystemPrompt }) },
+  ].filter((section) => section.text);
 }
 
 /** Shows what the next reply's model call carries: the system block by section, the tail of the chat, and active lore. */
@@ -48,11 +62,11 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
     setInspected({ status: "loading" });
     const bridge = useAskBridge.getState();
     const messages = bridge.threadId === threadId && bridge.messages ? bridge.messages() : [];
-    Promise.all([prepareCharacterRun({ threadId, messages }), projectBlock(threadId)]).then(
-      ([next, project]) => {
+    Promise.all([prepareCharacterRun({ threadId, messages }), instructionParts(threadId)]).then(
+      ([next, parts]) => {
         if (!live) return;
         setInspected(
-          next ? { status: "ready", run: next, project } : { status: "error", message: t("characters.panel.promptUnavailable") },
+          next ? { status: "ready", run: next, parts } : { status: "error", message: t("characters.panel.promptUnavailable") },
         );
       },
       (error: unknown) => {
@@ -65,9 +79,9 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
   }, [open, threadId, t]);
 
   const run = inspected.status === "ready" ? inspected.run : null;
-  // The send puts the project's instructions and AGENTS.md ahead of the character prompt.
-  const project = inspected.status === "ready" ? inspected.project : "";
-  const sections = run ? [...(project ? [{ label: "Project", text: project }] : []), ...run.built.sections] : [];
+  // The send puts AGENTS.md, the project's instructions and the global system prompt ahead of the character prompt.
+  const parts = inspected.status === "ready" ? inspected.parts : NO_PARTS;
+  const sections = run ? [...instructionSections(parts), ...run.built.sections] : [];
 
   // The last few messages, reaching back far enough to show every note placed at a depth.
   const firstNoted = run ? run.messages.findIndex((message) => run.notedIds.has(message.id)) : -1;
@@ -84,8 +98,8 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
         </DialogHeader>
         {run ? (
           <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1" data-testid="prompt-inspector">
-            {sections.map((section) => (
-              <section key={section.label} className="flex flex-col gap-1.5">
+            {sections.map((section, index) => (
+              <section key={`${index}:${section.label}`} className="flex flex-col gap-1.5">
                 <h3 className="flex items-baseline justify-between text-ui-13 font-semibold text-foreground">
                   {section.label}
                   <span className="text-ui-12 font-normal text-muted-foreground">
@@ -146,7 +160,7 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
               variant="outline"
               size="sm"
               onClick={() => {
-                void copy([project, run.system.trim()].filter(Boolean).join("\n\n")).then((ok) => {
+                void copy(composeChatInstructions({ ...parts, systemPrompt: run.system })).then((ok) => {
                   if (!ok) toast.error(t("characters.panel.copyFailed"));
                 });
               }}

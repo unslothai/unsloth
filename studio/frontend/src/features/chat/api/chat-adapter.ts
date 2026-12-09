@@ -2673,9 +2673,16 @@ export async function resolveChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
 }
 
-/** A character prompt with the project block a send puts ahead of it; alone, that block (for View prompt), "" outside a project. */
+/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
 export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
   return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
+}
+
+type InstructionParts = Omit<Parameters<typeof composeChatInstructions>[0], "systemPrompt">;
+
+/** What a character chat's send puts ahead of its prompt, part by part (for View prompt). */
+export function characterInstructionParts(threadId: string): Promise<InstructionParts> {
+  return instructionParts(threadId, undefined, { agentsMd: true });
 }
 
 /** The thread's project instructions (and AGENTS.md when asked) ahead of a system prompt already resolved. */
@@ -2686,20 +2693,30 @@ async function withProjectInstructions(
   // clock: the instant the system prompt was resolved with, so the global prompt matches it.
   opts?: { agentsMd?: boolean; clock?: Date },
 ): Promise<string> {
+  return composeChatInstructions({
+    ...(await instructionParts(threadId, readThreadRecord, opts)),
+    systemPrompt,
+  });
+}
+
+async function instructionParts(
+  threadId: string | undefined,
+  readThreadRecord?: ThreadRecordReader,
+  opts?: { agentsMd?: boolean; clock?: Date },
+): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need the saved instructions even when the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
-  return composeChatInstructions({
+  return {
     agentsMd,
     projectInstructions,
     globalSystemPrompt: opts?.agentsMd
       ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
       : "",
-    systemPrompt,
-  });
+  };
 }
 
 // Answered once per thread and reused, so sandbox, RAG scope and instructions never mix two projects.

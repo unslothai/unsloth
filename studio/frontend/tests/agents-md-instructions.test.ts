@@ -94,11 +94,11 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
   assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true, clock \}\)/);
-  const helper = ADAPTER.slice(ADAPTER.indexOf("async function withProjectInstructions("));
+  const helper = ADAPTER.slice(ADAPTER.indexOf("async function instructionParts("));
   assert.match(helper, /opts\?\.agentsMd \? resolveAgentsMd\(projectId\) : undefined/);
   assert.match(
     helper,
-    /globalSystemPrompt: opts\?\.agentsMd\s*\? resolveGlobalSystemPrompt\(opts\.clock \?\? systemPromptClock\(threadId\)\)\s*: "",\s*systemPrompt,/,
+    /globalSystemPrompt: opts\?\.agentsMd\s*\? resolveGlobalSystemPrompt\(opts\.clock \?\? systemPromptClock\(threadId\)\)\s*: "",\s*\};/,
   );
 });
 

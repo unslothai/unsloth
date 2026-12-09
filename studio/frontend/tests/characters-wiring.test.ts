@@ -116,12 +116,18 @@ test("a chat with no cast left goes through the ordinary fallback, and audio rep
   assert.equal((adapter.match(/\.\.\.audioMetadata,/g) ?? []).length, 2);
 });
 
-test("View prompt shows and copies the project block a send puts ahead of the character prompt", () => {
+test("View prompt shows each block a send puts ahead of the character prompt, and copies what the send composes", () => {
   const inspector = read("features/characters/chat/prompt-inspector.tsx");
   assert.match(inspector, /await import\("@\/features\/chat\/api\/chat-adapter"\)/);
-  assert.match(inspector, /project \? \[\{ label: "Project", text: project \}\] : \[\]/);
-  assert.match(inspector, /copy\(\[project, run\.system\.trim\(\)\]\.filter\(Boolean\)\.join\("\\n\\n"\)\)/);
+  // AGENTS.md can be global, and the global system prompt is in every chat, so neither is labelled Project.
+  for (const label of ["Custom instructions", "Project instructions", "Global system prompt"]) {
+    assert.match(inspector, new RegExp(`label: "${label}"`));
+  }
+  assert.doesNotMatch(inspector, /label: "Project"/);
+  assert.match(inspector, /copy\(composeChatInstructions\(\{ \.\.\.parts, systemPrompt: run\.system \}\)\)/);
   const adapter = read("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /export function characterInstructionParts\(threadId: string\): Promise<InstructionParts> \{\s*return instructionParts\(threadId, undefined, \{ agentsMd: true \}\);/);
+  assert.match(adapter, /return composeChatInstructions\(\{\s*\.\.\.\(await instructionParts\(threadId, readThreadRecord, opts\)\),\s*systemPrompt,\s*\}\);/);
   assert.match(adapter, /export function projectInstructionsFor\(threadId: string, systemPrompt = ""\): Promise<string> \{\s*return withProjectInstructions\(threadId, systemPrompt, undefined, \{ agentsMd: true \}\);/);
 });
 
