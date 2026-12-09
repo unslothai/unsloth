@@ -32,7 +32,7 @@ Download the native Unsloth Desktop app for your operating system:
 
 Download from [Unsloth](https://unsloth.ai/download) or [GitHub Releases](https://github.com/unslothai/unsloth/releases).
 
-To install manually, use a command below. See the [installation instructions](#-install) for more options.
+Or if you prefer to install manually:
 
 #### macOS, Linux, WSL:
 ```bash
@@ -43,6 +43,9 @@ curl -fsSL https://unsloth.ai/install.sh | sh
 ```powershell
 irm https://unsloth.ai/install.ps1 | iex
 ```
+
+See the [installation instructions](#-install) for more options.
+
 #### Docker:
 
 The [Unsloth Docker image](https://hub.docker.com/r/unsloth/unsloth) `unsloth/unsloth` is available on Docker. [Read guide.](https://unsloth.ai/docs/get-started/install/docker)
