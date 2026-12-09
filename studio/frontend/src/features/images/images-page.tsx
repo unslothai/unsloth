@@ -50,6 +50,15 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { MediaViewer } from "@/components/media-viewer";
+import {
+  MediaMetadataOverlay,
+  MediaMetadataToggleButton,
+} from "@/components/media-metadata-badge";
+import {
+  buildMediaMetadataLine,
+  buildMediaViewerMeta,
+  useShowMediaMetadata,
+} from "@/lib/media-metadata";
 import { shortPrompt } from "@/lib/prompt-text";
 
 import { ImageDropzone, useGalleryImageDropSource } from "@/components/image-dropzone";
@@ -1841,6 +1850,13 @@ const GalleryStripTile = memo(function GalleryStripTile({
       {cueEdge && <StripDropLine edge={cueEdge} />}
       <button
         type="button"
+        title={
+          buildMediaMetadataLine(
+            image.model,
+            image.created_at,
+            image.transformer_quant,
+          ) || undefined
+        }
         onClick={() => actions.get().select(id)}
         className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -1901,6 +1917,7 @@ export function ImagesPage({
   const t = useT();
   const initialReadySent = useRef(false);
   const imageInfoStamp = useLibrarySettingsStore((state) => state.imageInfoStamp);
+  const [showMediaMetadata, toggleMediaMetadata] = useShowMediaMetadata();
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
@@ -8002,7 +8019,12 @@ export function ImagesPage({
               open={true}
               onOpenChange={(open) => !open && setViewerId(null)}
               title={viewerImage.prompt || t("library.viewer.untitledImage")}
-              meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
+              meta={buildMediaViewerMeta(
+                ["Generated", `${viewerImage.width} × ${viewerImage.height}`],
+                viewerImage.model,
+                viewerImage.created_at,
+                viewerImage.transformer_quant,
+              )}
               media={true}
               noun="image"
               actions={{
@@ -8061,6 +8083,13 @@ export function ImagesPage({
                   }}
                   className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                 />
+                <MediaMetadataOverlay
+                  model={selected.model}
+                  quant={selected.transformer_quant}
+                  createdAt={selected.created_at}
+                  visible={showMediaMetadata}
+                  className="bottom-4 left-4"
+                />
                 {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                     live in the Recipe popover. */}
                 {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
@@ -8078,6 +8107,10 @@ export function ImagesPage({
                   >
                     <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
                   </Button>
+                  <MediaMetadataToggleButton
+                    pressed={showMediaMetadata}
+                    onToggle={toggleMediaMetadata}
+                  />
                   <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild={true}>

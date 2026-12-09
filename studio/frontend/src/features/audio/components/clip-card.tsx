@@ -15,6 +15,7 @@ import {
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatRelativeShort } from "@/features/hub/lib/format";
+import { formatMediaTimestamp } from "@/lib/media-metadata";
 import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
 import { AUDIO_WORKFLOWS, type AudioWorkflowId } from "../workflows";
 import {
@@ -131,7 +132,14 @@ export function ClipCard({
           </p>
           <p className="truncate text-ui-12 text-muted-foreground">
             <span title={model}>{audioModelLabel(model)}</span>
-            {createdAt ? ` · ${formatRelativeShort(createdAt)}` : ""}
+            {createdAt ? (
+              <>
+                {" · "}
+                <span title={formatMediaTimestamp(createdAt) || undefined}>
+                  {formatRelativeShort(createdAt)}
+                </span>
+              </>
+            ) : null}
             {status ? ` · ${status}` : ""}
           </p>
         </div>

@@ -41,6 +41,15 @@ import { AdvancedDisclosure } from "@/components/advanced-disclosure";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
+import {
+  MediaMetadataOverlay,
+  MediaMetadataToggleButton,
+} from "@/components/media-metadata-badge";
+import {
+  buildMediaMetadataLine,
+  buildMediaViewerMeta,
+  useShowMediaMetadata,
+} from "@/lib/media-metadata";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
@@ -1105,6 +1114,16 @@ const VideoStripTile = memo(function VideoStripTile({
             ? ` - ${CONDITIONING_LABELS[video.conditioning ?? ""]}`
             : ""}
         </span>
+        {(() => {
+          const metaLine = buildMediaMetadataLine(
+            video.model,
+            video.created_at,
+            video.transformer_quant,
+          );
+          return metaLine ? (
+            <span className="mt-0.5 block opacity-70">{metaLine}</span>
+          ) : null;
+        })()}
       </TooltipContent>
       </Tooltip>
       {video.pinned && (
@@ -1440,6 +1459,7 @@ function VideoGenerator({
 }) {
   const t = useT();
   const initialReadySent = useRef(false);
+  const [showMediaMetadata, toggleMediaMetadata] = useShowMediaMetadata();
   const isMobileShell = useIsMobileShell();
   const { pinned } = useSidebar();
   const hostClass = useHostClass();
@@ -5635,7 +5655,16 @@ function VideoGenerator({
               open={true}
               onOpenChange={(open) => !open && closeViewer()}
               title={viewerVideo.prompt || t("library.viewer.untitledVideo")}
-              meta={`Generated · ${viewerVideo.width} × ${viewerVideo.height} · ${Math.round(viewerVideo.duration_s)}s`}
+              meta={buildMediaViewerMeta(
+                [
+                  "Generated",
+                  `${viewerVideo.width} × ${viewerVideo.height}`,
+                  `${Math.round(viewerVideo.duration_s)}s`,
+                ],
+                viewerVideo.model,
+                viewerVideo.created_at,
+                viewerVideo.transformer_quant,
+              )}
               media={true}
               noun="video"
               actions={{
@@ -5726,10 +5755,21 @@ function VideoGenerator({
                   onError={() => remintSrc(selected)}
                   className="media-stage-shadow max-h-full max-w-full object-contain shadow-sm"
                 />
-                {selected.has_audio && (
-                  <div className="absolute left-4 top-4 flex items-center gap-1 rounded-full bg-background/80 px-2 py-1 text-ui-11 font-medium shadow-lg ring-1 ring-border backdrop-blur">
-                    <HugeiconsIcon icon={Volume02Icon} className="size-3.5" />
-                    Audio
+                {(showMediaMetadata || selected.has_audio) && (
+                  <div className="pointer-events-none absolute left-4 top-4 flex max-w-[calc(100%-2rem)] flex-wrap items-center gap-1.5">
+                    <MediaMetadataOverlay
+                      model={selected.model}
+                      quant={selected.transformer_quant}
+                      createdAt={selected.created_at}
+                      visible={showMediaMetadata}
+                      positioned={false}
+                    />
+                    {selected.has_audio && (
+                      <div className="flex items-center gap-1 rounded-full bg-background/80 px-2 py-1 text-ui-11 font-medium shadow-lg ring-1 ring-border backdrop-blur">
+                        <HugeiconsIcon icon={Volume02Icon} className="size-3.5" />
+                        Audio
+                      </div>
+                    )}
                   </div>
                 )}
                 {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
@@ -5749,6 +5789,10 @@ function VideoGenerator({
                   >
                     <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
                   </Button>
+                  <MediaMetadataToggleButton
+                    pressed={showMediaMetadata}
+                    onToggle={toggleMediaMetadata}
+                  />
                   <RecipePopover video={selected} onRestore={restoreSettings} active={active} />
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild={true}>
