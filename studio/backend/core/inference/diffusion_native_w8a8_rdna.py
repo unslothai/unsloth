@@ -557,7 +557,8 @@ def _ops() -> Optional[types.SimpleNamespace]:
         def _rotq(x, group):
             k = x.shape[-1]
             q, s = _rotq_launch(x.reshape(-1, k), group)
-            return q.view(*x.shape[:-1], k), s.view(*x.shape[:-1], 1)
+            # contiguous like the fake: the group-0 stock fallback keeps a strided activation's layout
+            return q.contiguous().view(*x.shape[:-1], k), s.view(*x.shape[:-1], 1)
 
         @_rotq.register_fake
         def _(x, group):

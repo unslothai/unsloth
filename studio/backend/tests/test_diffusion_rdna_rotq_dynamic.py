@@ -23,7 +23,13 @@ import core.inference.diffusion_native_w8a8_rdna as rdna
 def cpu_ops(monkeypatch):
     ops = rdna._ops()
     if ops is None:
-        pytest.skip("no torch.library.custom_op")
+        pytest.skip(
+            reason = "torch.library.custom_op unavailable (torch < 2.4): the ops are not registered"
+        )
+    # the FX graph cache keys a custom op by name, not its fake impl: a graph cached by an older fake would be served
+    import torch._inductor.config as inductor_config
+
+    monkeypatch.setattr(inductor_config, "fx_graph_cache", False)
     monkeypatch.setattr(
         rdna,
         "_STATE",
@@ -173,7 +179,7 @@ def test_compiled_op_calls_take_the_graph_buffer(cpu_ops):
     ]
     assert len(calls) == 2, calls
     for call in calls:
-        assert "//" not in call, call
+        assert "//" not in call and "reinterpret_tensor" not in call, call
 
 
 def test_compiled_edit_shapes_match_eager_across_row_counts(cpu_ops):
@@ -206,6 +212,16 @@ def test_reference_maths_take_any_leading_shape():
         assert out.shape == (1, 4, N) and torch.equal(
             out.reshape(-1, N), ref(rq, rs, wq, ws, bias, torch.float32)
         )
+
+
+def test_rotq_codes_are_contiguous_for_a_strided_activation(cpu_ops):
+    """Group 0 on a strided activation takes the stock maths, which keep its layout: the op must match its fake."""
+    x = torch.randn(K, 2, 4).permute(1, 2, 0)
+    q, s = cpu_ops.rotq(x, 0)
+    assert q.shape == (2, 4, K) and q.is_contiguous() and s.shape == (2, 4, 1)
+    rq, rs = rdna.reference_rotq(x.reshape(-1, K), 0)
+    assert torch.equal(q.reshape(-1, K), rq) and torch.equal(s.reshape(-1, 1), rs)
+    torch.library.opcheck(cpu_ops.rotq, (x, 0), test_utils = ("test_faketensor",))
 
 
 def test_gemm_refuses_an_activation_of_another_width():
