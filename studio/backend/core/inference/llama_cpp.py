@@ -6819,6 +6819,72 @@ def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: b
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
+# unslothai/llama.cpp#544 (first in b13069-mix-eb52623): qwen4exp feeds Qwen4-35B-A3B's DFlash2 drafter the mixed
+# hyper-connection rows it was trained on. Upstream and older prebuilts list draft-dflash too but feed the stream mean, and
+# DFlash2 then decodes slower than MTP (RTX Spark 76.2 / 60.1 tok/s vs MTP n2 87.7 / 68.4; with the fix 101.5 / 75.7).
+# Its getenv kill switch is the only trace the fix leaves in libllama. Flash-Next keeps the stream mean on every build.
+_DFLASH2_TAP_FIX_ENV = "LLAMA_DFLASH2_HC_MEAN"
+_DFLASH2_TAP_FIX_RE = re.compile(re.escape(_DFLASH2_TAP_FIX_ENV.encode()))
+
+
+def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
+    """Whether libllama beside ``binary`` (or the server itself, when linked statically) has the qwen4exp DFlash2 tap
+    fix; fails closed, so an unreadable build counts as without it."""
+    if not binary:
+        return False
+    try:
+        if _lib_dir_matches(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _DFLASH2_TAP_FIX_RE):
+            return True
+        server = _resolve_llama_binary(binary)
+        st = server.stat()
+        return server.is_file() and _lib_matches(
+            str(server), st.st_mtime_ns, st.st_size, _DFLASH2_TAP_FIX_RE
+        )
+    except Exception:  # noqa: BLE001 -- unreadable build: without the fix
+        return False
+
+
+def _dflash2_stream_mean_forced(env: Optional[Mapping[str, str]] = None) -> bool:
+    """LLAMA_DFLASH2_HC_MEAN set to a nonzero integer puts a fixed build back on the stream mean (atoi, as llama.cpp)."""
+    raw = str((os.environ if env is None else env).get(_DFLASH2_TAP_FIX_ENV) or "").strip()
+    m = re.match(r"[+-]?\d+", raw)
+    return bool(m) and int(m.group(0)) != 0
+
+
+def _qwen4_dflash2_target(
+    model_path: Optional[str], model_names: Iterable[Optional[str]] = ()
+) -> bool:
+    """A qwen4exp GGUF named Qwen4 (_is_qwen4_family), the target the tap fix changes; read from the header, since
+    the backend's metadata may still describe the resident model. Flash-Next and unreadable files are not."""
+    if not model_path:
+        return False
+    try:
+        from utils.models.gguf_metadata import (  # noqa: PLC0415
+            _read_gguf_string,
+            read_gguf_architecture,
+        )
+
+        if read_gguf_architecture(str(model_path)) != "qwen4exp":
+            return False
+        header = tuple(
+            _read_gguf_string(str(model_path), k) for k in ("general.name", "general.basename")
+        )
+        return _is_qwen4_family((*model_names, model_path), header)
+    except Exception:  # noqa: BLE001 -- unreadable header: not this target
+        return False
+
+
+def _qwen4_dflash2_lacks_tap_fix(
+    binary: Optional[str],
+    model_path: Optional[str],
+    model_names: Iterable[Optional[str]] = (),
+) -> bool:
+    """True for a Qwen4 target whose build would feed DFlash2 the stream mean: no tap fix, or the env forcing it."""
+    if not _qwen4_dflash2_target(model_path, model_names):
+        return False
+    return _dflash2_stream_mean_forced() or not _llama_build_has_dflash2_tap_fix(binary)
+
+
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
 
 
@@ -29780,6 +29846,26 @@ class LlamaCppBackend:
                         return False
                 return False
 
+            _dflash_tap_fix_verdicts: dict = {}
+
+            def _dflash_lacks_tap_fix() -> bool:
+                """A Qwen4 target on a build that feeds DFlash2 the stream mean (see _qwen4_dflash2_lacks_tap_fix)."""
+                if model_path not in _dflash_tap_fix_verdicts:
+                    _dflash_tap_fix_verdicts[model_path] = _qwen4_dflash2_lacks_tap_fix(
+                        binary, model_path, (model_identifier, hf_repo)
+                    )
+                return _dflash_tap_fix_verdicts[model_path]
+
+            def _log_auto_dflash_tap_fix_missing(what: str) -> None:
+                logger.info(
+                    "Auto: %s and keeping MTP: this llama.cpp build lacks the Qwen4 DFlash2 tap "
+                    "fix (unslothai/llama.cpp#544, or %s forces the old taps), where DFlash2 "
+                    "decodes slower than MTP. Update llama.cpp, or choose DFlash in the "
+                    "Speculative Decoding dropdown to force it.",
+                    what,
+                    _DFLASH2_TAP_FIX_ENV,
+                )
+
             def _dflash_breaks_on_images() -> bool:
                 if not dflash_draft_path or disable_vision or extra_args_disable_mmproj(extra_args):
                     return False
@@ -29882,13 +29968,17 @@ class LlamaCppBackend:
                             )
                             and not _extra_args_set_spec_type(extra_args)
                         ):
-                            dflash_draft_path = self._download_dflash(
-                                hf_repo = hf_repo,
-                                hf_token = hf_token,
-                                cancel_event = download_cancel_event,
-                                near_path = model_path,
-                                binary = binary,
-                            )
+                            # Decided from the target header and the build, so Auto never fetches a sidecar it skips.
+                            if _spec_canon == "auto" and _dflash_lacks_tap_fix():
+                                _log_auto_dflash_tap_fix_missing("not fetching the DFlash sidecar")
+                            else:
+                                dflash_draft_path = self._download_dflash(
+                                    hf_repo = hf_repo,
+                                    hf_token = hf_token,
+                                    cancel_event = download_cancel_event,
+                                    near_path = model_path,
+                                    binary = binary,
+                                )
                 elif gguf_path:
                     if not Path(gguf_path).is_file():
                         raise FileNotFoundError(f"GGUF file not found: {gguf_path}")
@@ -29999,6 +30089,10 @@ class LlamaCppBackend:
                 try:
                     if not _launch_caps(binary).get("supports_dflash"):
                         pass
+                    elif _dflash_lacks_tap_fix():
+                        _log_auto_dflash_tap_fix_missing(
+                            f"skipping DFlash sidecar {dflash_draft_path}"
+                        )
                     elif _auto_dflash_blocked_by_tensor():
                         logger.info(
                             "Auto: DFlash sidecar available but tensor split is on; "
@@ -30028,6 +30122,18 @@ class LlamaCppBackend:
                     "will fail the first image sent after text in a chat. Use Auto or turn "
                     "Vision off to keep images working.",
                     dflash_draft_path,
+                )
+
+            # An explicit DFlash choice still runs on a build without the tap fix, with a warning.
+            if (
+                (_spec_canon == "dflash" and not _extra_args_set_spec_type(extra_args))
+                or _extra_args_requests_dflash(extra_args, env = _child_spec_env(extra_args))
+            ) and _dflash_lacks_tap_fix():
+                logger.warning(
+                    "DFlash forced on Qwen4 with a llama.cpp build that lacks the DFlash2 tap fix "
+                    "(unslothai/llama.cpp#544, or %s forces the old taps): DFlash2 decodes slower "
+                    "than MTP there. Update llama.cpp, or use Auto to keep MTP.",
+                    _DFLASH2_TAP_FIX_ENV,
                 )
 
             # From here mtp_draft_path is whichever drafter launches; _spec_canon says which.
