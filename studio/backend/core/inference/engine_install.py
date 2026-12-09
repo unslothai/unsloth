@@ -85,7 +85,7 @@ PROFILES = {
             "precisions": ("auto", "bf16", "fp16"),
             # The paged KV cache is stored in the model dtype; TurboQuant is Metal's quantized cache.
             "kv_cache_dtypes": ("auto", "turboquant"),
-            "releases": ({"version": "0.33.0", "torch": "2.14.0", "lock": "vllm-macos-metal"},),
+            "releases": ({"version": "0.34.0", "torch": "2.14.0", "lock": "vllm-macos-metal"},),
         },
     },
     "sglang": {

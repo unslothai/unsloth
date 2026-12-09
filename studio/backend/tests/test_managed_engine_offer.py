@@ -355,7 +355,7 @@ def test_amd_is_not_offered_fbgemm_fp8(tmp_path):
 
 
 def test_apple_silicon_offers_no_engine(tmp_path):
-    # Default (MLX) loads AWQ; vllm-metal 0.33.0 fails GPTQ, compressed-tensors and auto-round at engine start.
+    # Default (MLX) loads AWQ; vllm-metal 0.34.0 fails GPTQ, compressed-tensors and auto-round at engine start.
     mac = {"vllm": None, "sglang": "SGLang requires an NVIDIA GPU."}
     with (
         patch("core.inference.engine_install.gpu_platform", return_value = "metal"),

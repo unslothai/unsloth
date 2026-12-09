@@ -30,7 +30,7 @@ def test_apple_silicon_installs_vllm_with_the_metal_plugin(mac, monkeypatch):
     assert chosen["precisions"] == ("auto", "bf16", "fp16") and not chosen["bitsandbytes"]
     assert pins["torch"][0] == chosen["torch"]
     assert "vllm @ https://" in lock and "vllm-metal @ https://" in lock
-    assert pins["vllm"][0] == "0.33.0+cpu" and pins["vllm-metal"][0] == "0.33.0"
+    assert pins["vllm"][0] == "0.34.0+cpu" and pins["vllm-metal"][0] == "0.34.0"
     # Its own environment with a uv-managed CPython 3.12, never Studio's packages.
     plan = install.install_plan("vllm")
     assert not plan["shared"]
@@ -118,7 +118,7 @@ def test_metal_working_set_is_read_from_the_engine_env(monkeypatch):
     ],
 )
 def test_kv_cache_options_follow_the_platform(tmp_path, monkeypatch, platform, kv, refused):
-    # vllm-metal 0.33 stores its paged KV cache in the model dtype and refuses --kv-cache-dtype fp8.
+    # vllm-metal 0.34 stores its paged KV cache in the model dtype and refuses --kv-cache-dtype fp8.
     monkeypatch.setattr(install, "gpu_platform", lambda: platform)
     monkeypatch.setattr(managed_engine, "profile", install.profile)
     monkeypatch.setattr(

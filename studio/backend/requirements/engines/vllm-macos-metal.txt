@@ -5039,11 +5039,11 @@ uvloop==0.23.0 \
     --hash=sha256:fefea5cf8cdda9053b962ca8a90216fb0b1d40907dcb6819382b42e483e6e9f6 \
     --hash=sha256:ff7144d8167e513fe39fbb46bffb4f6f192dfb1f4b0b4e9102e1fd4f212e4747
     # via uvicorn
-vllm @ https://github.com/vllm-project/vllm/releases/download/v0.33.0rc3/vllm-0.33.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl \
-    --hash=sha256:74840d3eec2ec097de26c331f803e276b5c7eb235709e624cd9b58ee3cc5b5c8
+vllm @ https://github.com/vllm-project/vllm/releases/download/v0.34.0/vllm-0.34.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl \
+    --hash=sha256:cd0abe2a9d698bc0bef36ac9aa38da34307c53572ddee60ca35faef280af99d2
     # via -r vllm-macos-metal.in
-vllm-metal @ https://github.com/vllm-project/vllm-metal/releases/download/v0.33.0/vllm_metal-0.33.0-cp312-cp312-macosx_15_0_arm64.whl \
-    --hash=sha256:fcf2224250976412a3a8304ec6f48525060f6d30a38c1afad0a97844e03c8dd0
+vllm-metal @ https://github.com/vllm-project/vllm-metal/releases/download/v0.34.0/vllm_metal-0.34.0-cp312-cp312-macosx_15_0_arm64.whl \
+    --hash=sha256:27141e0134e92358b494b3609df3a3f4be611852a9201b34ad7dbc0cbad8029f
     # via -r vllm-macos-metal.in
 watchfiles==1.3.0 \
     --hash=sha256:000b9688fc8133037a8b075c8ebf98f32844ff8964dda61e85c1db547dafc441 \

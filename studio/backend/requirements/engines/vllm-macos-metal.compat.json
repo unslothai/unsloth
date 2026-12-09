@@ -1,5 +1,5 @@
 {
- "lock_sha256": "30ba4a507322e11a5199dc0cbb6b8afe37fc188c0cf295b2b4877a9fe59becbf",
+ "lock_sha256": "d418e5d118b512654ee76bf4901e1ecbc4f7bfe91982e33675a5d0e3961f40ce",
  "requires": {
   "agent-detector": [
    ">=1.1.0"
@@ -675,8 +675,8 @@
   "urllib3": 135717,
   "uvicorn": 87427,
   "uvloop": 1393055,
-  "vllm": 31750134,
-  "vllm-metal": 4938925,
+  "vllm": 34281752,
+  "vllm-metal": 4946034,
   "watchfiles": 397647,
   "websockets": 216726,
   "xgrammar": 1339886,

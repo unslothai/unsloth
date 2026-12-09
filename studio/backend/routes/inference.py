@@ -19303,7 +19303,7 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
             if name not in _OFFERED_ENGINES:
                 return True
             if gpu_platform() == "metal":
-                # Default (MLX) already loads AWQ; vllm-metal 0.33.0 has no GPTQ, compressed-tensors or auto-round loader.
+                # Default (MLX) already loads AWQ; vllm-metal 0.34.0 has no GPTQ, compressed-tensors or auto-round loader.
                 return False
             if gpu_platform() == "rocm":
                 if method in ("auto-round", "fbgemm_fp8"):
