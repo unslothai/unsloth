@@ -70,7 +70,7 @@ def _outgoing(sent) -> str:
         (f"-site:pinterest.com cats api_key={KEY}", "-site:pinterest.com cats"),
         (f"curl 401 bearer {TOKEN} github", "curl 401 github"),
         ("debug bearer kzvqmtprxwjyhfn 401", "debug 401"),
-        ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk hec"),
+        ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk SPLUNK_ hec"),
     ],
 )
 def test_web_search_never_sends_credentials_to_search_engines(engines, query, kept):

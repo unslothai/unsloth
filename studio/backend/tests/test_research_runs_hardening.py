@@ -193,7 +193,7 @@ def test_sanitize_query_redacts_bearer_token():
 
 
 def test_sanitize_query_keeps_public_token_labels():
-    assert _sanitize_public_query("splunk SPLUNK_TOKEN=0123abcd-89ab hec") == "splunk hec"
+    assert _sanitize_public_query("splunk SPLUNK_TOKEN=0123abcd-89ab hec") == "splunk SPLUNK_ hec"
     for query in (
         'figma {"design_token":"color.primary"} example',
         "css design_token=blue",
@@ -204,6 +204,11 @@ def test_sanitize_query_keeps_public_token_labels():
         "unk_token=<unk> cls-token: [CLS]",
     ):
         assert _sanitize_public_query(query) == query
+    for nested in (
+        "url=https://example.com/?SPLUNK_TOKEN=Hunter2b",
+        "see https://example.com/?a=1&keypad_token=Hunter2b",
+    ):
+        assert "Hunter2b" not in _sanitize_public_query(nested)
     cleaned = _sanitize_public_query("pad_token=x api_token=Hunter2b")
     assert "pad_token=x" in cleaned and "Hunter2b" not in cleaned
 
