@@ -62,6 +62,7 @@ import {
   defaultScheduleForm,
   formatDay,
   formFromSchedule,
+  formUsesZone,
   intervalUnitName,
   localDateKey,
   nextMonthDateKey,
@@ -483,8 +484,7 @@ export function TaskDialog({
   const pickDays = form.repeat === "weekly" || unit === "weeks";
   const pickMonthDay = form.repeat === "monthly" || unit === "months";
   const hourWindow = form.repeat === "hourly" && form.windowed;
-  // Elapsed hourly runs ignore the zone.
-  const zoned = form.repeat !== "hourly" || form.windowed;
+  const zoned = formUsesZone(form);
   const patchForm = (patch: Partial<ScheduleForm>) => setForm((current) => ({ ...current, ...patch }));
   const toggleDay = (field: "days" | "hourDays", day: number) =>
     setForm((current) => ({

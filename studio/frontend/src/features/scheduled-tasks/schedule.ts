@@ -101,6 +101,11 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
   return new Date(start + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** Elapsed hourly runs ignore the zone, except to check an end date against it. */
+export function formUsesZone(form: ScheduleForm): boolean {
+  return form.repeat !== "hourly" || form.windowed || form.until !== "";
+}
+
 /** The same task-zone day next month, or that month's last day when it is shorter. */
 export function nextMonthDateKey(now: Date, timeZone?: string): string {
   const [year, month, day] = zoneDateKey(now, timeZone).split("-").map(Number);

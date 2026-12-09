@@ -37,6 +37,7 @@ import {
   defaultScheduleForm,
   rezoneForm,
   formFromSchedule,
+  formUsesZone,
   clockFace,
   formatRunDay,
   intervalUnitName,
@@ -269,6 +270,11 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
   assert.equal(nextMonthDateKey(new Date("2026-02-09T12:00:00Z"), "America/Los_Angeles"), "2026-03-09");
   assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Etc/GMT+12"), "2026-02-28");
   assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Pacific/Kiritimati"), "2026-02-28");
+  const elapsed = { ...pacific, repeat: "hourly" as const, windowed: false };
+  assert.equal(formUsesZone(elapsed), false);
+  assert.equal(formUsesZone({ ...elapsed, until: "2026-11-14" }), true);
+  assert.equal(formUsesZone({ ...elapsed, windowed: true }), true);
+  assert.equal(formUsesZone(pacific), true);
   assert.deepEqual([pacific.days, pacific.dayOfMonth], [[2], 13]);
   assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), {
     ...pacific,
