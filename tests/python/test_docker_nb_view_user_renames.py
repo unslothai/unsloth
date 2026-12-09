@@ -126,3 +126,33 @@ def test_a_manifest_left_by_root_still_follows_category_changes(view_mod, tree):
         view_mod.build_view(str(dest), str(view))
         assert os.path.islink(view / f"03 {section}" / "Gemma3_(4B).ipynb")
     assert "03 Vision/Gemma3_(4B).ipynb" not in entries(view)
+
+
+def test_renaming_one_copy_of_a_cross_listed_notebook_keeps_the_others(view_mod, tree):
+    dest, view = tree
+    (dest / "README.md").write_text(
+        README + "### Vision\n[Gemma](nb/Gemma3_%284B%29.ipynb)\n", encoding = "utf-8"
+    )
+    view_mod.build_view(str(dest), str(view))
+    other = view / "03 Vision" / "Gemma3_(4B).ipynb"
+    assert os.path.islink(other)
+    os.rename(view / "02 Gemma" / "Gemma3_(4B).ipynb", view / "02 Gemma" / "Mine.ipynb")
+
+    view_mod.build_view(str(dest), str(view))
+    view_mod.build_view(str(dest), str(view))
+
+    assert os.path.islink(view / "02 Gemma" / "Mine.ipynb")
+    assert os.path.islink(other)
+    assert not os.path.lexists(view / "02 Gemma" / "Gemma3_(4B).ipynb")
+
+
+def test_an_extra_user_link_does_not_remove_the_generated_one(view_mod, tree):
+    dest, view = tree
+    view_mod.build_view(str(dest), str(view))
+    gen = view / "02 Gemma" / "Gemma3_(4B).ipynb"
+    extra = view / "02 Gemma" / "copy.ipynb"
+    os.symlink(os.readlink(gen), extra)
+
+    view_mod.build_view(str(dest), str(view))
+
+    assert os.path.islink(gen) and os.path.islink(extra)

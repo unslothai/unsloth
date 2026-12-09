@@ -157,7 +157,7 @@ def build_view(
             owned = set(f.read().splitlines())
     except OSError:
         owned = None
-    kept = _clear_view(view, nb_real, owned)
+    kept, rebuilt = _clear_view(view, nb_real, owned)
     _makedirs(view)
 
     created = []
@@ -168,7 +168,8 @@ def build_view(
         for fname in by_section[section]:
             link = os.path.join(folder, fname)
             target = os.path.join(nb_dir, fname)
-            if os.path.realpath(target) in kept:
+            # A user rename keeps only that copy; cross-listed copies still present stay.
+            if os.path.realpath(target) in kept and os.path.relpath(link, view) not in rebuilt:
                 continue
             rel = os.path.relpath(target, folder)
             try:
@@ -207,9 +208,9 @@ def _points_into(link, nb_real):
 
 def _clear_view(path, nb_real, owned):
     # VIEW is JupyterLab's landing dir: unlink only our links, rmdir emptied dirs, keep root.
-    kept = set()
+    kept, removed = set(), set()
     if os.path.islink(path) or not os.path.isdir(path):
-        return kept
+        return kept, removed
     for root, dirs, files in os.walk(path, topdown = False):
         for name in files:
             p = os.path.join(root, name)
@@ -223,6 +224,7 @@ def _clear_view(path, nb_real, owned):
                     continue
                 try:
                     os.remove(p)
+                    removed.add(os.path.relpath(p, path))
                 except OSError:
                     pass
         for name in dirs:
@@ -235,7 +237,7 @@ def _clear_view(path, nb_real, owned):
                     os.rmdir(p)  # succeeds only if we emptied it
             except OSError:
                 pass
-    return kept
+    return kept, removed
 
 
 def main(argv):
