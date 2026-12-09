@@ -4978,8 +4978,8 @@ def start_early_probe_prewarm(
             return False
         import torch
 
-        if torch.cuda.is_available() and is_rocm_torch(torch):
-            return _start_rdna_parity_prewarm(index)
+        if is_rocm_torch(torch):
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
         if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
@@ -4987,12 +4987,10 @@ def start_early_probe_prewarm(
         if verdict_file_present():
             # Pending checks are unreliable this early (verdict keys not settled yet); the swap loads them.
             return False
-        import torch
-
         # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
         from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
 
-        if not torch.cuda.is_available() or is_rocm_torch(torch):
+        if not torch.cuda.is_available():
             return False
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:

@@ -20,9 +20,9 @@ import core.inference.diffusion_rdna_int8_tile_race as race
 
 def _gfx1151() -> bool:
     try:
-        from core.inference.rocm_bf16 import _device_gfx_arch
+        from core.inference.rocm_bf16 import _device_gfx_arch, is_rocm_torch
         return (
-            bool(getattr(torch.version, "hip", None))
+            is_rocm_torch(torch)
             and torch.cuda.is_available()
             and (_device_gfx_arch(torch, 0) == "gfx1151")
         )
@@ -44,7 +44,8 @@ class _EmptyStore:
 @pytest.fixture
 def fresh(monkeypatch):
     # no persisted race or parity verdict: a first session
-    monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
+    for env in (race.TILE_RACE_ENV, rdna.RDNA_TRITON_ENV, "UNSLOTH_DIFFUSION_PROBE_PREWARM"):
+        monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(race, "_store", lambda: _EmptyStore())
     monkeypatch.setattr(rdna, "_parity_store", lambda: None)
     monkeypatch.setitem(rdna._STATE, "devices", {})
