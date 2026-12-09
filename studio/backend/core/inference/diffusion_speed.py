@@ -90,6 +90,19 @@ def fp16_accumulation_scope(value: bool) -> Iterator[None]:
             )
 
 
+def fp32_out_gemm_scope(dtype: Any) -> Any:
+    """Scope for an fp16-input GEMM with an fp32 output (``out_dtype = torch.float32``): cuBLAS refuses that
+    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other case is a no-op."""
+    try:
+        import torch
+        matmul = torch.backends.cuda.matmul
+        if dtype != torch.float16 or not getattr(matmul, "allow_fp16_accumulation", False):
+            return nullcontext()
+    except Exception:  # noqa: BLE001 - no torch / no flag: nothing to hold
+        return nullcontext()
+    return fp16_accumulation_scope(False)
+
+
 _CUDNN_BENCH_LOCK = threading.RLock()
 _cudnn_bench_scopes: list = []
 _cudnn_bench_base: Optional[bool] = None

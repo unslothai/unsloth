@@ -289,10 +289,14 @@ def _mm_fp32(x2: Any, w: Any) -> Any:
     device, else the float32 product."""
     import torch
 
+    from .diffusion_speed import fp32_out_gemm_scope
+
     key = (x2.device.type, x2.dtype)
     if _MM_OUT_DTYPE.get(key, True):
         try:
-            return torch.mm(x2, w.t(), out_dtype = torch.float32)
+            # under fp16 accumulation cuBLAS refuses fp16 -> fp32: without the scope that refusal is cached as no overload
+            with fp32_out_gemm_scope(x2.dtype):
+                return torch.mm(x2, w.t(), out_dtype = torch.float32)
         except torch.OutOfMemoryError:
             raise  # a full card is not a missing overload: never cache a decline for it
         except (TypeError, RuntimeError, NotImplementedError):
