@@ -705,7 +705,8 @@ export const cs = {
   askUser: {
     label: "Otázka",
     typeOwn: "Nebo napište vlastní odpověď",
-    decide: "Rozhodni sám",
+    skip: "Přeskočit",
+    skipMessage: "Přeskoč, rozhodni sám",
   },
   computerUse: {
     label: "Ovládání počítače",

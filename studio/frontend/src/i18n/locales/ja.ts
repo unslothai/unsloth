@@ -644,7 +644,8 @@ export const ja = {
   askUser: {
     label: "質問",
     typeOwn: "または自分で回答を入力",
-    decide: "おまかせ",
+    skip: "スキップ",
+    skipMessage: "スキップ、おまかせします",
   },
   computerUse: {
     label: "コンピュータ操作",

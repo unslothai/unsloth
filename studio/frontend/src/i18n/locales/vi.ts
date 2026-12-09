@@ -706,7 +706,8 @@ export const vi = {
   askUser: {
     label: "Câu hỏi",
     typeOwn: "Hoặc nhập câu trả lời của bạn",
-    decide: "Bạn quyết định",
+    skip: "Bỏ qua",
+    skipMessage: "Bỏ qua, bạn quyết định",
   },
   computerUse: {
     label: "Sử dụng máy tính",

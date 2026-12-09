@@ -677,7 +677,8 @@ export const zhTW = {
   askUser: {
     label: "問題",
     typeOwn: "或輸入你自己的回答",
-    decide: "你來決定",
+    skip: "略過",
+    skipMessage: "略過，你來決定",
   },
   computerUse: {
     label: "電腦操作",

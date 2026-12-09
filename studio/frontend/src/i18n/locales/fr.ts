@@ -643,7 +643,8 @@ export const fr = {
   askUser: {
     label: "Question",
     typeOwn: "Ou saisissez votre propre réponse",
-    decide: "À toi de décider",
+    skip: "Passer",
+    skipMessage: "Passer, à toi de décider",
   },
   computerUse: {
     label: "Utilisation de l'ordinateur",

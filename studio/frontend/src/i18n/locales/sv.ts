@@ -669,7 +669,8 @@ export const sv = {
   askUser: {
     label: "Fråga",
     typeOwn: "Eller skriv ditt eget svar",
-    decide: "Bestäm du",
+    skip: "Hoppa över",
+    skipMessage: "Hoppa över, bestäm du",
   },
   computerUse: {
     label: "Datoranvändning",

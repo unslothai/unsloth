@@ -705,7 +705,8 @@ export const tr = {
   askUser: {
     label: "Soru",
     typeOwn: "Ya da kendi yanıtınızı yazın",
-    decide: "Sen karar ver",
+    skip: "Atla",
+    skipMessage: "Atla, sen karar ver",
   },
   computerUse: {
     label: "Bilgisayar kullanımı",

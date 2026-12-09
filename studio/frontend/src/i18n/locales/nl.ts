@@ -709,7 +709,8 @@ export const nl = {
   askUser: {
     label: "Vraag",
     typeOwn: "Of typ je eigen antwoord",
-    decide: "Beslis jij",
+    skip: "Overslaan",
+    skipMessage: "Overslaan, beslis jij",
   },
   computerUse: {
     label: "Computergebruik",

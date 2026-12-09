@@ -643,7 +643,8 @@ export const ptBR = {
   askUser: {
     label: "Pergunta",
     typeOwn: "Ou digite sua própria resposta",
-    decide: "Você decide",
+    skip: "Pular",
+    skipMessage: "Pular, você decide",
   },
   computerUse: {
     label: "Uso do computador",

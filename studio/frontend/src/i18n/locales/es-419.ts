@@ -709,7 +709,8 @@ export const es419 = {
   askUser: {
     label: "Pregunta",
     typeOwn: "O escribe tu propia respuesta",
-    decide: "Decide tú",
+    skip: "Omitir",
+    skipMessage: "Omitir, decide tú",
   },
   computerUse: {
     label: "Uso de la computadora",

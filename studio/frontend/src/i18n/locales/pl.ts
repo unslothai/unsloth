@@ -708,7 +708,8 @@ export const pl = {
   askUser: {
     label: "Pytanie",
     typeOwn: "Lub wpisz własną odpowiedź",
-    decide: "Ty zdecyduj",
+    skip: "Pomiń",
+    skipMessage: "Pomiń, ty zdecyduj",
   },
   computerUse: {
     label: "Korzystanie z komputera",

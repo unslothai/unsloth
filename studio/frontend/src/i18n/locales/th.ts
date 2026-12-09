@@ -679,7 +679,8 @@ export const th = {
   askUser: {
     label: "คำถาม",
     typeOwn: "หรือพิมพ์คำตอบของคุณเอง",
-    decide: "คุณตัดสินใจเลย",
+    skip: "ข้าม",
+    skipMessage: "ข้าม คุณตัดสินใจเลย",
   },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",

@@ -640,7 +640,8 @@ export const en = {
   askUser: {
     label: "Question",
     typeOwn: "Or type your own answer",
-    decide: "You decide",
+    skip: "Skip",
+    skipMessage: "Skip, you decide",
   },
   computerUse: {
     label: "Computer use",

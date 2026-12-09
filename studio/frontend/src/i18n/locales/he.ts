@@ -663,7 +663,8 @@ export const he = {
   askUser: {
     label: "שאלה",
     typeOwn: "או הקלידו תשובה משלכם",
-    decide: "תחליט אתה",
+    skip: "דלג",
+    skipMessage: "דלג, תחליט אתה",
   },
   computerUse: {
     label: "שימוש במחשב",

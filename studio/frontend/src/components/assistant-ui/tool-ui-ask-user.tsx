@@ -143,9 +143,9 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
             type="button"
             className="hover:text-foreground"
             data-slot="ask-user-skip"
-            onClick={() => choose(t("askUser.decide"))}
+            onClick={() => choose(t("askUser.skipMessage"))}
           >
-            {t("askUser.decide")}
+            {t("askUser.skip")}
           </button>
         </div>
       ) : null}
