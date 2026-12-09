@@ -47,7 +47,6 @@ _OOM_OUT = (
     "device 0: cudaMalloc failed: out of memory"
 )
 _BAD_ARCH_OUT = "llama_model_load: error loading model: unknown model architecture: 'qwen_image'"
-# #21397: a llama.cpp older than Qwen4 refuses its pre-tokenizer before the projector loads.
 _BAD_PRETOKENIZER_OUT = (
     "llama_model_load: error loading model: error loading model vocabulary: "
     "unknown pre-tokenizer type: 'qwen4'"

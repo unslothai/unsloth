@@ -7468,8 +7468,7 @@ def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
-# llama.cpp's refusal of a tokenizer it predates: "unknown pre-tokenizer type: 'qwen4'" from
-# tokenizer.ggml.pre, "unknown tokenizer: 'mmbert'" from tokenizer.ggml.model.
+# "unknown pre-tokenizer type: 'qwen4'" (tokenizer.ggml.pre) or "unknown tokenizer: 'mmbert'" (tokenizer.ggml.model).
 _UNKNOWN_TOKENIZER_RE = re.compile(
     r"unknown (pre-)?tokenizer(?: type)?:\s*'([^']+)'", re.IGNORECASE
 )
@@ -27659,8 +27658,7 @@ class LlamaCppBackend:
                 "add support; a model requiring a custom runtime may still be incompatible."
             )
 
-        # A tokenizer this build lacks (#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer). The
-        # file is fine and memory is not the problem; only a newer llama.cpp loads it.
+        # #21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer; only a newer llama.cpp loads it.
         tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
         if tokenizer_match and not is_ollama:
             kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
@@ -28322,9 +28320,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
-        """The prebuilt's release tag (e.g. 'b12858-mix-86f7dbf') from its install marker, so a
-        user can compare it with the newest one Settings offers. None for a source build or any
-        error; never reads the network."""
+        """Install-marker release tag (e.g. 'b12858-mix-86f7dbf'); None for a source build or on error."""
         if not binary:
             return None
         try:

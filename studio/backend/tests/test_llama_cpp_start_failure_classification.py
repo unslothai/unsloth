@@ -171,7 +171,6 @@ class TestATokenizerTheBuildPredates:
         "/workspace/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/85a5/"
         "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
     )
-    # The reporter's llama-server output, as Studio reads it.
     _QWEN4_OUT = (
         "print_info: file size   = 33.74 GiB (5.14 BPW)\n"
         "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) "
@@ -195,7 +194,6 @@ class TestATokenizerTheBuildPredates:
         assert "GGUF file is valid" not in msg
 
     def test_it_names_the_installed_prebuilt(self, tmp_path):
-        # After "updating the engine does not work" on #21397, the tag shows which build still refused.
         import json
 
         root = tmp_path / "llama.cpp"
