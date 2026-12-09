@@ -1392,14 +1392,13 @@ def _install_packed_mask_positions(namespace, varlen_getter) -> None:
         namespace[name] = build
 
 
-# Mask builders that take no position_ids at all: a packed row under them is one causal span.
 _LEGACY_CAUSAL_MASK_BUILDERS = (
     "_prepare_4d_causal_attention_mask(",
     "_prepare_4d_causal_attention_mask_for_sdpa(",
 )
-_MASK_POSITION_IDS: list = []  # position_ids of the hooked forwards running now, innermost last
-_BLIND_MASK_CALLS: dict = {}  # forward function -> builder names it calls without position_ids
-_LEGACY_MASK_FORWARDS: dict = {}  # (class, forward) -> builds its causal mask with no position_ids input
+_MASK_POSITION_IDS: list = []
+_BLIND_MASK_CALLS: dict = {}
+_LEGACY_MASK_FORWARDS: dict = {}
 
 
 def _forward_function(cls):
@@ -1420,7 +1419,6 @@ def _forward_tree(fn):
 
 
 def _calls_without_position_ids(tree) -> set:
-    """Names in _MASK_BUILDERS called with neither a position_ids keyword nor a kwargs dict carrying one."""
     import ast
 
     def names_position_ids(node) -> bool:
@@ -1435,7 +1433,6 @@ def _calls_without_position_ids(tree) -> set:
         return False
 
     def carries(node) -> bool:
-        # A kwargs dict naming position_ids, or a copy of one: d.copy(), dict(d), {**d}.
         if names_position_ids(node):
             return True
         if isinstance(node, ast.Name):
@@ -1454,7 +1451,6 @@ def _calls_without_position_ids(tree) -> set:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
-                # mask_kwargs["position_ids"] = position_ids
                 if (
                     isinstance(target, ast.Subscript)
                     and isinstance(target.value, ast.Name)
@@ -1474,7 +1470,7 @@ def _calls_without_position_ids(tree) -> set:
         ):
             with_positions.add(node.func.value.id)
     assigns = [n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))]
-    for _ in range(3):  # copies of copies
+    for _ in range(3):
         for node in assigns:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
@@ -1500,7 +1496,7 @@ def _calls_without_position_ids(tree) -> set:
             and not isinstance(s, ast.Call)
             for s in spread
         ):
-            continue  # an expression this cannot follow: leave it alone
+            continue
         if any(carries(s) for s in spread):
             continue
         blind.add(node.func.id)
@@ -1508,7 +1504,6 @@ def _calls_without_position_ids(tree) -> set:
 
 
 def _blind_mask_builder_calls(cls) -> tuple:
-    """Builders in _MASK_BUILDERS that cls.forward calls without position_ids; cached per forward."""
     fn = _forward_function(cls)
     if fn is None:
         return ()
@@ -1528,9 +1523,7 @@ def _blind_mask_builder_calls(cls) -> tuple:
 
 
 def legacy_causal_mask_blocker(model) -> Optional[str]:
-    """Class whose transformers forward builds its causal mask with no way to take position_ids (the
-    `_prepare_4d_causal_attention_mask*` helpers, or a position_ids-blind `_update_causal_mask`), so a packed
-    row attends across its documents under SDPA / eager. FlashAttention reads the packed position_ids itself."""
+    """Name of a class whose forward builds its causal mask without position_ids (packed rows leak under SDPA/eager)."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str):
         return None
@@ -1599,7 +1592,7 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
         params = list(inspect.signature(fn).parameters)
         position_index = params.index("position_ids")
     except (TypeError, ValueError):
-        return  # a builder without position_ids cannot take them
+        return
 
     @wraps(fn)
     def build(
@@ -1607,8 +1600,6 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
         _fn = fn,
         **kwargs,
     ):
-        # The forward that called this was handed per-document position_ids but did not pass them on;
-        # the builder then reads packed documents from them exactly as when the forward passes them itself.
         position_ids, unmasked = _MASK_POSITION_IDS[-1] if _MASK_POSITION_IDS else (None, False)
         if (
             position_ids is not None
@@ -1616,8 +1607,7 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
             and len(args) <= position_index
         ):
             kwargs["position_ids"] = position_ids
-            # BioGPT turns a missing mask into an all-ones one, which hides packed documents from the
-            # builder; that mask says nothing, so the builder gets the None the forward was given.
+            # BioGPT makes a missing mask all-ones, hiding packed documents: keep it None.
             mask = kwargs.get("attention_mask")
             if (
                 unmasked
@@ -1634,10 +1624,7 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
 
 
 def install_packed_mask_position_ids(model) -> int:
-    """Hand the mask builder its forward's position_ids wherever a transformers forward calls
-    create_causal_mask / create_sliding_window_causal_mask without them (AFMoE, OPT, XGLM, BioGPT, ...): with
-    padding-free / packed rows the mask is then block-causal per document instead of one causal span. Only those
-    forwards are hooked; every other model is untouched. Idempotent; returns how many modules are hooked."""
+    """Pass a forward's position_ids to the mask builders it calls without them; idempotent, returns hooked count."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str):
         return 0
@@ -1657,7 +1644,7 @@ def install_packed_mask_position_ids(model) -> int:
         except (TypeError, ValueError):
             index = None
         if index is None or index < 0:
-            continue  # this forward is not handed position_ids
+            continue
         for name in names:
             _wrap_mask_builder_with_forward_positions(fn.__globals__, name)
         module._unsloth_position_ids_index = index

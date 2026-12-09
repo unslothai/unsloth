@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free / packed rows must keep documents apart for models whose transformers forward builds the
-causal mask without position_ids (AFMoE, OPT, XGLM, BioGPT): Unsloth hands the builder those position_ids."""
+"""Packed rows must keep documents apart where a mask builder gets no position_ids (AFMoE, OPT, XGLM, BioGPT)."""
 
 from types import SimpleNamespace
 
@@ -86,7 +85,6 @@ def _padding_free_trainer():
 
 
 def _per_document_errors(model):
-    """Per-document max |packed - alone| logits through Unsloth's padding-free wiring."""
     trainer = _padding_free_trainer()
     packing_module.enable_padding_free_metadata(model, trainer)
     batch = trainer.data_collator([{"input_ids": d} for d in DOCS])
@@ -112,7 +110,6 @@ def _blocked(model):
 def test_padding_free_rows_keep_documents_apart(model_type):
     model = _tiny(model_type)
     if _blocked(model):
-        # Mask built with no way to take position_ids: Unsloth turns padding-free off instead.
         pytest.skip(f"{model_type} is refused packing on transformers {transformers.__version__}")
     errors = _per_document_errors(model)
     assert max(errors) < 1e-4, errors
@@ -125,7 +122,6 @@ def test_mask_hook_only_on_blind_forwards():
     afmoe = _tiny("afmoe")
     if _blocked(afmoe):
         pytest.skip("afmoe is refused packing here")
-    # Hooked once (the decoder stack), idempotent.
     assert packing_module.install_packed_mask_position_ids(afmoe) == 1
     assert packing_module.install_packed_mask_position_ids(afmoe) == 1
 
@@ -193,7 +189,6 @@ class _LegacyModel(torch.nn.Module):
 def test_legacy_mask_builders_refuse_padding_free(monkeypatch):
     model = _LegacyModel()
     assert packing_module.packing_boundary_blocker(model) == "_LegacyDecoder"
-    # FlashAttention reads packed position_ids itself.
     model.config._attn_implementation = "flash_attention_2"
     assert packing_module.packing_boundary_blocker(model) is None
     model.config._attn_implementation = "sdpa"
