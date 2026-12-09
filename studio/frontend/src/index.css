@@ -2819,6 +2819,20 @@ html[data-chat-font] .aui-root {
 	.tooltip-compact {
 		@apply rounded-[11px] border-transparent bg-(--tooltip-bg) px-2.5 py-1.5 text-ui-11 font-medium leading-snug text-(--tooltip-fg) shadow-(--tooltip-shadow);
 	}
+	.title-tooltip-pointer {
+		position: absolute;
+		top: 100%;
+		width: 8px;
+		height: 4px;
+		transform: translateX(-50%);
+		background: var(--tooltip-bg);
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+	.title-tooltip-pointer[data-above="false"] {
+		top: auto;
+		bottom: 100%;
+		transform: translateX(-50%) rotate(180deg);
+	}
 	.tooltip-compact .text-muted-foreground {
 		color: var(--tooltip-muted) !important;
 	}

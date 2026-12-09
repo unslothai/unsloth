@@ -6,7 +6,6 @@ import { createPortal } from "react-dom";
 
 import {
   type TitleStandIn,
-  centeredTitleWidth,
   placeTitleTooltip,
   resolveTitleTarget,
   titleStandIn,
@@ -61,7 +60,7 @@ function hasOwnHoverLabel(el: Element): boolean {
  *  the OS one, and restored on leave. */
 export function TitleTooltipLayer() {
   const [shown, setShown] = useState<Shown | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; pointerX?: number; above?: boolean } | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -166,35 +165,31 @@ export function TitleTooltipLayer() {
     };
   }, []);
 
-  const centerWrap = shown?.trigger.dataset.tooltipWrap === "center";
+  const pointed = shown?.trigger.hasAttribute("data-tooltip-pointer");
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
     const place = () => {
       const anchor = shown.trigger.getBoundingClientRect();
-      if (centerWrap) {
-        // Measure the normal pill first so wide layouts keep their existing padding.
-        tip.style.removeProperty("max-width");
-        tip.style.removeProperty("padding-inline");
-        const available = centeredTitleWidth(anchor, window.innerWidth);
-        if (tip.offsetWidth > available) {
-          tip.style.maxWidth = `${available}px`;
-          tip.style.paddingInline = "0.25rem";
-        }
-      } else {
-        tip.style.removeProperty("max-width");
-        tip.style.removeProperty("padding-inline");
-      }
       roundIfSingleLine(tip);
-      setPos(placeTitleTooltip(anchor, { width: tip.offsetWidth, height: tip.offsetHeight },
-        { width: window.innerWidth, height: window.innerHeight }));
+      const position = placeTitleTooltip(
+        anchor,
+        tip.getBoundingClientRect(),
+        { width: window.innerWidth, height: window.innerHeight },
+        pointed ? "top" : "bottom",
+      );
+      setPos({
+        ...position,
+        pointerX: pointed ? anchor.left + anchor.width / 2 - position.left : undefined,
+        above: position.top < anchor.top,
+      });
     };
     place();
-    if (centerWrap) {
+    if (pointed) {
       window.addEventListener("resize", place);
       return () => window.removeEventListener("resize", place);
     }
-  }, [shown, centerWrap]);
+  }, [shown, pointed]);
 
   if (!shown) return null;
   return createPortal(
@@ -202,11 +197,8 @@ export function TitleTooltipLayer() {
       ref={tipRef}
       role="tooltip"
       data-title-tooltip=""
-      className="tooltip-compact pointer-events-none fixed line-clamp-[12] w-fit max-w-xs break-words whitespace-pre-line"
+      className={`tooltip-compact pointer-events-none fixed w-fit max-w-xs ${pointed ? "whitespace-nowrap" : "line-clamp-[12] break-words whitespace-pre-line"}`}
       style={{
-        width: centerWrap ? "max-content" : undefined,
-        textAlign: centerWrap ? "center" : undefined,
-        textWrap: centerWrap ? "balance" : undefined,
         left: pos?.left ?? 0,
         top: pos?.top ?? 0,
         visibility: pos ? "visible" : "hidden",
@@ -214,6 +206,14 @@ export function TitleTooltipLayer() {
       }}
     >
       <span>{shown.text}</span>
+      {pointed && pos?.pointerX !== undefined && (
+        <i
+          aria-hidden="true"
+          className="title-tooltip-pointer"
+          data-above={pos.above}
+          style={{ left: pos.pointerX }}
+        />
+      )}
     </div>,
     document.body,
   );
