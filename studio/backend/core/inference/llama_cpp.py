@@ -3785,6 +3785,29 @@ def _is_dflash_sidecar_path(path: str) -> bool:
     return _gguf_names.is_dflash_sidecar_path(path)
 
 
+def _pick_dflash_sidecar(candidates: list[str], weight_name: Optional[str] = None) -> Optional[str]:
+    """Root before MTP/, then Q8_0-first pairing, among complete sets: the launch pick without its size bound or header retries."""
+    from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+
+    others = [
+        Path(name).name
+        for name in candidates
+        if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name)
+    ]
+    files = sorted(
+        (
+            name
+            for name in candidates
+            if _is_dflash_sidecar_path(name) and split_listing_is_complete(candidates, name)
+        ),
+        key = lambda name: (
+            _dflash_sidecar_depth(name),
+            *dflash_repo_preference_key(Path(name).name, weight_name, others),
+        ),
+    )
+    return files[0] if files else None
+
+
 def _dflash_rejection_key(path: str) -> str:
     """Repo-relative name of a candidate or a resolved snapshot path, so a rejected root file does not shadow its MTP/ namesake."""
     parts = path.replace("\\", "/").rsplit("/", 2)

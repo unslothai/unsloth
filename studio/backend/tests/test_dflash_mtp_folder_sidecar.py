@@ -401,3 +401,32 @@ def test_depth_defaults_read_the_mtp_folder_sidecar(tmp_path):
     sidecar = _write_gguf(tmp_path / MTP_Q8, "dflash", {"dflash.block_size": 3})
     assert _dflash_block_size(str(sidecar)) == 3
     assert _dflash_default_draft_n_max(str(sidecar), backend = "cuda", spilled = False) <= 2
+
+
+def test_estimate_probe_pick_matches_the_launch_pick(tmp_path):
+    """/kv-cache-estimate's Auto probe uses the launch ranking: root or MTP/ only, Q8_0 first, not lexical."""
+    from core.inference.llama_cpp import _companion_snapshot_sibling, _pick_dflash_sidecar
+
+    assert _pick_dflash_sidecar(LISTING, WEIGHT) == MTP_Q8
+    root = "dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+    assert _pick_dflash_sidecar([*LISTING, root], WEIGHT) == root
+    # The dflash- basename prefix is the only marker, under MTP/ too.
+    assert (
+        _pick_dflash_sidecar(
+            [WEIGHT, "MTP/Qwen4-35B-A3B-DFlash2-Q8_0.gguf", "quants/dflash-x-Q8_0.gguf"], WEIGHT
+        )
+        is None
+    )
+    snap = _snapshot(tmp_path, {WEIGHT: "qwen4exp", MTP_Q4: "dflash", MTP_Q8: "dflash"})
+    picked = _companion_snapshot_sibling(
+        str(snap / WEIGHT), lambda names: _pick_dflash_sidecar(names, WEIGHT)
+    )
+    assert picked == str(snap / MTP_Q8)
+
+
+def test_a_non_prefixed_dflash_name_under_mtp_is_not_a_drafter_launch():
+    from core.inference.llama_cpp import _is_dflash_sidecar_path, _pick_mtp
+
+    name = "MTP/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+    assert not _is_dflash_sidecar_path(name)
+    assert _pick_mtp([WEIGHT, name, "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"]) != name
