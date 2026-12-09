@@ -658,6 +658,7 @@ from .diffusion_transformer_quant import (
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
+    rdna_w8a8_host_quant_device,
     turing_auto_int8_reason,
     native_offload_host,
     native_quant_host,
@@ -673,7 +674,7 @@ from .diffusion_transformer_quant import (
     stored_denoiser_precision,
     transformer_is_quantised,
 )
-from .diffusion_native_quant import native_quant_reason
+from .diffusion_native_quant import native_quant_reason, quantise_host_linears_on
 from utils.paths.path_utils import (
     any_not_appledouble_metadata,
     is_appledouble_metadata,
@@ -13600,8 +13601,16 @@ class DiffusionBackend:
                                     )
                                 if cached_scheme is not None:
                                     engaged.append(cached_scheme)
+                                quant_device = rdna_w8a8_host_quant_device(
+                                    target,
+                                    getattr(fam, "name", None),
+                                    native_kwargs.get("act_int8"),
+                                )
                                 for attr, _module in denoisers if cached_scheme is None else ():
-                                    with int8_text_stream_scope(not keeps_resident):
+                                    with (
+                                        int8_text_stream_scope(not keeps_resident),
+                                        quantise_host_linears_on(quant_device),
+                                    ):
                                         scheme = quantize_transformer(
                                             pipe
                                             if attr == "transformer"

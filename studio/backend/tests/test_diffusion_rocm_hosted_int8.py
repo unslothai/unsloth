@@ -33,6 +33,7 @@ FLUX3 = ("black-forest-labs/flux-3-image-klein", "flux.3-klein")
 QWEN21 = ("Qwen/Qwen-Image-2.1", "qwen-image-2.1")
 ZIMAGE = ("Tongyi-MAI/Z-Image-Turbo", "z-image")
 H3 = ("MiniMaxAI/MiniMax-H3-Image", "minimax-h3-image")
+FLUX2 = ("black-forest-labs/FLUX.2-klein-4B", "flux.2-klein")
 QWEN = ("Qwen/Qwen-Image", "qwen-image")
 GPU_BF16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 0)
 ENVS = (
@@ -110,11 +111,11 @@ def test_rocm_gate_quotes_the_family_measurement(rocm):
 
 
 def test_weight_only_families_keep_the_dense_shards(rocm, monkeypatch):
-    # Z-Image runs weight-only int8 on RDNA, and the hosted file is W8A8 only.
-    assert RH.rocm_image_hosted_int8_reason(_fam(ZIMAGE), "int8", GPU_BF16) is None
+    # FLUX.2 Klein runs weight-only int8 on RDNA, and the hosted file is W8A8 only.
+    assert RH.rocm_image_hosted_int8_reason(_fam(FLUX2), "int8", GPU_BF16) is None
     # Forcing W8A8 for every family makes its runtime build W8A8 too, so the hosted file is that build.
     monkeypatch.setenv("UNSLOTH_NATIVE_INT8_ACT", "1")
-    assert RH.rocm_image_hosted_int8_reason(_fam(ZIMAGE), "int8", GPU_BF16) is not None
+    assert RH.rocm_image_hosted_int8_reason(_fam(FLUX2), "int8", GPU_BF16) is not None
 
 
 @pytest.mark.parametrize("pair", [H3, QWEN])
