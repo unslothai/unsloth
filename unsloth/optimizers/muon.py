@@ -649,9 +649,11 @@ def _gram_stack_bytes(device, m, n, dtype):
         return 0
     try:
         listed = _gram_gpu_min_work(device) is not None
+        rows = _half_gram_rows(device)
     except Exception:
         return 0
-    return _GRAM_GPU_STACK_BYTES if listed else 0
+    # Shapes already past the row gate keep their cap: bigger stacks of them measured slower (L4 2048 x 6144 +3%).
+    return _GRAM_GPU_STACK_BYTES if listed and (rows is None or lo < rows) else 0
 
 
 def _gram_gpu_blocks(ns_steps):

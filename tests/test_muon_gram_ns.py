@@ -203,6 +203,7 @@ def test_gram_stack_cap(monkeypatch):
     assert _work(gram, 768, 2048) >= dict(M._GRAM_GPU_MIN_WORK)[("L4",)]
     assert per(768, 2048, gram = False) == 2
     assert per(1024, 1024) == 4  # square: no Gram-space saving
+    assert per(2048, 6144) == 1  # past the L4 row gate: the usual cap
     assert per(128, 2048) == M._SMALL_GPU_STACK_BYTES // (128 * 2048 * 2)
     assert M._per_stack(
         cuda, 768, 2048, torch.float16, torch.float32
