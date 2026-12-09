@@ -33,7 +33,15 @@ _POLL_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 1.0
 _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
+# Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+# Not `: keep-alive`: the routes also send it while generation is stalled.
+_PROGRESS_MARKERS = (
+    b": tool-heartbeat",
+    b": prefill-progress",
+    b": admission-wait",
+    b": admission-done",
+)
 _CANCEL_GRACE_SECONDS = 10.0
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
@@ -767,6 +775,46 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     }
 
 
+def _shows_progress(chunk: Any) -> bool:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and (not line.startswith(b":") or line.startswith(_PROGRESS_MARKERS)):
+            return True
+    return False
+
+
+def _streamed_model(chunk: Any) -> Optional[str]:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        if line.startswith(b"data:"):
+            try:
+                model = json.loads(line[len(b"data:") :]).get("model")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(model, str) and model:
+                return model
+    return None
+
+
+async def _stamping_progress(
+    chunks: Any,
+    stamp: Any,
+    seen: Optional[dict] = None,
+):
+    try:
+        async for chunk in chunks:
+            if _shows_progress(chunk):
+                stamp()
+                if seen is not None and "model" not in seen and (model := _streamed_model(chunk)):
+                    seen["model"] = model
+            yield chunk
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 def _pins_local_model(model: Optional[str]) -> bool:
     from routes.inference import _connection_model_ref
     return bool(model) and _connection_model_ref(model) is None
@@ -795,7 +843,9 @@ async def generate_answer(
         _chat_completion_from_connection_stream,
         _loaded_slot_ident,
         _relay_split_thinking,
+        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
+        get_llama_cpp_backend,
         load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
@@ -814,7 +864,15 @@ async def generate_answer(
     if holder is not None:
         holder.pending = swap or carried
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RUN_TIMEOUT_SECONDS
+    progressed_at = loop.time()
+
+    def stamp_progress() -> None:
+        nonlocal progressed_at
+        progressed_at = loop.time()
+
+    def time_left() -> float:
+        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
     )
@@ -846,6 +904,7 @@ async def generate_answer(
                 await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
             if away_swap is not None:
@@ -873,7 +932,7 @@ async def generate_answer(
                             and _connection_memory_limit(provider, model_fields["external_model"]),
                         )
                     ),
-                    timeout = max(0.0, deadline - loop.time()),
+                    timeout = time_left(),
                 )
             except TimeoutError:
                 raise RunFailed("timeout") from None
@@ -894,7 +953,8 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    "stream": False,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
                     # History is budgeted in characters, so a small window must drop turns, not fail.
                     **(
@@ -934,14 +994,30 @@ async def generate_answer(
                         task["ownerSubject"],
                         cancel_on_disconnect = False,
                     )
-                    if provider is not None and isinstance(reply, StreamingResponse):
+                    if isinstance(reply, StreamingResponse):
+                        reply.body_iterator = _stamping_progress(
+                            reply.body_iterator,
+                            stamp_progress,
+                            # A connection run keeps its connection's name.
+                            serving if provider is None else None,
+                        )
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
-                            parse_thinking = payload.enable_thinking is not False,
+                            parse_thinking = (
+                                payload.enable_thinking is not False
+                                if provider is not None
+                                # The route's own rule: a model without reasoning keeps literal tags.
+                                else _responses_should_parse_think_markers(
+                                    payload, get_llama_cpp_backend()
+                                )
+                            ),
                         )
+                        cancelled = cancel_event.is_set()
                         reply = await _chat_completion_from_connection_stream(reply, payload.model)
-                    elif provider is None:
+                        # The route sets the cancel event when an in-band error ends the stream.
+                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
+                    if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
@@ -955,9 +1031,9 @@ async def generate_answer(
                     )
 
             producer = asyncio.ensure_future(produce())
-            done, _ = await asyncio.wait({producer}, timeout = max(0.0, deadline - loop.time()))
-            if not done:
-                raise RunFailed("timeout")
+            while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
+                if not time_left():
+                    raise RunFailed("timeout")
             try:
                 response = producer.result()
             except HTTPException as exc:
@@ -1012,7 +1088,7 @@ async def generate_answer(
             ):
                 # This load failed and left the carried model in place: that swap still has to be put back.
                 holder.pending = carried
-    if cancel_event.is_set():
+    if cancel_event.is_set() and not serving.get("failed"):
         raise RunFailed("cancelled")
     body = getattr(response, "body", None)
     if body is None:
@@ -1028,7 +1104,7 @@ async def generate_answer(
     return Answer(
         content = content,
         reasoning = message.get("reasoning_content") or "",
-        model = data.get("model") or None,
+        model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
