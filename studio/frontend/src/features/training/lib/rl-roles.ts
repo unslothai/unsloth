@@ -180,6 +180,20 @@ export function withAddedRewards<T extends { name: string; weight: number }>(
   return [...current, ...added];
 }
 
+/** The row column Try it shows as the reference: the first selected reward's compare_to
+ * column ("answer" is the mapped answer role), else the answer role. */
+export function tryItReferenceColumn(
+  compareTo: readonly unknown[],
+  answerColumn: string | undefined,
+  row: Record<string, unknown> | null,
+): string | undefined {
+  const first = compareTo.find((c): c is string => typeof c === "string");
+  if (first && first !== "answer" && row && Object.hasOwn(row, first)) {
+    return first;
+  }
+  return answerColumn;
+}
+
 export function isRlRole(name: string): name is RlRole {
   return Object.hasOwn(RL_ROLE_ALIASES, name);
 }

@@ -41,6 +41,7 @@ import {
   previewRewards,
   readRewardHead,
   rowWithReference,
+  tryItReferenceColumn,
   withAddedRewards,
   summarizeRule,
   useRlWorkspaceStore,
@@ -316,18 +317,23 @@ export function RewardsSection(): ReactElement {
     refreshLibrary();
   }, [refreshLibrary]);
 
+  const active = library.filter((r) => !r.shadowed);
+  const byName = new Map(active.map((r) => [r.name, r]));
+
   const answerColumn = Object.entries(mapping).find(
     ([, role]) => role === "answer",
   )?.[0];
-  // Shown only: the backend scores the raw row, as training reads it.
-  const rowReference = answerColumn
-    ? previewCell(previewRow?.[answerColumn])
+  // The column the first selected reward compares against, as the backend scores the raw row.
+  const referenceColumn = tryItReferenceColumn(
+    rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+    answerColumn,
+    previewRow,
+  );
+  const rowReference = referenceColumn
+    ? previewCell(previewRow?.[referenceColumn])
     : "";
   const reference =
-    referenceEdit ?? (answerColumn && previewRow ? rowReference : "72");
-
-  const active = library.filter((r) => !r.shadowed);
-  const byName = new Map(active.map((r) => [r.name, r]));
+    referenceEdit ?? (referenceColumn && previewRow ? rowReference : "72");
   const selectedNames = new Set(rewards.map((r) => r.name));
   const addable = active.filter(
     (r) => r.valid && r.kind === "rule" && !selectedNames.has(r.name),
@@ -602,8 +608,10 @@ export function RewardsSection(): ReactElement {
           />
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs font-medium text-muted-foreground">
-              {answerColumn && referenceEdit === null && rowReference
-                ? t("rl.rewards.tryReferenceFromRow", { column: answerColumn })
+              {referenceColumn && referenceEdit === null && rowReference
+                ? t("rl.rewards.tryReferenceFromRow", {
+                    column: referenceColumn,
+                  })
                 : t("rl.rewards.tryReference")}
             </Label>
             <Textarea
