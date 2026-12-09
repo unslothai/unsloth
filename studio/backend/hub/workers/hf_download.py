@@ -479,8 +479,11 @@ def _update_main_ref(
     verified: bool = False,
     on_publish = None,
     owner: str | None = None,
+    expected_files = (),
+    repo_id: str | None = None,
+    records_folders: bool = False,
 ) -> int | None:
-    """Persist one decision under the lock; no network, transfer or verification here."""
+    """Persist one decision under the lock; no network or transfer here."""
     from huggingface_hub.utils import WeakFileLock
 
     lock_dir = repo_dir.parent / ".locks" / repo_dir.name
@@ -493,12 +496,30 @@ def _update_main_ref(
             _load_main_ref_state(state_path, previous),
             lambda attempt_owner: _main_ref_owner_is_alive(lock_dir, attempt_owner),
         )
+        attempt = None
         if commit is not None:
             if owner is None:
                 raise ValueError("refs/main attempt requires a live owner")
             state, sequence = _start_main_ref(before, commit, owner)
         else:
+            attempt = dict(before.attempts).get(sequence)
             state = _finish_main_ref(before, sequence, verified)
+        if verified and attempt is not None:
+            # Before refs/main moves, so no crash leaves an older folder with no way back.
+            try:
+                from hub.utils.precision_ledger import record_verified_folders
+                record_verified_folders(
+                    repo_dir,
+                    attempt,
+                    sequence,
+                    expected_files if records_folders else (),
+                    next_sequence = state.next_sequence,
+                    previous = previous if previous != state.published_commit else None,
+                    repo_id = repo_id,
+                )
+            except Exception as e:
+                # Readers then fall back to refs/main alone, as before the ledger.
+                print(f"Could not record verified precision folders ({e})", file = sys.stderr)
         try:
             _write_ref(state_path, json.dumps(asdict(state)))
             if verified and previous != state.published_commit:
@@ -527,6 +548,7 @@ def _pinned_snapshot_download(
     expected_files = (),
     verify = None,
     on_publish = None,
+    records_folders: bool = False,
     **kwargs,
 ):
     """Transfer and verify outside the lock; publish and reclaim under it."""
@@ -566,7 +588,26 @@ def _pinned_snapshot_download(
         except BaseException:
             _update_main_ref(repo_dir, sequence = sequence)
             raise
-        _update_main_ref(repo_dir, sequence = sequence, verified = True, on_publish = on_publish)
+        if records_folders and not expected_files:
+            # No plan: verify only checked what was on disk, so record what readers would admit.
+            from hub.utils.download_manifest import expected_files_from_snapshot_dir
+            from hub.utils.mlx_variants import admitted_main_folders
+
+            admitted = admitted_main_folders(repo_id, repo_dir, Path(path))
+            expected_files = [
+                f
+                for f in expected_files_from_snapshot_dir(Path(path))
+                if f.path.partition("/")[0] in admitted
+            ]
+        _update_main_ref(
+            repo_dir,
+            sequence = sequence,
+            verified = True,
+            on_publish = on_publish,
+            expected_files = expected_files,
+            repo_id = repo_id,
+            records_folders = records_folders,
+        )
         return path
     finally:
         owner_lock.release()
@@ -1041,6 +1082,8 @@ def _download_snapshot(
         commit,
         expected_files = expected_files,
         verify = verify,
+        # A repo with no root checkpoint fetches its precision folders whole.
+        records_folders = True,
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),
         ignore_patterns = ignore_patterns,
@@ -1221,11 +1264,14 @@ def _download_gguf_variant(
                 file = sys.stderr,
             )
 
+    from hub.utils.mlx_variants import is_precision_folder
+
     snapshot_path = _pinned_snapshot_download(
         snapshot_download,
         commit,
         expected_files = expected_files,
         on_publish = reclaim,
+        records_folders = is_precision_folder(variant),
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),
         allow_patterns = targets,

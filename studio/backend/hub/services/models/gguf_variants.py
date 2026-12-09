@@ -1382,8 +1382,8 @@ async def _mlx_precision_variants_answer(
     if is_local_path(repo_id) or not _is_valid_repo_id(repo_id):
         return None
     from hub.utils.mlx_variants import (
+        cached_precision_folders,
         cached_precision_snapshots,
-        is_complete_precision_checkpoint,
         looks_like_mlx_repo,
         weights_stale,
     )
@@ -1425,6 +1425,17 @@ async def _mlx_precision_variants_answer(
             # A caller refused this repo's cache learns nothing from it.
             if not cache_readable:
                 return None
+            for folder, path in cached_precision_folders(repo_id).items():
+                try:
+                    folder_sizes = {
+                        f"{folder}/{child.name}": child.stat().st_size
+                        for child in path.iterdir()
+                        if child.is_file()
+                    }
+                except OSError:
+                    continue
+                cached_folders[folder] = (path, folder_sizes, True)
+            # Other refs/main folders (torn, or a Studio fetch unfinished) list as not downloaded.
             for snapshot in cached_precision_snapshots(repo_id):
                 try:
                     local_sizes = {
@@ -1435,17 +1446,9 @@ async def _mlx_precision_variants_answer(
                 except OSError:
                     continue
                 for folder, names in precision_variant_subfolders(local_sizes).items():
-                    previous = cached_folders.get(folder)
-                    if previous is not None and previous[2]:
-                        continue
-                    path = snapshot / folder
-                    complete = is_complete_precision_checkpoint(path)
-                    if previous is None or complete:
-                        cached_folders[folder] = (
-                            path,
-                            {name: local_sizes[name] for name in names},
-                            complete,
-                        )
+                    if folder not in cached_folders:
+                        sizes_of = {name: local_sizes[name] for name in names}
+                        cached_folders[folder] = (snapshot / folder, sizes_of, False)
             for path, folder_sizes, _ in cached_folders.values():
                 sizes.update(folder_sizes)
                 try:
@@ -1459,7 +1462,11 @@ async def _mlx_precision_variants_answer(
         if not folders:
             return None
         online_cache = cache_readable and not cached_folders
-        snapshots = list(cached_precision_snapshots(repo_id)) if online_cache else []
+        admitted = cached_precision_folders(repo_id) if online_cache else {}
+        # A case-insensitive volume still opens a folder the Hub renamed by case.
+        folded: dict[str, Path] = {}
+        for name, path in admitted.items():
+            folded.setdefault(name.lower(), path)
 
         def _weights(names) -> Optional[tuple[str, ...]]:
             # Content hashes: two folders of one architecture and dtype can match in size alone.
@@ -1476,10 +1483,7 @@ async def _mlx_precision_variants_answer(
             if folder in cached_folders:
                 complete = cached_folders[folder][0] if cached_folders[folder][2] else None
             else:
-                complete = next(
-                    (s / folder for s in snapshots if is_complete_precision_checkpoint(s / folder)),
-                    None,
-                )
+                complete = admitted.get(folder) or folded.get(folder.lower())
             # Hashes come from this request's Hub read; a cache-only listing claims no update.
             stale = (
                 check_updates

@@ -792,3 +792,134 @@ def test_a_root_checkpoint_update_is_judged_by_the_snapshot_a_load_opens(monkeyp
     monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
     checked.clear()
     assert stale(changed, str(snapshot)) is False and checked == []  # offline asks no grant
+
+
+@pytest.mark.parametrize("sibling", ["finished", "unfinished"])
+def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path, sibling):
+    from huggingface_hub import constants
+
+    from hub.utils import download_manifest as dm
+    from hub.utils.mlx_variants import cached_precision_folder
+    from hub.workers import hf_download as w
+
+    old = _cached_repo(monkeypatch, tmp_path, _REPO, "6-bit")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    for name in ("config.json", "tokenizer.json", "model.safetensors"):
+        (old / name).write_text("{}")
+    (old / "._config.json").write_bytes(b"\x00\x05\x16\x07" + b"\0" * 60)
+    if sibling == "unfinished":
+        sha = "f" * 64
+        files = [dm.ExpectedFile("6-bit/model.safetensors", 99, sha)]
+        dm.write_manifest(
+            "model",
+            _REPO,
+            "6-bit",
+            files,
+            hub_cache = old.parents[3],
+            commit_hash = "a" * 40,
+            metadata_derived = True,
+        )
+    assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
+    # An entry whose copy is gone must not keep the refs/main copy from being recorded.
+    ledger = old.parents[3] / ".locks" / old.parents[2].name / "studio-folders.json"
+    ledger.parent.mkdir(parents = True, exist_ok = True)
+    gone = {"commit": "c" * 40, "sequence": 0, "files": [["6-bit/config.json", 2, None]]}
+    ledger.write_text(json.dumps({"6-bit": gone}))
+
+    def transfer(**kwargs):
+        folder = old.parents[1] / ("b" * 40) / "8-bit"
+        folder.mkdir(parents = True)
+        (folder / "config.json").write_text("{}")
+        (folder / "model.safetensors").write_text("w")
+        return str(folder.parent)
+
+    # With no plan (metadata recovered inside verify) a job records the folders readers admit.
+    expected = [
+        dm.ExpectedFile("8-bit/config.json", 2),
+        dm.ExpectedFile("8-bit/model.safetensors", 1),
+    ]
+    expected = expected if sibling == "finished" else []
+    w._pinned_snapshot_download(
+        transfer, "b" * 40, repo_id = _REPO, expected_files = expected, records_folders = True
+    )
+    assert (old.parents[2] / "refs" / "main").read_text() == "b" * 40
+    assert cached_precision_folder(_REPO, "8-bit") == old.parent.parent / ("b" * 40) / "8-bit"
+    from hub.utils.precision_ledger import read_ledger
+
+    assert read_ledger(old.parents[2])["8-bit"]["commit"] == "b" * 40
+    assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    downloaded = {row.quant for row in answer.response.variants if row.downloaded}
+    assert downloaded == ({"6-bit", "8-bit"} if sibling == "finished" else {"8-bit"})
+    from routes import inference as ri
+
+    config = SimpleNamespace(path = _REPO, identifier = _REPO, is_local = False, is_gguf = False)
+    picked = ri._local_mlx_model_dir(SimpleNamespace(**vars(config), gguf_variant = "6-bit"))
+    assert picked == (str(old) if sibling == "finished" else None)
+    (old / "._config.json").unlink()  # macOS cleanup must not unrecord the folder
+    assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
+    if sibling == "unfinished":
+        # With no plan, a job records only what readers admit: never the vetoed copy.
+        w._pinned_snapshot_download(
+            lambda **kwargs: str(old.parent), "a" * 40, repo_id = _REPO, records_folders = True
+        )
+        assert cached_precision_folder(_REPO, "6-bit") is None
+    # A recorded file the completeness check does not look at still counts.
+    (old / "tokenizer.json").unlink()
+    assert cached_precision_folder(_REPO, "6-bit") is None
+
+
+def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
+    from hub.utils.download_manifest import ExpectedFile
+    from hub.utils.precision_ledger import read_ledger
+    from hub.workers import hf_download as w
+
+    repo_dir, lock_dir = tmp_path / "models--o--m", tmp_path / ".locks" / "models--o--m"
+    lock_dir.mkdir(parents = True)
+    files = [ExpectedFile("8-bit/config.json", 2), ExpectedFile("8-bit/model.safetensors", 1)]
+    locks, sequences = [], {}
+    for commit in ("9" * 40, "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40, "f" * 40):
+        folder = repo_dir / "snapshots" / commit / ("6-bit" if commit[0] == "9" else "8-bit")
+        folder.mkdir(parents = True)
+        (folder / "config.json").write_text("{}")
+        (folder / "model.safetensors").write_text("w")
+        locks.append(w._main_ref_owner_lock(lock_dir, commit[:32]))
+        sequences[commit] = w._update_main_ref(repo_dir, commit = commit, owner = commit[:32])
+    # An update replaces the folder; an earlier-started job finishing last does not.
+    for commit, holder in (("a", "a"), ("b", "b"), ("d", "d"), ("c", "d")):
+        w._update_main_ref(
+            repo_dir,
+            sequence = sequences[commit * 40],
+            verified = True,
+            expected_files = files,
+            records_folders = True,
+        )
+        assert read_ledger(repo_dir)["8-bit"]["commit"] == holder * 40
+    # A scoped subset records nothing, nor does a Hub folder short of a shard.
+    torn = repo_dir / "snapshots" / ("f" * 40) / "8-bit"
+    (torn / "model.safetensors").rename(torn / _SHARDS[0])
+    index = {"weight_map": dict(zip("ab", _SHARDS))}
+    (torn / "model.safetensors.index.json").write_text(json.dumps(index))
+    plan = [ExpectedFile(f"8-bit/{p.name}", p.stat().st_size) for p in torn.iterdir()]
+    for commit, records in (("e", False), ("f", True)):
+        w._update_main_ref(
+            repo_dir,
+            sequence = sequences[commit * 40],
+            verified = True,
+            expected_files = files if commit == "e" else plan,
+            records_folders = records,
+        )
+        assert read_ledger(repo_dir)["8-bit"]["commit"] == "d" * 40
+    # A job that does not win refs/main still records its own folder.
+    sixes = [ExpectedFile(f.path.replace("8-bit", "6-bit"), f.size) for f in files]
+    w._update_main_ref(
+        repo_dir,
+        sequence = sequences["9" * 40],
+        verified = True,
+        expected_files = sixes,
+        records_folders = True,
+    )
+    assert (repo_dir / "refs" / "main").read_text() != "9" * 40
+    assert read_ledger(repo_dir)["6-bit"]["commit"] == "9" * 40
+    for lock in locks:
+        lock.release()

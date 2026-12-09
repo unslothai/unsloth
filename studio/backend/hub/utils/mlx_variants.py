@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Optional
 
@@ -44,15 +45,89 @@ def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
             yield snapshot
 
 
+def _refs_main_copy_unfinished(repo_id: str, repo_dir: Path, snapshot: Path, folder: str) -> bool:
+    """A Studio fetch of *folder* that started at this very commit and has not verified."""
+    from hub.utils.download_manifest import read_manifest, verify_against_disk
+
+    manifest = read_manifest("model", repo_id, folder, hub_cache = repo_dir.parent)
+    return (
+        manifest is not None
+        and manifest.commit_hash == snapshot.name
+        and not verify_against_disk(manifest, snapshot).ok
+    )
+
+
+def _cached_folder_copies(repo_id: str) -> Iterator[tuple[str, Path]]:
+    """Trusted (folder, path) copies, best first and lazily, so a lookup stops at its folder.
+
+    Per cache, the active one first: a folder's own verified publication (the folder ledger),
+    since a later one-folder download leaves it in an older snapshot; then refs/main's copy,
+    unless a Studio fetch of that folder at the same commit never finished."""
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
+    from hub.utils.precision_ledger import read_ledger, recorded_copy
+    from hub.utils.snapshot_reuse import repo_cache_dir
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    def _copies(repo_dir: Path, main: Optional[Path]) -> Iterator[tuple[str, Path]]:
+        for folder, entry in read_ledger(repo_dir).items():
+            path = recorded_copy(repo_dir, folder, entry)
+            if path is not None and is_complete_precision_checkpoint(path):
+                yield folder, path
+        if main is not None:
+            yield from admitted_main_folders(repo_id, repo_dir, main).items()
+
+    seen: set[str] = set()
+    active = repo_cache_dir("model", repo_id, active_hf_hub_cache())
+    try:
+        first = [(active, None)] if active.is_dir() else []
+    except OSError:
+        first = []
+    candidates = chain(
+        first,
+        ((main.parent.parent, main) for main in cached_precision_snapshots(repo_id)),
+        ((repo_dir, None) for repo_dir in iter_repo_cache_dirs("model", repo_id)),
+    )
+    for repo_dir, main in candidates:
+        key = os.path.realpath(repo_dir)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield from _copies(repo_dir, main or ref_snapshot_dir(repo_dir))
+
+
+def cached_precision_folders(repo_id: str) -> dict[str, Path]:
+    """Each precision folder's trusted cached copy (see ``_cached_folder_copies``). No network."""
+    found: dict[str, Path] = {}
+    for folder, path in _cached_folder_copies(repo_id):
+        found.setdefault(folder, path)
+    return found
+
+
+def admitted_main_folders(repo_id: str, repo_dir: Path, snapshot: Path) -> dict[str, Path]:
+    """Complete precision folders of *snapshot*, less any a Studio fetch left unfinished there."""
+    try:
+        folders = [p for p in snapshot.iterdir() if PRECISION_FOLDER_RE.fullmatch(p.name)]
+    except OSError:
+        return {}
+    return {
+        path.name: path
+        for path in folders
+        if is_complete_precision_checkpoint(path)
+        and not _refs_main_copy_unfinished(repo_id, repo_dir, snapshot, path.name)
+    }
+
+
 def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
     """The cached ``<snapshot>/<folder>`` when it holds a complete checkpoint, else None. No network."""
     if not is_precision_folder(folder):
         return None
-    for snapshot in cached_precision_snapshots(repo_id):
-        path = snapshot / folder.strip()
-        if is_complete_precision_checkpoint(path):
+    wanted, folded = folder.strip(), None
+    for name, path in _cached_folder_copies(repo_id):
+        if name == wanted:
             return path
-    return None
+        if folded is None and name.lower() == wanted.lower():
+            folded = path
+    return folded
 
 
 def _has_config_and_weights(path: Path) -> bool:
