@@ -19623,6 +19623,8 @@ def _web_search(
         )
 
     subjects = _clean_image_queries(image_queries)
+    if query and len(query) > SEARCH_QUERY_MAX_CHARS:
+        return SEARCH_QUERY_TOO_LONG
     if query and query.strip():
         try:
             query = _sanitize_public_query(query, credentials_only = True)
@@ -19812,6 +19814,12 @@ def _web_search(
         return failure
 
 
+# Bounds the credential scan; no search engine uses a query this long.
+SEARCH_QUERY_MAX_CHARS = 2000
+SEARCH_QUERY_TOO_LONG = (
+    f"Search skipped: the query is over {SEARCH_QUERY_MAX_CHARS} characters. "
+    "Search again with only the key terms."
+)
 PRIVATE_SEARCH_QUERY = (
     "Search skipped: the query held a key, token or password that could not be safely "
     "removed, and those are never sent to search engines."
@@ -19831,7 +19839,7 @@ def _clean_image_queries(queries) -> list[str]:
         return []
     cleaned: list[str] = []
     for raw in queries:
-        if not isinstance(raw, (str, int, float)):
+        if not isinstance(raw, (str, int, float)) or len(str(raw)) > SEARCH_QUERY_MAX_CHARS:
             continue
         try:
             subject = _sanitize_public_query(str(raw), credentials_only = True)

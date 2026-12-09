@@ -134,10 +134,11 @@ def test_credentials_in_ambiguous_text_never_reach_search_engines(engines, query
     assert result == tools.PRIVATE_SEARCH_QUERY or "Title: Result" in result
 
 
-def test_long_queries_keep_every_public_term(engines):
+def test_long_queries_keep_every_public_term():
     words = " ".join(f"word{i}" for i in range(650))
-    tools.execute_tool("web_search", {"query": f"{words} Authorization: Basic YTpi final_terms"})
-    assert engines.text == [f"{words} final_terms"]
+    query = f"{words} Authorization: Basic YTpi final_terms"
+    cleaned = tools._sanitize_public_query(query, credentials_only = True)
+    assert cleaned == f"{words} final_terms"
 
 
 def test_wikipedia_fallback_never_receives_credentials(engines):
@@ -190,6 +191,17 @@ def test_spaced_userinfo_check_is_linear():
     for repeated in ("http%3A%2F%2Fhost:pw ", "http%3A%2F%2Fhost:pw", "%3A%2F%2F"):
         tools._sanitize_public_query(repeated * 8000, credentials_only = True)
     assert time.monotonic() - started < 2
+
+
+def test_overlong_queries_are_not_scanned_or_sent(engines):
+    started = time.monotonic()
+    for query in ("postgresql://service " + "name:" * 4000, "http://host:pw" * 2000):
+        assert tools.execute_tool("web_search", {"query": query}) == tools.SEARCH_QUERY_TOO_LONG
+    tools.execute_tool(
+        "web_search", {"image_queries": ["Pug", "http://host:pw" * 2000]}, search_images = True
+    )
+    assert time.monotonic() - started < 1
+    assert engines.text == [] and engines.images == ["Pug"]
 
 
 def test_ordinary_queries_reach_the_engines_unchanged(engines):
