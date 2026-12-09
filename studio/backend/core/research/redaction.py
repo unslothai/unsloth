@@ -185,7 +185,7 @@ _QUERY_SPACED_LABEL = re.compile(
 # YAML ("key: two words") and INI ("key = two words") values may hold spaces; shell "KEY=value" cannot.
 _QUERY_LOOSE_ASSIGNMENT = re.compile(
     r"""(?i)(?<![a-z0-9])((?:(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+)?"""
-    r"""[a-z][a-z0-9_-]{0,100})(?:\s*:\s*|\s+=\s*|=\s+)[^\s,;]+[ \t]+\S"""
+    r"""[a-z][a-z0-9_-]{0,100})(?:\s*:\s*|\s+=\s*|=\s+)[^\s,;]+[,;]?[ \t]+\S"""
 )
 _SCHEME_ONLY_VALUE = re.compile(
     rf"""(?i)\s*(?:\\?["'“‘])?(?:{_SCHEME_ALTERNATION})"""
@@ -370,7 +370,7 @@ def _has_credential_label(text: str) -> bool:
 
 def _authorities(token: str) -> list[str]:
     # The authority after each "scheme://" in a token, with encoded and escaped separators decoded.
-    token = token.lower().replace("%3a%2f%2f", "://").replace(":\\/\\/", "://")
+    token = re.sub(r"(?::|%3a)(?:/|%2f|\\/){2}", "://", token.lower())
     token = token.replace("%3a", ":").replace("%40", "@")
     return [re.split(r"[/?#\\]", part, maxsplit = 1)[0] for part in token.split("://")[1:]]
 

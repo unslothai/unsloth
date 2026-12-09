@@ -169,6 +169,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         'DATABASE_URL="postgresql://admin:1234 Hunter2b@db.example.com/prod"',
         "postgresql://u:Hunter2a@Hunter2b Hunter2c@db.example.com/prod",
         'DATABASE_URL="postgresql://service account:Hunter2b@db.example.com/prod"',
+        "postgresql:%2F%2Fadmin:Hunter2b@db.example.com/prod",
+        "password = Hunter2a, Hunter2b",
         'DATABASE_URL="postgresql://admin:Hunter2a%2FHorse;Hunter2b@db.example.com/prod"',
         "config password: >-\n  Hunter2a\n  Hunter2b\nend",
         "postgresql://u:Hunter2a@proxy/prod?upstream=postgresql://u@x.com:Hunter2b@db/prod",
