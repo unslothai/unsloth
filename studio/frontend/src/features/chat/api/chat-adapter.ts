@@ -2160,7 +2160,6 @@ function extractVideoPartBase64(
     : filePart.data;
 }
 
-/** Base64 of the clip on the newest user turn only; replaying an older one would re-sample it into frames. */
 export function findLatestUserVideoBase64(
   messages: RunMessages,
 ): string | undefined {
@@ -2183,6 +2182,44 @@ export function findLatestUserVideoBase64(
     break;
   }
   return undefined;
+}
+
+function previousVideoTurn(messages: RunMessages) {
+  if (findLatestUserVideoBase64(messages)) return undefined;
+  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
+  for (const message of earlier.reverse()) {
+    const visible = modelVisibleMessage(message);
+    const parts = [
+      ...(visible.content ?? []),
+      ...("attachments" in visible
+        ? (visible.attachments ?? []).flatMap((attachment) => attachment.content ?? [])
+        : []),
+    ];
+    for (const part of parts) {
+      const base64 = extractVideoPartBase64(part);
+      if (base64) {
+        const { mimeType } = part as unknown as { mimeType: string };
+        return { id: message.id, url: `data:${mimeType};base64,${base64}` };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function hasUncountableChatVideo(messages: RunMessages): boolean {
+  if (findLatestUserVideoBase64(messages)) return true;
+  const state = useChatRuntimeStore.getState();
+  const checkpoint = state.params.checkpoint;
+  if (
+    !isServedByLlamaCpp({
+      loadedIsGguf: state.loadedIsGguf,
+      activeGgufVariant: state.activeGgufVariant,
+      activeNativePathToken: state.activeNativePathToken,
+      checkpoint,
+    }) ||
+    !state.models?.find((model) => model.id === checkpoint)?.hasVideoInput
+  ) return false;
+  return previousVideoTurn(pruneOutboundHistory(messages, true)) !== undefined;
 }
 
 /**
@@ -5648,6 +5685,10 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
+      const replayVideo =
+        isGgufForCompaction && activeModel?.hasVideoInput
+          ? previousVideoTurn(survivingMessages)
+          : undefined;
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -5674,6 +5715,14 @@ export function createOpenAIStreamAdapter(
                 input_audio: { data },
                 studio_replay: true as const,
               })),
+            ];
+          }
+          if (replayVideo && message.id === replayVideo.id && turn?.role === "user") {
+            turn.content = [
+              ...(typeof turn.content === "string"
+                ? [{ type: "text" as const, text: turn.content }]
+                : turn.content ?? []),
+              { type: "video_url" as const, video_url: { url: replayVideo.url } },
             ];
           }
           return isExternalRequest

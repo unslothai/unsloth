@@ -318,8 +318,8 @@ function hasUncountableChatAudio(_messages: any): boolean {
 // this import took `counts` to 0 and read as "the empty New Chat view must be
 // priced exactly once" failing on a pricing bug. See
 // test_the_harness_stubs_every_name_refresh_context_usage_imports.
-function findLatestUserVideoBase64(_messages: any): string | null {
-  return null;
+function hasUncountableChatVideo(_messages: any): boolean {
+  return false;
 }
 
 // refresh-context-usage.ts declines to price a prompt carrying video, the same way

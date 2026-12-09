@@ -184,7 +184,7 @@ function harness(name = "ThreadContextUsageRecount") {
     setActiveBranchReader: (reader: typeof branchReader) => { branchReader = reader; },
     messagesContainImage: () => world.image,
     hasUncountableChatAudio: () => world.audio,
-    findLatestUserVideoBase64: () => world.video ? "video" : null,
+    hasUncountableChatVideo: () => world.video,
   });
   const render = () => {
     hookIndex = 0;
