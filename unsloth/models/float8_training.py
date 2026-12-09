@@ -844,17 +844,11 @@ def int8_lora_auto_reason(
     return None
 
 
-# Each int8 call pays a fixed 55-95 us (activation quantization + launches) that its GEMM only wins back above
-# a row count falling with the projection size and rising with the card's GEMM throughput (SM count). End to
-# end, the automatic int8 base measured 0.94x / 0.89x bfloat16 at Qwen3-1.7B 1 x 512 tokens on RTX 5090 / 4090
-# (1.25x / 1.17x at 1 x 1024) and 0.86x at Qwen3-8B 1 x 256 on the 4090 (1.10x at 1 x 512); on the 58-SM L4
-# it already wins at 1.7B 1 x 512 (1.05x) and loses at 1 x 256 (0.96x). Under this many tokens per micro-batch
-# the automatic pick goes back to bfloat16 at the first step.
+# Each int8 call pays a fixed 55-95 us its GEMM only wins back above a token count that falls with hidden size
+# and rises with SM count; under it the automatic pick goes back to bfloat16 (crossovers in the PR description).
 _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
 _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
-_INT8_LORA_AUTO_REFERENCE_SMS = (
-    128  # RTX 4090; wider cards keep the 4090 floor (5090 measured the same)
-)
+_INT8_LORA_AUTO_REFERENCE_SMS = 128  # RTX 4090; wider cards keep its floor
 
 
 def _multiprocessor_count(device):
