@@ -74,7 +74,6 @@ const VIEWS: { value: ChatView; label: TranslationKey; hint: TranslationKey | nu
   { value: "novel", label: "characters.chat.viewNovel", hint: "characters.chat.viewNovelHint", icon: ImageCompositionIcon },
 ];
 
-/** Picks how a character chat is laid out, remembered per chat. */
 export function ChatViewMenu({ threadId }: { threadId: string | null | undefined }) {
   const t = useT();
   const thread = useThreadScene(threadId);

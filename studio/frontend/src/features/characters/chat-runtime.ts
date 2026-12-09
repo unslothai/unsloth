@@ -219,7 +219,6 @@ export function characterOutbound<M extends MessageLike & { id: string }>(run: C
   return run ? messages.filter((m) => run.sends(m.id)).map(run.shape) : alternatingTurns(messages, true);
 }
 
-// The context meter recounts the same branch often; reuse its run (and lorebook scan) until the branch changes.
 const countRuns = new WeakMap<object, { threadId: string | undefined; run: Promise<CharacterRun | null> }>();
 
 /** prepareCharacterRun for a token count, cached per raw branch; only a built run is reused. */

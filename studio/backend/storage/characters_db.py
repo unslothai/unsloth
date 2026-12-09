@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Characters, personas and character chats (a thread plus ``chat_cast`` and ``chat_scene``).
-
-Avatars are files next to studio.db, one per character or persona.
-"""
+"""Characters, personas and character chats (a thread plus ``chat_cast`` and ``chat_scene``); avatars are files next to studio.db."""
 
 from __future__ import annotations
 

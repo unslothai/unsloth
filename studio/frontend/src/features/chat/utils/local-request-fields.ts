@@ -28,7 +28,6 @@ export function localCompactionFields(
   });
 }
 
-/** A local completion's sampling fields, as the chat sends them. */
 export function localSamplingFields(params: ChatRuntimeState["params"]) {
   return {
     temperature: params.temperature,

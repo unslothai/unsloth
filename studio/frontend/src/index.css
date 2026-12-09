@@ -8602,7 +8602,6 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 97%);
   mask-image: linear-gradient(to bottom, #000 62%, transparent 97%);
 }
-/* In stage view its own outline casts the shadow. */
 .character-stage-figure[data-cutout] img {
   filter: drop-shadow(0 22px 28px rgb(0 0 0 / .3));
 }

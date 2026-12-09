@@ -200,8 +200,7 @@ def test_an_in_process_model_is_handed_no_empty_stop_sequence(monkeypatch):
     assert handed == [_KEPT]
 
 
-# The Connection hand-off sends no stop list: the Messages relay cuts the reply itself, skipping the
-# empty sequence, so it can report which sequence hit.
+# The Connection hand-off sends no stop list: the Messages relay cuts the reply and names the sequence.
 def test_a_connection_model_is_cut_at_the_first_non_empty_stop_sequence(monkeypatch):
     handed: list = []
 

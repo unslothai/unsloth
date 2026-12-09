@@ -40,10 +40,7 @@ export function useAvatarUrl(
 const cutouts = new Map<string, Promise<boolean>>();
 const cutoutAnswers = new Map<string, boolean>();
 
-/**
- * Whether a picture is a cut-out: a figure on a transparent background, judged from a small copy's top
- * rows and side columns (the bottom edge often holds the figure). Opaque pictures answer false.
- */
+/** A figure on a transparent background, judged by a small copy's top rows and side columns (the figure often reaches the bottom). */
 function isCutout(url: string): Promise<boolean> {
   let known = cutouts.get(url);
   if (!known) {

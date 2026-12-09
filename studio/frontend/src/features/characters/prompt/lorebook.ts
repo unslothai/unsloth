@@ -18,7 +18,6 @@ export interface ActivatedLore {
 const REGEX_KEY = /^\/(.+)\/([gimsuy]*)$/;
 const MAX_REGEX_KEY = 160;
 const MAX_LITERAL_KEY = 500;
-// Only the tail of recent messages is scanned.
 const MAX_SCAN_CHARS = 16_000;
 // NFA steps (live threads x characters) all regex keys of one prompt may take, about 200 ms worst case.
 const MAX_REGEX_STEPS = 6_000_000;
@@ -203,7 +202,6 @@ export function emptyLorebook(): Lorebook {
   };
 }
 
-/** A blank entry with the next free numeric id. */
 export function newLorebookEntry(entries: LorebookEntry[]): LorebookEntry {
   const numeric = entries.map((entry) => Number(entry.id)).filter(Number.isFinite);
   return {

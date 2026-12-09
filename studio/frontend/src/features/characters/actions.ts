@@ -19,7 +19,6 @@ import type { Character, Persona } from "./types";
 
 type T = ReturnType<typeof useT>;
 
-/** Opens a new chat with these characters and returns its thread id. */
 export async function startCharacterChat(
   characterIds: string[],
   options: { projectId?: string | null } = {},

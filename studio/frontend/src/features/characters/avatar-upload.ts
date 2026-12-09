@@ -29,7 +29,6 @@ export function avatarFits(file: File, t: (key: "characters.editor.pictureTooLar
 /** An avatar change waiting for the save: a new file, a removal, or none. */
 export type AvatarChoice = File | "remove" | null;
 
-/** Applies a pending avatar change once the record's fields are saved. */
 export async function applyAvatarChoice<R extends { id: string; hasAvatar: boolean }>(
   saved: R,
   choice: AvatarChoice,

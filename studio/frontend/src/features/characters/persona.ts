@@ -22,7 +22,6 @@ export function useAccountName(): string {
   return useUserProfileStore(accountNameOf);
 }
 
-/** The account speaking as itself. */
 export function profilePersona(accountName = currentAccountName()): ResolvedPersona {
   return { id: null, name: accountName, description: "", hasAvatar: false, avatarRev: 0 };
 }

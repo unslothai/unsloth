@@ -34231,8 +34231,7 @@ async def _proxy_to_external_provider(
         if managed is not None or getattr(cancel_event, "durable", False):
             gen = _stop_on_cancel(gen, cancel_event)
         _stop = _normalize_stop_sequences(payload.stop)
-        # Providers are not sent stop sequences, so the cut is made here; a connection-model route
-        # relays its own (_StopSequenceFilter), which also reports which sequence hit.
+        # Providers are not sent stop sequences, so the cut is made here (connection-model routes relay their own).
         if (
             _stop
             and payload.stream

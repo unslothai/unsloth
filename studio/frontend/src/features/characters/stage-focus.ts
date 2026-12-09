@@ -9,7 +9,6 @@ import { lastSpeakerId, type MessageLike } from "./meta";
 import { useCharactersStore } from "./store";
 import type { Character } from "./types";
 
-/** Per-chat clicked character; holds until the next message. */
 interface StagePin {
   characterId: string;
   messageCount: number;

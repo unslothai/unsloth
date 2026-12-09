@@ -37,7 +37,6 @@ from utils.image_files import sniff_image_type
 MAX_CARD_BYTES = 40 * 1024 * 1024
 MAX_AVATAR_BYTES = 20 * 1024 * 1024
 MAX_FIELD_CHARS = 200_000
-# Name, creator and version.
 MAX_SHORT_CHARS = 200
 MAX_GREETINGS = 64
 MAX_TAGS = 64
@@ -194,7 +193,6 @@ def read_png_card(data: bytes) -> tuple[Optional[dict], list[str]]:
 
 
 def embed_card_in_png(png: bytes, chunks: dict[str, dict]) -> bytes:
-    """Writes each card as a base64 tEXt chunk, replacing any card chunks already there."""
     out = bytearray(PNG_SIGNATURE)
     for kind, body, start, end in iter_png_chunks(png):
         if kind == b"IEND":
@@ -210,7 +208,6 @@ def embed_card_in_png(png: bytes, chunks: dict[str, dict]) -> bytes:
 
 
 def to_png(image: Optional[bytes], name: str = "") -> bytes:
-    """A PNG of the avatar, or a plain placeholder when there is none or it cannot be decoded."""
     if image and image.startswith(PNG_SIGNATURE):
         return strip_png_text(image)
     if image:
@@ -251,7 +248,6 @@ def read_charx(data: bytes) -> tuple[dict, Optional[bytes]]:
 
 
 def _icon_uris(card: dict) -> list[str]:
-    """Archive paths of the card's icon assets, the main one first."""
     data = card.get("data")
     assets = data.get("assets") if isinstance(data, dict) else None
     if not isinstance(assets, list):

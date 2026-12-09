@@ -100,7 +100,6 @@ function useReplySpeaker() {
   return null;
 }
 
-/** Shared by replies and the user's own messages. */
 function SpeakerFrame({
   className,
   portrait,

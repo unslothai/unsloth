@@ -19,7 +19,6 @@ import type { Character } from "../types";
 
 type CharacterActionsMenuProps = {
   character: Character;
-  /** The button that opens the menu. */
   trigger: ReactElement;
   align?: "start" | "end";
   onEdit?: () => void;

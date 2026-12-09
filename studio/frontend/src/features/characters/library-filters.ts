@@ -20,7 +20,6 @@ export function writeSort(sort: SortKey): void {
   try {
     window.localStorage.setItem(SORT_KEY, sort);
   } catch {
-    // the order is a convenience
   }
 }
 

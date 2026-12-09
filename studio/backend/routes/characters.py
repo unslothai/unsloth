@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Characters, personas and character chats, one router each (main.py mounts them in order).
-
-Cards import from PNG (V2 ``chara`` / V3 ``ccv3`` chunks), JSON (V1, V2, V3) or CHARX, and
-export as a PNG carrying both chunks or as V3 JSON.
-"""
+"""Characters, personas and character chats, one router each (main.py mounts them in order)."""
 
 from __future__ import annotations
 
