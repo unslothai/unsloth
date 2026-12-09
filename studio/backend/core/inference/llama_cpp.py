@@ -10953,6 +10953,9 @@ class LlamaCppBackend:
         # Watchdog recovers MTP crashes no request observes (direct proxy, nothing in flight).
         self._mtp_watchdog_thread: Optional[threading.Thread] = None
         self._mtp_watchdog_stop = threading.Event()
+        # #22281: read-only watch for a multi-GPU split whose cards idle in P8 while decoding.
+        self._idle_clock_monitor = None
+        self._idle_clock_warning: Optional[str] = None
         # True when MTP actually runs, Unsloth- or user/env; gates watchdog and recovery.
         self._mtp_runtime_fallback_active = False
         # (load key, count) of Metal OOM retirements, and the key that stopped respawning.
@@ -19923,6 +19926,7 @@ class LlamaCppBackend:
             self._variant_fallback_warning,
             self._tensor_parallel_notice,
             self._last_load_warning,
+            getattr(self, "_idle_clock_warning", None),
         )
         return " ".join(notice for notice in notices if notice) or None
 
@@ -19936,6 +19940,7 @@ class LlamaCppBackend:
         self._last_load_warning = None
         self._prelaunch_load_notice = None
         self.hub_access_warning = None
+        self._idle_clock_warning = None
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
 
@@ -42194,6 +42199,11 @@ class LlamaCppBackend:
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
                     return False
+                self._start_idle_clock_watch(
+                    binary,
+                    _detected_gpus,
+                    cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
+                )
                 self._commit_effective_parallel_slots(n_parallel)
                 self._swa_full = swa_full
                 self._kv_cache_unified = kv_cache_unified
@@ -43598,6 +43608,62 @@ class LlamaCppBackend:
                 "recorded so the next launch can reap them"
             )
         return survivors
+
+    def _start_idle_clock_watch(
+        self,
+        binary,
+        detected_gpus,
+        *,
+        cpu_only: bool = False,
+    ) -> None:
+        """#22281: warn once when the split's NVIDIA GPUs sit in P8 while decoding; never elevates."""
+        previous = getattr(self, "_idle_clock_monitor", None)
+        if previous is not None:
+            previous.stop()
+        self._idle_clock_monitor = None
+        self._idle_clock_warning = None
+        try:
+            from core.inference import gpu_idle_clocks
+
+            gpu_ids = list(self._gpu_ids or [int(i) for i, _free in detected_gpus or ()])
+            if not gpu_idle_clocks.should_watch(
+                platform = sys.platform,
+                backends = self._installed_ggml_backends(binary),
+                gpu_ids = gpu_ids,
+                cpu_only = cpu_only,
+            ):
+                return
+            proc = self._process
+            base_url = self.base_url
+            headers = self._auth_headers
+
+            def _read_slots():
+                resp = httpx.get(
+                    f"{base_url}/slots",
+                    headers = headers,
+                    timeout = 2.0,
+                    trust_env = False,
+                    verify = _local_ssl_context(),
+                )
+                return resp.json() if resp.status_code == 200 else None
+
+            def _alive() -> bool:
+                return self._process is proc and bool(self._healthy)
+
+            def _warn(message: str) -> None:
+                if not _alive():
+                    return
+                logger.warning(message)
+                self._idle_clock_warning = message
+
+            self._idle_clock_monitor = gpu_idle_clocks.IdleClockMonitor(
+                gpu_ids = gpu_ids,
+                read_slots = _read_slots,
+                on_warning = _warn,
+                alive = _alive,
+            ).start()
+        except Exception as exc:
+            logger.debug("GPU idle clock check not started: %s", exc)
 
     def _publish_healthy(self) -> bool:
         """Publishes _healthy under the spawn lock, so a stale load cannot publish after teardown."""

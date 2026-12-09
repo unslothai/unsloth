@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""#22281: a Windows multi-GPU layer split whose NVIDIA cards idle in P8 while decoding."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_llama_cpp_placement import (  # noqa: E402
+    LlamaCppBackend,
+    _backend_non_vulkan,
+    _launch,
+)
+from core.inference import gpu_idle_clocks as gic  # noqa: E402
+
+# The issue's reading: P8, 405 MHz memory on a 10501 MHz card, clock event reason Idle.
+_P8_IDLE = "{i}, P8, 405, 10501, 0x0000000000000001"
+_P2_BUSY = "{i}, P2, 10251, 10501, 0x0000000000000000"
+
+
+def _rows(*lines):
+    return gic.parse_clock_rows("\n".join(lines))
+
+
+def test_parse_reads_issue_values_and_na():
+    rows = _rows(_P8_IDLE.format(i = 0), "1, [N/A], [N/A], [N/A], [N/A]", "bad line")
+    assert rows[0] == gic.ClockRow(0, 8, 405.0, 10501.0, 1)
+    assert rows[1] == gic.ClockRow(1, None, None, None, None)
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    "line, stuck",
+    [
+        (_P8_IDLE, True),
+        (_P2_BUSY, False),
+        # P8 but not the driver's Idle reason (power or thermal cap): not this bug.
+        ("{i}, P8, 405, 10501, 0x0000000000000004", False),
+        # Idle bit at P0 (a datacenter card between kernels): not this bug.
+        ("{i}, P0, 3996, 3996, 0x0000000000000001", False),
+        # Low P-state but memory near max: decode is not starved.
+        ("{i}, P5, 9000, 10501, 0x1", False),
+        ("{i}, P8, [N/A], [N/A], 0x1", True),
+    ],
+)
+def test_is_idle_clocked(line, stuck):
+    assert gic.is_idle_clocked(_rows(line.format(i = 0))[0]) is stuck
+
+
+def test_needs_two_and_half_of_the_split():
+    four = [0, 1, 2, 3]
+    all_idle = _rows(*(_P8_IDLE.format(i = i) for i in four))
+    assert gic.idle_clocked_gpus(all_idle, four) == four
+    half = _rows(
+        _P8_IDLE.format(i = 0), _P8_IDLE.format(i = 1), _P2_BUSY.format(i = 2), _P2_BUSY.format(i = 3)
+    )
+    assert gic.idle_clocked_gpus(half, four) == [0, 1]
+    one = _rows(_P8_IDLE.format(i = 0), *(_P2_BUSY.format(i = i) for i in (1, 2, 3)))
+    assert gic.idle_clocked_gpus(one, four) == []
+    # A card the split does not use never counts.
+    assert gic.idle_clocked_gpus(all_idle, [0]) == []
+
+
+@pytest.mark.parametrize(
+    "kwargs, watch",
+    [
+        (dict(platform = "win32", backends = {"cuda", "cpu"}, gpu_ids = [0, 1, 2, 3]), True),
+        (dict(platform = "win32", backends = {"cuda"}, gpu_ids = [0]), False),
+        (dict(platform = "win32", backends = {"cuda"}, gpu_ids = None), False),
+        (dict(platform = "linux", backends = {"cuda"}, gpu_ids = [0, 1]), False),
+        (dict(platform = "win32", backends = {"vulkan"}, gpu_ids = [0, 1]), False),
+        (dict(platform = "win32", backends = {"cuda", "hip"}, gpu_ids = [0, 1]), False),
+        (dict(platform = "win32", backends = {"cuda"}, gpu_ids = [0, 1], cpu_only = True), False),
+        (
+            dict(
+                platform = "win32",
+                backends = {"cuda"},
+                gpu_ids = [0, 1],
+                env = {gic.IDLE_CLOCK_CHECK_ENV: "0"},
+            ),
+            False,
+        ),
+    ],
+)
+def test_should_watch(kwargs, watch):
+    kwargs.setdefault("env", {})
+    assert gic.should_watch(**kwargs) is watch
+
+
+def test_decoded_tokens_reads_slots_shapes():
+    assert gic.decoded_tokens(None) is None
+    assert gic.decoded_tokens([{"is_processing": False, "next_token": [{"n_decoded": 9}]}]) is None
+    # Prefill: processing but nothing decoded yet.
+    assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 0}]}]) is None
+    assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 7}]}]) == 7
+    assert gic.decoded_tokens([{"is_processing": True, "next_token": {"n_decoded": 3}}]) == 3
+
+
+def _slots(n):
+    return [{"id": 0, "is_processing": True, "next_token": [{"n_decoded": n}]}]
+
+
+def _monitor(slot_reads, rows, warnings):
+    reads = iter(slot_reads)
+    return gic.IdleClockMonitor(
+        gpu_ids = [0, 1, 2, 3],
+        read_slots = lambda: next(reads),
+        query_rows = lambda ids: rows,
+        on_warning = warnings.append,
+        alive = lambda: True,
+    )
+
+
+def test_warns_once_while_decoding_at_p8():
+    warnings = []
+    rows = _rows(*(_P8_IDLE.format(i = i) for i in range(4)))
+    mon = _monitor([_slots(10), _slots(12)], rows, warnings)
+    assert mon.step() is True
+    assert len(warnings) == 1
+    msg = warnings[0]
+    assert "GPUs 0,1,2,3" in msg and "P8" in msg and "-lmc" in msg and "fewer GPUs" in msg
+    assert gic.IDLE_CLOCK_CHECK_ENV in msg
+    assert "—" not in msg
+
+
+def test_idle_server_between_requests_never_warns():
+    warnings = []
+    rows = _rows(*(_P8_IDLE.format(i = i) for i in range(4)))
+    # No slot processing: P8 is correct here.
+    idle = [{"id": 0, "is_processing": False, "next_token": [{"n_decoded": 50}]}]
+    assert _monitor([idle], rows, warnings).step() is None
+    # Generation ended during the query (count did not grow): not judged.
+    assert _monitor([_slots(10), _slots(10)], rows, warnings).step() is None
+    assert _monitor([_slots(10), idle], rows, warnings).step() is None
+    assert warnings == []
+
+
+def test_normal_clocks_are_clean():
+    warnings = []
+    rows = _rows(*(_P2_BUSY.format(i = i) for i in range(4)))
+    assert _monitor([_slots(10), _slots(13)], rows, warnings).step() is False
+    assert warnings == []
+
+
+def test_run_stops_after_clean_checks_and_failures():
+    calls = []
+    mon = gic.IdleClockMonitor(
+        gpu_ids = [0, 1],
+        read_slots = lambda: _slots(len(calls) * 5 + 1),
+        query_rows = lambda ids: calls.append(ids)
+        or _rows(_P2_BUSY.format(i = 0), _P2_BUSY.format(i = 1)),
+        on_warning = lambda m: pytest.fail("no warning expected"),
+        alive = lambda: True,
+        interval_s = 0.0,
+        max_clean_checks = 3,
+    )
+    mon.run()
+    assert len(calls) == 3
+
+    failing = gic.IdleClockMonitor(
+        gpu_ids = [0, 1],
+        read_slots = lambda: _slots(5),
+        query_rows = lambda ids: None,
+        on_warning = lambda m: pytest.fail("no warning expected"),
+        alive = lambda: True,
+        interval_s = 0.0,
+    )
+    failing.run()  # returns after _MAX_QUERY_FAILURES instead of looping
+
+
+def test_query_is_read_only_nvidia_smi(monkeypatch):
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(list(argv))
+        out = "0, P8, 405, 10501, 0x0000000000000001\n1, P8, 405, 10501, 0x0000000000000001\n"
+        # First field name unknown on an old driver: the alias must be tried.
+        if "clocks_event_reasons.active" in argv[1]:
+            return subprocess.CompletedProcess(argv, 2, "", "Field not valid")
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    from utils.hardware import gpu_query
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", fake_run)
+    rows = gic.query_clock_rows([1, 0])
+    assert [r.index for r in rows] == [0, 1]
+    assert len(seen) == 2
+    for argv in seen:
+        assert argv[1].startswith("--query-gpu=")
+        assert argv[-2:] == ["-i", "0,1"]
+        # Only queries: no clock, power or persistence setters.
+        assert not any(a in ("-lgc", "-lmc", "-rgc", "-rmc", "-ac", "-pl", "-pm") for a in argv)
+
+
+def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 20_000, 24_000), (1, 20_000, 24_000)])
+    backend._select_gpus = lambda *args, **kwargs: ([0, 1], False)
+    started = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_ggml_backends",
+        staticmethod(lambda binary = None: frozenset({"cuda", "cpu"})),
+    )
+    monkeypatch.setattr(
+        gic.IdleClockMonitor, "start", lambda self: started.append(self.gpu_ids) or self
+    )
+    _launch(backend, gguf, gpu_ids = [0, 1])
+    assert started == [[0, 1]]
+    assert backend._idle_clock_monitor is not None
+
+
+def test_warning_surfaces_in_status_and_clears_on_next_load(tmp_path):
+    backend, _gguf = _backend_non_vulkan(tmp_path, memory = [(0, 20_000, 24_000)])
+    backend._idle_clock_warning = "GPUs 0,1 stayed in a low-power state"
+    assert "low-power state" in (backend.last_load_warning or "")
+    backend._begin_load_warnings()
+    assert backend.last_load_warning is None
+
+
+def test_no_watch_on_linux(tmp_path, monkeypatch):
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 20_000, 24_000), (1, 20_000, 24_000)])
+    backend._select_gpus = lambda *args, **kwargs: ([0, 1], False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    with patch.object(gic.IdleClockMonitor, "start", side_effect = AssertionError("started")):
+        _launch(backend, gguf, gpu_ids = [0, 1])
+    assert backend._idle_clock_monitor is None
