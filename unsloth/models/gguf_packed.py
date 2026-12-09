@@ -5279,6 +5279,8 @@ def _dequantize_gguf_rows(
         if scale is not None:
             chunk.mul_(scale)
         out[start:stop] = chunk
+        # Freed before the next decode allocates, so two chunks are never live.
+        del chunk
     return out
 
 
