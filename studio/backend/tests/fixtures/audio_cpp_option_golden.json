@@ -178,7 +178,8 @@
    {"exclude":["predict_target_prosody","reference_duration_seconds","route","target_duration_seconds","use_pitch_shift","use_prosody_code","voice"],"include":{"num_inference_steps":{"default":32}},"optional":{},"workflow":"convert"}
   ],
   "audio-cpp/audio.cpp-gguf/VibeVoice-1.5B-GGUF": [
-   {"exclude":[],"include":{"do_sample":{"default":false},"guidance_scale":{"default":1.3},"max_length_times":{"default":2.0},"num_inference_steps":{"default":10},"temperature":{"default":1.0},"top_k":{"default":50},"top_p":{"default":1.0}},"optional":{},"workflow":"speak"}
+   {"exclude":[],"include":{"do_sample":{"default":false},"guidance_scale":{"default":1.3},"max_length_times":{"default":2.0},"num_inference_steps":{"default":10},"temperature":{"default":1.0},"top_k":{"default":50},"top_p":{"default":1.0}},"optional":{},"workflow":"speak"},
+   {"exclude":["voice","voice_samples"],"include":{"do_sample":{"default":false},"guidance_scale":{"default":1.3},"max_length_times":{"default":2.0},"num_inference_steps":{"default":10},"temperature":{"default":1.0},"top_k":{"default":50},"top_p":{"default":1.0}},"optional":{},"workflow":"clone"}
   ],
   "audio-cpp/audio.cpp-gguf/VoxCPM1-GGUF": [
    {"exclude":["prompt_text"],"include":{"guidance_scale":{"default":2.0},"max_tokens":{"default":4096},"min_tokens":{"default":2},"num_inference_steps":{"default":10},"retry_badcase":{"default":true},"retry_badcase_max_times":{"default":3},"retry_badcase_ratio_threshold":{"default":6.0},"text_chunk_mode":{"default":"tag_aware"}},"optional":{},"workflow":"speak"},

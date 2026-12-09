@@ -105,8 +105,7 @@ class CloneSpec:
     instructions: bool = False
     # Reads a free voice or style description beside the reference (Breeze, VoxCPM2).
     description: bool = False
-    # None = top-level voice_ref. "voice_samples" puts the server-local reference path in
-    # options and omits voice_ref (VibeVoice; audio.cpp refuses combining the two).
+    # Option carrying the reference path instead of voice_ref; audio.cpp refuses both at once.
     reference_option: Optional[str] = None
 
 
@@ -807,7 +806,8 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "audio8_tts",
         )
     ),
-    # Clone via options.voice_samples (one reference = Speaker 1); never voice_ref.
+    # One reference is Speaker 1. voice_samples, unlike voice_ref, caps the clip at the
+    # runtime's prompt limit (10 s off CUDA/ROCm) and caches its encoding.
     AudioCppFamily(
         "vibevoice",
         "tts",

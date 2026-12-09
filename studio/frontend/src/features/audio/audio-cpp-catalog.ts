@@ -188,13 +188,6 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     workflows: ["speak", "clone"],
     keywords: ["multi-speaker", "multiple speakers", "dialogue", "conversation", "podcast"],
   },
-  // Standalone Hub package (not under audio.cpp-gguf); same vibevoice family as 1.5B.
-  {
-    id: "audio-cpp/VibeVoice-7B-GGUF",
-    task: "tts",
-    workflows: ["speak", "clone"],
-    keywords: ["multi-speaker", "multiple speakers", "dialogue", "conversation", "podcast"],
-  },
   { id: folder("VoxCPM1-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Voxtral-4B-TTS-2603-GGUF"), task: "tts" },
   { id: folder("Fish-Audio-S2-Pro-GGUF"), task: "tts", workflows: ["speak", "clone"] },
