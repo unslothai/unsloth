@@ -7,6 +7,10 @@ fit. Distributed launches keep their own marks."""
 
 import ast
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_offload_auto_trainer_replan import GIB, _load, _Model, _trainer  # noqa: E402
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,3 +55,27 @@ def test_a_zero_layer_auto_load_arms_the_trainer_replan():
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "finish_block_swap_load"
     ]
     assert finish and marks[0].lineno > max(finish)
+
+
+def _load_marked(free):
+    # What from_pretrained leaves on a model whose "auto" load swapped no layer.
+    ns, state = _load(free = free)
+    model = _Model()
+    model._unsloth_offload_layers_auto = 2
+    return ns, state, model
+
+
+def test_a_zero_layer_auto_load_swaps_when_the_real_batch_does_not_fit(capsys):
+    ns, state, model = _load_marked(5 * GIB)
+    ns["install_block_swap"](model, 0)
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 8, max_length = 1024))
+    assert swapper is model._unsloth_block_swap and len(swapper.indices) == 3
+    assert "0 -> 3 decoder layers" in capsys.readouterr().out
+
+
+def test_a_zero_layer_auto_load_without_checkpointing_never_swaps():
+    ns, state, model = _load_marked(5 * GIB)
+    ns["install_block_swap"](model, 0, use_gradient_checkpointing = False)
+    assert not hasattr(model, "_unsloth_offload_layers_auto")
+    assert ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 8)) is None
+    assert not state.swaps
