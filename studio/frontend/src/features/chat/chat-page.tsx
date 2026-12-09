@@ -18,6 +18,7 @@ import {
   loadedContextFields,
   modelConfigHandoffForDestination,
   resolveInitialConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
   SidebarFailedLoadConfig,
   SidebarModelConfig,
@@ -4190,6 +4191,8 @@ export function ChatPage({
     async (intent: NativeIntent, loadingDescription: string) => {
       const label =
         intent.path.displayLabel || intent.displayLabel || "Local GGUF model";
+      // A user pick, so an older one still reading its saved settings yields.
+      userPickCountRef.current += 1;
       await stageOrLoad({
         id: label,
         nativePathToken: intent.path.token,
@@ -4507,6 +4510,18 @@ export function ChatPage({
       useChatRuntimeStore.setState({ lastOpenRouterChosenModel: null });
       const userPick = !meta?.adoptOnly;
       if (userPick) localPicksInFlightRef.current += 1;
+      const picksAtStart = userPickCountRef.current;
+      const intentAtStart = readModelLoadEpochs().intent;
+      // Settings saved from another client live only on the server; started now to overlap the thread reads.
+      const pickConfig =
+        meta?.config || meta?.adoptOnly
+          ? null
+          : resolvePickConfig(
+              meta?.loadId ?? value,
+              value,
+              meta?.ggufVariant,
+              () => rememberedConfigFor({ id: value, ggufVariant: meta?.ggufVariant }),
+            );
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
       void (async () => {
         let showImageCompatibilityWarning = false;
@@ -4548,13 +4563,21 @@ export function ChatPage({
           isGguf: meta?.isGguf,
           isVision: meta?.isVision,
           isDiffusion: meta?.isDiffusion,
-          config: meta?.config,
+          config: meta?.config ?? (pickConfig ? await pickConfig : null) ?? undefined,
           nativePathToken: meta?.nativePathToken,
           nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
           forceReload: meta?.forceReload ?? (isSameLoadedModel || undefined),
           adoptOnly: meta?.adoptOnly,
           stillWanted: meta?.stillWanted,
         };
+        // A later pick, the API page's included, owns the load.
+        if (
+          userPick &&
+          (userPickCountRef.current !== picksAtStart ||
+            readModelLoadEpochs().intent !== intentAtStart)
+        ) {
+          return;
+        }
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
@@ -4565,6 +4588,8 @@ export function ChatPage({
       externalProvidersForChat,
       loadNpuModel,
       modelsFromStore,
+      readModelLoadEpochs,
+      rememberedConfigFor,
       stageOrLoad,
       view,
       modelOperationInProgress,
