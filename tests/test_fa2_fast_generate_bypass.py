@@ -345,8 +345,7 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
     fast_generate(Model(), input_ids = input_ids)
     assert captured["cache_implementation"] == "dynamic"
 
-    # Set on a copy of the supplied generation_config, not as a raw kwarg as well:
-    # transformers warns when a GenerationConfig field arrives both ways.
+    # On a copy of the caller's config, never beside it (transformers warns).
     generation_config = SimpleNamespace(cache_implementation = "static")
     fast_generate(Model(), input_ids = input_ids, generation_config = generation_config)
     assert captured["generation_config"].cache_implementation == "dynamic"
