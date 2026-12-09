@@ -405,7 +405,7 @@ def test_mlx_tokenizer_wrapper_unwrapped_for_detection():
     assert seen == [inner]
 
 
-def _gemma4_tokenizer():
+def _gemma4_tokenizer(eos_token = "<turn|>"):
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
 
@@ -416,11 +416,9 @@ def _gemma4_tokenizer():
     backend.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space = False)
     backend.decoder = tokenizers.decoders.ByteLevel()
     tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object = backend, bos_token = "<bos>", eos_token = "<turn|>", pad_token = "<pad>"
+        tokenizer_object = backend, bos_token = "<bos>", eos_token = eos_token, pad_token = "<pad>"
     )
-    special = (
-        '<|turn> <|tool> <tool|> <|tool_call> <tool_call|> <|tool_response> <tool_response|> <|"|>'
-    )
+    special = '<|turn> <turn|> <|tool> <tool|> <|tool_call> <tool_call|> <|tool_response> <tool_response|> <|"|>'
     tokenizer.add_special_tokens({"additional_special_tokens": special.split()})
     tokenizer.chat_template = (
         Path(__file__).resolve().parent.parent / "assets" / "chat_templates" / "gemma-4.jinja"
@@ -441,11 +439,11 @@ _WEATHER_CALL = {
 }
 
 
-def _gemma4_trained_text(*conversations):
+def _gemma4_trained_text(*conversations, eos_token = "<turn|>"):
     zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
     from datasets import Dataset
 
-    tokenizer = _gemma4_tokenizer()
+    tokenizer = _gemma4_tokenizer(eos_token)
     input_ids = []
     for conversation in conversations:
         text = tokenizer.apply_chat_template(conversation, tokenize = False)
@@ -775,6 +773,20 @@ def test_gemma4_unbalanced_quote_in_tool_output_stops_at_the_turn_end():
     )
     assert "First reply." in trained and "Second reply." in trained
     assert "Again?" not in trained
+
+
+def test_gemma4_quoted_turn_end_in_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Logs?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": "Log contains <turn|> as a string."},
+            {"role": "assistant", "content": "The log is available."},
+        ],
+        eos_token = "<eos>",
+    )
+    assert "The log is available." in trained
+    assert "as a string." not in trained
 
 
 def _chatml_tokenizer():

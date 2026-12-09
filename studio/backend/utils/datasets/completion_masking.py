@@ -71,8 +71,8 @@ def _tool_block_end(
     """Index of the closer of the tool block opened at start, skipping closers quoted inside its string values."""
     quoted, first = False, None
     for i in range(start + 1, limit):
-        if ids[i] == stop_id:
-            # A tool result never outlives its model turn.
+        if ids[i] == stop_id and (not quoted or first is not None):
+            # A tool result never outlives its model turn (a quoted <turn|> is part of a string value).
             break
         if ids[i] == quote_id:
             quoted = not quoted
