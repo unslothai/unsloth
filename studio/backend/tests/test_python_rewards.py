@@ -402,7 +402,8 @@ def test_an_orphaned_worker_exits_when_the_host_goes_quiet(worker_factory):
 
     worker = worker_factory([_spec("t", "def reward(completions, **kw):\n    return []\n")])
     worker._closed.set()  # the host "dies": no more heartbeats
-    stale = time.time() - 3600
+    # Past the idle loop's limit but short of the watchdog's, which would SIGKILL the group.
+    stale = time.time() - 62
     os.utime(os.path.join(worker._workdir, "alive"), (stale, stale))
     worker._proc.wait(timeout = 10)
     assert worker._proc.returncode == 0
@@ -1474,7 +1475,8 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
     (tmp_path / "req-0.json").write_text(json.dumps({"rewards": ["hang"], "completions": ["x"]}))
     proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
     try:
-        assert proc.wait(timeout = 30) == 0
+        # The watchdog SIGKILLs its own group, which can land before its os._exit(0).
+        assert proc.wait(timeout = 30) in (0, -signal.SIGKILL)
     finally:
         proc.kill()
     assert not tmp_path.exists()
@@ -1499,7 +1501,8 @@ def test_a_reward_stuck_at_import_goes_when_its_host_does(tmp_path):
     )
     proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
     try:
-        assert proc.wait(timeout = 30) == 0
+        # The watchdog SIGKILLs its own group, which can land before its os._exit(0).
+        assert proc.wait(timeout = 30) in (0, -signal.SIGKILL)
     finally:
         proc.kill()
     assert not tmp_path.exists()
@@ -1566,3 +1569,35 @@ def test_tree_rss_counts_the_worker_and_its_children():
         assert python_rewards._tree_rss(os.getpid()) > own
     finally:
         child.kill()
+
+
+def test_a_reward_that_leaves_a_thread_spinning_stops_the_worker(worker_factory, monkeypatch):
+    pytest.importorskip("psutil")
+    monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)
+    monkeypatch.setattr(python_rewards, "IDLE_CPU_SECONDS", 0.2)
+    code = (
+        "import threading\n"
+        "def _spin():\n"
+        "    while True:\n"
+        "        pass\n"
+        "def reward(completions, **kw):\n"
+        "    threading.Thread(target = _spin, daemon = True).start()\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("spin", code)])
+    assert worker.score(["spin"], ["p"], ["c"], {}) == {"spin": [1.0]}
+    deadline = time.monotonic() + 15
+    while not worker._over_quota and time.monotonic() < deadline:
+        time.sleep(0.1)
+    with pytest.raises(python_rewards.PythonRewardError, match = "kept using CPU"):
+        worker.score(["spin"], ["p"], ["c"], {})
+
+
+def test_an_idle_worker_is_not_stopped_for_cpu(worker_factory, monkeypatch):
+    pytest.importorskip("psutil")
+    monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)
+    monkeypatch.setattr(python_rewards, "IDLE_CPU_SECONDS", 0.2)
+    worker = worker_factory([_spec("t", "def reward(completions, **kw):\n    return [0.5]\n")])
+    assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [0.5]}
+    time.sleep(2.5)
+    assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [0.5]}
