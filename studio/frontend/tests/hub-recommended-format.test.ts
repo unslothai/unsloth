@@ -303,7 +303,7 @@ test("the Hub widens Recommended on an MLX host and passes it to the rule", asyn
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /const servesMlx = usePlatformStore\(\(s\) =>\s*isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference\),?\s*\);/,
+    /const servesMlx = usePlatformStore\(\(s\) =>\s*isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference, "auto"\),?\s*\);/,
   );
   assert.match(
     page,
