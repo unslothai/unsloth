@@ -19403,8 +19403,11 @@ class DiffusionBackend:
                     previewer = _start_previewer()
                     pending = list(chunks)
                     solo_oom_retried = False
+                    retry_eager = False
                     while pending:
                         chunk = pending.pop(0)
+                        # The one-image OOM retry runs eager: recapturing would take back the pools the reset freed.
+                        bypass_graphs, retry_eager = retry_eager, False
                         chunk_kwargs = dict(kwargs)
                         shared = uniform_prompt(chunk)
                         generators = [
@@ -19434,7 +19437,8 @@ class DiffusionBackend:
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
-                                state.cuda_graphs, cache_breaks_graph(state.transformer_cache)
+                                state.cuda_graphs,
+                                bypass_graphs or cache_breaks_graph(state.transformer_cache),
                             )
                             # Real-step graph warm-ups only where this render has the steps to finish them.
                             cuda_graph.note_render_steps(state.cuda_graphs, denoise_steps)
@@ -19607,6 +19611,7 @@ class DiffusionBackend:
                                 # One image cannot split, but the reset just gave the graph pools back: retry it once
                                 # (re-seeded like a split half, so the pixels match); a second OOM fails as before.
                                 solo_oom_retried = True
+                                retry_eager = True
                                 exc.__traceback__ = None
                                 empty_cache = getattr(
                                     getattr(torch, "cuda", None), "empty_cache", None
@@ -19615,7 +19620,11 @@ class DiffusionBackend:
                                     empty_cache()
                                 pending[:0] = [chunk]
                                 peak_probe = None
-                                gen.total_steps += steps
+                                # Same image again: the bar keeps the steps already shown and runs on to the end.
+                                shown = max(0, gen.step - steps_done[0])
+                                steps_done[0] += shown
+                                gen.total_steps += shown
+                                note_rows = 0  # its step time spans two attempts
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs held; dropped them and "
                                     "retrying once"

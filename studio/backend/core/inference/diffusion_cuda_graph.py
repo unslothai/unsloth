@@ -1063,7 +1063,7 @@ def _drop_pool_if_unused() -> None:
             pass
 
 
-def reclaim_batch_pool(reason: Optional[str] = None) -> int:
+def reclaim_batch_pool(reason: Optional[str] = None, device: Optional[int] = None) -> int:
     """A single-user call ran out of memory: drop every graph recorded in the batched graphs' own pool, on every live
     wrapper (a dual-DiT family shares it; a batched graph a size-1 call since replays still holds it), so the pool
     goes back to the card. The size-1 pool's graphs stay. ``reason`` turns batched graphs off on each wrapper that
@@ -1074,6 +1074,11 @@ def reclaim_batch_pool(reason: Optional[str] = None) -> int:
         return 0
     total = 0
     for wrapper in tuple(_LIVE_WRAPPERS):
+        if device is not None and getattr(wrapper, "_unsloth_capture_device", device) not in (
+            None,
+            device,
+        ):
+            continue  # graph pools are per device: dropping another card's frees nothing here
         try:
             batched = getattr(wrapper, "_batched", {})
             keys = [
@@ -2047,7 +2052,10 @@ class GraphedForward:
         retries once). Never twice per load: the reclaim turns batched graphs off, so the pool stays empty."""
         if self.placement is not None:
             return False
-        gone = reclaim_batch_pool("out of memory on a single-user call")
+        gone = reclaim_batch_pool(
+            "out of memory on a single-user call",
+            device = getattr(self, "_unsloth_capture_device", None),
+        )
         if not gone:
             return False
         # A sibling's batched graph went: this wrapper records none either, so the pool stays empty.
@@ -2852,6 +2860,7 @@ class GraphedForward:
                 return self._eager_as_recorded(eager_args, eager_kwargs)
             _refuse_race_recording(self.module, "record")
             captured = None
+            solo_reclaimed = False
             stream_before = _current_stream()
             try:
                 captured = self._capture(args, kwargs, call, key)
@@ -2897,27 +2906,30 @@ class GraphedForward:
                     and _is_oom(exc)
                     and self._reclaim_for_solo_oom("recording a size-1 graph")
                 ):
-                    # The batched pool went back: this step runs eager, the key records on its next call (once: the
-                    # reclaim left nothing batched to drop, so a second OOM poisons as before).
+                    # The batched pool went back: this step runs eager (below, out of this handler), the key records
+                    # on its next call (once: the reclaim left nothing batched to drop, so a second OOM poisons).
                     exc.__traceback__ = None
-                    self._release()
-                    return self._eager_as_recorded(eager_args, eager_kwargs)
-                if self.placement is not None:
-                    self.placement.recover()  # the eager retry must not wait on the dead capture's copies
-                    self.placement.release_slots()  # nothing will replay into the ring for this load
-                    if self.placement.mode == "model":
-                        _retire_stable_range(self.module)
-                self.poison(exc)
-                self.stats["fallbacks"] += 1
-                if self.logger is not None:
-                    self.logger.warning(
-                        "diffusion.cuda_graph: capture failed on %s (%s: %s); this load runs eager",
-                        type(self.module).__name__,
-                        type(exc).__name__,
-                        exc,
-                    )
-                # The traceback pins statics and the pool slice through the eager retry, which then OOMs.
-                exc.__traceback__ = None
+                    solo_reclaimed = True
+                else:
+                    if self.placement is not None:
+                        self.placement.recover()  # the eager retry must not wait on the dead capture's copies
+                        self.placement.release_slots()  # nothing will replay into the ring for this load
+                        if self.placement.mode == "model":
+                            _retire_stable_range(self.module)
+                    self.poison(exc)
+                    self.stats["fallbacks"] += 1
+                    if self.logger is not None:
+                        self.logger.warning(
+                            "diffusion.cuda_graph: capture failed on %s (%s: %s); this load runs eager",
+                            type(self.module).__name__,
+                            type(exc).__name__,
+                            exc,
+                        )
+                    # The traceback pins statics and the pool slice through the eager retry, which then OOMs.
+                    exc.__traceback__ = None
+            if solo_reclaimed:
+                self._release()
+                return self._eager_as_recorded(eager_args, eager_kwargs)
             if captured is None:
                 self._release()
                 return self._eager(eager_args, eager_kwargs)
