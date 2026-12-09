@@ -21,6 +21,7 @@ import ctypes
 import errno
 import functools
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -9036,6 +9037,12 @@ _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
+# Default serving slots for a MoE whose weights do not fit the discrete GPUs (experts spill to host RAM).
+# At 2 slots one chat decodes and prefills as fast as at 4 (Qwen4-35B-A3B with MTP, DFlash2 or no
+# drafter, gemma-4-26B-A4B with MTP; RTX 5060 Ti 16 GB and RTX 4090 24 GB) and Qwen4 gets 12-19% more
+# context; 1 slot lost 4-32% on two concurrent chats. "off" keeps the requested count; a number sets it.
+_MOE_SPILL_SLOTS_ENV = "UNSLOTH_MOE_SPILL_SLOTS"
+_MOE_SPILL_DEFAULT_SLOTS = 2
 _MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
 _MOE_SWITCH_OFF = frozenset({"0", "off", "false", "no", "never"})
 
@@ -9229,6 +9236,27 @@ def _spill_mtp_host_too_weak(
         and decode_threads is not None
         and decode_threads < _SPILLED_MOE_MTP_MIN_DECODE_THREADS
     )
+
+
+def _moe_spill_default_slots(
+    n_parallel: int,
+    resident_share: Optional[float],
+    *,
+    slots_from_default: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """The slot count for a default-slot MoE load whose routed experts spill (``resident_share``, the
+    share of the weights the GPUs hold, below 1), or None to keep ``n_parallel``. An unpriceable share
+    keeps it unless the switch is "on"."""
+    raw = str((os.environ if env is None else env).get(_MOE_SPILL_SLOTS_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    target = int(raw) if raw.isdigit() and int(raw) >= 1 else _MOE_SPILL_DEFAULT_SLOTS
+    if not slots_from_default or n_parallel <= target:
+        return None
+    if resident_share is None:
+        return target if raw in _MOE_SWITCH_ON and not raw.isdigit() else None
+    return target if resident_share < 1.0 else None
 
 
 def _moe_spill_raise_keeps_experts(
@@ -32633,6 +32661,74 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+                    # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
+                    # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
+                    # walk so the plan is the one Studio makes for that count; a chosen count stays.
+                    _spill_slots = None
+                    _spill_budget_mib = sum(
+                        max(0.0, _gpu_usable(g, _pin_fraction))
+                        for g in gpus
+                        if total_by_idx.get(g[0], 0) > 0
+                    )
+                    if (
+                        self.n_moe_layers > 0
+                        and n_parallel > 1
+                        and gpus
+                        and gpu_memory_mode != "manual"
+                        and not intent.cpu_fallback
+                        and not tensor_parallel
+                        and not _device_selection_is_cpu(extra_args, os.environ)
+                        and not _extra_args_set_any_flag(extra_args, _MOE_CACHE_USER_OWNED_FLAGS)
+                        and intent.n_parallel_from_default
+                        and _extra_args_n_parallel(extra_args, env = {}) is None
+                        and _spill_budget_mib > 0
+                        and self._discrete_gpu_for_expert_spill(
+                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        )
+                    ):
+                        _spill_slots = _moe_spill_default_slots(
+                            n_parallel,
+                            min(1.0, _spill_budget_mib * 1024 * 1024 / max(1, model_size_fit)),
+                            slots_from_default = True,
+                        )
+                    if _spill_slots is not None:
+                        logger.info(
+                            "Auto: serving slots reduced %d -> %d; the MoE experts spill to host "
+                            "RAM, where more slots only take VRAM from the expert cache and "
+                            "context. Set Parallel Slots to keep %d (%s=off).",
+                            n_parallel,
+                            _spill_slots,
+                            n_parallel,
+                            _MOE_SPILL_SLOTS_ENV,
+                        )
+                        if _host_ram_slots_asked is None:
+                            _host_ram_slots_asked = n_parallel
+                        n_parallel = _spill_slots  # allow-slot-clamp: MoE experts spill to host RAM
+                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                        _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
+                        _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                            n_ubatch = _effective_ubatch,
+                            n_parallel = n_parallel,
+                            per_device_tensor = True,
+                        ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                        planned_kv_unified = _kv_unified_from_args(
+                            extra_args,
+                            default = n_parallel > 1
+                            and server_caps.get("supports_kv_unified", False),
+                        )
+                        if mtp_overhead_fn is not None:
+                            # Its defaults were bound at the requested count.
+                            _spill_mtp_kw = {"_np": n_parallel, "_n_ubatch": _effective_ubatch}
+                            if "_kv_unified" in inspect.signature(mtp_overhead_fn).parameters:
+                                _spill_mtp_kw["_kv_unified"] = planned_kv_unified
+                            mtp_overhead_fn = functools.partial(mtp_overhead_fn, **_spill_mtp_kw)
+                        model_size_fit = (
+                            model_size
+                            - _host_input_embd
+                            + _compute_buffer_pipeline
+                            + _soft_overhead
+                            + _shared_pool_mmproj
+                        )
 
                     def _subset_model_size(n_gpus: int) -> int:
                         return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
