@@ -162,9 +162,7 @@ def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:
 
 
 def _next_calendar(
-    schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule],
-    zone: ZoneInfo,
-    after: datetime,
+    schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule], zone: ZoneInfo, after: datetime
 ) -> Optional[datetime]:
     """The first run on or after start (default: today), then every N days, weeks (Monday-based) or months."""
     if isinstance(schedule, MonthlySchedule):
