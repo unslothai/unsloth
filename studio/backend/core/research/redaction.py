@@ -161,7 +161,7 @@ _QUERY_URL_PASSWORD = re.compile(
 )
 _QUERY_URL_USERINFO = re.compile(r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:[^\s/?#]*@", re.IGNORECASE)
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:[^/?#@]*\s[^/?#@]*@", re.I
+    r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:(?!\d*\s)[^\s/?#@]*\s[^/?#@]*@", re.I
 )
 _QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\?["'”’]?\s*[:=]""")
 _QUERY_SPACED_LABEL = re.compile(
@@ -356,13 +356,10 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
     # userinfo shape the URL rule does not cover, or a label that survived redaction all refuse.
     if len(_QUERY_URL_USERINFO.findall(query)) > len(_QUERY_URL_PASSWORD.findall(query)):
         return True
-    if _has_credential_label(redacted):
+    # A spaced password is never rewritten, so it refuses with or without quotes; a port is not one.
+    if _has_credential_label(redacted) or _QUERY_URL_SPACED_USERINFO.search(query):
         return True
-    found = (
-        redacted.split() != query.split()
-        or _has_credential_label(query)
-        or bool(_QUERY_URL_SPACED_USERINFO.search(query))
-    )
+    found = redacted.split() != query.split() or _has_credential_label(query)
     return found and bool(_QUERY_AMBIGUOUS.search(query))
 
 

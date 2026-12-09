@@ -3,6 +3,7 @@
 
 import json
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -160,7 +161,16 @@ def test_image_queries_never_send_credentials(engines):
 def test_query_of_only_credentials_is_not_sent(engines):
     result = tools.execute_tool("web_search", {"query": f"Authorization: Bearer {TOKEN}"})
     assert result == tools.PRIVATE_SEARCH_QUERY
+    spaced = "postgresql://admin:Hunter2 b@db.example.com/prod"
+    assert tools.execute_tool("web_search", {"query": spaced}) == tools.PRIVATE_SEARCH_QUERY
     assert _outgoing(engines) == ""
+
+
+def test_spaced_userinfo_check_is_linear():
+    started = time.monotonic()
+    for host in ("mongodb://host:27017 ", "mongodb://host:pw "):
+        tools._sanitize_public_query(host + "word " * 16000, credentials_only = True)
+    assert time.monotonic() - started < 2
 
 
 def test_ordinary_queries_reach_the_engines_unchanged(engines):
@@ -185,6 +195,7 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         'debug {"Authorization":"Bearer"} 401',
         "what's new in python 3.14",
         "mongodb://h1,h2/db timeout",
+        "mongodb://localhost:27017 refused contact admin@example.com",
     ]
     for query in queries:
         tools.execute_tool("web_search", {"query": query})
