@@ -70,7 +70,7 @@ def _outgoing(sent) -> str:
         ),
         (f"-site:pinterest.com cats api_key={KEY}", "-site:pinterest.com cats"),
         (f"curl 401 bearer {TOKEN} github", "curl 401 github"),
-        ("debug bearer kzvqmtprxwjyhfn 401", "debug 401"),
+        ("debug bearer kzvqmtprxwjyhfnbdc 401", "debug 401"),
         ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk SPLUNK_ hec"),
         ("debug Authorization: SplunkToken kzvqmtprxwjyhfn 401", "debug 401"),
         (
@@ -279,6 +279,8 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         'fetch headers.set("Content-Type", "application/json")',
         "jwt bearer validation parameters clock skew",
         "oauth2 bearer implementation example",
+        "OAuth2 bearer challenge RFC 6750",
+        "connection to http://localhost:3000: failed for alice@example.com",
         "llama-server --api-key $KEY 401",
         "Authorization: Basic",
         '"Authorization: Bearer" header syntax',

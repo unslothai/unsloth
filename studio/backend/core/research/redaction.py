@@ -459,7 +459,7 @@ def _has_split_userinfo(query: str) -> bool:
     for index, token in enumerate(tokens[: max(at, default = 0)]):
         for part in _authorities(token):
             # A host list ("h1:27017,h2:27017") is host:port pairs, not a password.
-            hosts = part.rstrip("\"'”’)]>,;.").split(",")
+            hosts = part.rstrip("\"'”’)]>,;.:").split(",")
             if (
                 ":" in part
                 and "@" not in part
@@ -642,9 +642,17 @@ def _redact_public_query(
         lambda match: match[0] if _scheme_only(match["label"], match["value"]) else " ", query
     )
     query = _QUERY_NAMED_ASSIGNMENT.sub(redact_named_assignment, query)
-    query = _QUERY_BEARER.sub(
-        lambda match: match[0] if _BEARER_PROSE.fullmatch(match[1]) else " ", query
-    )
+
+    def bearer(match: re.Match) -> str:
+        # Chat keeps any word without a key shape ("bearer challenge"); Deep Research stays strict.
+        value = match[1].rstrip(".,;:!?)]}\"'”’")
+        if _BEARER_PROSE.fullmatch(match[1]) or (
+            credentials_only and not _CREDENTIAL_SHAPE.match(value)
+        ):
+            return match[0]
+        return " "
+
+    query = _QUERY_BEARER.sub(bearer, query)
     if credentials_only:
         return _QUERY_OPAQUE_TOKEN.sub(" ", query).split()
     query = _QUERY_EMAIL.sub(" ", query)
