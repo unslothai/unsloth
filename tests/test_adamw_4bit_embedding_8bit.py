@@ -648,3 +648,29 @@ def test_load_keeps_unchanged_saved_8bit_group_bitwise():
     opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
     for k in ("state1", "state2", "absmax1", "absmax2"):
         assert torch.equal(opt2.state[q][k], opt.state[p][k]), k
+
+
+def test_imported_8bit_zero_v_code_under_live_m_is_floored():
+    """bitsandbytes rounds a tiny v to the zero code beside a live m: the next zero-gradient step must not jump."""
+    p = torch.nn.Parameter(torch.zeros(1, 256))
+    opt = _make(p, (p.numel(),))
+    opt._use_triton = False
+    g = torch.full((256,), 1e-5)
+    g[0] = 0.1
+    m, v = 0.1 * g, 0.001 * g * g  # one AdamW step
+    sd = opt.state_dict()
+    entry = {"step": torch.tensor(1.0)}
+    maps = A._maps_8bit("cpu")
+    for key, x, code in (("1", m, maps[0]), ("2", v, maps[1])):
+        codes, absmax = A._quantize_8bit(x, code)  # bitsandbytes' rounding: no floor
+        entry["state" + key], entry["absmax" + key], entry["qmap" + key] = (
+            codes.view(1, 256),
+            absmax,
+            code.clone(),
+        )
+    assert (entry["state2"].view(-1)[1:] == 0).all()
+    sd["state"] = {0: entry}
+    opt.load_state_dict(sd)
+    p.grad = torch.zeros_like(p)
+    opt.step()
+    assert p.abs().max() < 1e-2, p.abs().max()

@@ -170,6 +170,14 @@ def _store_8bit(st, key, x, e0, e1, code):
     st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
 
 
+def _floor_8bit_v(st):
+    """Imported 8-bit state (bitsandbytes rounds v to the zero code): a zero v code under a live m makes the
+    update m / eps, so it takes the smallest positive code, as this optimizer's own step stores it."""
+    s1, s2 = st["state1"].view(-1), st["state2"].view(-1)
+    live_m = st["qmap1"].float().to(s1.device)[s1.long()] != 0
+    s2.masked_fill_((s2 == 0) & live_m, 1)
+
+
 def _saved_bits(st):
     if "m_codes" in st:
         return 4
@@ -1054,6 +1062,8 @@ class AdamW4bit(torch.optim.Optimizer):
                 del moments
             else:
                 values = {k: v.clone() for k, v in saved.get(i, {}).items()}
+                if _saved_bits(values) == 8:
+                    _floor_8bit_v(values)
             for k, v in values.items():
                 # Fresh copies: the step writes in place, and state offload tracks the object the policy returns.
                 stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
