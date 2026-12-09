@@ -17,10 +17,13 @@ import {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
+import { effectiveTrainingObjective } from "./rl-roles";
 
 export type StartValidationResult =
   | { ok: true; errorKey: null }
   | { ok: false; errorKey: TranslationKey };
+
+export const RL_SYSTEM_PROMPT_MAX_CHARS = 8000;
 
 function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
@@ -157,6 +160,13 @@ function validateDatasetSelection(
       };
     }
   } else if (config.datasetSource === "s3") {
+    // The backend can't read RL column roles from S3 data yet.
+    if (
+      effectiveTrainingObjective(config) !== "sft" &&
+      config.trainingMethod !== "cpt"
+    ) {
+      return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
+    }
     return validateS3Source(config);
   } else {
     return {
@@ -233,6 +243,22 @@ export function validateTrainingConfig(
       ok: false,
       errorKey: "studio.training.validation.learningRatePositive",
     };
+  }
+  if (
+    effectiveTrainingObjective(config) === "grpo" &&
+    config.trainingMethod !== "cpt"
+  ) {
+    // The backend refuses both: GRPO needs a reward with a learning signal.
+    if (config.grpoRewards.length === 0) {
+      return { ok: false, errorKey: "rl.rewards.empty" };
+    }
+    if (config.grpoRewards.every((r) => !r.weight)) {
+      return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    }
+    // Matches the backend's max_length on rl_system_prompt.
+    if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
+      return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
+    }
   }
   if (
     config.trainingMethod === "cpt" &&

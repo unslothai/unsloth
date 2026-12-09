@@ -42,6 +42,7 @@ import {
   parseRewardWeight,
   previewCell,
   readRewardHead,
+  rowWithReference,
   summarizeRule,
   useRewardPreview,
   useRlWorkspaceStore,
@@ -449,18 +450,27 @@ export function RewardsSection(): ReactElement {
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
-  // Each reward compares against its own compare_to column, as in training.
+  // Each reward compares against its own compare_to column, as in training; an edit replaces them all.
   const referenceFor = (column: string) =>
-    column === "answer" ? reference : previewCell(previewRow?.[column]);
+    column === "answer" || referenceEdit !== null
+      ? reference
+      : previewCell(previewRow?.[column]);
   // The raw row, the run's role mapping and system prompt: the backend builds each reward's
-  // inputs with training's own row conversion. An edited answer replaces the row's answer
-  // cell; with no row, the reference shown is what every reward compares against.
-  // An edit or overwrite keeps the selection but changes the rule or code, so the scores rerun.
+  // inputs with training's own row conversion. An edited reference replaces the answer cell
+  // and every compare_to column the selected rewards read; with no row it stands in for all
+  // of them. An edit or overwrite keeps the selection but changes the rule or code, so the
+  // scores rerun.
   const preview = useRewardPreview(
     {
       rewards,
       reference: previewRow ? referenceEdit : reference || null,
-      row: previewRow,
+      row:
+        previewRow &&
+        rowWithReference(
+          previewRow,
+          referenceEdit,
+          rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+        ),
       mapping,
       systemPrompt: grpoSystemPrompt,
       pythonRewardIsolation: isolationMode,
