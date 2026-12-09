@@ -57,6 +57,7 @@ __all__ = [
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
     "gguf_dense_load_goes_packed",
+    "gguf_packed_offload_default",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -2259,6 +2260,85 @@ def gguf_dense_load_goes_packed(
         "blocks). Pass gguf_packed = False to force the dense load."
     )
     return True
+
+
+# A packed load at or under this share of the card's free memory loads as before; above it, offload_layers = "auto"
+# plans the swap (none when the packed blocks, embeddings and a training step's reserve still fit).
+_AUTO_OFFLOAD_VRAM_SHARE = 0.6
+
+
+def gguf_packed_offload_default(
+    model_name,
+    kwargs,
+    device_map = None,
+    full_finetuning = False,
+    fast_inference = False,
+    use_gradient_checkpointing = "unsloth",
+    token = None,
+    revision = None,
+):
+    """Sets offload_layers = "auto" (one log line) when a packed GGUF load that named no offload_layers would not
+    leave its training reserve free on the one GPU it loads to; returns whether it did. UNSLOTH_GGUF_AUTO_OFFLOAD=0
+    opts out, as does any offload_layers the caller passes (0 = off)."""
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or not kwargs.get(GGUF_PACKED_KWARG):
+        return False
+    if kwargs.get("offload_layers") is not None or kwargs.get("block_swap_layers") is not None:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_OFFLOAD", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or not use_gradient_checkpointing:
+        return False
+    if isinstance(
+        use_gradient_checkpointing, str
+    ) and use_gradient_checkpointing.strip().lower() in (
+        "false",
+        "0",
+        "no",
+        "none",
+        "off",
+    ):
+        return False
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            return False
+        from ._utils import block_swap_load_device
+        from ._uma_safetensors import is_integrated_unified_memory_gpu
+        from .loader_utils import requested_device_map
+
+        device = block_swap_load_device(requested_device_map(device_map))
+        if device is None or is_integrated_unified_memory_gpu():
+            return False
+        if getattr(torch.version, "hip", None) and not _hip_auto_offload_default():
+            return False
+        free = int(torch.cuda.mem_get_info(device)[0])
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        need = sum(os.path.getsize(path) for path in paths)
+    except Exception:
+        return False
+    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+        return False
+    kwargs["offload_layers"] = "auto"
+    print(
+        f"Unsloth: `{gguf_file}` is {need / 2**30:.1f} GiB packed with {free / 2**30:.1f} GiB free on the GPU, so it "
+        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM, or from the .gguf on "
+        "disk). Pass offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
+    )
+    return True
+
+
+def _hip_auto_offload_default():
+    """ROCm joins the default only once measured there; offload_layers = 'auto' passed by hand works on both."""
+    return False
 
 
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
