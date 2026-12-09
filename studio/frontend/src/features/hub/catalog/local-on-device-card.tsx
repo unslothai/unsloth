@@ -24,7 +24,7 @@ import {
   LayerIcon,
   LinkSquare02Icon,
 } from "@hugeicons/core-free-icons";
-import { Folder01Icon } from "@/lib/folder-icons";
+import { Folder01Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useMemo, useState } from "react";
 import {
@@ -40,6 +40,7 @@ import {
   type LocalModelInfo,
   type ModelInventoryFormat,
   DELETABLE_LOCAL_SOURCES,
+  MOVABLE_LOCAL_SOURCES,
   deleteCachedModel,
   deleteLocalModel,
   revealLocalModel,
@@ -71,6 +72,7 @@ import {
   ModelRunActionButton,
   UpdateConfirmDialog,
 } from "./download-card";
+import { MoveModelDialog } from "./move-model-dialog";
 import { PathInfoButton } from "./path-info-button";
 import { TransportConflictDialog } from "./transport-conflict-dialog";
 import { useCardDelete } from "./use-card-delete";
@@ -231,6 +233,39 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
   );
 }
 
+function CardMoveButton({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClick();
+          }}
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100"
+        >
+          <HugeiconsIcon
+            icon={FolderExportIcon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="tooltip-compact">
+        Move to folder
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function LocalOnDeviceCard({
   modelId,
   displayName,
@@ -264,6 +299,7 @@ export function LocalOnDeviceCard({
   onChange,
 }: LocalOnDeviceCardProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [variantOpen, setVariantOpen] = useState(false);
   const [updateConflictKey, setUpdateConflictKey] = useState<string | null>(
@@ -344,6 +380,12 @@ export function LocalOnDeviceCard({
 
   const canDelete =
     (isCacheRow ? !!repoId : DELETABLE_LOCAL_SOURCES.has(source) && !!path) &&
+    !isActive &&
+    !isLoading &&
+    !runPending;
+  const canMove =
+    MOVABLE_LOCAL_SOURCES.has(source) &&
+    Boolean(path) &&
     !isActive &&
     !isLoading &&
     !runPending;
@@ -770,6 +812,12 @@ export function LocalOnDeviceCard({
                   onClick={() => setDeleteOpen(true)}
                 />
               )}
+              {canMove && (
+                <CardMoveButton
+                  label={`Move ${isCacheRow ? (repoId ?? displayName) : displayName} to another folder`}
+                  onClick={() => setMoveOpen(true)}
+                />
+              )}
               {(isCacheRow ? repoId : path) && (
                 <CardRevealButton
                   onReveal={() =>
@@ -879,6 +927,16 @@ export function LocalOnDeviceCard({
         onKeepTransport={resumeUpdateConflict}
         onSwitchTransport={restartUpdateConflict}
       />
+      {MOVABLE_LOCAL_SOURCES.has(source) && path ? (
+        <MoveModelDialog
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          modelLabel={isCacheRow ? (repoId ?? displayName) : displayName}
+          sourcePath={path}
+          modelId={modelId}
+          onMoved={() => onChange?.()}
+        />
+      ) : null}
     </div>
   );
 }
