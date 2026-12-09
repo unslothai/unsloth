@@ -153,7 +153,9 @@ _BEARER_PROSE_WORD = (
     r"(?:auth(?:entication|enticated?|ori[sz]ation|ori[sz]ed)|credentials?|securit(?:y|ies)"
     r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies))"
 )
-_BEARER_PROSE = re.compile(rf"(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*[.,;:!?)]*")
+_BEARER_PROSE = re.compile(
+    rf"""(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*[.,;:!?)\]}}"'”’]*"""
+)
 # Chat search rewrites only plain "scheme://user:password@host" userinfo; any other userinfo shape,
 # and any credential near quotes, escapes or brackets, makes the whole query too risky to send.
 _QUERY_URL_PASSWORD = re.compile(
@@ -165,7 +167,8 @@ _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 # curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not).
 _CURL_USER = re.compile(
-    r"(?is)\bcurl\b.*?\s(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S"
+    # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
+    r"(?is)\bcurl\b.*?\s(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)(?:\s+|=)?[^\s:]*:\S"
 )
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
