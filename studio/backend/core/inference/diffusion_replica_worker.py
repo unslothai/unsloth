@@ -42,7 +42,10 @@ def _wait_loaded(backend: Any) -> dict[str, Any]:
         time.sleep(0.2)
 
 
-def _cancel(backend: Any) -> None:
+def _cancel(backend: Any, ticket: Any = None) -> None:
+    # The ticket also reaches an event the render binds later, before the slot publishes it.
+    if ticket is not None:
+        ticket.stop()
     event = getattr(backend, "_active_generate_cancel", None)
     if event is not None:
         event.set()
@@ -73,7 +76,10 @@ def main() -> int:
             return 0
         if kind != "generate":
             continue
+        from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
         box: dict[str, Any] = {}
+        ticket = GenerationTicket()
 
         def _render(
             kwargs: dict[str, Any] = message[1],
@@ -82,7 +88,8 @@ def main() -> int:
             from utils.account_context import AccountContext, bind_account, reset_account
             token = bind_account(AccountContext(**account)) if account else None
             try:
-                box["result"] = backend.generate(**kwargs)
+                with generation_ticket(ticket):
+                    box["result"] = backend.generate(**kwargs)
             except BaseException as exc:  # noqa: BLE001 -- sent to the parent
                 box["error"] = exc
             finally:
@@ -98,10 +105,10 @@ def main() -> int:
                 if conn.poll(0):
                     control = conn.recv()
                     if control and control[0] in ("cancel", "stop"):
-                        _cancel(backend)
+                        _cancel(backend, ticket)
                         stop = stop or control[0] == "stop"
             except (EOFError, OSError):
-                _cancel(backend)
+                _cancel(backend, ticket)
                 stop = True
         if "error" in box:
             exc = box["error"]

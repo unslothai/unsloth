@@ -538,6 +538,49 @@ class _FakeChildBackend:
             self._active_generate_cancel = None
 
 
+def test_a_cancel_before_the_child_render_binds_its_event_still_stops_it(monkeypatch):
+    from multiprocessing import Pipe
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_replica_worker as worker
+    from core.inference.generation_ticket import bind_generation_cancel
+
+    go = threading.Event()
+
+    class Backend:
+        _loading, _state, _active_generate_cancel = None, object(), None
+
+        def begin_load(self, **kw):
+            pass
+
+        def status(self):
+            return {}
+
+        def generate(self, **kw):
+            go.wait(5)
+            cancel = threading.Event()
+            bind_generation_cancel(cancel)
+            if cancel.wait(0.5):
+                raise RuntimeError("cancelled")
+            return {"images": ["late"]}
+
+    parent, child = Pipe()
+    monkeypatch.setattr(worker, "_connect", lambda: child)
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: Backend())
+    t = threading.Thread(target = worker.main, daemon = True)
+    t.start()
+    parent.send(("load", {}))
+    assert parent.recv()[0] == "loaded"
+    parent.send(("generate", {}, None))
+    parent.send(("cancel",))
+    time.sleep(0.3)
+    go.set()
+    assert parent.poll(5)
+    assert parent.recv()[0] == "err"
+    parent.send(("stop",))
+    t.join(5)
+
+
 def test_replica_process_protocol_end_to_end(monkeypatch):
     """The real worker loop and ReplicaProcess over a real local connection; the process boundary and backend are fakes."""
     cr = _cr()
