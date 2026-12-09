@@ -54,6 +54,13 @@ def _namespace():
     return namespace
 
 
+def _probe_only(monkeypatch):
+    # transformers 4.x OPT is also refused statically (position_ids-blind _update_causal_mask).
+    import sys
+    packing = sys.modules["unsloth.utils.packing"]
+    monkeypatch.setattr(packing, "legacy_causal_mask_blocker", lambda model: None)
+
+
 def _trainer():
     return SimpleNamespace(
         accelerator = SimpleNamespace(unwrap_model = lambda m, keep_fp32_wrapper = False: m)
@@ -136,12 +143,14 @@ def test_isolating_models_keep_packing(kind):
 
 def test_kill_switch_keeps_the_old_behaviour(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "0")
+    _probe_only(monkeypatch)
     model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 
 def test_probe_runs_once_per_model(monkeypatch):
+    _probe_only(monkeypatch)
     model = _tiny("opt")
     namespace = _namespace()
     calls = []
