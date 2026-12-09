@@ -14049,7 +14049,12 @@ def test_a_chat_switch_keeps_a_loaded_speech_model(monkeypatch):
 
 @pytest.mark.parametrize(
     "mode,primary_speaks,audio_type",
-    [("fit", False, None), ("always", False, None), ("fit", True, "snac"), ("always", True, "snac")],
+    [
+        ("fit", False, None),
+        ("always", False, None),
+        ("fit", True, "snac"),
+        ("always", True, "snac"),
+    ],
 )
 def test_a_request_naming_another_model_loads_it_beside_under_multiple_models(
     monkeypatch, mode, primary_speaks, audio_type
