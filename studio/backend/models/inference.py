@@ -511,7 +511,8 @@ class LoadRequest(BaseModel):
         pattern = r"^[A-Za-z0-9_]*$",
         description = (
             "Load a Hub GGUF quant with the repo's standalone Engram table of this "
-            "precision (engram/*-engram-<PRECISION>.gguf_file, e.g. 'Q8_0') in place "
+            "precision (engram/*-engram-<PRECISION>.gguf_file or ngram/*-ngram-<PRECISION>.gguf, "
+            "e.g. 'Q8_0') in place "
             "of the table the quant ships with. The table is downloaded on first use; "
             "the quant's own table shard is then not needed. None or empty keeps the "
             "quant's table. A precision the repo does not publish is an error."

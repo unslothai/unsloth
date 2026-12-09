@@ -88,7 +88,7 @@ class GgufVariantPlan:
 
 
 def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
-    """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``)."""
+    """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``, ``ngram/*-ngram-<PRECISION>.gguf``)."""
     from core.inference.engram_tables import engram_table_precision
     return tuple(
         file
