@@ -392,7 +392,6 @@ test("uploaders split Unsloth, other organizations and personal accounts", async
 });
 
 test("ModelScope rows filter by their listed parameters and relayed config", async () => {
-  // Shapes from hub/modelscope/upstream.py hub_entry: no GGUF context, no num_parameters query.
   const rows = [
     { name: "Qwen/Qwen3-8B", safetensors: { total: 8_190_735_360 } },
     { name: "unsloth/Qwen3-8B-GGUF", gguf: { total: 8_190_735_360 } },

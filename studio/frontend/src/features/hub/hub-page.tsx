@@ -1016,8 +1016,7 @@ export function ModelsPage() {
     uploaderPick ?? (debouncedQuery.trim() ? HUB_UPLOADERS : UNSLOTH_UPLOADER);
   const ownerScope =
     uploaders.length === 1 && uploaders[0] === "unsloth" ? "unsloth" : "all";
-  // ModelScope rows carry their parameter count and its relay serves config.json, so the limits
-  // apply there too; the organization lookup is Hugging Face only.
+  // The organization lookup is Hugging Face only.
   const searchFilters = useMemo(
     () =>
       hubSource !== "modelscope" &&
