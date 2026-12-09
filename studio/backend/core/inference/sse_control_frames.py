@@ -44,6 +44,10 @@ _CONTROL_KEYS = (
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
 
 
+def is_sse_error(error: Any) -> bool:
+    return isinstance(error, dict) or bool(error)
+
+
 def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
     choices = payload.get("choices")
     if not isinstance(choices, list):
@@ -74,7 +78,11 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
     return changed
 
 
-def sanitize_provider_sse_line(line: str) -> str | None:
+UI_EVENTS_HEADER = "X-Unsloth-Events"
+PEER_UI_FRAME_TYPES = frozenset({"generation_progress"})
+
+
+def sanitize_provider_sse_line(line: str, allow_types: frozenset[str] = frozenset()) -> str | None:
     """Non-data lines and non-object payloads pass untouched, so ordinary prose is never re-encoded."""
     if not line.startswith("data:"):
         return line
@@ -89,7 +97,11 @@ def sanitize_provider_sse_line(line: str) -> str | None:
         return line
 
     normalized_reasoning = _normalize_reasoning_deltas(payload)
-    forged_type = isinstance(payload.get("type"), str) and payload["type"] in _CONTROL_TYPES
+    forged_type = (
+        isinstance(payload.get("type"), str)
+        and payload["type"] in _CONTROL_TYPES
+        and payload["type"] not in allow_types
+    )
     forged_keys = [key for key in _CONTROL_KEYS if key in payload]
     if not normalized_reasoning and not forged_type and not forged_keys:
         return line

@@ -114,8 +114,12 @@ def test_xpu_swaps_the_bitsandbytes_lion_and_ademamix_optimizers(name, monkeypat
 
 def test_vram_estimate_charges_ademamix_its_third_state():
     from utils.hardware.vram_estimation import compute_optimizer_bytes
-
-    adamw = compute_optimizer_bytes(1000, "adamw_8bit")
-    assert compute_optimizer_bytes(1000, "lion_8bit") == adamw
-    assert compute_optimizer_bytes(1000, "ademamix_8bit") > adamw
-    assert compute_optimizer_bytes(1000, "paged_ademamix_8bit") > adamw
+    per_state = compute_optimizer_bytes(1000, "adamw_8bit") / 2
+    for name, states in (
+        ("lion_8bit", 1),
+        ("paged_lion_8bit", 1),
+        ("adamw_8bit", 2),
+        ("ademamix_8bit", 3),
+        ("paged_ademamix_8bit", 3),
+    ):
+        assert compute_optimizer_bytes(1000, name) == states * per_state, name

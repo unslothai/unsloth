@@ -26,10 +26,9 @@ _BLOCK_STATUS_CODES = {
 _BLOCK_WINERRORS = {
     577: _REASON_INVALID_HASH_WINERROR,
     1260: _REASON_ADMIN_POLICY,
-    4551: "code integrity blocked the image",
+    4551: _REASON_SAC_OR_POLICY,
 }
 
-# 0xC0E90002 is SAC or WDAC, so only 1260 and the AppLocker wording prove admin.
 _ADMIN_POLICY_REASONS = frozenset({_REASON_ADMIN_POLICY})
 _SMART_APP_CONTROL_REASONS = frozenset({_REASON_SMART_APP_CONTROL})
 
@@ -41,10 +40,8 @@ _BAD_IMAGE_RE = re.compile(
     r"is either not designed to run on Windows or it contains an error", re.IGNORECASE
 )
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
-_ADMIN_POLICY_TEXT_RE = re.compile(
-    r"(application control policy has blocked|blocked by group policy)",
-    re.IGNORECASE,
-)
+_ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
+_POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
 
 
 def is_bad_image_text(error: object) -> bool:
@@ -84,6 +81,8 @@ def code_integrity_block_reason(error: object) -> str | None:
         return _REASON_SMART_APP_CONTROL
     if _ADMIN_POLICY_TEXT_RE.search(text):
         return _REASON_ADMIN_POLICY
+    if _POLICY_VIOLATION_TEXT_RE.search(text):
+        return _REASON_SAC_OR_POLICY
     # "Bad Image" alone is not a block: a corrupt DLL prints it too.
     return None
 

@@ -14,7 +14,7 @@ import types
 import torch
 import torch.nn as nn
 
-from . import _store_codec
+from . import _store_codec, coalesced_gather
 from . import tp_native as tpn
 
 __all__ = [
@@ -339,16 +339,25 @@ def _short(room):
 
 
 def _plan(root, select, keep, what, allow_cpu):
-    """(items, device) once every rank agreed the gather fits; raises with the numbers otherwise."""
+    """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
     items = _items(root, select)
     kept = sum(_bytes(p) for p, _ in items) if keep else 0
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
+    if (
+        select == "adapters"
+    ):  # not gated on the local kill switch: _full_many settles it across ranks
+        # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
+        # bucket's send + receive buffers (the bucket cap); without room for that, gather per tensor.
+        sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+        need = (kept if keep else sharded) + min(2 * sharded, coalesced_gather._bucket_bytes())
+        if _short(_room(need + workspace, free, device)) is None:
+            return items, device, True
     room = _room(kept + workspace, free, device)
     short = _short(room)
     if short is None:
-        return items, device
+        return items, device, False
     if allow_cpu and device.type != "cpu":
         staging = _room(_merge_workspace(items), free, device)
         cpu_room = _room(kept, _host_free(), device)
@@ -358,7 +367,7 @@ def _plan(root, select, keep, what, allow_cpu):
                     f"Unsloth: tensor parallel `{what}`: the whole model ({_gib(kept)}) does not fit "
                     f"{device} ({_gib(free)} free); gathering it to the CPU instead."
                 )
-            return items, torch.device("cpu")
+            return items, torch.device("cpu"), False
         where = f"{where}, {_gib(cpu_room[short][1])} of available host RAM"
     need_s, free_s = room[short]
     detail = (
@@ -395,18 +404,28 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    items, device = _plan(root, select, keep, what, allow_cpu)
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu)
     layouts = tpn._param_layouts(root)
     replica = _Replica(select, device) if keep else None
     with torch.no_grad():
+        pre = {}
+        if coalesce:  # adapters: one all_gather for all of them instead of one per tensor
+            sharded = [param for param, _ in items if tpn._is_dtensor(param)]
+            fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
+            pre = {id(p): full for p, full in zip(sharded, fulls)}
+            del fulls
         for param, owners in items:
             module = owners[0][0]
             if tpn._is_dtensor(param):
-                full = tpn._full(param, param, layouts.get(id(param)))
+                full = pre.pop(id(param), None)
+                if full is None:
+                    full = tpn._full(param, param, layouts.get(id(param)))
                 if not keep:
                     del full
                     continue
                 new = nn.Parameter(full.detach().to(device), requires_grad = param.requires_grad)
+                for owner, name in owners:
+                    tpn._tag_fp8_gathered(owner, name, new)
             else:
                 new = _full_params4bit(param, module, group, device, keep)
                 if not keep:
@@ -414,6 +433,10 @@ def gather_replica(
                 if "quant_state" in module.__dict__:
                     replica.set(module, "quant_state", new.quant_state)
             for owner, name in owners:
+                if name == "weight_packed":
+                    # Mxfp4PackedLinear caches a quant state over its codes: the replica's whole codes must not
+                    # stay resident in it once the shards are back.
+                    replica.set(owner, "_unsloth_packed_state", tpn._MISSING)
                 replica.swaps.append((owner, name, param))
                 owner._parameters[name] = new
     if not keep:
@@ -610,30 +633,41 @@ def _wait(key):
 
 
 def _keep_tree(root):
-    """Every module's children, parameters and PEFT merge flags: a writer that unloads or merges in place
-    (merge_and_unload) must leave rank 0 with the module tree the other ranks still have."""
+    """Every module's children, parameters, PEFT merge flags and MoE QAT hook plans: a writer that unloads,
+    merges or bakes in place (merge_and_unload, a torchao export) must leave rank 0 with the module tree the
+    other ranks still have."""
     if not isinstance(root, nn.Module):
         return []
+    from .qat_expert_stacks import _HOOKS
+
     kept = []
     for module in root.modules():
         merged = getattr(module, "merged_adapters", None)
+        hooks = module.__dict__.get(_HOOKS)
         kept.append(
             (
                 module,
                 list(module._modules.items()),
                 list(module._parameters.items()),
                 list(merged) if isinstance(merged, list) else None,
+                dict(hooks) if hooks else None,
             )
         )
     return kept
 
 
 def _restore_tree(kept):
-    for module, children, params, merged in kept:
+    from .qat_expert_stacks import _HOOKS
+    for module, children, params, merged, hooks in kept:
+        if hooks is not None:
+            module.__dict__.setdefault(_HOOKS, {}).update(hooks)
         if list(module._modules.items()) != children:
             module._modules.clear()
             module._modules.update(children)
-        if list(module._parameters.items()) != params:
+        current = list(module._parameters.items())
+        if len(current) != len(params) or any(
+            k != k0 or v is not v0 for (k, v), (k0, v0) in zip(current, params)
+        ):
             module._parameters.clear()
             module._parameters.update(params)
         if merged is not None and getattr(module, "merged_adapters", None) is not None:
@@ -651,6 +685,11 @@ def _on_rank0(
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
         kept = _keep_tree(model)
+        from .qat_expert_stacks import bake_out_of_place
+
+        # A torchao export bakes MoE QAT stacks: into copies, since a replicated stack is rank 0's live weight.
+        bake_scope = bake_out_of_place()
+        bake_scope.__enter__()
         try:
             result = call()
             payload = ("ok", result)
@@ -659,6 +698,7 @@ def _on_rank0(
             payload = ("error", f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            bake_scope.__exit__(None, None, None)
             _restore_tree(kept)
             _ACTIVE.pop()
             _publish(key, payload)

@@ -120,7 +120,7 @@ const ADVISORY_TEXTS = {
   hostPressure:
     "Fits system RAM, but little is free right now. Free memory, or try a shorter context or smaller model.",
   gpuPressure:
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
 };
 
 test("D1: a single-pool host under memory pressure now says so", () => {
@@ -680,7 +680,7 @@ test("free-memory pressure outranks the Auto note, since the loader fits against
   assert.equal(result.gpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -705,7 +705,7 @@ test("pressure still outranks the Auto note when the floor itself is tight", () 
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -714,7 +714,7 @@ test("a pinned tight fit under pressure gets the pressure note too", () => {
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
   );
 });
 
@@ -737,7 +737,7 @@ test("pressure where layers cannot move promises only a shorter context", () => 
   );
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -760,4 +760,25 @@ test("a shrunk context keeps its host terms at native, the bound that holds", ()
   assert.equal(result.gpuFit, "fits");
   assert.equal(result.hostShareBytes, 20 * GB);
   assert.equal(result.hostShareFit, "exceeds");
+});
+
+test("a nearly empty card that the model fills says so, not that VRAM is in use", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(6.9 * GB) },
+    { ...EIGHT_GB_CARD, freeGpuCapacityGb: 7, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(
+    result.advisory?.text,
+    "Will auto resize to fit.",
+  );
+});
+
+test("a nearly empty card whose shortest context still exceeds free memory keeps the warning", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(7.1 * GB), floorCanOffload: false },
+    { ...EIGHT_GB_CARD, gpuCapacityGb: 7.2, freeGpuCapacityGb: 6.8, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(result.advisory?.text, "Little VRAM is free right now. Free memory first.");
 });

@@ -133,9 +133,11 @@ def test_a_linear_built_on_cpu_shares_once_moved_to_cuda(monkeypatch):
     monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     monkeypatch.setattr(gp, "_SHARED_OPS", [_fake_ops()])
     monkeypatch.setattr(gp, "_gguf_route", lambda packed: False)
+    # Built on real CPU tensors: a FakeTensor parameter makes Module._apply swap it in place, which fails when the
+    # mode's converter memo holds a weakref to it (the first tensor a process converts), so the test depended on what ran before it.
+    linear = _linear("Q4_K", 512, 256)
+    assert linear._unsloth_gguf_shared is False
     with FakeTensorMode(allow_non_fake_inputs = True):
-        linear = _linear("Q4_K", 512, 256)
-        assert linear._unsloth_gguf_shared is False
         # Module._apply with a fake CUDA copy: CPU-only torch refuses .to("cuda") even on fake tensors.
         linear._apply(lambda t: torch.empty_like(t, device = "cuda"))
         assert linear.weight_packed.is_cuda

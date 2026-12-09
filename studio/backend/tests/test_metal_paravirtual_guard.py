@@ -847,7 +847,7 @@ def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
     """Comparators must see the caller's original extras, else the crashed MTP setup reloads."""
     src = inspect.getsource(llama_cpp.LlamaCppBackend._maybe_recover_from_mtp_crash)
     load_at = src.index("self.load_model(fallback)")
-    restore_at = src.index("self._requested_extra_args = (")
+    restore_at = src.index('restored["_requested_extra_args"] = (')
     assert load_at < restore_at
     assert "if fallback_extra_args is not snapshot.extra_args:" in src
     assert "self._strip_device_extra_args(_ea)" in src

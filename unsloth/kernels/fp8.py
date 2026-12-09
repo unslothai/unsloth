@@ -267,7 +267,7 @@ def _is_transposed_view(x):
 
 
 def _block_size_tag(t):
-    """block_size tagged on `t`, or on the tensor it is a view of (W.t() keeps no Python attributes)."""
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
     tag = getattr(t, "block_size", None)
     base = getattr(t, "_base", None)
     return tag if tag is not None or base is None else getattr(base, "block_size", None)
@@ -388,10 +388,6 @@ def weight_dequant(
         return _scale_mul(x, s.view(1, 1), dtype)
     # Block scales with one column (in_features <= block_size[1]), not per-row scales.
     elif (block := _one_column_block_grid(x, s)) is not None:
-        if x.device.type == "cpu":
-            if s.dtype not in (torch.float32, torch.float16, torch.bfloat16):
-                s = s.to(torch.float32)  # float8 (e8m0) scales do not promote
-            return _torch_blockwise_dequant(x, s, block, dtype)
         return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
@@ -816,6 +812,102 @@ def _fp8_tma_gemm_self_check(index):
     return ok
 
 
+# cuBLASLt 1x128 x 128x128 block-scaled FP8 GEMM via F.scaled_mm (torch >= 2.10, cuBLASLt >= 12.9); torch
+# refuses this recipe off sm_90. Below _MIN_M rows the Triton / torchao kernels are as fast or faster.
+_FP8_CUBLAS_BLOCKWISE = os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+_FP8_CUBLAS_BLOCKWISE_MIN_M = int(os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE_MIN_M", "1024"))
+_FP8_CUBLAS_BLOCKWISE_OFF = set()  # device indices where the cuBLASLt call failed once
+_SCALING_TYPE = getattr(F, "ScalingType", None)
+_HAS_CUBLAS_BLOCKWISE = callable(getattr(F, "scaled_mm", None)) and all(
+    hasattr(_SCALING_TYPE, name) for name in ("BlockWise1x128", "BlockWise128x128")
+)
+
+
+def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
+    if not (_FP8_CUBLAS_BLOCKWISE and _HAS_CUBLAS_BLOCKWISE) or _is_rocm_torch(torch):
+        return False
+    index = _fp8_cublas_blockwise_device(A)
+    if index is None or index in _FP8_CUBLAS_BLOCKWISE_OFF:
+        return False
+    if block_size is None or list(block_size) != [128, 128]:
+        return False
+    if output_dtype not in (torch.bfloat16, torch.float16):
+        return False
+    if A.dtype != torch.float8_e4m3fn or B.dtype != torch.float8_e4m3fn or B.ndim != 2:
+        return False
+    N, K = B.shape
+    M = A.numel() // K if K else 0
+    # K % 512: the weight scale's column stride must be 16-byte aligned.
+    if M < max(_FP8_CUBLAS_BLOCKWISE_MIN_M, 1) or K % 512 or N % 16 or A.shape[-1] != K:
+        return False
+    if not B.is_contiguous() or tuple(Bs.shape) != ((N + 127) // 128, K // 128):
+        return False
+    if tuple(As.shape) != tuple(A.shape[:-1]) + (K // 128,) or As.dtype != torch.float32:
+        return False
+    return Bs.dtype in (torch.float32, torch.bfloat16, torch.float16)
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_cublas_blockwise_arch(index):
+    return torch.cuda.get_device_capability(index)[0] == 9
+
+
+def _fp8_cublas_blockwise_device(A):
+    # The CUDA index of A when it lives on an sm_90 GPU, else None.
+    if A.device.type != "cuda":
+        return None
+    index = A.device.index if A.device.index is not None else torch.cuda.current_device()
+    return index if _fp8_cublas_blockwise_arch(index) else None
+
+
+def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
+    """cuBLASLt block-scaled FP8 GEMM where it applies (see above), else None for the caller's kernel."""
+    if not _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
+        return None
+    N, K = B.shape
+    M = A.numel() // K
+    A2 = A.reshape(M, K)
+    As2 = As.reshape(M, K // 128)
+    # cuBLASLt rejects M % 4 != 0 and wants activation scales with stride exactly M: pad rows with zeros.
+    Mp = (M + 3) // 4 * 4
+    if Mp != M:
+        A_pad = A2.new_zeros(Mp, K)
+        A_pad[:M] = A2
+        A2 = A_pad
+        As_t = As2.new_ones(K // 128, Mp)
+        As_t[:, :M] = As2.t()
+    else:
+        As_t = As2.t().contiguous()
+    try:
+        out = F.scaled_mm(
+            A2,
+            B.t(),
+            As_t.t(),
+            _SCALING_TYPE.BlockWise1x128,
+            Bs.float().contiguous().t(),
+            _SCALING_TYPE.BlockWise128x128,
+            output_dtype = output_dtype,
+        )
+    except Exception as error:
+        if _fp8_gemm_must_raise(error):
+            raise
+        index = _fp8_cublas_blockwise_device(A)
+        _FP8_CUBLAS_BLOCKWISE_OFF.add(index)
+        logger.warning(
+            f"Unsloth: cuBLASLt block FP8 GEMM disabled on cuda:{index} "
+            f"({type(error).__name__}: {str(error)[:200]}); using the Triton kernels."
+        )
+        return None
+    if Mp != M:
+        out = out[:M]
+    return out.reshape(A.shape[:-1] + (N,))
+
+
 @_opaque_under_compile(
     "fp8_block_matmul_triton",
     lambda A, B, As, Bs, block_size, output_dtype = torch.float32: A.new_empty(
@@ -831,6 +923,9 @@ def w8a8_block_fp8_matmul_triton(
     output_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
     """Block-wise FP8 matmul."""
+    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+    if C is not None:
+        return C
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -1087,6 +1182,11 @@ def torchao_block_matmul(
     # It also reads the weight scale with block_size[1] along N, writes bf16 only (fp16 outputs would
     # round through bf16), and is slower on some GPUs (_prefer_triton_block_matmul_at).
     # Empty inputs (an MoE expert that got no tokens) too: torchao buckets M with log2(M).
+    out = _fp8_cublas_blockwise_matmul(
+        act_q, weight_q, act_scale, weight_scale, block_size, output_dtype
+    )
+    if out is not None:
+        return out
     if (
         act_q.numel() == 0
         or output_dtype != torch.bfloat16
@@ -1189,6 +1289,24 @@ def _fp8_device_lacks_kernel(device):
     if _is_rocm_torch(torch):
         return not _rocm_fp8e4nv_kernel_supported(device)
     return torch.cuda.get_device_capability(device) < (8, 9)
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_fp8_mma_arch(device):
+    # CDNA3 / CDNA4 (gfx94x / gfx950) and RDNA4 (gfx12) have fp8 matrix cores; every other gfx arch emulates.
+    try:
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0].lower()
+    except Exception:
+        return False
+    return arch.startswith(("gfx94", "gfx95", "gfx12"))
+
+
+def _fp8_device_lacks_mma(device):
+    # Triton 3.5+ emulates fp8e4nv on every ROCm arch; torchao's block GEMM then autotunes per new row count and a
+    # training step never finishes (gfx1100 / gfx1151), so these dequantize as below sm89.
+    if _fp8_device_lacks_kernel(device):
+        return True
+    return _is_rocm_torch(torch) and not _rocm_fp8_mma_arch(device)
 
 
 # gfx11: byte decoder measured 7.5x faster than the torch loop on gfx1151, bit-identical for bf16 / fp32.
@@ -1912,6 +2030,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
+        or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one
         # BLOCK_SIZE for both axes, so it mis-indexes when block_size[0] != [1].
@@ -1970,8 +2089,12 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         if not weight.is_contiguous():
             weight = weight.contiguous()
 
-        if X.shape[-1] % block_size[1] != 0 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
-            # Odd hidden dim or pre-sm89 fp8 skips act_quant and gemm: dequant plus matmul, keeping the un-expanded scale
+        if (
+            X.shape[-1] % block_size[1] != 0
+            or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
+            or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
+        ):
+            # Odd hidden dim, pre-sm89 or no fp8 matrix cores: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )
@@ -3024,7 +3147,12 @@ def fp8_linear(
     if one_column is not None:
         W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
         out = torch.matmul(X, W if transposed else W.t())
-        return out if bias is None else out + bias.to(out.dtype)
+        # Autocast returns its own dtype: add the bias in the wider of it and X.dtype (either alone can overflow
+        # fp16), then return X.dtype, where callers accumulate the LoRA term in place.
+        if bias is not None:
+            acc = torch.promote_types(out.dtype, X.dtype)
+            out = out.to(acc) + bias.to(acc)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
     if transposed and (
         weight_scale.ndim == 2
         and weight_scale.shape[1] > 1
@@ -3069,7 +3197,8 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
             and getattr(weight, "block_size", None) is None
             and getattr(weight_scale, "block_size", None) is None
         ):
-            weight.block_size = list(module_block_size)
+            # On the scale too: a weight view made under torch.compile loses the weight's tag.
+            weight.block_size = weight_scale.block_size = list(module_block_size)
         out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")

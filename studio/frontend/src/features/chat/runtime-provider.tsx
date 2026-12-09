@@ -52,7 +52,7 @@ import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
   hasUncountableChatAudio,
-  findLatestUserVideoBase64,
+  hasUncountableChatVideo,
   messagesContainImage,
   resolveProjectId,
 } from "./api/chat-adapter";
@@ -3937,7 +3937,6 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// The header meter sits outside AssistantRuntimeProvider, so the count is published upward.
 // Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,
@@ -4096,7 +4095,7 @@ function ThreadContextUsageRecount({
         (!store.loadedIsGguf && !store.loadedIsMlx) ||
         messagesContainImage(messages) ||
         hasUncountableChatAudio(messages) ||
-        findLatestUserVideoBase64(messages) ||
+        hasUncountableChatVideo(messages) ||
         (!store.loadedIsGguf && messages.some((message) => message.metadata?.custom?.contextTruncation))
       ) return;
     } catch {
@@ -4151,7 +4150,7 @@ function ThreadContextUsageRecount({
       localWindow != null &&
       !messagesContainImage(messages) &&
       !hasUncountableChatAudio(messages) &&
-      !findLatestUserVideoBase64(messages)
+      !hasUncountableChatVideo(messages)
     ) {
       return;
     }
@@ -4241,7 +4240,7 @@ function ThreadContextUsageRecount({
       localWindow != null &&
       !messagesContainImage(messages) &&
       !hasUncountableChatAudio(messages) &&
-      !findLatestUserVideoBase64(messages);
+      !hasUncountableChatVideo(messages);
     if (recount && (runActive || queuedPromptPending)) {
       store.setThreadContextUsage(activeThreadId, null);
       return;

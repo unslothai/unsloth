@@ -265,7 +265,9 @@ export function ExportPage() {
 
   const hardware = useHardwareInfo();
   // On Mac, GGUF LoRA adapters ship through the LoRA method's toggle, not the GGUF method.
-  const isMacHost = usePlatformStore((s) => s.deviceType) === "mac";
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const isMacHost = deviceType === "mac";
+  const isWindowsHost = deviceType === "windows";
   const torchaoUnavailable = !hardware.torchaoExportSupported;
   const hasNvidia = hardware.cuda != null && hardware.rocm == null;
   // Only gray out on an authoritative unsupported response.
@@ -799,7 +801,22 @@ export function ExportPage() {
   const estimatedSize =
     estimateMethod === "lora" && moeExpertAdapter
       ? ""
-      : getEstimatedSize(estimateMethod, quantLevels, fp16Bytes);
+      : getEstimatedSize(
+          estimateMethod,
+          quantLevels,
+          fp16Bytes,
+          effectiveIsAdapter
+            ? {
+                params: selectedModelData?.adapter_params,
+                bytes: selectedModelData?.adapter_bytes,
+                rank: loraRank,
+                ggufOuttype:
+                  exportMethod === "gguf" || loraAsGguf
+                    ? loraGgufOuttype
+                    : null,
+              }
+            : null,
+        );
   const selectedExportSource =
     sourceMode === "checkpoint" ? checkpoint : selectedSourceModel;
   // Derived, not reset in an effect: an imatrix is calibrated for one model only.
@@ -817,6 +834,7 @@ export function ExportPage() {
       sourceBaseModelName,
       selectedModelIdx,
       checkpoint,
+      isWindowsHost ? "\\" : "/",
     );
     if (
       exportMethod === "gguf" &&
@@ -846,6 +864,7 @@ export function ExportPage() {
     checkpoint,
     exportMethod,
     isMacHost,
+    isWindowsHost,
     localMetaById,
     loraAsGguf,
     modelSource,
@@ -1326,16 +1345,23 @@ export function ExportPage() {
                                           }),
                                         )
                                       : null;
+                                    const countLabel = `${m.checkpoints.length} checkpoint${m.checkpoints.length !== 1 ? "s" : ""}`;
                                     return (
                                       <SelectItem key={m.name} value={m.name}>
-                                        <span className="flex items-center gap-2">
-                                          {displayName}
-                                          <span className="text-muted-foreground text-xs">
-                                            {m.checkpoints.length} checkpoint
-                                            {m.checkpoints.length !== 1 ? "s" : ""}
+                                        <span
+                                          className="flex min-w-0 items-center gap-2"
+                                          title={[displayName, countLabel, timeStr]
+                                            .filter(Boolean)
+                                            .join(" · ")}
+                                        >
+                                          <span className="min-w-0 truncate">
+                                            {displayName}
+                                          </span>
+                                          <span className="shrink-0 text-muted-foreground text-xs">
+                                            {countLabel}
                                           </span>
                                           {timeStr && (
-                                            <span className="text-muted-foreground text-xs">
+                                            <span className="min-w-0 truncate text-muted-foreground text-xs">
                                               · {timeStr}
                                             </span>
                                           )}
@@ -1401,10 +1427,19 @@ export function ExportPage() {
                                       key={cp.path}
                                       value={cp.display_name}
                                     >
-                                      <span className="flex items-center gap-2">
-                                        {cp.display_name}
+                                      <span
+                                        className="flex min-w-0 items-center gap-2"
+                                        title={
+                                          cp.loss != null
+                                            ? `${cp.display_name} · loss: ${cp.loss.toFixed(4)}`
+                                            : cp.display_name
+                                        }
+                                      >
+                                        <span className="min-w-0 truncate">
+                                          {cp.display_name}
+                                        </span>
                                         {cp.loss != null && (
-                                          <span className="text-muted-foreground text-xs">
+                                          <span className="shrink-0 text-muted-foreground text-xs">
                                             loss: {cp.loss.toFixed(4)}
                                           </span>
                                         )}

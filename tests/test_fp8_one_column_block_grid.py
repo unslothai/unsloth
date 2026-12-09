@@ -168,8 +168,7 @@ def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
     torch.testing.assert_close(deq, _reference(w, s, (128, 128)), rtol = 0, atol = 0)
     assert got.shape == want.shape
     err = (got.float() - want).abs().max().item()
-    # The block GEMM quantizes X per 128-wide block to fp8 when in_features % 128 == 0.
-    assert err <= 0.08 * want.abs().max().item(), err
+    assert err <= 0.02 * want.abs().max().item(), err
 
 
 def test_fp8_linear_ambiguous_untagged_scale_keeps_the_rowwise_reading(routes):
@@ -204,3 +203,97 @@ def test_fp8_linear_one_column_adds_bias_in_the_output_dtype():
     torch.testing.assert_close(
         out, (X @ _reference(w, s, (128, 128)).t().to(X.dtype)) + 1, rtol = 2e-2, atol = 2e-2
     )
+
+
+def _fp8_linear_module(w, s, block):
+    layer = torch.nn.Module()
+    layer.weight = torch.nn.Parameter(w, requires_grad = False)
+    layer.weight_scale_inv = torch.nn.Parameter(s, requires_grad = False)
+    layer.block_size = block
+    layer.bias = None
+    return layer
+
+
+def test_module_block_size_reaches_the_scale_for_compiled_weight_views():
+    w, s = _weights(200, 100, (64, 128), tag = False)
+    layer = _fp8_linear_module(w, s, (64, 128))
+    seen = []
+    F8.module_forward_patch(lambda X, W, S: seen.append(1) or X, "weight_scale_inv")(
+        layer, torch.randn(2, 100)
+    )
+    assert seen and list(getattr(layer.weight_scale_inv, "block_size", [])) == [64, 128]
+    X = torch.randn(2, 200)
+    torch._dynamo.reset()
+    compiled = torch.compile(
+        lambda x: F8.fp8_linear(x, layer.weight.t(), layer.weight_scale_inv),
+        backend = "eager",
+        fullgraph = True,
+    )
+    torch.testing.assert_close(compiled(X), X @ _reference(w, s, (64, 128)), rtol = 1e-5, atol = 1e-4)
+
+
+@pytest.mark.parametrize(
+    "x_dtype, autocast_dtype",
+    [
+        (torch.float16, torch.bfloat16),
+        (torch.float32, torch.bfloat16),
+    ],
+)
+def test_one_column_route_keeps_the_input_dtype_under_autocast(x_dtype, autocast_dtype):
+    from unsloth.kernels import utils as U
+
+    w, s = _weights(1024, 8)
+    w.block_size = [128, 128]
+    x = torch.randn(3, 8, dtype = x_dtype, requires_grad = True)
+    a = torch.randn(4, 8, dtype = x_dtype, requires_grad = True)
+    b = torch.randn(1024, 4, dtype = x_dtype, requires_grad = True)
+    xa = x @ a.t()
+    with torch.autocast("cpu", dtype = autocast_dtype):
+        assert F8.fp8_linear(x, w, s, torch.ones(1024)).dtype == x_dtype
+        y = U.matmul_lora(x, w, s, a, b, 0.5, fused = False, XA = xa)
+    assert y.dtype == x_dtype
+    y.float().sum().backward()
+    assert all(t.grad is not None and t.grad.count_nonzero() > 0 for t in (x, a, b))
+
+
+def test_one_column_route_adds_the_bias_before_narrowing_to_fp16():
+    # 73728 - 60000 fits fp16; 73728 alone does not.
+    w = torch.full((1024, 8), 448.0).to(torch.float8_e4m3fn)
+    s = torch.full((8, 1), 640.0 / 448.0)  # (1024 / 128, 1) block grid, dequantized weight 640
+    w.block_size = [128, 128]
+    x = torch.full((1, 8), 14.4, dtype = torch.float16)  # 8 x 14.4 x 640 = 73728
+    bias = torch.full((1024,), -60000.0)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        out = F8.fp8_linear(x, w, s, bias)
+    assert out.dtype == torch.float16 and bool(torch.isfinite(out).all())
+
+
+def test_one_column_route_keeps_an_fp32_bias_under_fp16_autocast():
+    # fp32 input, fp16 autocast: a 70000 bias overflows fp16, the biased sum fits.
+    w = torch.full((1024, 8), -256.0).to(torch.float8_e4m3fn)
+    s = torch.full((8, 1), 1.0)
+    w.block_size = [128, 128]
+    x = torch.full((1, 8), 10.0)  # 8 x 10 x -256 = -20480
+    bias = torch.full((1024,), 70000.0)
+    with torch.autocast("cpu", dtype = torch.float16):
+        out = F8.fp8_linear(x, w, s, bias)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, torch.full((1, 1024), 49520.0), rtol = 0, atol = 0)
+
+
+def test_evenly_tiled_one_column_grid_on_the_host_skips_triton():
+    from unsloth.kernels import utils as U
+
+    w, s = _weights(384, 128)
+    want = _reference(w, s, (128, 128))
+    X = torch.randn(2, 128)
+    torch.testing.assert_close(F8.fp8_linear(X, w, s), X @ want.t(), rtol = 1e-5, atol = 1e-4)
+    X3 = torch.randn(1, 1, 128)
+    torch.testing.assert_close(
+        U.fast_linear_forward(_fp8_linear_module(w, s, (128, 128)), X3),
+        X3 @ want.t(),
+        rtol = 1e-5,
+        atol = 1e-4,
+    )
+    meta = F8.weight_dequant(w.to("meta"), s.to("meta"), torch.float32)
+    assert meta.shape == (384, 128) and meta.device.type == "meta"

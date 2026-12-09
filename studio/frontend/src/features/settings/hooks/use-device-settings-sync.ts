@@ -10,6 +10,8 @@ import { startChatBackgroundSync } from "@/features/chat-background/sync";
 // eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
+import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
+// eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
 import {
   accountTransitionPending,
@@ -34,8 +36,12 @@ import {
   useInterfaceScaleStore,
 } from "../stores/interface-scale-store";
 import {
+  addPending,
+  clearSent,
+  forcedFields,
   markPending,
   type Pending,
+  type PendingFields,
   PENDING_SECTIONS,
   readPending,
 } from "../lib/client-prefs-pending";
@@ -142,10 +148,39 @@ function sections(): Record<keyof Pending, Section> {
       apply: (remote) => setSpellCheck(remote as boolean),
       subscribe: subscribeSpellCheck,
     },
+    globalSystemPrompt: storeSection(
+      "globalSystemPrompt",
+      useGlobalSystemPromptStore,
+    ),
   };
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const isPrefs = (value: unknown): value is Prefs =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function changedFields(prev: unknown, next: unknown): PendingFields {
+  if (!isPrefs(prev) || !isPrefs(next)) return true;
+  return [...new Set([...Object.keys(prev), ...Object.keys(next)])].filter(
+    (key) => !same(prev[key], next[key]),
+  );
+}
+
+// With Glass on, style always equals material, so the two are sent and kept together.
+function withStyle(fields: PendingFields, next: unknown): PendingFields {
+  return fields !== true &&
+    fields.includes("material") &&
+    isPrefs(next) &&
+    next.material !== "solid"
+    ? addPending(fields, ["style"])
+    : fields;
+}
+
+function pendingValue(value: unknown, fields: PendingFields): unknown {
+  if (fields === true || !isPrefs(value)) return value;
+  return Object.fromEntries(fields.filter((key) => key in value).map((key) => [key, value[key]]));
+}
 
 export function startClientPreferencesSync(): () => void {
   const all = sections();
@@ -155,10 +190,10 @@ export function startClientPreferencesSync(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const touched = readPending();
   let edits = 0;
-  const touch = (section: keyof Pending) => {
-    touched[section] = true;
+  const touch = (section: keyof Pending, fields: PendingFields = true) => {
+    touched[section] = addPending(touched[section], fields);
     edits++;
-    markPending([section], true);
+    markPending([section], fields);
   };
 
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
@@ -172,16 +207,24 @@ export function startClientPreferencesSync(): () => void {
       saving = saving
         .then(async () => {
           const sent = edits;
-          const edited = PENDING_SECTIONS.filter((section) => touched[section]);
+          const edited = PENDING_SECTIONS.filter(
+            (section) => touched[section] !== false,
+          );
+          const masks = Object.fromEntries(
+            edited.map((section) => [section, touched[section] as PendingFields]),
+          );
           if (edited.length === 0 || switched()) return;
           await saveClientPreferences(
             Object.fromEntries(
-              edited.map((section) => [all[section].field, all[section].read()]),
+              edited.map((section) => [
+                all[section].field,
+                pendingValue(all[section].read(), masks[section]),
+              ]),
             ),
           );
           if (edits === sent && !switched()) {
             for (const section of edited) touched[section] = false;
-            markPending(edited, false);
+            clearSent(masks);
           }
         })
         .catch(() => undefined);
@@ -193,10 +236,15 @@ export function startClientPreferencesSync(): () => void {
     last[section] = all[section].read();
     return all[section].subscribe(() => {
       const next = all[section].read();
-      if (applying || same(next, last[section])) return;
+      // A reset or theme still sends its fields when this window already had those values.
+      const forced = forcedFields(section);
+      if (applying || (!forced && same(next, last[section]))) return;
       if (switched()) return;
+      let fields = addPending(forced, changedFields(last[section], next));
+      if (section === "material") fields = withStyle(fields, next);
       last[section] = next;
-      touch(section);
+      if (fields !== true && fields.length === 0) return;
+      touch(section, fields);
       if (loaded) pushAll();
     });
   });
@@ -206,20 +254,48 @@ export function startClientPreferencesSync(): () => void {
       if (cancelled || switched()) return;
       loaded = true;
       applying = true;
+      // Another window of this account may have marked fields since this one started.
+      const shared = readPending();
       for (const section of PENDING_SECTIONS) {
         const value = remote[all[section].field];
-        if (value != null && !touched[section]) all[section].apply(value);
+        const pending = shared[section]
+          ? addPending(touched[section], shared[section])
+          : touched[section];
+        if (value != null && pending !== true) {
+          all[section].apply(
+            pending && isPrefs(value)
+              ? Object.fromEntries(
+                  Object.entries(value).filter(([key]) => !pending.includes(key)),
+                )
+              : value,
+          );
+        }
         last[section] = all[section].read();
       }
       applying = false;
       for (const section of PENDING_SECTIONS) {
-        if (
-          remote[all[section].field] == null &&
-          !same(last[section], all[section].fallback)
-        )
-          touch(section);
+        const value = remote[all[section].field];
+        const local = last[section];
+        const fallback = all[section].fallback;
+        if (value == null) {
+          if (!same(local, fallback)) touch(section);
+        } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
+          // A choice the record lacks is sent once; a later edit sends only its own field.
+          const missing = Object.keys(local).filter(
+            (key) => value[key] == null && !same(local[key], fallback[key]),
+          );
+          // The record never holds a Glass style without its material.
+          if (
+            section === "material" &&
+            missing.includes("style") &&
+            value.material == null &&
+            !missing.includes("material")
+          )
+            missing.push("material");
+          if (missing.length > 0) touch(section, withStyle(missing, local));
+        }
       }
-      if (PENDING_SECTIONS.some((section) => touched[section])) pushAll();
+      if (PENDING_SECTIONS.some((section) => touched[section] !== false)) pushAll();
     })
     .catch(() => {
       loaded = true;
