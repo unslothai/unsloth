@@ -488,7 +488,7 @@ def test_fp16_card_w8a8_build_quantises_on_the_card(nvidia, monkeypatch):
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)
     for dtype in (torch.float16, torch.float32):
-        device = tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", True)
+        device = tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", "int8")
         assert device is not None and torch.device(device).type == "cuda"
 
 
@@ -496,7 +496,7 @@ def test_fp16_card_w8a8_build_quantises_on_the_card(nvidia, monkeypatch):
 def test_fp16_card_on_card_build_is_limited_to_the_measured_family(nvidia, monkeypatch, family):
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)
-    assert tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), family, True) is None
+    assert tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), family, "int8") is None
 
 
 @pytest.mark.parametrize(
@@ -506,31 +506,55 @@ def test_fp16_card_on_card_build_is_turing_only(nvidia, monkeypatch, cap):
     _cap(monkeypatch, cap)
     _cuda_on(monkeypatch)
     for dtype in (torch.float16, torch.bfloat16):
-        assert tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", True) is None
+        assert tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", "int8") is None
 
 
 def test_fp16_card_on_card_build_kill_switches(nvidia, monkeypatch):
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)
     assert (
-        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", False) is None
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", None) is None
     )
     assert (
-        tq.fp16_card_w8a8_host_quant_device(_target(torch.bfloat16), "qwen-image-2.1", True) is None
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.bfloat16), "qwen-image-2.1", "int8")
+        is None
     )
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "fp8") is None
+    )
+    monkeypatch.setenv("UNSLOTH_NATIVE_INT8_ACT", "0")
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "int8")
+        is None
+    )
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_ACT")
     monkeypatch.setenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE", "0")
     assert (
-        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "int8")
+        is None
     )
     monkeypatch.delenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE")
     monkeypatch.setenv(KILL_SWITCH, "0")
     assert (
-        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "int8")
+        is None
     )
     monkeypatch.delenv(KILL_SWITCH)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert (
-        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "int8")
+        is None
+    )
+
+
+def test_fp16_card_on_card_build_does_not_read_native_int8_act(nvidia, monkeypatch):
+    # The load's native_kwargs act_int8 comes from native_int8_act, False on a T4: it must not gate this build.
+    _cap(monkeypatch, (7, 5))
+    _cuda_on(monkeypatch)
+    monkeypatch.setattr(tq, "native_int8_act", lambda target: False)
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", "int8")
+        is not None
     )
 
 
@@ -538,4 +562,4 @@ def test_rdna_on_card_build_is_unchanged_on_cuda(nvidia, monkeypatch):
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)
     for family in ("krea-2", "z-image", "qwen-image-2.1"):
-        assert tq.rdna_w8a8_host_quant_device(_target(torch.float16), family, True) is None
+        assert tq.rdna_w8a8_host_quant_device(_target(torch.float16), family, "int8") is None

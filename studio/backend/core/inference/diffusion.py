@@ -13609,7 +13609,7 @@ class DiffusionBackend:
                                 ) or fp16_card_w8a8_host_quant_device(
                                     target,
                                     getattr(fam, "name", None),
-                                    native_kwargs.get("act_int8"),
+                                    native_scheme,
                                 )
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (

@@ -1813,13 +1813,19 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
 
 
-def fp16_card_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
+def fp16_card_w8a8_host_quant_device(
+    target: Any, family: Optional[str], scheme: Optional[str]
+) -> Any:
     """The card a host-resident fp16-card W8A8 build of ``family`` quantises on, one Linear at a time, else None
-    (built on the host). A layer the card cannot stage builds on the host (``quantise_host_linears_on``).
-    Kill switches UNSLOTH_NATIVE_QUANT_ON_DEVICE=0 and UNSLOTH_DIFFUSION_FP16_CARD_INT8=0."""
-    if not act_int8 or str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+    (built on the host). ``scheme`` is the load's native scheme; W8A8 is decided as ``quantize_transformer`` decides
+    it (``fp16_card_int8_act``), not by ``native_int8_act``, which is False on these cards. A layer the card cannot
+    stage builds on the host (``quantise_host_linears_on``).
+    Kill switches UNSLOTH_NATIVE_QUANT_ON_DEVICE=0, UNSLOTH_NATIVE_INT8_ACT=0 and UNSLOTH_DIFFUSION_FP16_CARD_INT8=0."""
+    if normalize_transformer_quant(scheme) != TQ_INT8:
         return None
-    if not fp16_card_int8_host(target):
+    if str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return None
+    if fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8 or not fp16_card_int8_act(target):
         return None
     try:
         import torch
