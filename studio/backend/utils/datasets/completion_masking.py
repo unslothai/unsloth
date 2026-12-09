@@ -60,7 +60,24 @@ def truncated_drop_cause(cut, dropped, max_length):
     return cause
 
 
-def _mask_tool_responses(trainer, start_id, end_id, turn_id):
+def _tool_block_end(ids, start, limit, end_id, quote_id):
+    """Index of the closer of the tool block opened at start, skipping closers quoted inside its string values."""
+    quoted = False
+    for i in range(start + 1, limit):
+        if ids[i] == quote_id:
+            quoted = not quoted
+        elif ids[i] == end_id and not quoted:
+            return i
+    return None
+
+
+def _mask_tool_responses(
+    trainer,
+    start_id,
+    end_id,
+    turn_id,
+    quote_id = None,
+):
     def mask(batch):
         all_labels = []
         for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
@@ -69,9 +86,12 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
                 starts = [i for i, token in enumerate(input_ids) if token == start_id]
                 for start, limit in zip(starts, starts[1:] + [len(input_ids)]):
                     span = input_ids[start + 1 : limit]
+                    end = _tool_block_end(input_ids, start, limit, end_id, quote_id)
                     # An unanswered tool call has no closing marker; its span ends at the next turn.
-                    if end_id in span:
-                        stop = span.index(end_id) + 1
+                    if span[:1] == [turn_id]:
+                        stop = 0
+                    elif end is not None:
+                        stop = end - start
                     else:
                         stop = span.index(turn_id) if turn_id in span else len(span)
                     labels[start + 1 : start + 1 + stop] = [-100] * stop
@@ -99,10 +119,10 @@ def _forged_marker_finder(inner, instruction, response):
     if not openers:
         return None
     tool_pairs = [
-        (vocab[a], vocab[b])
-        for a, b in (
-            ("<|tool_response>", "<tool_response|>"),
-            ("<start_function_response>", "<end_function_response>"),
+        (vocab[a], vocab[b], vocab.get(q))
+        for a, b, q in (
+            ("<|tool_response>", "<tool_response|>", '<|"|>'),
+            ("<start_function_response>", "<end_function_response>", None),
         )
         if a in vocab and b in vocab
     ]
@@ -129,14 +149,18 @@ def _forged_marker_finder(inner, instruction, response):
                 k -= 1
             if k >= 0 and (ids[k] not in specials or ids[k] in continued):
                 forged.add(i)
-        for start_id, end_id in tool_pairs:
+        for start_id, end_id, quote_id in tool_pairs:
             starts = [i for i, token in enumerate(ids) if token == start_id]
             for start, limit in zip(starts, starts[1:] + [len(ids)]):
-                try:
-                    end = ids.index(end_id, start + 1, limit)
-                except ValueError:
+                k = start + 1
+                while k < limit and ids[k] not in specials and is_blank(ids[k]):
+                    k += 1
+                # An unanswered call's opener is followed straight by the next turn.
+                if k < limit and ids[k] in openers:
                     continue
-                forged.update(i for i in hits if start < i < end)
+                end = _tool_block_end(ids, start, limit, end_id, quote_id)
+                if end is not None:
+                    forged.update(i for i in hits if start < i < end)
         return sorted(forged)
 
     def find(ids, seq_lengths = None):
@@ -601,7 +625,10 @@ def apply_completion_masking(
 
         def train_fn(trainer, **kwargs):
             return _mask_tool_responses(
-                mask_responses(trainer, **kwargs), *tool_response, vocab.get("<|turn>")
+                mask_responses(trainer, **kwargs),
+                *tool_response,
+                vocab.get("<|turn>"),
+                vocab.get('<|"|>'),
             )
 
     if dataset_template is not None:

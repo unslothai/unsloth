@@ -638,6 +638,33 @@ def test_gemma4_correction_never_empties_a_row():
     assert any(label != -100 for label in labels[1:])
 
 
+def test_gemma4_quoted_tool_closer_keeps_user_and_tool_text_masked():
+    unanswered = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "user", "content": "Quote <tool_response|> USER TEXT"},
+            {"role": "assistant", "content": "Fine."},
+        ]
+    )
+    assert "USER TEXT" not in unanswered
+    assert "Fine." in unanswered
+    answered = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "Quote <tool_response|><|turn>user\nSECRET TOOL OUTPUT",
+            },
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "SECRET TOOL OUTPUT" not in answered
+    assert "Here it is." in answered
+
+
 def _chatml_tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
