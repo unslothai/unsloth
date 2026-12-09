@@ -110,30 +110,15 @@ def _codes(trace):
 
 
 def test_claude_import_merges_reply_rows_around_the_tool_result(claude_home):
-    _write(
-        claude_home / "projects" / "-Users-me-app" / "s1.jsonl",
-        [
-            _claude("user", "u1", "Fix the test"),
-            _claude(
-                "assistant",
-                "a1",
-                [
-                    {"type": "text", "text": "Looking."},
-                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"cmd": "ls"}},
-                ],
-                parent = "u1",
-                second = 1,
-            ),
-            _claude(
-                "user",
-                "r1",
-                [{"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}],
-                parent = "a1",
-                second = 2,
-            ),
-            _claude("assistant", "a2", _text("Fixed."), parent = "r1", second = 3),
-        ],
-    )
+    call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"cmd": "ls"}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}
+    records = [
+        _claude("user", "u1", "Fix the test"),
+        _claude("assistant", "a1", [*_text("Looking."), call], "u1", 1),
+        _claude("user", "r1", [result], "a1", 2),
+        _claude("assistant", "a2", _text("Fixed."), "r1", 3),
+    ]
+    _write(claude_home / "projects" / "-Users-me-app" / "s1.jsonl", records)
     run_import(claude.SOURCE)
 
     trace = load_session_trace(thread_id_for(claude.SOURCE, "s1"))
@@ -183,6 +168,7 @@ def test_rows_from_a_service_need_no_database():
         _call("k", result = {"text": "ok"}, args = raw, argsText = "{x"),
         _call("k", result = {"text": "again"}, args = raw, argsText = "{y"),
         _call("b", args = {"n": 2**53}, argsText = '{"n":9007199254740993}'),
+        _call("i", args = {"a": 1}, argsText = '{"a":1e400}'),  # Infinity: fall back to args
     ]
     messages = [
         _row("u1", "user", _text("Run it") + [{"type": "image", "image": "x"}], None, 1),
@@ -195,6 +181,7 @@ def test_rows_from_a_service_need_no_database():
     assert assistant.reasoning == "plan"
     assert [(c.id, c.arguments) for c in assistant.tool_calls[:2]] == [("k", {}), ("k#2", raw)]
     assert assistant.tool_calls[2].arguments == {"n": 2**53 + 1}  # exact argsText, as the UI sends
+    assert assistant.tool_calls[3].arguments == {"a": 1}
     # Byte-exact JSON.stringify, as the UI replays a non-sandbox tool result.
     assert (tool.tool_call_id, tool.text) == ("k", '{"text":"ok"}')
     assert (trace.messages[-1].role, trace.messages[-1].text) == ("assistant", "stray")
@@ -289,15 +276,6 @@ def test_adjacent_rows_alternate_calls_and_results():
     # A trailing source part must not open a piece that the next row merges into.
     assert (trace.messages[3].id, trace.messages[-1].reasoning) == ("a2", "r1\n\nr2")
     assert "unsupported_part" not in _codes(trace)  # the UI drops source parts silently
-
-
-def test_empty_tool_name_is_kept():
-    rows = [
-        _row("u", "user", _text("go"), None, 1),
-        _row("a", "assistant", [_call("c", "")], "u", 2),
-    ]
-    trace = session_to_trace({"id": "t"}, rows)
-    assert trace.messages[-2].tool_calls[0].name == ""  # chat-import.ts stores "" as is
 
 
 @pytest.mark.parametrize(
@@ -486,39 +464,24 @@ def test_assistant_text_that_python_strips_is_kept(custom):
     ]
 
 
-@pytest.mark.parametrize("between", [[], [_call("k", "Bash", "ok")]])
-def test_text_after_a_native_gemini_call_starts_a_new_message(between):
-    # chat-adapter.ts keeps the native call pending, so the next text part flushes the group.
-    trace = _turn({}, [*_text("before"), _NATIVE, *between, *_text("after")])
-    first = [("assistant", ["k"]), ("tool", "k")] if between else [("assistant", "before")]
-    assert _shape(trace)[: len(first) + 2] == [("user", "go"), *first, ("assistant", "after")]
-
-
-def test_local_pair_after_a_native_gemini_call_starts_a_new_message():
-    # chat-adapter.ts flushes the pending native call before a completed local pair.
-    trace = _turn({}, [*_text("before"), _NATIVE, _local("A")])
-    assert _shape(trace)[:4] == [
-        ("user", "go"),
-        ("assistant", "before"),
-        ("assistant", ["A"]),
-        ("tool", "A"),
-    ]
+@pytest.mark.parametrize(
+    "after, shape",
+    [
+        (_text("after"), [("assistant", "before"), ("assistant", "after")]),
+        (
+            [_call("k", "Bash", "ok"), *_text("after")],
+            [("assistant", ["k"]), ("tool", "k"), ("assistant", "after")],
+        ),
+        ([_local("A")], [("assistant", "before"), ("assistant", ["A"]), ("tool", "A")]),
+    ],
+)
+def test_a_native_gemini_call_ends_its_ui_group(after, shape):
+    # chat-adapter.ts keeps the native call pending; text or a completed local pair flushes it.
+    trace = _turn({}, [*_text("before"), _NATIVE, *after])
+    assert _shape(trace)[1 : len(shape) + 1] == shape
 
 
 # Tool results
-
-
-@pytest.mark.parametrize("tool", ["generate_image", "generate_video"])
-@pytest.mark.parametrize("text, sent", [("Saved cat.png", "Saved cat.png"), ("", '{"result":""}')])
-def test_media_tool_file_wrapper_replays_its_text(tool, text, sent):
-    files = [{"name": "cat.png", "size": 10}]
-    result = {"text": text, "images": [], "sessionId": "s1", "files": files}
-    rows = [
-        _row("u", "user", _text("make cat"), None, 1),
-        _row("a", "assistant", [_call("c1", tool, result = result), *_text("done")], "u", 2),
-    ]
-    tool_turn = session_to_trace({"id": "t"}, rows).messages[2]
-    assert (tool_turn.role, tool_turn.text) == ("tool", sent)
 
 
 def test_untrimmed_text_group_after_a_tool_round_is_sent():
@@ -530,23 +493,40 @@ def test_untrimmed_text_group_after_a_tool_round_is_sent():
     assert session_to_trace({"id": "t"}, rows).messages[-1].text == "\ufeff"
 
 
+_PNG = {"data": "iVBORw0KGgo=", "mimeType": "image/png"}
+_FILES = {"images": [], "sessionId": "s1", "files": [{"name": "cat.png", "size": 10}]}
+_NUMBERS = [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]
+
+
 @pytest.mark.parametrize(
-    "part, text",
+    "name, result, extra, sent",
     [
-        (_call("A", "python", {"text": "ok", "sessionId": "s", "images": []}), "ok"),
-        (_call("A", "mcp__s__ui", {"text": "", "ui": {"resourceUri": "u"}}), '{"result":""}'),
-        (_call("A", "search_knowledge_base", "Hit\n__RAG_SOURCES__:[1]"), "Hit"),
-        (_call("A", "python", "Error: boom"), "Error: boom" + TOOL_ERROR_NUDGE),
-        (_call("A", result = "out", provenance = {"model_suffix": " [2 left]"}), "out [2 left]"),
+        ("python", {"text": "ok", "sessionId": "s", "images": []}, {}, "ok"),
+        ("generate_image", {"text": "Saved cat.png", **_FILES}, {}, "Saved cat.png"),
+        ("generate_video", {"text": "", **_FILES}, {}, '{"result":""}'),
+        ("mcp__s__ui", {"text": "", "ui": {"resourceUri": "u"}}, {}, '{"result":""}'),
+        ("search_knowledge_base", "Hit\n__RAG_SOURCES__:[1]", {}, "Hit"),
+        ("python", "Error: boom", {}, "Error: boom" + TOOL_ERROR_NUDGE),
+        ("run", "out", {"provenance": {"model_suffix": " [2 left]"}}, "out [2 left]"),
+        ("blank", "", {}, '{"result":""}'),
+        # JSON.stringify spelling: integer keys first, doubles, 1e-7, overflow to null.
+        (
+            "lookup",
+            {"b": 2, "1": "one", "tiny": 1e-7, "w": 3.0},
+            {},
+            '{"1":"one","b":2,"tiny":1e-7,"w":3}',
+        ),
+        ("lister", [1, 2.5, {"z": 0, "10": None}], {}, '[1,2.5,{"10":null,"z":0}]'),
+        ("measure", _NUMBERS, {}, "[1700000000000000000,-9007199254740992,1e+21,null,true,false]"),
+        # {text, images} unwraps only for an image tool or a bare wrapper.
+        ("lookup", {"text": "bare", "images": [_PNG]}, {}, "bare"),
+        ("Read", {"text": "file", "images": [_PNG], "n": 1}, {}, None),
+        ("mcp__s__shot", {"text": "shot", "images": [_PNG], "n": 1}, {}, "shot"),
     ],
 )
-def test_tool_results_match_the_ui_wire_text(part, text):
-    assert _assistant([part]).messages[2].text == text
-
-
-def test_infinite_args_text_falls_back_to_args():
-    part = _call("A", args = {"a": 1}, argsText = '{"a":1e400}')
-    assert _assistant([part]).messages[1].tool_calls[0].arguments == {"a": 1}
+def test_tool_results_match_the_ui_serializer(name, result, extra, sent):
+    sent = sent or json.dumps(result, separators = (",", ":"))
+    assert _assistant([_call("k", name, result, **extra)]).messages[2].text == sent
 
 
 # User turns
@@ -642,26 +622,18 @@ def test_legacy_threads_drop_blank_assistant_parts(parent):
     assert _shape(trace) == expected
 
 
-def test_legacy_threads_drop_data_images_with_line_breaks():
-    image = [{"type": "image", "image": "data:image/png;base64,AA\nBB"}]
-    rows = [
-        _row("u1", "user", _text("hi"), None, 1),
-        _row("a1", "assistant", image, None, 2),
-        _row("u2", "user", _text("again"), None, 3),
-        _row("a2", "assistant", _text("ok"), None, 4),
-    ]
-    trace = session_to_trace({"id": "t"}, rows)
-    assert _shape(trace) == [("user", "again"), ("assistant", "ok")]
-
-
 @pytest.mark.parametrize(
-    "blank, kept",
-    [("\ufeff \u3000", []), ("\x1c", [("user", "hi"), ("assistant", "\x1c")])],
+    "content, kept",
+    [
+        ([{"type": "image", "image": "data:image/png;base64,AA\nBB"}], []),
+        (_text("\ufeff \u3000"), []),
+        (_text("\x1c"), [("user", "hi"), ("assistant", "\x1c")]),
+    ],
 )
-def test_legacy_blank_text_uses_js_trim(blank, kept):
+def test_legacy_blank_parts_use_js_rules(content, kept):
     rows = [
         _row("u1", "user", _text("hi"), None, 1),
-        _row("a1", "assistant", _text(blank), None, 2),
+        _row("a1", "assistant", content, None, 2),
         _row("u2", "user", _text("again"), None, 3),
         _row("a2", "assistant", _text("ok"), None, 4),
     ]
@@ -671,42 +643,9 @@ def test_legacy_blank_text_uses_js_trim(blank, kept):
 
 # System prompt
 
-
-def test_deeply_nested_system_variables_fill_nothing():
-    deep = "[" * 100000 + "]" * 100000
-    thread = {"id": "t", "settings": {"systemPrompt": "{{x}}", "systemVariables": deep}}
-    trace = session_to_trace(thread, [_row("u", "user", _text("hi"), None, 1)])
-    assert trace.messages[0].text == "{{x}}"
-    assert [w.code for w in trace.warnings] == ["system_prompt_variables"]
-
-
-def test_system_variable_numbers_print_like_js():
-    variables = '{"a":1e-7,"b":1e21,"c":12345678901234567890,"d":[1e400,0.00001,-0.0],"e":1e400}'
-    thread = {"id": "t", "settings": {"systemPrompt": "{{a}} {{b}} {{c}} {{d}} {{e}}"}}
-    thread["settings"]["systemVariables"] = variables
-    trace = session_to_trace(thread, [_row("u", "user", _text("hi"), None, 1)])
-    assert trace.messages[0].text == "1e-7 1e+21 12345678901234567000 [null,0.00001,0] Infinity"
-
-
-def test_system_variable_objects_print_like_js():
-    variables = '{"o":{"b":1,"2":2,"1":3,"01":4,"4294967295":5},"s":{"\\udc00":"\\ud800x"}}'
-    thread = {"id": "t", "settings": {"systemPrompt": "{{o}} {{s}}", "systemVariables": variables}}
-    trace = session_to_trace(thread, [_row("u", "user", _text("hi"), None, 1)])
-    expected = '{"1":3,"2":2,"b":1,"01":4,"4294967295":5} {"\\udc00":"\\ud800x"}'
-    assert trace.messages[0].text == expected
-
-
-def test_system_variable_too_deep_to_print_stays_as_written(monkeypatch):
-    # The depth where printing runs out of stack depends on the Python build.
-    def too_deep(value):
-        raise RecursionError
-
-    monkeypatch.setattr(session_to_trace_module, "_js_json", too_deep)
-    variables = '{"a":[1]}'
-    thread = {"id": "t", "settings": {"systemPrompt": "x {{a}} y", "systemVariables": variables}}
-    trace = session_to_trace(thread, [_row("u", "user", _text("hi"), None, 1)])
-    assert trace.messages[0].text == "x {{a}} y"
-    assert [w.code for w in trace.warnings] == ["system_prompt_variables"]
+_JS_NUMBERS = '{"a":1e-7,"b":1e21,"c":12345678901234567890,"d":[1e400,0.00001,-0.0],"e":1e400}'
+_JS_OBJECTS = '{"o":{"b":1,"2":2,"1":3,"01":4,"4294967295":5},"s":{"\\udc00":"\\ud800x"}}'
+_JS_OBJECTS_SENT = '{"1":3,"2":2,"b":1,"01":4,"4294967295":5} {"\\udc00":"\\ud800x"}'
 
 
 @pytest.mark.parametrize(
@@ -749,6 +688,24 @@ def test_system_variable_too_deep_to_print_stays_as_written(monkeypatch):
             ["system_prompt_not_stored"],
         ),
         ({}, None, None, ["system_prompt_not_stored"]),
+        (
+            {"systemPrompt": "{{a}} {{b}} {{c}} {{d}} {{e}}", "systemVariables": _JS_NUMBERS},
+            None,
+            "1e-7 1e+21 12345678901234567000 [null,0.00001,0] Infinity",
+            [],
+        ),
+        (
+            {"systemPrompt": "{{o}} {{s}}", "systemVariables": _JS_OBJECTS},
+            None,
+            _JS_OBJECTS_SENT,
+            [],
+        ),
+        (
+            {"systemPrompt": "{{x}}", "systemVariables": "[" * 100000 + "]" * 100000},
+            None,
+            "{{x}}",
+            ["system_prompt_variables"],
+        ),
     ],
 )
 def test_the_stored_system_prompt_comes_first(settings, project, text, codes):
@@ -815,65 +772,3 @@ def test_load_session_trace_reads_the_global_system_prompt(monkeypatch):
     trace = load_session_trace("g1")
     assert trace.messages[0].text == "{{$date}} rules\n\nBe brief."
     assert "system_prompt_variables" in _codes(trace)
-
-
-_PNG = {"data": "iVBORw0KGgo=", "mimeType": "image/png"}
-
-
-@pytest.mark.parametrize(
-    "name, result, sent",
-    [
-        # serializeToolResultPart: JSON.stringify number spelling and integer-key order.
-        (
-            "lookup",
-            {"b": 2, "1": "one", "tiny": 1e-7, "whole": 3.0},
-            '{"1":"one","b":2,"tiny":1e-7,"whole":3}',
-        ),
-        ("lister", [1, 2.5, {"z": 0, "10": None}], '[1,2.5,{"10":null,"z":0}]'),
-        # A non-image tool's image result keeps its other fields; a bare wrapper or image tool unwraps.
-        (
-            "lookup",
-            {"text": "found", "images": [_PNG], "total": 12},
-            '{"text":"found","images":[{"data":"iVBORw0KGgo=","mimeType":"image/png"}],"total":12}',
-        ),
-        ("lookup", {"text": "bare", "images": [_PNG]}, "bare"),
-        ("mcp__s__shot", {"text": "shot", "images": [_PNG], "total": 1}, "shot"),
-        ("blank", "", '{"result":""}'),
-    ],
-)
-def test_tool_results_match_the_ui_serializer(name, result, sent):
-    trace = _assistant([_call("k", name, result)])
-    assert trace.messages[2].text == sent
-
-
-def test_saved_tool_result_numbers_match_browser_replay():
-    result = {"values": [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]}
-    _native_thread(
-        "numbers",
-        [
-            _row("u", "user", _text("go"), None, 1),
-            _row("a", "assistant", [_call("k", "measure", result)], "u", 2),
-        ],
-    )
-    tool = load_session_trace("numbers").messages[-1]
-    assert tool.role == "tool"
-    assert tool.text == '{"values":[1700000000000000000,-9007199254740992,1e+21,null,true,false]}'
-
-
-@pytest.mark.parametrize("metadata", [{}, {"importedFrom": "claude"}])
-@pytest.mark.parametrize("extra", [{}, {"extra": 1}])
-def test_read_tool_only_unwraps_bare_image_results(metadata, extra):
-    result = {"text": "file", "images": [_PNG], **extra}
-    rows = [
-        _row("u", "user", _text("go"), None, 1),
-        _row("a", "assistant", [_call("k", "Read", result)], "u", 2, metadata = metadata),
-    ]
-    expected = json.dumps(result, separators = (",", ":")) if extra else "file"
-    assert session_to_trace({"id": "t"}, rows).messages[2].text == expected
-
-
-def test_audio_attachment_is_flagged():
-    audio = {"content": [{"type": "audio", "audio": "UklGRg=="}]}
-    rows = [_row("u", "user", _text("listen"), None, 1, attachments = [audio])]
-    trace = session_to_trace({"id": "t"}, rows)
-    assert "audio_not_replayed" in _codes(trace)

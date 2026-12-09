@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Builds a coding trace from one saved Studio chat thread, in the order the UI shows.
+"""One saved Studio thread as the messages the chat UI would send a local model on replay.
 
-The system text uses the thread's latest saved settings and the project's current instructions;
-Studio keeps no history of either, so an earlier turn may have seen different text.
-The trace is the local-model replay, so it leaves out the provider compaction item and Gemini
-continuation turns an external replay adds from row metadata. It has no sandbox path note before
-an attachment, which the UI adds when the python tool is on.
+Settings and project instructions are the current ones (Studio keeps no history of them). Provider
+compaction items, Gemini continuation turns and sandbox path notes are left out.
 """
 
 from __future__ import annotations
@@ -331,15 +328,7 @@ def _call_arguments(part: dict) -> dict:
 
 
 def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMessage:
-    wire = {"role": "tool", "name": name}
-    result = part["result"]  # isMcpUiToolResult
-    # SANDBOX_FILE_TOOLS also holds MEDIA_CHAT_TOOLS, which the archive's name set lacks.
-    if name in MEDIA_CHAT_TOOLS and _sandbox_wrapper(result, "python"):
-        result = result["text"]
-    ui = _as_dict(result.get("ui")) if isinstance(result, dict) else {}
-    if name.startswith("mcp__") and isinstance(ui.get("resourceUri"), str):
-        result = result["text"] if isinstance(result.get("text"), str) else result
-    wire["content"] = _tool_text(result, name)
+    wire = {"role": "tool", "name": name, "content": _tool_text(part["result"], name)}
     suffix = _as_dict(part.get("provenance")).get("model_suffix")
     if isinstance(suffix, str) and suffix:
         wire["extra_content"] = {TOOL_MODEL_SUFFIX_KEY: suffix}
@@ -356,16 +345,15 @@ def _tool_text(result: object, name: str) -> str:
     """serializeToolResultPart (chat-adapter.ts) minus the image envelope the trace leaves out."""
     if isinstance(result, str):
         return result or _EMPTY_TOOL_RESULT
+    mcp = name.startswith("mcp__")
+    image_tool = mcp or name in ("view_image", "computer", "browser_screenshot")
     image = _mcp_image_result(result) and "ui" not in result
-    image_tool = name in ("view_image", "computer", "browser_screenshot") or name.startswith(
-        "mcp__"
-    )
+    ui = mcp and isinstance(result.get("text"), str)
+    ui = ui and isinstance(_as_dict(result.get("ui")).get("resourceUri"), str)  # isMcpUiToolResult
+    # SANDBOX_FILE_TOOLS also holds MEDIA_CHAT_TOOLS, which the archive's name set lacks.
+    sandbox = _sandbox_wrapper(result, "python" if name in MEDIA_CHAT_TOOLS else name)
     searched = _search_images_result(result)
-    if (
-        (image and (image_tool or set(result) <= {"text", "images"}))
-        or searched
-        or (_sandbox_wrapper(result, name))
-    ):
+    if (image and (image_tool or set(result) <= {"text", "images"})) or ui or searched or sandbox:
         text = _strip_search_image_tokens(result["text"]) if searched else result["text"]
         return text or _EMPTY_TOOL_RESULT
     try:
