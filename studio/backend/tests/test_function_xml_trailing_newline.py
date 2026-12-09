@@ -73,3 +73,19 @@ def test_crlf_wrapping_newline_trimmed(text, allow_incomplete):
 def test_inline_padding_before_close_still_trimmed():
     text = "<function=web_search>\n<parameter=query>mars </parameter>\n</function>"
     assert _args(text, True) == {"query": "mars"}
+
+
+@pytest.mark.parametrize(
+    "parser", [parse_tool_calls_from_text, tool_healing.parse_tool_calls_from_text]
+)
+def test_space_only_line_before_close_stays_linear(parser):
+    import time
+
+    text = (
+        "<function=write_file>\n<parameter=content>\nx\n"
+        + " " * 64000
+        + "\n</parameter>\n</function>"
+    )
+    start = time.perf_counter()
+    assert _args(text, True, parser) == {"content": "x\n" + " " * 64000}
+    assert time.perf_counter() - start < 2
