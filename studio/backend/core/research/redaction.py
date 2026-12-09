@@ -192,7 +192,7 @@ _SUBSCRIPT_LABEL = re.compile(r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]
 _HAR_AUTHORIZATION = re.compile(
     r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"[\w-]*authorization\\?"[^{}]*\}'
 )
-_HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"([^"\\]*)')
+_HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"])*)')
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
 _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
@@ -506,7 +506,8 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
 
 def _chat_query_holds_credential(query: str) -> bool:
     if any(
-        value.strip().lower() not in {"", *_REGISTERED_AUTH_SCHEMES}
+        # JSON escapes ("\\tBasic ...") count as whitespace, so they cannot hide the credential.
+        re.sub(r"\\.", " ", value).strip().lower() not in {"", *_REGISTERED_AUTH_SCHEMES}
         for entry in _HAR_AUTHORIZATION.finditer(query)
         for value in _HAR_VALUE.findall(entry[0])
     ):
@@ -520,8 +521,12 @@ def _chat_query_holds_credential(query: str) -> bool:
             for name in _HAR_HEADER_NAME.findall(query)
         )
         or any(
-            _credential_label(name) or name.lower().endswith("secret")
-            for name in _SUBSCRIPT_LABEL.findall(query)
+            (_credential_label(match[1]) or match[1].lower().endswith("secret"))
+            and not (
+                match[1].lower().endswith("authorization")
+                and _SCHEME_ONLY_VALUE.match(query, match.end())
+            )
+            for match in _SUBSCRIPT_LABEL.finditer(query)
         )
     ):
         return True
