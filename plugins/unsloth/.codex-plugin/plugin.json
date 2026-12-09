@@ -27,7 +27,7 @@
     "longDescription": "Agent skills for Unsloth: install Desktop, Studio, or Core; launch Claude Code, Codex, and other agents against a local Unsloth server with `unsloth start`; fine-tune with FastLanguageModel / `unsloth train` / `unsloth-cli.py`; export GGUF and merged checkpoints; and wire Studio's HTTP MCP endpoint with `unsloth mcp add`. Grounded in the Unsloth README and CLI — no invented commands.",
     "category": "Coding",
     "developerName": "Unsloth AI",
-    "websiteUrl": "https://unsloth.ai",
+    "websiteURL": "https://unsloth.ai",
     "termsOfServiceUrl": "https://github.com/unslothai/unsloth/blob/main/LICENSE",
     "logo": "./.claude-plugin/icon.png",
     "defaultPrompt": [
