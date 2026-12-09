@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One saved Studio thread as the messages the chat UI would send a local model on replay.
-
-Settings and project instructions are the current ones (Studio keeps no history of them). Provider
-compaction items, Gemini continuation turns and sandbox path notes are left out.
-"""
+"""One saved Studio thread as the messages the chat UI would replay to a local model."""
 
 from __future__ import annotations
 
@@ -120,14 +116,13 @@ def _newest_leaf(head_id: str, ordered: list[dict], parents: dict[str, Optional[
 
 
 def _model_parts(message: dict) -> list:
-    """Parts minus mcpToolOnly ones (modelVisibleMessage); only user rows keep attachments."""
     parts = message.get("content")
     if message.get("role") == "user":
         # [] takes the live first send (attachments only); non-list content keeps the reload form.
         loaded = parts if isinstance(parts, list) else [{"type": "text", "text": ""}]
         parts = with_attachments({**message, "content": loaded})
     if not isinstance(parts, list):
-        return []  # an assistant's lone empty text part sends nothing
+        return []
     return [p for p in parts if not (isinstance(p, dict) and p.get("mcpToolOnly") is True)]
 
 
@@ -169,10 +164,9 @@ def _branch(
 
 
 def _legacy_load(chain: list[dict], messages: list[dict]) -> list[dict]:
-    """With no parentId on any row, the UI loads through fromArray. Its fromThreadMessageLike drops
-    blank text, blank reasoning and images that do not match _DATA_IMAGE in assistant turns."""
+    """No parentId anywhere: the UI uses fromArray, which drops blank or non-data-URL assistant parts."""
     if any(m.get("parentId") is not None for m in messages):
-        return chain  # repository.import keeps every part
+        return chain
     return [
         {**m, "content": [p for p in m["content"] if not _legacy_dropped(p)]}
         if m.get("role") not in ("user", "system") and isinstance(m.get("content"), list)
@@ -200,9 +194,8 @@ def _convert(chain: list[dict], warnings: list[TraceWarning]) -> list[TraceMessa
 def _convert_row(
     message: dict, out: list[TraceMessage], call_ids: set[str], warnings: list[TraceWarning]
 ) -> _UiGroups:
-    """Append one stored row's trace messages to ``out``; returns the row's UI groups."""
     message_id, groups = message["id"], _UiGroups()
-    if message.get("role") == "system":  # toThreadMessage joins only its text parts
+    if message.get("role") == "system":
         content = message.get("content")
         parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
         text = "\n".join(
@@ -216,7 +209,7 @@ def _convert_row(
     if role == "user":
         current = TraceMessage(id = message_id, role = role, created_at = message.get("createdAt"))
         out.append(current)
-        if _audio_attached(message):  # previousAudioTurn replays it to an audio GGUF
+        if _audio_attached(message):
             note = "Dropped an audio attachment an audio-capable model may be sent"
             warnings.append(TraceWarning("audio_not_replayed", note, message_id))
     # Tool messages wait for their call group to close (serializeAssistantReplayMessages).
@@ -247,7 +240,7 @@ def _convert_row(
         elif kind == "reasoning" and role == "assistant":
             reasoning = str(part.get("text") or "")
             current.reasoning = _append_text(current.reasoning, reasoning, current is reasoned)
-            reasoned = current  # pendingReasoningParts.join("\n") also keeps "" parts
+            reasoned = current
         elif kind == "tool-call" and role == "assistant":
             call_id = _unique_call_id(part, message_id, position, call_ids, warnings)
             name = str(part.get("toolName") or "")
@@ -288,8 +281,7 @@ def _close_call_group(
     pending_round: Optional[str],
     out: list[TraceMessage],
 ) -> tuple[bool, Optional[str]]:
-    """Flush waiting tool messages when this part ends their call group; returns
-    ``(flush_pair, pending_round)``, where flush_pair means the call's own result flushes next."""
+    """Flush pending tool messages this part ends; flush_pair: the call's own result flushes next."""
     round_id = _local_round_id(part) if kind == "tool-call" else None
     flush_pair = kind == "tool-call" and round_id is None and _flushes_local_pair(part)
     if pending and (
@@ -349,7 +341,7 @@ def _tool_text(result: object, name: str) -> str:
     image_tool = mcp or name in ("view_image", "computer", "browser_screenshot")
     image = _mcp_image_result(result) and "ui" not in result
     ui = mcp and isinstance(result.get("text"), str)
-    ui = ui and isinstance(_as_dict(result.get("ui")).get("resourceUri"), str)  # isMcpUiToolResult
+    ui = ui and isinstance(_as_dict(result.get("ui")).get("resourceUri"), str)
     # SANDBOX_FILE_TOOLS also holds MEDIA_CHAT_TOOLS, which the archive's name set lacks.
     sandbox = _sandbox_wrapper(result, "python" if name in MEDIA_CHAT_TOOLS else name)
     searched = _search_images_result(result)
@@ -374,8 +366,7 @@ def _audio_attached(message: dict) -> bool:
 
 
 class _UiGroups:
-    """One row's UI groups (serializeAssistantReplayMessages); mark = [message, kept reasoning,
-    text start, call start, first group], so a stopped turn trims each group's reasoning."""
+    """One row's UI groups (serializeAssistantReplayMessages); stopped turns trim their reasoning."""
 
     def __init__(self) -> None:
         self.marks: dict[int, list] = {}
@@ -400,8 +391,7 @@ class _UiGroups:
 
     def stop(self) -> None:
         for m, kept, text_start, call_start, first in self.marks.values():
-            # shouldReplayAssistantReasoning: the text check is untrimmed; images go to the
-            # first group (collectImageParts).
+            # shouldReplayAssistantReasoning: untrimmed text check; images count for the first group.
             text = _sanitised_assistant_text(m.text[text_start:])
             if text or len(m.tool_calls) > call_start or (first and self.imaged):
                 kept = len(m.reasoning)
@@ -418,7 +408,6 @@ def _replayable(out: list[TraceMessage]) -> list[TraceMessage]:
     for m in out:
         if m.role == "assistant":
             m.text = _sanitised_assistant_text(m.text)
-    # toOpenAIMessages sends every user turn, even an empty one.
     return [
         m
         for m in out
@@ -428,10 +417,8 @@ def _replayable(out: list[TraceMessage]) -> list[TraceMessage]:
 
 
 def _skipped_call(part: dict, message_id: str, position: int) -> Optional[TraceWarning]:
-    """The warning for a tool-call part the UI never replays as a call, or None to keep it."""
     name = part.get("toolName")
     if name == "studio_load_skill":
-        # A request-local system-prompt preload (skill_mentions.py); chat-adapter.ts drops the card.
         skill = _as_dict(part.get("args")).get("name")
         return TraceWarning(
             "skill_preload_not_stored",
@@ -454,7 +441,7 @@ def _skipped_call(part: dict, message_id: str, position: int) -> Optional[TraceW
 
 
 def _replayed(message: dict, reasoning: bool) -> bool:
-    # The UI sends an image (collectImageParts) and a native Gemini call; the trace drops both.
+    # The UI still sends an image or native call, so the turn counts as replayed.
     return any(
         p.get("image") if p.get("type") == "image" else _server_builtin(p)[1]
         for p in _model_parts(message)
@@ -484,7 +471,7 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
     """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts). Dropped abandoned turns
     keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
 
-    meta = [_as_dict(m.get("metadata")) for m in chain]  # runtime-provider.tsx: metadata.custom
+    meta = [_as_dict(m.get("metadata")) for m in chain]
     assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
     reasons = [_as_dict(d.get("incomplete")).get("reason") for d in meta]
@@ -502,7 +489,7 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
                 _convert([message], warnings)
             if (refused[index] or index < last) and kept and kept[-1].get("role") == "user":
                 if not refused[index]:
-                    _convert([kept[-1]], warnings)  # its prompt goes with it
+                    _convert([kept[-1]], warnings)
                 kept.pop()
             continue
         # The UI never replays the reasoning of a stopped turn with no text and no calls.
@@ -515,7 +502,6 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
 
 
 def _js_number(value: float) -> str:
-    """Number.prototype.toString for a double, from Python's shortest round-trip digits."""
     if not math.isfinite(value):
         return ("-" if value < 0 else "") + "Infinity"  # JSON.parse gives no NaN
     if value == 0:
@@ -523,7 +509,7 @@ def _js_number(value: float) -> str:
     mantissa, _, exponent = repr(abs(value)).partition("e")
     whole, _, fraction = mantissa.partition(".")
     digits = (whole + fraction.rstrip("0")).lstrip("0")
-    point = len(whole.lstrip("0")) + int(exponent or 0)  # where the decimal point falls
+    point = len(whole.lstrip("0")) + int(exponent or 0)
     if not whole.lstrip("0"):
         point -= len(fraction) - len(fraction.lstrip("0"))
     sign, k = "-" if value < 0 else "", len(digits)
@@ -549,7 +535,6 @@ def _array_index(key: str) -> bool:
 
 
 def _js_json(value: object) -> str:
-    """JSON.stringify for a JSON.parse result."""
     if isinstance(value, dict):
         # Object keys that are array indexes come first, in ascending order.
         indexes = sorted((k for k in value if _array_index(k)), key = int)
@@ -584,8 +569,7 @@ def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
     """Fill custom systemVariables as resolveSystemPromptVariables does, and say if any placeholder
     stays as written: unknown, unprintable, or $date, $time or $now (the send-time clock)."""
     try:
-        # parseSystemVariablesMap uses JSON.parse, so every number is a double and a NaN
-        # fills nothing.
+        # parseSystemVariablesMap uses JSON.parse, so every number is a double; NaN fills nothing.
         values = (
             json.loads(raw, parse_int = float, parse_constant = _reject_constant)
             if isinstance(raw, str) and raw.strip(_JS_SPACE)
@@ -632,7 +616,6 @@ def _system_message(
     settings = _as_dict(thread.get("settings"))
     prompt = settings.get("systemPrompt")
     if not isinstance(prompt, str):
-        # No thread snapshot means the chat ran on the browser's global prompt, which is not saved.
         note = "The thread stores no system prompt; the trace may lack the one the model saw"
         warnings.append(TraceWarning("system_prompt_not_stored", note))
         prompt = ""
@@ -668,10 +651,8 @@ def session_to_trace(
     head_id: Optional[str] = None,
     global_prompt: Optional[dict] = None,
 ) -> ChatTrace:
-    """One branch of a saved thread as a coding trace. head_id picks the branch as a saved UI head
-    (newest leaf; None = newest row); unlike the UI, an unsaved id raises ChatTraceError.
-    Consecutive assistant rows merge, and reasoning is kept as for a local model.
-    global_prompt is client_preferences["globalSystemPrompt"] (current Settings, not per send)."""
+    """One branch of a saved thread as a coding trace. Unlike the UI, an unsaved head_id raises
+    ChatTraceError. Project instructions and global_prompt are current, not as each send used them."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []
@@ -687,7 +668,7 @@ def session_to_trace(
         warnings.append(TraceWarning("no_user_message", "The branch has no user message"))
     system = _system_message(thread, project, global_prompt, warnings)
     if system is not None and trace_messages[0].role == "system":
-        trace_messages[0].text = f"{system.text}\n\n{trace_messages[0].text}"  # prependSystemPrompt
+        trace_messages[0].text = f"{system.text}\n\n{trace_messages[0].text}"
     elif system is not None:
         trace_messages.insert(0, system)
     return ChatTrace(
@@ -705,7 +686,6 @@ def session_to_trace(
 
 
 def load_session_trace(thread_id: str, *, head_id: Optional[str] = None) -> ChatTrace:
-    """session_to_trace for a thread read from studio_db."""
     thread = studio_db.get_chat_thread(thread_id)
     if thread is None:
         raise ChatTraceError(f"Thread {thread_id!r} does not exist")

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A saved Studio thread becomes the trace the chat UI would send to the model on replay."""
-
 import json
 from pathlib import Path
 
@@ -106,9 +104,6 @@ def _codes(trace):
     return [w.code for w in trace.warnings if w.code != "system_prompt_not_stored"]
 
 
-# Loading saved threads
-
-
 def test_claude_import_merges_reply_rows_around_the_tool_result(claude_home):
     call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"cmd": "ls"}}
     result = {"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}
@@ -153,8 +148,6 @@ def test_native_thread_follows_the_newest_branch_unless_a_head_is_given():
     assert newest.model_id == "unsloth/model"
     assert [w.code for w in newest.warnings] == ["other_branches_dropped"]
 
-    # A saved head resolves to its newest leaf, the same way the chat UI opens it; the inner node
-    # a1 sorts last but never wins.
     other = load_session_trace("t1", head_id = "a2")
     assert [m.text for m in other.messages] == ["Be brief.", "Write a parser", "Second try"]
     assert load_session_trace("t1", head_id = "u1").messages[-1].text == "Thanks"
@@ -180,7 +173,7 @@ def test_rows_from_a_service_need_no_database():
     assistant, tool = trace.messages[1], trace.messages[2]
     assert assistant.reasoning == "plan"
     assert [(c.id, c.arguments) for c in assistant.tool_calls[:2]] == [("k", {}), ("k#2", raw)]
-    assert assistant.tool_calls[2].arguments == {"n": 2**53 + 1}  # exact argsText, as the UI sends
+    assert assistant.tool_calls[2].arguments == {"n": 2**53 + 1}
     assert assistant.tool_calls[3].arguments == {"a": 1}
     # Byte-exact JSON.stringify, as the UI replays a non-sandbox tool result.
     assert (tool.tool_call_id, tool.text) == ("k", '{"text":"ok"}')
@@ -207,9 +200,6 @@ def test_unreadable_threads_and_cut_branches():
     assert _codes(trace) == ["missing_parent", "other_branches_dropped", "no_user_message"]
 
 
-# Tool calls
-
-
 def _local(cid, round_id = None):
     return _call(cid, provenance = {"source": "local", "round_id": round_id})
 
@@ -217,13 +207,11 @@ def _local(cid, round_id = None):
 @pytest.mark.parametrize(
     "parts, shape, codes",
     [
-        # One row's calls replay as one group past skipped parts; tool messages follow it.
         (
             [_call("A"), {"type": "image", "image": "x"}, _call("B"), *_text("done")],
             [("assistant", ["A", "B"]), ("tool", "A"), ("tool", "B"), ("assistant", "done")],
             ["unsupported_part"],
         ),
-        # A new local round closes the group.
         (
             [_local("A", 1), {"type": "thinking", "thinking": "x"}, _local("B", 1), _local("C", 2)],
             [
@@ -235,13 +223,11 @@ def _local(cid, round_id = None):
             ],
             ["unsupported_part"],
         ),
-        # Completed round-less local calls replay as separate rounds.
         (
             [_local("A"), _local("B")],
             [("assistant", ["A"]), ("tool", "A"), ("assistant", ["B"]), ("tool", "B")],
             [],
         ),
-        # Calls without ids use their position.
         (
             [_call(None), _call(None)],
             [("assistant", ["a-0", "a-1"]), ("tool", "a-0"), ("tool", "a-1")],
@@ -275,7 +261,7 @@ def test_adjacent_rows_alternate_calls_and_results():
     ]
     # A trailing source part must not open a piece that the next row merges into.
     assert (trace.messages[3].id, trace.messages[-1].reasoning) == ("a2", "r1\n\nr2")
-    assert "unsupported_part" not in _codes(trace)  # the UI drops source parts silently
+    assert "unsupported_part" not in _codes(trace)
 
 
 @pytest.mark.parametrize(
@@ -308,9 +294,6 @@ def test_assistant_rows_replay_like_the_ui(parts, text, codes):
     assert _codes(trace) == codes
 
 
-# Pruned and stopped turns
-
-
 def _turn(custom, content):
     rows = [
         _row("u", "user", _text("go"), None, 1),
@@ -324,7 +307,6 @@ def _turn(custom, content):
 _STOPPED = {"incomplete": {"reason": "cancelled"}}
 
 
-# `before` is what the trace keeps ahead of the next turn ("again", "fine").
 @pytest.mark.parametrize(
     "custom, content, before",
     [
@@ -345,7 +327,6 @@ def test_refused_and_abandoned_turns_are_pruned(custom, content, before):
 
 
 def test_abandoned_turn_warns_for_each_dropped_call():
-    # Cursor stores calls with no results; a row of only such calls is pruned like the UI does.
     server = _call("w", "web_search", None, args = {"_server_tool": True})
     content = [_call(None, result = None), _call("s", "studio_load_skill", None), server]
     trace = _turn({}, [*content, {"type": "file"}])
@@ -354,10 +335,8 @@ def test_abandoned_turn_warns_for_each_dropped_call():
     assert _codes(trace) == [*codes, "unsupported_part"]
     assert [w.message_id for w in trace.warnings[:4]] == ["a", "a", "a", "a"]
     assert "'a-0'" in trace.warnings[0].message
-    # A stopped turn shown as its label warns for the call the label replaces.
     stopped = _turn({"incomplete": {"reason": "length"}}, [_call("k", result = None)])
     assert _codes(stopped) == ["unanswered_tool_call_dropped"]
-    # A refused turn is dropped whole, with no warning for its calls.
     assert _codes(_turn({"anthropicRefusal": True}, [_call("k", result = None)])) == []
 
 
@@ -376,7 +355,6 @@ def test_abandoned_turn_warns_for_its_dropped_prompt():
         ("unsupported_part", "u"),
         ("unanswered_tool_call_dropped", "a"),
     ]
-    # A refused turn's prompt is dropped with it, with no warning.
     assert _codes(session_to_trace({"id": "t"}, rows({"anthropicRefusal": True}))) == []
 
 
@@ -395,7 +373,6 @@ def test_pruned_turn_warnings_keep_row_order():
 
 
 def test_stopped_turn_replays_reasoning_beside_text_or_calls():
-    # Untrimmed text or a call keeps a stopped group's reasoning; a completed turn always keeps it.
     think = {"type": "reasoning", "text": "think"}
     trace = _turn(_STOPPED, [think, *_text("   ")])
     assert (trace.messages[1].text, trace.messages[1].reasoning) == ("   ", "think")
@@ -409,7 +386,6 @@ def test_stopped_turn_replays_reasoning_beside_text_or_calls():
     "part, code", [(_NATIVE, "server_tool_skipped"), (_IMAGE, "unsupported_part")]
 )
 def test_native_builtin_or_image_turn_keeps_its_prompt(custom, part, code):
-    # The UI sends the prompt and the reasoning, with no stop label.
     trace = _turn(custom, [part])
     assert _shape(trace) == [("user", "go"), ("user", "again"), ("assistant", "fine")]
     assert _codes(trace) == [code]
@@ -476,12 +452,8 @@ def test_assistant_text_that_python_strips_is_kept(custom):
     ],
 )
 def test_a_native_gemini_call_ends_its_ui_group(after, shape):
-    # chat-adapter.ts keeps the native call pending; text or a completed local pair flushes it.
     trace = _turn({}, [*_text("before"), _NATIVE, *after])
     assert _shape(trace)[1 : len(shape) + 1] == shape
-
-
-# Tool results
 
 
 def test_untrimmed_text_group_after_a_tool_round_is_sent():
@@ -509,7 +481,6 @@ _NUMBERS = [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]
         ("python", "Error: boom", {}, "Error: boom" + TOOL_ERROR_NUDGE),
         ("run", "out", {"provenance": {"model_suffix": " [2 left]"}}, "out [2 left]"),
         ("blank", "", {}, '{"result":""}'),
-        # JSON.stringify spelling: integer keys first, doubles, 1e-7, overflow to null.
         (
             "lookup",
             {"b": 2, "1": "one", "tiny": 1e-7, "w": 3.0},
@@ -518,7 +489,6 @@ _NUMBERS = [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]
         ),
         ("lister", [1, 2.5, {"z": 0, "10": None}], {}, '[1,2.5,{"10":null,"z":0}]'),
         ("measure", _NUMBERS, {}, "[1700000000000000000,-9007199254740992,1e+21,null,true,false]"),
-        # {text, images} unwraps only for an image tool or a bare wrapper.
         ("lookup", {"text": "bare", "images": [_PNG]}, {}, "bare"),
         ("Read", {"text": "file", "images": [_PNG], "n": 1}, {}, None),
         ("mcp__s__shot", {"text": "shot", "images": [_PNG], "n": 1}, {}, "shot"),
@@ -527,9 +497,6 @@ _NUMBERS = [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]
 def test_tool_results_match_the_ui_serializer(name, result, extra, sent):
     sent = sent or json.dumps(result, separators = (",", ":"))
     assert _assistant([_call("k", name, result, **extra)]).messages[2].text == sent
-
-
-# User turns
 
 
 def test_user_attachments_are_model_input():
@@ -553,12 +520,11 @@ def test_user_turns_with_no_typed_text():
     code = [{"content": _text("def f(): pass")}]
     image = [{"content": [{"type": "image", "image": "x"}]}]
     two = [{"content": _text("a")}, {"content": _text("b")}]
-    # (stored content, attachments, trace text)
     cases = [
         (None, code, "\ndef f(): pass"),  # loaded "" joined by a "\n"
         ("hi", code, "\ndef f(): pass"),  # toThreadMessage drops a string too
-        (_text(""), code, "\ndef f(): pass"),  # a stored "" is joined the same way
-        ([], code, "def f(): pass"),  # the live send
+        (_text(""), code, "\ndef f(): pass"),
+        ([], code, "def f(): pass"),
         ([], two, "a\nb"),
         ([], image, ""),
     ]
@@ -601,9 +567,6 @@ def test_image_or_audio_only_user_turn_stays_empty(content, attachments, codes):
     assert _codes(trace) == codes
 
 
-# Legacy threads without parentId
-
-
 @pytest.mark.parametrize("parent", [None, "u1"])
 def test_legacy_threads_drop_blank_assistant_parts(parent):
     blank = [{"type": "reasoning", "text": " "}, {"type": "image", "image": "https://x/y.png"}]
@@ -640,8 +603,6 @@ def test_legacy_blank_parts_use_js_rules(content, kept):
     shape = _shape(session_to_trace({"id": "t"}, rows))
     assert shape == kept + [("user", "again"), ("assistant", "ok")]
 
-
-# System prompt
 
 _JS_NUMBERS = '{"a":1e-7,"b":1e21,"c":12345678901234567890,"d":[1e400,0.00001,-0.0],"e":1e400}'
 _JS_OBJECTS = '{"o":{"b":1,"2":2,"1":3,"01":4,"4294967295":5},"s":{"\\udc00":"\\ud800x"}}'
@@ -729,7 +690,6 @@ def test_agents_md_is_flagged_when_enabled(monkeypatch):
     [({"systemPrompt": "Be brief."}, "Be brief.\n\nYou\ncode."), ({}, "You\ncode.")],
 )
 def test_imported_system_rows_stay_system_turns(settings, first):
-    # toThreadMessage keeps system rows; prependSystemPrompt merges the thread prompt into the first.
     rows = [
         _row("s", "system", _text("You") + _text("code."), None, 1),
         _row("u", "user", _text("go"), "s", 2),
@@ -748,7 +708,6 @@ def test_imported_system_rows_stay_system_turns(settings, first):
 
 
 def test_global_system_prompt_sits_between_project_and_thread_prompts():
-    # composeChatInstructions: project instructions, then Settings' global prompt, then the chat's.
     thread = {"id": "t", "settings": {"systemPrompt": "Be brief."}}
     trace = session_to_trace(
         thread,
