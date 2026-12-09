@@ -6926,6 +6926,7 @@ class MLXInferenceBackend:
         drafting = False,
         max_new_tokens = 0,
         prepared_image_inputs = None,
+        audios = None,
     ):
         store = self._vlm_prompt_cache_store()
         if store is None or self._vlm_is_diffusion_model(self._model):
@@ -6938,8 +6939,16 @@ class MLXInferenceBackend:
         if images and not media_ids:
             # Neither side can tell where the image's rows end without them.
             return None
+        if audios and images and self._vlm_bidirectional_vision(self._model):
+            # The media block's inputs are built from the images alone and would skip the clip.
+            return None
+        if audios and _mlx_vlm_model_config(self._model)[1] not in ("gemma3n", "gemma4"):
+            # mlx-vlm resumes past a clip yet keeps its features: Nemotron Omni raises on the count.
+            return None
         try:
-            language_model, key, make_cache = self._vlm_snapshot_scope(adapter_state, images)
+            language_model, key, make_cache = self._vlm_snapshot_scope(
+                adapter_state, images, audios
+            )
             block = self._vlm_media_block(prompt, images, make_cache, prepared_image_inputs)
             dispatch = vlm_checkpoint_dispatch()
             return VLMPromptCacheSession(
@@ -6967,7 +6976,12 @@ class MLXInferenceBackend:
             logger.info("MLX VLM prompt cache unavailable (%s); prefilling every request", exc)
             return None
 
-    def _vlm_snapshot_scope(self, adapter_state, images):
+    def _vlm_snapshot_scope(
+        self,
+        adapter_state,
+        images,
+        audios = None,
+    ):
         """The language model, store key and cache factory every path resumes and banks under."""
         from mlx_vlm.models.cache import make_prompt_cache
 
@@ -6977,6 +6991,13 @@ class MLXInferenceBackend:
         key = f"{self.active_model_name}|{adapter_state!r}"
         if images:
             key += f"|{self._vlm_image_digest(images)}"
+        if audios:
+            import numpy as np
+
+            digest = hashlib.sha256()
+            for clip in audios:
+                digest.update(np.asarray(clip, dtype = np.float32).tobytes() + b"|")
+            key += f"|audio:{digest.hexdigest()[:16]}"
         make_cache = lambda: self._prepare_kv_entries(
             make_prompt_cache(language_model, max_kv_size = window)
         )
@@ -10101,7 +10122,7 @@ class MLXInferenceBackend:
         )
         prepared_image_inputs = None
         sizing_ids = prompt_ids
-        # A clip, like a video, is keyed by nothing its token ids show: no cache reuse, no expanded ids.
+        # The processor expands a clip's placeholder, so a clip prompt is never pre-expanded.
         clips = bool(videos or audios)
         if prompt_ids is None and images and not clips and self._expanded_image_context():
             prepared_image_inputs = _vlm_prepared_inputs(
@@ -10273,10 +10294,11 @@ class MLXInferenceBackend:
             _adapter_state,
             images,
             prompt,
-            has_video = clips,
+            has_video = bool(videos),
             drafting = draft is not None,
             max_new_tokens = max_new_tokens,
             prepared_image_inputs = prepared_image_inputs,
+            audios = audios,
         )
         vlm_kwargs.update(self._kv_runtime_quant_kwargs())
         if session is not None:

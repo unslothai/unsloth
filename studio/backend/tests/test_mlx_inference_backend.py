@@ -12451,6 +12451,10 @@ def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
     assert digest([_fake_image(b"red!", raw = b"idx")]) != digest([_fake_image(b"blue", raw = b"idx")])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa", orientation = 6)])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa"), _fake_image(b"bbbb")])
+    scope = backend()
+    scope._model, scope.active_model_name, scope._kv_cache_window = object(), "m", None
+    key = lambda *clips: scope._vlm_snapshot_scope(None, None, list(clips) or None)[1]  # noqa: E731
+    assert key(z := np.zeros(4)) == key(z.astype("f4")) != key(z, z + 1) != key(z + 1, z) != key(z)
 
 
 def test_vlm_add_special_tokens_falls_back_to_the_inline_rule(monkeypatch):
@@ -13317,6 +13321,13 @@ def test_mlx_vlm_a_video_turn_never_resumes_a_prompt_cache_snapshot(monkeypatch)
 
     assert backend._vlm_prompt_cache_session(False, None, "prompt") is not None
     assert backend._vlm_prompt_cache_session(False, None, "prompt", has_video = True) is None
+    with monkeypatch.context() as patch:  # the media block's inputs would skip the clip
+        patch.setattr(type(backend), "_vlm_bidirectional_vision", staticmethod(lambda _m: True))
+        patch.setattr(type(backend), "_vlm_snapshot_scope", lambda *_a: pytest.fail("cached"))
+        patch.setattr(backend._model, "config", {"model_type": "gemma4"}, raising = False)
+        assert backend._vlm_prompt_cache_session(False, [object()], "p", audios = [[0.0]]) is None
+        patch.setattr(backend._model, "config", {"model_type": "NemotronH_Nano_Omni_Reasoning_V3"})
+        assert backend._vlm_prompt_cache_session(False, None, "p", audios = [[0.0]]) is None
 
     turn = [
         {"role": "user", "content": [{"type": "video"}, {"type": "text", "text": "what moves"}]}
