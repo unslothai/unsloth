@@ -15549,7 +15549,6 @@ def _run_code_tool_backgroundable(
             "Not started: this chat already has the most background tasks running at once. Stop "
             f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
         )
-    # The window is the executor's own timeout: its drain asks the task at that moment.
     return tool_tasks.run_backgroundable(
         name,
         source,
@@ -24606,8 +24605,7 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
-    # Set when the leader ended past the window (in the background, or while a handoff was being
-    # decided): only the grace and busy caps bound the rest of the read.
+    # Leader ended past the window: only the grace and busy caps bound the rest of the read.
     exited_late = False
     try:
         _wait_process(proc, timeout)
@@ -24632,12 +24630,10 @@ def _drain_process_output(
             except subprocess.TimeoutExpired:
                 pass
         elif handoff is not None and not _still_running():
-            # Declined for any reason, but it ended while that was decided: a finished call, not
-            # a timeout.
+            # Ended while the handoff was decided: a finished call, not a timeout.
             timed_out = False
             timeout = None
             exited_late = True
-            # Not stopped, so no "not moved to the background" note either.
             handoff.declined = "exited"
     if timed_out:
         _kill_process_tree(proc)

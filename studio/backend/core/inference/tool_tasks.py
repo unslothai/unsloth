@@ -61,7 +61,6 @@ def background_disabled() -> bool:
     return os.environ.get("UNSLOTH_STUDIO_DISABLE_BACKGROUND_TASKS", "").strip() in ("1", "true")
 
 
-# Latest output kept per task, in characters; the executor keeps its own head for the final result.
 _RING_CHARS = 256 * 1024
 _DEFAULT_LINES = 40
 _MAX_LINES = 200
@@ -71,13 +70,10 @@ _LINE_CHARS = 2000
 _DEFAULT_WAIT_S = 60
 _MAX_WAIT_S = 600
 _POLL_S = 0.2
-# Finished tasks kept per chat, and for how long.
 _KEEP_FINISHED_PER_CHAT = 20
 _KEEP_FINISHED_S = 24 * 3600
 
-# Output of a backgrounded task is read at most this fast. Reading is Python work on Studio's own
-# interpreter, so an endless flood (`yes`) would otherwise hold a core and slow every request for as
-# long as it runs; past the cap the writer waits on the full pipe instead. Far above any real log.
+# Read cap (chars/s): reading runs on Studio's interpreter, so a flood (`yes`) must wait on the pipe.
 _BACKGROUND_READ_RATE = 1024 * 1024  # characters per second
 _PACE_EVERY = 64 * 1024
 
@@ -114,11 +110,9 @@ class ToolTask:
     result: Optional[str] = None
     proc_cancel: threading.Event = field(default_factory = threading.Event)
     done: threading.Event = field(default_factory = threading.Event)
-    # Set when the drain moved the call to the background; the caller then returns the task id.
     handed_off: threading.Event = field(default_factory = threading.Event)
     # The turn's Stop; checked under the lock at the handoff, so a Stop just before it always wins.
     turn_cancel: Optional[threading.Event] = None
-    # How long the process may run in all once moved; None for no limit.
     ceiling_s: Optional[float] = None
     # Why the drain kept the call in the foreground ("cancelled", "room" or "cap"), if it did.
     declined: Optional[str] = None
@@ -130,11 +124,9 @@ class ToolTask:
     _paced_chars: int = 0
     _pace_mark: float = 0.0
     forward: Optional[Callable[[str], None]] = None
-    # Its chat was deleted: the record goes as soon as the process has ended.
     discard: bool = False
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
-    # Why it ended, when the executor's result said more than the exit code (a sandbox limit, an error).
     note: str = ""
 
     def tee(self, text: str) -> None:
@@ -200,7 +192,6 @@ class ToolTask:
         if rows and rows[-1] == "":
             rows.pop()
         rows = rows[-lines:] if lines > 0 else []
-        # Character cap from the end, so the newest lines survive.
         kept: list[str] = []
         used = 0
         for row in reversed(rows):
@@ -245,8 +236,7 @@ class ToolTask:
                 if not _room_locked(self.account_id, self.thread_id):
                     self.declined = "cap"
                     return False
-                # Last, right before the commit: a Stop or an exit that came in meanwhile keeps
-                # the call here, so the caller gets the executor's own result.
+                # Last: a Stop or exit meanwhile keeps the executor's own result.
                 if self.proc_cancel.is_set() or (
                     self.turn_cancel is not None and self.turn_cancel.is_set()
                 ):
@@ -289,8 +279,7 @@ _tasks: "dict[str, ToolTask]" = {}
 _LABEL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
 
-# Every label drawn since Studio started, reserved the moment it is drawn: two handoffs at once
-# never share one, and an expired record's label is never given to a new task.
+# Reserved when drawn: concurrent handoffs and expired records never share a label.
 _issued_labels: "set[str]" = set()
 _LABEL_CHARS = 8
 
@@ -499,7 +488,6 @@ def run_backgroundable(
             task.forward = None
         task.done.set()
         if task.state == "foreground" or task.discard:
-            # Never handed off (an ordinary call), or its chat is gone.
             with _registry_lock:
                 _tasks.pop(task.uid, None)
         else:
