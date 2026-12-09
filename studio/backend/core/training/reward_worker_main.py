@@ -186,12 +186,13 @@ class _BoundedLog:
 
 
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 
 def _limit_job_memory(kernel32, handle, limit_bytes):
-    """RLIMIT_AS for the Windows reward job: a per-process commit cap on every process in it.
-    Windows has nothing like RLIMIT_FSIZE, so there is no file-size cap there."""
+    """RLIMIT_AS for the Windows reward job: a commit cap on every process in it and on the job
+    as a whole, so children can't add up past it. Windows has nothing like RLIMIT_FSIZE."""
     if not limit_bytes or not handle:
         return False
     import ctypes
@@ -234,8 +235,11 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
         ]
 
     info = _Extended()
-    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.BasicLimitInformation.LimitFlags = (
+        _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_JOB_MEMORY
+    )
     info.ProcessMemoryLimit = int(limit_bytes)
+    info.JobMemoryLimit = int(limit_bytes)
     return bool(
         kernel32.SetInformationJobObject(
             handle,
