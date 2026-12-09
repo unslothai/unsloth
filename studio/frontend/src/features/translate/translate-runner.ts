@@ -540,25 +540,28 @@ async function spellNames(
     const spelled = await spell(source);
     if (spelled) names.push(spelled);
   }
-  // Taken from a longer name only when the rest of that name's own spelling
-  // accounts for the other words, or the name's own spelling sits inside it.
+  // The name's own spelling counts when the longer spelling contains it. When it
+  // does not (Way read as a common word), take what the rest of the longer
+  // name's own spelling leaves behind.
   const fromLonger = async (
     source: string,
     longer: readonly NameSpelling[],
   ): Promise<string | null> => {
+    const alone = await ask(source);
+    if (alone && longer.some(({ target }) => spellingWithin(alone, target))) {
+      return alone;
+    }
+    const nameWords = source.split(" ").length;
     for (const { source: other, target } of longer) {
       const rest = restOfName(source, other);
       const restSpelled = rest === null ? null : await ask(rest);
       const derived = restSpelled
-        ? spellingInsideName(target, restSpelled)
+        ? spellingInsideName(target, restSpelled, nameWords)
         : null;
       const spelled = derived ? nameSpelling(source, derived) : null;
       if (spelled) return spelled;
     }
-    const alone = await ask(source);
-    return alone && longer.some(({ target }) => spellingWithin(alone, target))
-      ? alone
-      : null;
+    return null;
   };
   for (const source of found) {
     if (longNames.includes(source)) continue;

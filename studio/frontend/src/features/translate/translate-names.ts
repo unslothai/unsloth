@@ -77,11 +77,14 @@ export function restOfName(name: string, longer: string): string | null {
 /**
  * What is left of a longer name's spelling once the rest of the name's own
  * spelling is taken out. Word positions alone prove nothing: "Lake Victoria" is
- * "विक्टोरिया झील" in Hindi. Null unless the rest appears once, at either end.
+ * "विक्टोरिया झील" in Hindi. Null unless the rest appears once, at either end,
+ * and leaves as many words as the name has: "Puente de Londres" less "Puente"
+ * is "de Londres", which carries grammar, not just London.
  */
 export function spellingInsideName(
   longerTarget: string,
   restTarget: string,
+  nameWords: number,
 ): string | null {
   const words = longerTarget.trim().split(/\s+/u);
   const rest = restTarget.trim().split(/\s+/u).join(" ");
@@ -93,6 +96,7 @@ export function spellingInsideName(
   if (starts.length !== 1) return null;
   const at = starts[0];
   if (at !== 0 && at + restLength !== words.length) return null;
+  if (words.length - restLength !== nameWords) return null;
   return [...words.slice(0, at), ...words.slice(at + restLength)].join(" ");
 }
 
