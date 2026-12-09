@@ -938,10 +938,20 @@ def test_the_voice_speech_detector_is_stopped_before_the_install(slots, monkeypa
     from core.inference import vad_audiocpp_sidecar
 
     stopped: list = []
-    fake = SimpleNamespace(unload = lambda: stopped.append(True) or True)
+    fake = SimpleNamespace(unload = lambda strict = False: stopped.append(strict) or True)
     monkeypatch.setattr(vad_audiocpp_sidecar, "get_audio_cpp_vad_sidecar", lambda: fake)
     assert aupd._unload_audio_cpp_models() is False
     assert stopped == [True]
+
+
+def test_a_detector_that_survives_its_stop_blocks_the_install(slots, monkeypatch):
+    from core.inference import vad_audiocpp_sidecar
+
+    sidecar = vad_audiocpp_sidecar.AudioCppVadSidecar()
+    sidecar._server = SimpleNamespace(stop = lambda: None, process = SimpleNamespace(poll = lambda: None))
+    monkeypatch.setattr(vad_audiocpp_sidecar, "get_audio_cpp_vad_sidecar", lambda: sidecar)
+    with pytest.raises(RuntimeError, match = "did not stop"):
+        aupd._unload_audio_cpp_models()
 
 
 # --- installed version (Settings > About) ---

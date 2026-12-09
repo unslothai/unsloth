@@ -423,7 +423,7 @@ def _unload_audio_cpp_models() -> bool:
     # Voice mode's speech detector runs from the same tree (Windows refuses to replace a live server).
     from core.inference.vad_audiocpp_sidecar import get_audio_cpp_vad_sidecar
 
-    get_audio_cpp_vad_sidecar().unload()
+    get_audio_cpp_vad_sidecar().unload(strict = True)
     return unloaded
 
 
