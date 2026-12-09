@@ -423,7 +423,6 @@ def test_turing_auto_int8_does_not_widen_the_explicit_scheme(nvidia, monkeypatch
         assert tq.fp16_card_int8_scheme(_target(torch.float16), None, family) is None
 
 
-# AUTO on Turing per variant base: Qwen-Image-2.1-Turbo takes int8, the undistilled Qwen-Image-2.1 keeps fp16.
 _TURBO_BASES = (
     "Qwen/Qwen-Image-2.1-Turbo",
     "qwen/qwen-image-2.1-turbo",
@@ -478,7 +477,6 @@ def test_the_turbo_variant_is_turing_fp16_only(nvidia, monkeypatch, cap):
     assert tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base) is None
 
 
-# The at-load W8A8 build of an fp16-card int8 load quantises each host Linear on the card (qwen-image-2.1 only).
 def _cuda_on(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE", raising = False)
@@ -548,7 +546,6 @@ def test_fp16_card_on_card_build_kill_switches(nvidia, monkeypatch):
 
 
 def test_fp16_card_on_card_build_does_not_read_native_int8_act(nvidia, monkeypatch):
-    # The load's native_kwargs act_int8 comes from native_int8_act, False on a T4: it must not gate this build.
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)
     monkeypatch.setattr(tq, "native_int8_act", lambda target: False)

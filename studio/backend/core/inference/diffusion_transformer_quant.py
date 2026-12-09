@@ -1640,7 +1640,6 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 
 
 def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
-    """The family's measured variant entry whose repo name ``base`` ends in (Hub id, mirror or local folder)."""
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
         return None
@@ -1655,8 +1654,6 @@ def turing_auto_int8_reason(
     family: Optional[str],
     base: Optional[str] = None,
 ) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` (or its ``base`` variant) on this Turing fp16 card, else None
-    (AUTO keeps fp16)."""
     key = str(family or "").strip().lower()
     reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
@@ -1808,19 +1805,14 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
         return None
 
 
-# Turing fp16-card W8A8 at-load builds measured on the card (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s
-# of a cold load); the rest build on the host until measured.
+# Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
 
 
 def fp16_card_w8a8_host_quant_device(
     target: Any, family: Optional[str], scheme: Optional[str]
 ) -> Any:
-    """The card a host-resident fp16-card W8A8 build of ``family`` quantises on, one Linear at a time, else None
-    (built on the host). ``scheme`` is the load's native scheme; W8A8 is decided as ``quantize_transformer`` decides
-    it (``fp16_card_int8_act``), not by ``native_int8_act``, which is False on these cards. A layer the card cannot
-    stage builds on the host (``quantise_host_linears_on``).
-    Kill switches UNSLOTH_NATIVE_QUANT_ON_DEVICE=0, UNSLOTH_NATIVE_INT8_ACT=0 and UNSLOTH_DIFFUSION_FP16_CARD_INT8=0."""
+    """Device for a host-resident fp16-card W8A8 build, else None. Not gated on native_int8_act (False on Turing)."""
     if normalize_transformer_quant(scheme) != TQ_INT8:
         return None
     if str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
