@@ -961,78 +961,155 @@ def _micro_batch_tokens(inputs):
     return None
 
 
+def _int8_revert_reserve_bytes(model, inputs):
+    """The first training step's working memory (activations, logits, LoRA grads and optimizer state) at this
+    micro-batch's shape, else None when it cannot be estimated."""
+    from ._utils import _training_reserve_bytes, estimate_training_reserve_bytes
+
+    if estimate_training_reserve_bytes is None:
+        return None
+    ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+    if isinstance(ids, torch.Tensor) and ids.dim() >= 2:
+        rows, seq = int(ids.shape[0]), int(ids.shape[-1])
+    else:
+        rows, seq = 1, _micro_batch_tokens(inputs)
+    try:
+        reserve, _ = _training_reserve_bytes(
+            model, max(seq or 1, 1), trainable = True, batch_size = max(rows, 1)
+        )
+        return int(reserve)
+    except Exception:
+        return None
+
+
 def _int8_masters_fit_on_device(
     bases,
     device,
+    reserve = 0,
     headroom = 512 * 1024 * 1024,
 ):
+    """Whether the 16-bit masters can come back to the GPU and still leave the first step's reserve. Every
+    master lands before any int8 code is freed (so a failed restore can roll back); the reserve only gates a
+    revert that grows memory. Fails closed (keeps int8) when the GPU cannot be probed."""
     if not isinstance(device, torch.device) or device.type != "cuda":
         return True
     try:
-        need = 0
+        masters = codes = 0
         for module in bases:
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is not None:
                 sizes = state.resident_bytes(module)
-                need += sizes["master_host"] - sizes.get("int8", sizes["fp8"])
-        free, _ = torch.cuda.mem_get_info(device)
-        free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                masters += sizes["master_host"]
+                codes += sizes.get("int8", sizes["fp8"])
+        usable = _cuda_free_bytes(device)
     except Exception:
-        return True
-    return need + headroom <= free
+        return False
+    if masters == 0:
+        return True  # nothing to allocate: the switch only frees the int8 codes
+    need = masters
+    if masters > codes:
+        if reserve is None:
+            return False
+        need = max(masters, masters - codes + int(reserve))
+    return need + headroom <= usable
+
+
+def _int8_masters_to_device(bases):
+    """Bring every offloaded 16-bit master back to the GPU while the int8 codes stay attached: each layer is
+    a working int8 layer throughout. On any error the masters already moved go back to host RAM and the error
+    is raised, leaving the int8 base exactly as it was."""
+    moved = []
+    try:
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is None or not getattr(state, "offloaded", False):
+                continue
+            # Registered before the copy: an interrupt inside restore() still rolls this layer back.
+            moved.append((module, state, module.weight.data))
+            state.restore(module)
+    except BaseException:
+        _int8_masters_back_to_host(moved)
+        raise
+    return moved
+
+
+def _int8_masters_back_to_host(moved):
+    # Reattaches each master's original host tensor: no allocation, so the roll back itself cannot fail.
+    # A layer already detached is a plain 16-bit layer and keeps its master on the GPU.
+    with torch.no_grad():
+        for module, state, host in reversed(moved):
+            if module.__dict__.get("_unsloth_fp8_lora") is not state:
+                continue
+            module.weight.data = host
+            state.offloaded = True
+            state._key = state._weight_key(module.weight)
+    moved.clear()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def settle_int8_lora_auto(model, inputs):
-    """At the first training step: an automatic int8 base on a micro-batch too small to win goes back to bfloat16
-    (masters back on the GPU, int8 codes dropped; the memory a bfloat16 LoRA run uses). Returns 'bf16', 'int8'
-    or None (not an automatic int8 base, or the micro-batch size is unknown)."""
+    """At the first training step: an automatic int8 base on a micro-batch too small to win goes back to 16-bit
+    (masters back on the GPU, int8 codes dropped; the memory a bfloat16 LoRA run uses). Returns 'bf16' / 'fp16',
+    'int8' or None (not an automatic int8 base, or the micro-batch size is unknown). The switch is all or
+    nothing: when the masters do not fit, or a restore runs out of memory, the int8 base stays as it was."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
         return None
     owner = _fp8_lora_owner(model)
-    if not owner.__dict__.get("_unsloth_fp8_lora_bases"):
+    bases = owner.__dict__.get("_unsloth_fp8_lora_bases")
+    if not bases:
         return None
     tokens = _micro_batch_tokens(inputs)
     if tokens is None:
         return None
     hidden = _model_hidden_size(model)
-    device = getattr(
-        owner.__dict__["_unsloth_fp8_lora_bases"][0].__dict__.get("_unsloth_fp8_lora"),
-        "device",
-        None,
-    )
-    sms = (
-        _multiprocessor_count(device)
-        if isinstance(device, torch.device) and device.type == "cuda"
-        else None
-    )
+    device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None)
+    is_cuda = isinstance(device, torch.device) and device.type == "cuda"
+    sms = _multiprocessor_count(device) if is_cuda else None
     floor = int8_lora_auto_min_tokens(hidden, sms)
     if tokens >= floor:
         return "int8"
-    if not _int8_masters_fit_on_device(owner.__dict__["_unsloth_fp8_lora_bases"], device):
-        # A restore that runs out of memory halfway would leave some layers int8 and some bfloat16.
+    reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
+    if not _int8_masters_fit_on_device(bases, device, reserve = reserve):
         print(
             f"Unsloth: {tokens} tokens per micro-batch is below the int8 LoRA floor ({floor}), but the 16-bit "
-            "weights no longer fit on the GPU; keeping the int8 base."
+            "weights plus the first step's memory do not fit on the GPU; keeping the int8 base."
         )
         return "int8"
-    restore_fp8_lora_for_inference(model)
+    dtype = getattr(getattr(bases[0], "weight", None), "dtype", None)
+    try:
+        moved = _int8_masters_to_device(bases)
+    except torch.cuda.OutOfMemoryError as error:
+        # Rolled back: every layer is int8 again with its master in host RAM, as before the attempt.
+        print(
+            f"Unsloth: moving the 16-bit weights back to the GPU ran out of memory ({error}); "
+            "keeping the int8 LoRA base."
+        )
+        return "int8"
+    try:
+        restore_fp8_lora_for_inference(model)
+    except BaseException:
+        _int8_masters_back_to_host(moved)
+        raise
     for module in model.modules():
         module.__dict__.pop("_unsloth_fused_lora_forward", None)
     # enable_fp8_lora (for_training) must not convert it again.
     owner.__dict__["_unsloth_int8_lora_auto_small_batch"] = tokens
-    try:
-        model._unsloth_int8_lora_auto = False
-    except Exception:
-        pass
+    for target in (model, owner):
+        try:
+            target._unsloth_int8_lora_auto = False
+        except Exception:
+            pass
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     _record_engagement(model, INT8_LORA_RECIPE, 0, detail = {"skipped": "small micro-batch"})
+    name, short = ("float16", "fp16") if dtype == torch.float16 else ("bfloat16", "bf16")
     print(
         f"Unsloth: {tokens} tokens per micro-batch is below {floor} (hidden size {hidden}), where the int8 LoRA "
-        "base was measured slower than bfloat16; training this run in bfloat16. Larger batches (or packing) "
+        f"base was measured slower than {name}; training this run in {name}. Larger batches (or packing) "
         "keep int8; UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS=0 keeps int8 at any batch."
     )
-    return "bf16"
+    return short
 
 
 def int8_lora_auto_expected(
@@ -2147,7 +2224,8 @@ def enable_fp8_lora(
     if recipe is None:
         return []
     int8 = is_int8_lora_recipe(recipe)
-    if int8 and _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch"):
+    small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
+    if int8 and small_batch is not None:
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
     fp8_kernels = _load_fp8_lora_kernels()
