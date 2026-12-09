@@ -558,3 +558,131 @@ def test_expired_cuts_do_not_pile_up(persisted, monkeypatch):
     cut_thought.mark("thread-c", "a new thought")
 
     assert set(cut_thought._pending) == {"thread-c"} and not cut_thought._taken
+
+
+from test_sf_client_tools_passthrough import _collect_sse, _install, _LoopBackend, _Request  # noqa: E402
+
+
+class _MlxBackend(_LoopBackend):
+    def __init__(self, responder, **kwargs):
+        super().__init__(responder, **kwargs)
+        self.models["sf-model"]["is_mlx"] = True
+        self.fits: list = []
+
+    def compact_chat_context(self, messages, **kwargs):
+        self.fits.append(kwargs)
+        return {
+            "messages": list(messages),
+            "system_prompt": kwargs.get("system_prompt"),
+            "events": [],
+        }
+
+
+def _mlx_chat(
+    monkeypatch,
+    backend,
+    payload,
+    studio_tools = None,
+    tools_on = None,
+):
+    import asyncio
+
+    import routes.inference as inf
+
+    _install(monkeypatch, backend, supports_reasoning = True)
+    if studio_tools is not None:
+        on = bool(studio_tools) if tools_on is None else tools_on
+        monkeypatch.setattr(inf, "_effective_enable_tools", lambda payload: on)
+
+        async def select(*_a, **_k):
+            return studio_tools
+
+        monkeypatch.setattr(inf, "_select_request_tools", select)
+    response = asyncio.run(
+        inf.openai_chat_completions(payload, request = _Request(), current_subject = "u")
+    )
+    if payload.stream:
+        _collect_sse(response)
+
+
+_SEARCH = [{"type": "function", "function": {"name": "search_conversation", "parameters": {}}}]
+
+
+@pytest.mark.parametrize("tools", [None, _SEARCH], ids = ["plain", "tool-loop"])
+@pytest.mark.parametrize("stream", [False, True])
+# A length stop short of the 2_048 window is another cap (as MLX's media default).
+@pytest.mark.parametrize(
+    "max_tokens, finish, spent, answer, held",
+    [
+        (None, "length", 2_039, "", True),
+        (3_000, "length", 3_000, "", False),
+        (None, "stop", 3_000, "", False),
+        (None, "length", 1_500, "", False),
+        (None, "length", 3_000, "</think>An answer", False),
+    ],
+)
+def test_an_mlx_thought_only_the_window_cut_is_held(
+    monkeypatch, persisted, stream, max_tokens, finish, spent, answer, held, tools
+):
+    stats = {"usage": {"prompt_tokens": 9, "completion_tokens": spent}, "finish_reason": finish}
+    backend = _MlxBackend(lambda m, t: ["<think>" + _LONG_THOUGHT + answer], stats = stats)
+    payload = _request(
+        messages = [{"role": "user", "content": "Plan the migration"}], max_tokens = max_tokens
+    )
+    payload.stream = stream
+    _mlx_chat(monkeypatch, backend, payload, tools)
+    cut = cut_thought.take(THREAD)
+    assert (cut.thought if cut else None) == (_LONG_THOUGHT.strip() if held else None)
+
+
+_RUN_SEARCH = '<think>Checking docs</think><tool_call>{"name": "search_conversation", "arguments": {}}</tool_call>'
+
+
+@pytest.mark.parametrize(
+    "last, held",
+    [([], None), (["<think>" + _LONG_THOUGHT], _LONG_THOUGHT.strip())],
+    ids = ["empty", "cut"],
+)
+@pytest.mark.parametrize(
+    "first",
+    [_RUN_SEARCH, "<think>Let me search for that right now.</think>"],
+    ids = ["tool", "re-prompt"],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_after_a_turn_ended_only_the_last_turns_cut_thought_is_held(
+    monkeypatch, persisted, stream, first, last, held
+):
+    turns = iter([[first], last])
+    # Each turn may spend all of max_tokens; together they pass it.
+    stats = [
+        {"usage": {"prompt_tokens": 600, "completion_tokens": n}, "finish_reason": f}
+        for n, f in ((2_000, "stop"), (1_500, "length"))
+    ]
+    backend = _MlxBackend(lambda m, t: next(turns), stats = stats)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *a, **k: "found")
+    payload = _request(
+        messages = [{"role": "user", "content": "Plan"}],
+        max_tokens = 3_000,
+        permission_mode = "full",
+        nudge_tool_calls = True,
+    )
+    payload.stream = stream
+    _mlx_chat(monkeypatch, backend, payload, _SEARCH)
+    assert len(backend.calls) == 2
+    cut = cut_thought.take(THREAD)
+    assert (cut.thought if cut else None) == held
+
+
+def test_the_next_mlx_request_compacts_with_the_note_and_can_search(
+    monkeypatch, persisted, archived
+):
+    thought = _marked()
+    backend = _MlxBackend(lambda m, t: ["Done."], stats = {"finish_reason": "stop"})
+    # Tools off: only the archived thought reopens the loop for search_conversation.
+    _mlx_chat(monkeypatch, backend, _continuation(), studio_tools = _SEARCH, tools_on = False)
+
+    sent = backend.calls[-1]["messages"]
+    assert sent[-2]["role"] == "assistant" and sent[-2].get("reasoning_content") == thought
+    assert "stopped thinking" in sent[-1]["content"]
+    assert backend.fits[0]["tool_loop"] is True and backend.fits[0]["force_reset"] is True
+    assert cut_thought.take(THREAD) is None

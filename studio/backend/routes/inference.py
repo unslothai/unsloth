@@ -37138,7 +37138,11 @@ async def produce_openai_chat_completions(
             raise _reject(exc.status_code, exc.detail)
         _pre_parsed = None
 
-    _cut_recovery = await asyncio.to_thread(_recover_cut_thought, payload) if using_gguf else None
+    _cut_recovery = (
+        await asyncio.to_thread(_recover_cut_thought, payload)
+        if using_gguf or model_info.get("is_mlx")
+        else None
+    )
     if _cut_recovery is not None:
         # The recovery rewrote the messages an auto-switch may already have parsed.
         _pre_parsed = None
@@ -39368,7 +39372,11 @@ async def produce_openai_chat_completions(
         _sf_fit_overflow is not None
         and not (_sf_tools_on or _sf_mcp_allowed)
         and _sf_recall_loop_usable
-        and _checkpoint_recall_may_enable_tools(payload)
+        and (
+            _checkpoint_recall_may_enable_tools(payload)
+            # The cut thought is archived, so the note's search_conversation is there to call.
+            or (_cut_recovery is not None and _cut_recovery[1])
+        )
     )
 
     # Some named templates expose reasoning only in their tool_use branch.
@@ -39489,10 +39497,50 @@ async def produce_openai_chat_completions(
     # Only the first turn continues and prefills nothing; later tool-loop turns prefill as usual.
     _sf_continue = _continue_final_message(payload, thought = bool(_sf_model_info.get("is_mlx")))
     _sf_resumes_thought = _sf_continue and not _continue_final_message(payload)
+    _sf_resumed_reasoning = (
+        _sf_resumes_thought and getattr(payload.messages[-1], "reasoning_content", None) or ""
+    )
     _sf_continued_turn = [_sf_continue]
 
     _sf_single_block = _response_format_constrains_decoding(payload)
     _sf_text_tally = [0, 0]
+    # Turns end at the loop's blank status. ends: since the text; first: the text predates them all.
+    _sf_reply = {"reasoning": "", "visible": "", "ends": 0, "turns": 0, "first": True, "card": None}
+
+    def _sf_turn_ended() -> None:
+        _sf_reply["ends"] += 1
+        _sf_reply["turns"] += 1
+
+    def _sf_mark_cut_thought(reasoning: str, visible: str, stats, cancelled: bool) -> None:
+        """Hold an MLX thought the window cut, with no answer, whole (the parent has no MLX tokenizer)."""
+        usage = (stats or {}).get("usage") or {}
+        spent = (stats or {}).get("turn_completion_tokens") or usage.get("completion_tokens") or 0
+        window = _positive_int_or_none(_sf_model_info.get("context_length"))
+        thought = (_sf_resumed_reasoning if _sf_reply["first"] else "") + reasoning
+        if (
+            not _sf_model_info.get("is_mlx")
+            # Once per thread: a recovery whose own thought is cut ends as before.
+            or _cut_recovery is not None
+            or _wants_multiple_choices(payload)
+            # Loop text closes on one boundary: more means a later turn ran, none the loop's own notice.
+            or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
+            # Its turn opened a render_html card: the window cut a call, not a thought.
+            or _sf_reply["card"] == _sf_reply["turns"] - _sf_reply["ends"]
+            or cancelled
+            or not _cut_thought_recoverable(payload)
+            or (stats or {}).get("finish_reason") != "length"
+            or not thought.strip()
+            or visible.strip()
+            # The caller's Max Tokens or MLX's default media cap stopped it, not the window.
+            or 0 < (effective_max_tokens or 0) <= spent
+            or not window
+            or (usage.get("prompt_tokens") or 0) + spent < window
+        ):
+            return
+        from core.inference import cut_thought
+
+        if cut_thought.mark(payload.thread_id, thought):
+            logger.info("MLX thought cut by the context window; the thread's next request compacts")
 
     def _new_sf_reasoning_extractor(think_provenance = None):
         prefilled = _sf_reasoning_prefilled
@@ -39501,6 +39549,7 @@ async def produce_openai_chat_completions(
             prefilled = _sf_resumes_thought
         return _TallyingReasoningExtractor(
             _sf_text_tally,
+            reply = _sf_reply,
             parse_think_markers = _sf_parse_think,
             reasoning_prefilled = prefilled,
             single_block = _sf_single_block,
@@ -39911,6 +39960,7 @@ async def produce_openai_chat_completions(
                                 yield _c
                             prev_text = ""
                             reasoning_extractor = _new_sf_reasoning_extractor()
+                            _sf_turn_ended()
                         if _ui_events:
                             status_data = json.dumps(
                                 {
@@ -39943,6 +39993,8 @@ async def produce_openai_chat_completions(
                             prev_text = ""
                             reasoning_extractor = _new_sf_reasoning_extractor()
                             approval_flush_pending = bool(event.get("awaiting_confirmation"))
+                            if (event.get("provenance") or {}).get("provisional"):
+                                _sf_reply["card"] = _sf_reply["turns"]
                         if _ui_events:
                             yield f"data: {json.dumps(event)}\n\n"
                         elif _drop_keepalive.due():
@@ -40000,6 +40052,10 @@ async def produce_openai_chat_completions(
                 _sf_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
                 if _sf_client_calls and not cancel_event.is_set():
                     _sf_finish = "tool_calls"
+                else:
+                    _sf_mark_cut_thought(
+                        _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
+                    )
                 yield _chat_final_chunk(completion_id, created, model_name, _sf_finish)
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _sf_finish)
@@ -40120,11 +40176,14 @@ async def produce_openai_chat_completions(
                         raw_text = event.get("text", "")
                         prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled
                         pending = (raw_text, prefilled)
+                        _sf_reply.update(ends = 0, first = _sf_reply["turns"] == 0)
                     # A provisional card opens mid-turn, so it ends no pass.
                     elif (
                         _event_type == "tool_start"
                         and not (event.get("provenance") or {}).get("provisional")
                     ) or (_event_type == "status" and not event.get("text")):
+                        if _event_type == "status":
+                            _sf_turn_ended()
                         continued = False
                         _tally_pass()
                         pending = None
@@ -40169,6 +40228,8 @@ async def produce_openai_chat_completions(
             if client_calls and not cancel_event.is_set():
                 # A pure tool-call turn carries content=null, as OpenAI sends it.
                 _sf_msg_kwargs = {"content": _visible_text or None, "tool_calls": client_calls}
+            else:
+                _sf_mark_cut_thought(_reasoning_text, _visible_text, _stats, cancel_event.is_set())
             if _reasoning_text:
                 _sf_msg_kwargs["reasoning_content"] = _reasoning_text
             _sf_usage = _with_reasoning_estimate((_stats or {}).get("usage") or {}, *_sf_text_tally)
@@ -40764,6 +40825,9 @@ async def produce_openai_chat_completions(
                 # Truncation wins over a healed call so the client still sees the cut.
                 if healer is not None and not _cancelled and healer.healed and _finish != "length":
                     _finish = "tool_calls"
+                _sf_mark_cut_thought(
+                    _sf_reply["reasoning"], _sf_reply["visible"], _stats, _cancelled
+                )
                 yield _chat_final_chunk(completion_id, created, model_name, _finish)
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _finish)
@@ -40986,6 +41050,9 @@ async def produce_openai_chat_completions(
                     "stop"
                     if cancel_event.is_set() and choice_index not in _produced
                     else _stats_finish_reason(stats_holder.get("stats"))
+                )
+                _sf_mark_cut_thought(
+                    _reasoning_text, _visible_text, stats_holder.get("stats"), cancel_event.is_set()
                 )
                 if _sf_heal:
                     # Truncation wins: a call open at the cut stays text and the reason stays 'length'.
@@ -45084,12 +45151,21 @@ class _ResponsesReasoningExtractor:
 
 class _TallyingReasoningExtractor(_ResponsesReasoningExtractor):
     def __init__(self, tally: list, **kwargs) -> None:
+        self._reply = kwargs.pop("reply", None)
         super().__init__(**kwargs)
         self._tally = tally
+        self._replied = False
 
     def _count(self, split: tuple[str, str]) -> tuple[str, str]:
         self._tally[0] += len(split[0])
         self._tally[1] += len(split[1])
+        if self._reply is not None and any(split):
+            if not self._replied:
+                self._replied = True
+                self._reply.update(reasoning = "", visible = "", first = not self._reply.get("turns"))
+            self._reply["ends"] = 0
+            self._reply["reasoning"] += split[0]
+            self._reply["visible"] += split[1]
         return split
 
     def feed(

@@ -385,6 +385,8 @@ def _summed_tool_loop_stats(total, turn):
         usage["completion_tokens_details"] = details
     summed = dict(turn)
     summed["usage"] = usage
+    # Each turn has the caller's whole max_tokens, so only the last turn's count says it bound.
+    summed["turn_completion_tokens"] = (turn.get("usage") or {}).get("completion_tokens") or 0
     timings = dict(turn.get("timings") or {})
     prior = total.get("timings") or {}
     # Folded unconditionally as in llama.cpp, so a turn with no timings keeps the running totals.
