@@ -507,6 +507,14 @@ def test_a_result_that_cannot_be_counted_gets_the_compaction_it_was_priced_again
     assert kept == [False, False, False, False]
 
 
+def test_a_rescue_that_wins_no_room_still_compacts_every_call(monkeypatch):
+    """Compacted as before the deferral, not left over the line for the next fit."""
+    received, kept = _starved_run(monkeypatch, _thread_with_completed_calls(4), "ok", limit = 100)
+
+    assert received == [0], received
+    assert kept == [False, False, False, False]
+
+
 def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
     """Compaction rebuilds the batch's message; later calls must join the live one, or their results are sent without them."""
 

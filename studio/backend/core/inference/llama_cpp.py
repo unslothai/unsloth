@@ -50834,11 +50834,12 @@ class LlamaCppBackend:
                                                     _spent_every,
                                                 )
                                                 _result_budget = _rescued
-                                                _rescue_ceiling[0] = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    _result_max_tokens,
-                                                    _pending_args,
-                                                )
+                                            # Armed even when no room is won, so the calls still compact rather than the next fit dropping turns.
+                                            _rescue_ceiling[0] = tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _pending_args,
+                                            )
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
