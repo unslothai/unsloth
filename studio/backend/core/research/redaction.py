@@ -165,6 +165,8 @@ _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 # curl -u / --user / --proxy-user / -U take "user:password".
 _CURL_USER = re.compile(r"(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S")
+# A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
+_HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
@@ -172,14 +174,14 @@ _QUERY_URL_SPACED_USERNAME = re.compile(
     re.I,
 )
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*(?:,[\w.-]+:\d+)*[,.;:)]?["'”’]?\s)"""
+    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*(?:,[\w.-]+(?::\d+)?)*[,.;:)]?["'”’]?\s)"""
     rf"(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
     re.I,
 )
 # Any whitespace in userinfo (username or a port-like first password word); refused next to quotes
 # or other ambiguous syntax.
 _QUERY_URL_SPACED_ANY = re.compile(
-    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?!\[)(?![\w.-]+:\d+(?:,[\w.-]+:\d+)+\s)"
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?!\[)(?![\w.-]+:\d+(?:,[\w.-]+(?::\d+)?)+\s)"
     rf"(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@",
     re.I,
 )
@@ -465,7 +467,11 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
 
 
 def _chat_query_holds_credential(query: str) -> bool:
-    if _CURL_USER.search(query):
+    if _CURL_USER.search(query) or any(
+        # Authorization values are judged by the header pass, which keeps a bare scheme.
+        _credential_label(name) and not name.lower().endswith("authorization")
+        for name in _HAR_HEADER_NAME.findall(query)
+    ):
         return True
     # HAR entries are compared in name-first order, so member order alone never refuses.
     query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
