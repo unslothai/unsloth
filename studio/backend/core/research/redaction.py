@@ -200,8 +200,14 @@ _SUBSCRIPT_LABEL = re.compile(
 )
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
 _CLI_SECRET_OPTION = re.compile(
-    r"(?i)(?:^|\s)--?(?:api[-_]?key|token|(?:[a-z]+[-_])?(?:password|passwd)|secret|client[-_]?secret"
+    r"(?i)(?:^|\s)--?(api[-_]?key|token|(?:[a-z]+[-_])?(?:password|passwd)|secret|client[-_]?secret"
     r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"-][^\s'\"]*)"
+)
+# Words that follow an option name in a question about it, not a value.
+_CLI_PROSE_VALUES = frozenset(
+    "option options flag flags argument arguments parameter parameters prompt field value "
+    "usage example examples is not and or the to for in with without does doesnt required "
+    "missing stdin file env variable".split()
 )
 # HTTP(S)_PROXY=user:password@host needs no scheme.
 _PROXY_ENV_USERINFO = re.compile(r"(?i)\b\w*_proxy\s*=\s*['\"]?(?:\w+://)?[^\s:@/'\"]*:[^\s@'\"]+@")
@@ -541,8 +547,13 @@ def _chat_query_holds_credential(query: str) -> bool:
         _CURL_USER.search(query)
         or _PROXY_ENV_USERINFO.search(query)
         or any(
-            _CREDENTIAL_SHAPE.match(value.strip("\"'"))
-            for value in _CLI_SECRET_OPTION.findall(query)
+            # A password can be any word ("opensesame"); keys and tokens must look like keys.
+            (
+                option.lower().endswith(("password", "passwd"))
+                and value.strip("\"'").lower() not in _CLI_PROSE_VALUES
+            )
+            or _CREDENTIAL_SHAPE.match(value.strip("\"'"))
+            for option, value in _CLI_SECRET_OPTION.findall(query)
             # Only a whole $VAR / ${VAR} / %VAR% reference is exempt; single quotes keep "$" literal.
             if value.startswith("'") or not _VARIABLE_REFERENCE.fullmatch(value.strip('"'))
         )
