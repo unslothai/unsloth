@@ -81,7 +81,6 @@ import { type GgufVariantDetail, deleteCachedModel } from "../inventory";
 import { formatBytes } from "../lib/format";
 import {
   isStrataPleTable,
-  STRATA_PLE_DESCRIPTION,
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
 } from "../lib/gguf-filename";
@@ -1427,7 +1426,6 @@ export function GgufDownloadCard({
           />
         )}
       </DownloadCard>
-      {pleTable && <p className="px-1 text-xs text-muted-foreground">{STRATA_PLE_DESCRIPTION}</p>}
       {assets.dialog}
       {selected?.downloaded && showMemoryBar ? (
         <ModelMemoryBarFor

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStrataPleTable, STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
+import { isStrataPleTable } from "@/features/hub/lib/gguf-filename";
 import { AdvancedGpuSlider } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
@@ -5064,9 +5064,7 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {pleTable ? (
-            <p className="text-xs text-muted-foreground">{STRATA_PLE_DESCRIPTION}</p>
-          ) : (
+          {!pleTable && (
             <Button
               variant="dark"
               type="button"

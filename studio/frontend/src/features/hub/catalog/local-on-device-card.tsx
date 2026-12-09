@@ -50,7 +50,6 @@ import type { HubModelRunSelection } from "../lib/model-run-selection";
 
 import {
   isStrataPleTable,
-  STRATA_PLE_DESCRIPTION,
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
 } from "../lib/gguf-filename";
@@ -807,7 +806,6 @@ export function LocalOnDeviceCard({
             />
           )}
         </div>
-        {pleTable && <p className="px-3 py-1 text-xs text-muted-foreground">{STRATA_PLE_DESCRIPTION}</p>}
         {/* Render the full-width memory bar below the horizontal card row so it
             does not compete with row controls for width. */}
         {/* A direct .gguf path skips variant selection, so selectedQuant is null.
