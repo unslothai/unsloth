@@ -248,6 +248,16 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     # int8 stays off below MIN_HIDDEN (unsloth/Qwen3-0.6B-FP8): keep its 16-bit copy.
     fp8_repo["hidden"] = 1024
     assert not keep("unsloth/Qwen3-0.6B-FP8", "unsloth/Qwen3-0.6B")
+    # On an AMD GPU the floor is wider (ROCM_MIN_HIDDEN): Qwen3-1.7B (2048) keeps its 16-bit copy there.
+    from unsloth.kernels import int8_lora as i8
+
+    fp8_repo["hidden"] = 2048
+    monkeypatch.setattr(i8, "MIN_HIDDEN", 2048)
+    monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 2560)
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
+    assert not keep("unsloth/Qwen3-1.7B-FP8", "unsloth/Qwen3-1.7B")
+    monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
+    assert keep("unsloth/Qwen3-1.7B-FP8", "unsloth/Qwen3-1.7B")
     fp8_repo["hidden"] = 4096
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.bfloat16)
     # The probe honours an offline load and its cache folder.
@@ -271,13 +281,31 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert keep(
         "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = loader_utils.UNSLOTH_DEVICE_MAP
     )
-    # The capability is read on the GPU the model loads to, not the current device.
+    # The capability is read on the GPU the model loads to (cuda:0 is current here).
     monkeypatch.setattr(
-        torch.cuda, "get_device_capability", lambda index = None: (12, 0) if index == 0 else (8, 6)
+        torch.cuda,
+        "get_device_capability",
+        lambda index = None: (12, 0) if index in (0, None) else (8, 6),
     )
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
+    # An sm_80 current GPU with an sm_90 target: transformers would refuse the FP8 checkpoint on the current one.
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda index = None: (9, 0) if index == 1 else (8, 0)
+    )
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_capability",
+        lambda index = None: (12, 0) if index in (0, None) else (8, 6),
+    )
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = "cuda:1")
+    # Without a host master the FP8 base is not converted (it would be rebuilt from FP8): load the 16-bit copy.
+    from unsloth.kernels import fp8_lora
+
+    monkeypatch.setattr(fp8_lora, "offload_supported", lambda: False)
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
+    monkeypatch.setattr(fp8_lora, "offload_supported", lambda: True)
     monkeypatch.setenv("UNSLOTH_USE_MODELSCOPE", "1")
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
 

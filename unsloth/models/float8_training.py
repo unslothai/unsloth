@@ -849,11 +849,13 @@ def int8_lora_auto_expected(
     qat_scheme = None,
     fast_inference = False,
     device = None,
+    explicit = False,
 ) -> bool:
-    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load."""
+    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load.
+    explicit: float8_training = 'int8_lora' was passed, read like UNSLOTH_LORA_BASE_INT8=1."""
     import os
     try:
-        if int8_lora_disabled():
+        if not explicit and int8_lora_disabled():
             return False
         if full_finetuning or qat_scheme is not None or fast_inference:
             return False
@@ -861,8 +863,10 @@ def int8_lora_auto_expected(
         if _parallel_layout_requested():
             return False
         index = torch.cuda.current_device() if device is None else int(device)
-        if int8_lora_requested():
-            gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+        if explicit or int8_lora_requested():
+            gpu = _precision.gpu_class(
+                tuple(torch.cuda.get_device_capability(index)), hip = _is_rocm_torch(torch)
+            )
             return int8_lora_unavailable(gpu, device = torch.device("cuda", index)) is None
         if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return False
@@ -884,10 +888,51 @@ def int8_lora_auto_expected(
         return False
 
 
+def _cuda_index(device) -> Optional[int]:
+    """An int, 'cuda:1' or torch.device -> its CUDA index (the current one when it names none)."""
+    if isinstance(device, int) and not isinstance(device, bool):
+        return device
+    device = torch.device(device)
+    if device.type != "cuda":
+        raise _precision.PrecisionRefused(f"Unsloth: {device} is not a CUDA or ROCm GPU.")
+    if device.index is not None:
+        return device.index
+    return torch.cuda.current_device() if torch.cuda.is_available() else None
+
+
+def _target_cuda_index(device_map):
+    """The CUDA index a single-GPU load lands on, else None (unknown, CPU or split: the current GPU decides)."""
+    try:
+        if not torch.cuda.is_available():
+            return None
+        from .loader_utils import (
+            _infer_distributed_ranks,
+            _infer_local_rank,
+            _int8_target_cuda_index,
+            is_automatic_device_map,
+        )
+
+        # Under torchrun an automatic map lands on the local rank's GPU (prepare_device_map, run later).
+        if is_automatic_device_map(device_map):
+            rank, world_size = _infer_distributed_ranks()
+            if (world_size or 1) > 1 or (rank is not None and rank > 0):
+                return int(_infer_local_rank(rank))
+            # Mixed AMD hosts: max_memory may move an automatic map off the current GPU; check after the load.
+            if _is_rocm_torch(torch) and torch.cuda.device_count() > 1:
+                return None
+        return _int8_target_cuda_index(device_map)
+    except Exception:
+        return None
+
+
 def int8_lora_unavailable(gpu = "current", device = None):
     """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
     if gpu == "current":
-        gpu = _precision.current_gpu_class()
+        gpu = (
+            _precision.current_gpu_class(device)
+            if device is not None
+            else _precision.current_gpu_class()
+        )
     if gpu is None:
         return "no CUDA GPU is visible"
     gate = _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu)
@@ -1159,11 +1204,17 @@ def int8_lora_from_env(
             why = "the base is loaded quantized (load_in_4bit / 8bit / fp8, or a packed GGUF / MXFP4 base)"
         elif kind == "float32":
             why = "the int8 base needs bf16 / fp16 activations, the model loaded in float32"
-    why = why or int8_lora_unavailable()
+    # The GPU the model loaded on, not the current one.
+    device = _single_cuda_device(model) if why is None else None
+    gpu = (
+        _precision.current_gpu_class(device)
+        if device is not None
+        else _precision.current_gpu_class()
+    )
+    why = why or int8_lora_unavailable(gpu, device = device)
     if why is not None:
         print(f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here ({why}).")
         return None
-    gpu = _precision.current_gpu_class()
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status == "unprobed":
         print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
     return INT8_LORA_RECIPE
@@ -1182,11 +1233,19 @@ def resolve_fp8_lora(
     load_in_fp8 = False,
     qat_scheme = None,
     gpu = "current",
+    device = None,
+    quiet = False,
 ):
     """`float8_training` with LoRA / QLoRA -> FP8_LORA_RECIPE or None; refuses (PrecisionRefused, a ValueError)
-    before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads the CUDA device."""
+    before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads `device` (the CUDA index
+    the model loads to, see _target_cuda_index), else the current CUDA device."""
     if float8_training is None or float8_training is False:
         return None
+    deferred = gpu == "current" and device is None
+    if device is not None:
+        device = _cuda_index(device)
+    if gpu == "current" and device is not None:
+        gpu = _precision.current_gpu_class(device)
     refused = _precision.PrecisionRefused
     if isinstance(float8_training, str) and float8_training.strip().lower() in _INT8_LORA_NAMES:
         return _resolve_int8_lora(
@@ -1196,6 +1255,9 @@ def resolve_fp8_lora(
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
             gpu = gpu,
+            device = device,
+            quiet = quiet,
+            deferred = deferred,
         )
     if float8_training is True:
         explicit = False
@@ -1234,12 +1296,23 @@ def resolve_fp8_lora(
             f"bfloat16 LoRA on {gpu} ({gate.status}), so it is not enabled by name there. Pass "
             "float8_training = 'fp8_lora' to run the fp8 frozen base anyway."
         )
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: fp8 LoRA has not been tested on {gpu}; running it as requested.")
     return recipe
 
 
-def _resolve_int8_lora(*, dtype, load_in_4bit, load_in_8bit, load_in_fp8, qat_scheme, gpu):
+def _resolve_int8_lora(
+    *,
+    dtype,
+    load_in_4bit,
+    load_in_8bit,
+    load_in_fp8,
+    qat_scheme,
+    gpu,
+    device = None,
+    quiet = False,
+    deferred = False,
+):
     refused = _precision.PrecisionRefused
     if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
         raise refused(
@@ -1258,13 +1331,51 @@ def _resolve_int8_lora(*, dtype, load_in_4bit, load_in_8bit, load_in_fp8, qat_sc
         )
     from ..kernels import int8_lora
 
-    why = int8_lora.int8_lora_supported(torch.device("cuda"))
+    if device is None and deferred and _is_rocm_torch(torch) and torch.cuda.device_count() > 1:
+        # Target GPU unknown until the map resolves (check_int8_lora_model_gpus): any visible GPU that can run it.
+        for index in range(torch.cuda.device_count()):
+            if int8_lora._device_refusal(torch.device("cuda", index)) is None:
+                device, gpu = index, _precision.current_gpu_class(index)
+                break
+    why = int8_lora.int8_lora_supported(
+        torch.device("cuda", device) if device is not None else torch.device("cuda")
+    )
     if why is not None:
         raise refused(f"Unsloth: the int8 LoRA base cannot run here: {why}.")
     gate = _check_precision_recipe(INT8_LORA_RECIPE, gpu = gpu, input_dtype = dtype, mode = "lora")
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
     return INT8_LORA_RECIPE
+
+
+def _model_cuda_indices(model):
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict) and device_map:
+        indices = set()
+        for value in device_map.values():
+            if isinstance(value, int) and not isinstance(value, bool):
+                indices.add(value)
+            elif str(value).startswith("cuda"):
+                device = torch.device(str(value))
+                indices.add(
+                    device.index if device.index is not None else torch.cuda.current_device()
+                )
+        return indices
+    return {p.device.index for p in model.parameters() if p.device.type == "cuda"}
+
+
+def check_int8_lora_model_gpus(model, recipe):
+    """Explicit int8 request on ROCm: refuse once loaded when no GPU the model landed on can run the int8 base."""
+    if model is None or not is_int8_lora_recipe(recipe) or not _is_rocm_torch(torch):
+        return
+    from ..kernels import int8_lora
+
+    indices = _model_cuda_indices(model)
+    refusals = [int8_lora._device_refusal(torch.device("cuda", i)) for i in sorted(indices)]
+    if refusals and all(why is not None for why in refusals):
+        raise _precision.PrecisionRefused(
+            f"Unsloth: the int8 LoRA base cannot run on the GPUs the model loaded to: {refusals[0]}."
+        )
 
 
 def fp8_lora_recipe_for(gpu):
@@ -1855,14 +1966,21 @@ def enable_fp8_lora(
     converted, skipped = [], {}
     if int8:
         hidden = _model_hidden_size(model)
-        if hidden is not None and hidden < kernels.MIN_HIDDEN:
+        device = next((p.device for p in model.parameters() if p.is_cuda), None)
+        floor = kernels.min_hidden(device)
+        if hidden is not None and hidden < floor:
+            knob = (
+                "UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN"
+                if device is not None and _is_rocm_torch(torch)
+                else "UNSLOTH_INT8_LORA_MIN_HIDDEN"
+            )
             print(
-                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {kernels.MIN_HIDDEN}, where it "
-                "was measured slower than bfloat16); training stays in 16 bit. UNSLOTH_INT8_LORA_MIN_HIDDEN=0 forces it."
+                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {floor}, where it "
+                f"was measured slower than bfloat16); training stays in 16 bit. {knob}=0 forces it."
             )
             _fp8_checkpoint_to_16bit(model)
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
-            _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
+            _require_engagement(recipe, 0, f"hidden size {hidden} below {floor}")
             return []
     tower_skips = _int8_tower_skips(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None
@@ -1892,10 +2010,15 @@ def enable_fp8_lora(
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
-            if device.type != "cuda" or _is_rocm_torch(torch):
+            if device.type != "cuda":
                 why = f"weight on {device}"
             elif int8:
+                # The int8 kernels' own gate: AMD RDNA4 (gfx12) runs them, other AMD GPUs are refused there.
                 why = kernels._device_refusal(device)
+            elif _is_rocm_torch(torch):
+                gpu = _precision.gpu_class(torch.cuda.get_device_capability(device), hip = True)
+                if _precision.get_recipe(recipe).gate(gpu).status == "refused":
+                    why = f"weight on {device} ({gpu}: fp8 LoRA is refused there)"
             elif torch.cuda.get_device_capability(device) < (8, 9):
                 why = "compute capability below 8.9"
         if why is None and id(base) in swapped:
