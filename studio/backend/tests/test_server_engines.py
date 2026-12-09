@@ -1228,7 +1228,7 @@ def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
     )
     saved = tmp_path / "location A" / "hub" / ".unsloth-strata"
     (saved / "models").mkdir(parents = True)
-    settings = tmp_path / "engines" / "strata" / "config" / "strata" / "settings.json"
+    settings = tmp_path / "engines/strata/env-1234/config/strata/settings.json"
     settings.parent.mkdir(parents = True)
     settings.write_text(json.dumps({"data_dir": str(saved)}), encoding = "utf-8")
     monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")

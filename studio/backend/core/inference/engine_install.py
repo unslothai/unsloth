@@ -2033,8 +2033,9 @@ def cancel_install(engine: str) -> dict:
     return status(engine)
 
 
-def _strata_cache_data(env_path: Path) -> set[Path]:
-    """Strata's catalog links and prepared files kept beside an HF cache, current or saved."""
+def _strata_cache_data(root: Path) -> set[Path]:
+    """Strata's catalog links and prepared files kept beside an HF cache, current or saved
+    by any of the engine's environments."""
     from .engine_strata import STRATA_CACHE_DIR, _saved_data_dir
     from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -2042,10 +2043,11 @@ def _strata_cache_data(env_path: Path) -> set[Path]:
     if os.environ.get("HF_HUB_CACHE"):
         caches.add(Path(os.environ["HF_HUB_CACHE"]))
     dirs = {Path(cache) / STRATA_CACHE_DIR for cache in caches}
-    saved = _saved_data_dir(env_path)
-    # Only a directory Studio created; never a data dir the user picked in Strata.
-    if saved is not None and saved.name == STRATA_CACHE_DIR:
-        dirs.add(saved)
+    for env_path in (root, *root.glob("env-*")):
+        saved = _saved_data_dir(env_path)
+        # Only a directory Studio created; never a data dir the user picked in Strata.
+        if saved is not None and saved.name == STRATA_CACHE_DIR:
+            dirs.add(saved)
     return dirs
 
 
