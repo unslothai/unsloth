@@ -896,7 +896,9 @@ def _case_train(
         from torch.profiler import ProfilerActivity, profile
         with profile(activities = [ProfilerActivity.CPU]) as prof:
             trainer.train()
-        exchanges = sum(1 for e in prof.events() if e.name.endswith(":all_to_all"))  # gloo / nccl / xccl
+        exchanges = sum(
+            1 for e in prof.events() if e.name.endswith(":all_to_all")
+        )  # gloo / nccl / xccl
     else:
         trainer.train()
     compile_used = compile_counters.since(before)
@@ -972,7 +974,9 @@ def _case_train(
         "compile": compile_used,
         "moe_calls": None if moe_calls is None else dict(moe_calls),
         "moe_backend": _selected_moe_backend(),
-        "device_name": torch.get_device_module(device).get_device_name() if device != "cpu" else "cpu",
+        "device_name": torch.get_device_module(device).get_device_name()
+        if device != "cpu"
+        else "cpu",
         "dist_backend": dist.get_backend() if dist.is_initialized() else None,
         "gc": dict(gc_stats),
         "memory": __import__("unsloth.parallel_capabilities", fromlist = ["x"])._memory(
