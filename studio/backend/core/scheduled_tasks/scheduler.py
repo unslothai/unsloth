@@ -869,7 +869,6 @@ async def generate_answer(
                 await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
             except TimeoutError:
                 raise RunFailed("timeout") from None
-            # Admission is progress, as `: admission-done` is on the stream.
             stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
@@ -908,7 +907,6 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    # Streamed so its chunks show progress.
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],

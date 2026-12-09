@@ -1246,7 +1246,6 @@ def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     assert answer == Answer(content = "Dawn light.", reasoning = "Short.", model = "gemma-3")
     payload = producer.payload
     assert "model" not in payload.model_fields_set
-    # Streamed as Chat streams it, so the run can see the model is still working.
     assert payload.stream is True
     assert payload.tool_choice == "none" and payload.enabled_tools == []
     assert payload.cancel_id == "run-1"
@@ -2641,9 +2640,7 @@ def test_a_run_that_never_answers_is_stopped(monkeypatch):
 
 
 def _local_stream(*parts, pause = 0.0):
-    """A local model's reply stream: bytes as sent, with a pause before each."""
     from fastapi.responses import StreamingResponse
-
     async def chunks():
         for part in parts:
             await asyncio.sleep(pause)
@@ -2658,7 +2655,6 @@ def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
 
 
 def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
-    # Each step comes within the limit, but together they take far longer than it.
     monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
     stream = _local_stream(
         ": prefill-progress\n\n",
@@ -2676,12 +2672,10 @@ def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
     answer = generate(monkeypatch, producer)
 
     assert answer.content == "Server is fine."
-    # The collected reply keeps the name the stream gave the model, as a non-streamed reply did.
     assert answer.model == "Qwen4-35B-A3B-GGUF"
 
 
 def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
-    # A local stream carries thinking as a leading <think> block, the form Chat shows.
     stream = _local_stream(
         _delta("<think>Check the server.</think>"),
         _delta("All good."),
@@ -2696,7 +2690,6 @@ def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
 def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
-    # A wedged engine still gets keep-alives, so they must not count as progress.
     stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
     cancel_event = threading.Event()
 
