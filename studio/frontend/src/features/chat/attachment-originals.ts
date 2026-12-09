@@ -97,11 +97,9 @@ const BACKUP_ORIGINALS_MAX_BYTES = 256 * 1024 * 1024;
 
 export async function backupAttachmentOriginals(
   messages: readonly unknown[],
-  budget = BACKUP_ORIGINALS_MAX_BYTES,
 ): Promise<Record<string, string>> {
   const originals: Record<string, string> = {};
-  let remaining = Math.min(budget, BACKUP_ORIGINALS_MAX_BYTES);
-  if (remaining <= 0) return originals;
+  let remaining = BACKUP_ORIGINALS_MAX_BYTES;
   for (const { messageId, attachmentId, name, original } of backupAttachments(messages)) {
     if (Object.hasOwn(originals, original.sha256)) continue;
     const entryBytes = 4 * Math.ceil(original.sizeBytes / 3) + original.sha256.length + ',"":""'.length;
