@@ -3956,7 +3956,13 @@ _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
     "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
     # FLUX.2 klein 4B (7393 MiB DiT; not the 9B), 4 steps, sliced untiled decode: RTX 4090 2349, L4 2382-2409
     "flux.2-klein": ({"default": 2560}, 7800),
+    # Z-Image(-Turbo) (11735 MiB DiT), 8 steps, sliced untiled decode: L4 1995 learned; seeded at the family's measured
+    # untiled-decode worst (2666, _MEASURED_IMAGE_PEAK_MIB), so a fresh 24 GB load keeps part of its 7.3 GiB encoder
+    "z-image": ({"default": 2666}, 12000),
 }
+# Dense bf16 families whose encoders beside the resident transformer also take the wider room (free less the 10% slack,
+# as torchao denoisers do). Z-Image-Turbo on an L4: 5141 of 7480 MiB encoder resident, peak 19.8 of 22.5 GiB.
+_DENSE_BF16_WIDE_TE_FAMILIES = frozenset({"z-image"})
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -5727,8 +5733,11 @@ def _refine_plan_from_loaded_weights(
         if (
             whole_beside
             and te_room < encoders
-            # torchao only (slack measured there); an edit's encoder cut stays sized on the flat room
-            and dense_mib is None
+            # torchao, or a bf16 family measured there (the slack's source); an edit's cut stays on the flat room
+            and (
+                dense_mib is None
+                or (dense_bf16 and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES)
+            )
             and not reference_cut
         ):
             wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
