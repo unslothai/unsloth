@@ -5460,12 +5460,18 @@ def _cpu_share(cmd):
         ("env_zero", "0", None, []),
         ("env_half", "0.5", None, ["0.5"]),
         ("env_clamped", "3", None, ["1"]),
+        ("env_nan", "nan", None, ["1"]),
         ("user_share_kept", None, ["--moe-cache-cpu-share", "0.25"], ["0.25"]),
+        ("user_env_share_kept", None, None, []),
     ],
 )
 def test_the_cache_computes_decode_misses_on_the_cpu(
     tmp_path, _moe_cache_host, monkeypatch, cell, env, extra, want
 ):
+    if cell == "user_env_share_kept":
+        monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.25")
+    else:
+        monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
     if env is None:
         monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
     else:

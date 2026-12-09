@@ -9311,20 +9311,26 @@ def _moe_cache_cpu_share_tokens(
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
     """``--moe-cache-cpu-share`` for a launch that gets ``--moe-cache-mib auto``: empty when the build lacks the
-    flag, the argv already names one, or UNSLOTH_MOE_CACHE_CPU_SHARE turns it off."""
+    flag, the argv or LLAMA_ARG_MOE_CACHE_CPU_SHARE already names one, or UNSLOTH_MOE_CACHE_CPU_SHARE turns it off."""
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
     if any(
         a == "--moe-cache-cpu-share" or str(a).startswith("--moe-cache-cpu-share=") for a in cmd
     ):
         return []
-    raw = ((os.environ if env is None else env).get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+    source_env = os.environ if env is None else env
+    # An argv value would override the user's own env share.
+    if str(source_env.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE") or "").strip():
+        return []
+    raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
     if raw in _MOE_SWITCH_OFF:
         return []
     if raw in ("", "auto") or raw in _MOE_SWITCH_ON:
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     try:
         share = float(raw)
+        if math.isnan(share):
+            raise ValueError(raw)
     except ValueError:
         logger.warning(
             "%s=%r is not a number in [0, 1]; using %s.",
