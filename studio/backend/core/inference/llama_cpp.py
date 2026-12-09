@@ -9198,6 +9198,11 @@ _MOE_CACHE_WITH_DRAFTER = True
 _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
+_MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
+_MOE_CACHE_CPU_SHARE_DEFAULT = "1"
+# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9399,6 +9404,49 @@ def _moe_cache_share_admits(
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
     )
+
+
+def _moe_cache_cpu_share_tokens(
+    cmd: Sequence[str],
+    caps: Optional[Mapping[str, Any]],
+    env: Optional[Mapping[str, str]] = None,
+    link_gbps: Optional[float] = None,
+) -> list[str]:
+    if not (caps or {}).get("supports_moe_cache_cpu_share"):
+        return []
+    if any(
+        a == "--moe-cache-cpu-share" or str(a).startswith("--moe-cache-cpu-share=") for a in cmd
+    ):
+        return []
+    source_env = os.environ if env is None else env
+    # An argv value would override the user's own env share.
+    if str(source_env.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE") or "").strip():
+        return []
+    raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return []
+    if raw in ("", "auto"):
+        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+            return []
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    elif raw in _MOE_SWITCH_ON:
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    try:
+        share = float(raw)
+        if math.isnan(share):
+            raise ValueError(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a number in [0, 1]; using %s.",
+            _MOE_CACHE_CPU_SHARE_ENV,
+            raw,
+            _MOE_CACHE_CPU_SHARE_DEFAULT,
+        )
+        share = float(_MOE_CACHE_CPU_SHARE_DEFAULT)
+    share = min(max(share, 0.0), 1.0)
+    if share <= 0.0:
+        return []
+    return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
@@ -13374,6 +13422,7 @@ class LlamaCppBackend:
                 "supports_load_mode_auto": False,
                 "supports_moe_cache": False,
                 "supports_moe_cache_auto": False,
+                "supports_moe_cache_cpu_share": False,
                 "supports_lazy_mode": False,
                 "supports_ple": False,
                 "lazy_mode_flag": None,
@@ -13449,6 +13498,7 @@ class LlamaCppBackend:
         supports_load_mode_auto = False
         supports_moe_cache = False
         supports_moe_cache_auto = False
+        supports_moe_cache_cpu_share = False
         supports_cache_ram_auto = False
         supports_lazy_mode = False
         supports_ple = False
@@ -13694,6 +13744,9 @@ class LlamaCppBackend:
                     (blocks.get("--moe-cache-mib") or "").lower(),
                 )
             )
+            supports_moe_cache_cpu_share = bool(
+                supports_moe_cache and _is_real("--moe-cache-cpu-share")
+            )
             if probe_ok:
                 lazy_mode_flag = next(
                     (f for f in ("--lazy-mode", "--tensor-read-lazy") if _is_real(f)), None
@@ -13805,6 +13858,7 @@ class LlamaCppBackend:
             "supports_load_mode_auto": supports_load_mode_auto,
             "supports_moe_cache": supports_moe_cache,
             "supports_moe_cache_auto": supports_moe_cache_auto,
+            "supports_moe_cache_cpu_share": supports_moe_cache_cpu_share,
             "supports_lazy_mode": supports_lazy_mode,
             "supports_ple": supports_ple,
             "lazy_mode_flag": lazy_mode_flag,
@@ -14131,6 +14185,40 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    @staticmethod
+    def _nvidia_max_link_gbps() -> Optional[float]:
+        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return None
+        if result.returncode != 0:
+            return None
+        best: Optional[float] = None
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+            except (IndexError, KeyError, ValueError):
+                return None
+            best = gbps if best is None else max(best, gbps)
+        return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
@@ -38937,6 +39025,15 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
+                    # Measured on NVIDIA CUDA only.
+                    _cpu_share = (
+                        _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                        )
+                        if self._mtp_draft_gpu_backend(binary) == "cuda"
+                        else []
+                    )
+                    self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
