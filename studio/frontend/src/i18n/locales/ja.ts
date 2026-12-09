@@ -3055,6 +3055,10 @@ export const ja = {
         dismissNotice: "閉じる",
         unusableDevice: "利用不可",
         unknownDevice: "不明な GPU",
+        otherVendorNote:
+          "このマシンには次の GPU もあります。インストール済みの {backend} 版 PyTorch ではこれらで学習できません。",
+        vendorDevice: "{vendor} GPU",
+        notTrainable: "学習には使用不可",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} 使用中",

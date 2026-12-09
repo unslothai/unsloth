@@ -3134,6 +3134,10 @@ export const he = {
         dismissNotice: "סגירה",
         unusableDevice: "אינו שמיש",
         unknownDevice: "GPU לא ידוע",
+        otherVendorNote:
+          "נמצאים גם במחשב הזה. PyTorch המותקן עבור {backend} לא יכול לאמן עליהם.",
+        vendorDevice: "GPU של {vendor}",
+        notTrainable: "לא לאימון",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} בשימוש",

@@ -3326,6 +3326,10 @@ export const nl = {
         dismissNotice: "Sluiten",
         unusableDevice: "onbruikbaar",
         unknownDevice: "Onbekende GPU",
+        otherVendorNote:
+          "Ook in deze machine. De geïnstalleerde {backend}-PyTorch kan hierop niet trainen.",
+        vendorDevice: "{vendor}-GPU",
+        notTrainable: "niet voor training",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} gebruikt",

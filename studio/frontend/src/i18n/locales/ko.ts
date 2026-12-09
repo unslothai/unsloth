@@ -3068,6 +3068,10 @@ export const ko = {
         dismissNotice: "닫기",
         unusableDevice: "사용 불가",
         unknownDevice: "알 수 없는 GPU",
+        otherVendorNote:
+          "이 컴퓨터에 있는 다른 GPU입니다. 설치된 {backend} PyTorch로는 이 GPU에서 학습할 수 없습니다.",
+        vendorDevice: "{vendor} GPU",
+        notTrainable: "학습용 아님",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} 사용 중",

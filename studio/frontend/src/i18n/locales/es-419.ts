@@ -3332,6 +3332,10 @@ export const es419 = {
         dismissNotice: "Descartar",
         unusableDevice: "no utilizable",
         unknownDevice: "GPU desconocida",
+        otherVendorNote:
+          "También en este equipo. El PyTorch para {backend} instalado no puede entrenar en ellas.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "no apta para entrenamiento",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} en uso",

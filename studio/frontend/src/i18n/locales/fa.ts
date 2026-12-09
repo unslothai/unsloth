@@ -3274,6 +3274,10 @@ export const fa = {
         dismissNotice: "نادیده گرفتن",
         unusableDevice: "غیرقابل استفاده",
         unknownDevice: "GPU ناشناخته",
+        otherVendorNote:
+          "همچنین روی این دستگاه. PyTorch نصب‌شده برای {backend} نمی‌تواند روی این‌ها آموزش دهد.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "نه برای آموزش",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} استفاده‌شده",

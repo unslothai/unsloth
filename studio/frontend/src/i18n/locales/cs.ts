@@ -3305,6 +3305,10 @@ export const cs = {
         dismissNotice: "Zavřít",
         unusableDevice: "nelze použít",
         unknownDevice: "Neznámé GPU",
+        otherVendorNote:
+          "Také v tomto počítači. Nainstalovaný PyTorch pro {backend} na nich nemůže trénovat.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "nelze použít k trénování",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Využito: {value}",

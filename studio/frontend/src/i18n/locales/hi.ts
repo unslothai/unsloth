@@ -3093,6 +3093,10 @@ export const hi = {
         dismissNotice: "खारिज करें",
         unusableDevice: "अनुपयोगी",
         unknownDevice: "अज्ञात GPU",
+        otherVendorNote:
+          "इस मशीन पर ये भी हैं। इंस्टॉल किया गया {backend} PyTorch इन पर ट्रेनिंग नहीं कर सकता।",
+        vendorDevice: "{vendor} GPU",
+        notTrainable: "ट्रेनिंग के लिए नहीं",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} उपयोग में",
