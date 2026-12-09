@@ -111,12 +111,16 @@ export function RlSamplesCard({
   const selectedSeqRef = useRef<number | null>(null);
   selectedSeqRef.current = selectedSeq;
 
+  // A new run starts empty; a run ending keeps what was being read.
   useEffect(() => {
     setGroups([]);
     setSelectedSeq(null);
     setLoaded(false);
     setPollError(null);
     lastSeq.current = 0;
+  }, [jobId]);
+
+  useEffect(() => {
     if (!jobId) {
       return;
     }

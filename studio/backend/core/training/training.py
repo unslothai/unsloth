@@ -3437,6 +3437,9 @@ class TrainingBackend:
                 seq = self.rl_samples[-1]["seq"] + 1 if self.rl_samples else 1
                 self.rl_samples.append(
                     {
+                        # A new run publishes its id before this list is cleared: readers
+                        # match on it, so the last run's samples never show under the new one.
+                        "job_id": self.current_job_id,
                         "seq": seq,
                         "step": event.get("step"),
                         "prompt": event.get("prompt") or "",

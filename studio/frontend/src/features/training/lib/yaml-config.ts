@@ -2,8 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  GRPO_DEFAULT_REWARDS,
+  GRPO_DEFAULT_SYSTEM_PROMPT,
   GRPO_FORMAT_WARMUP_MIN_CONTEXT,
   GRPO_FORMAT_WARMUP_STEPS,
+  GRPO_REASONING_REWARDS,
+  GRPO_REASONING_SYSTEM_PROMPT,
 } from "@/config/training";
 import {
   GRPO_VARIANTS,
@@ -192,10 +196,17 @@ const numOrNull = (v: unknown): number | null | undefined =>
   v === null ? null : isNum(v) ? v : undefined;
 
 /** Objective and RL settings from a saved YAML (no rl section = SFT; mistyped fields dropped). */
-export function parseYamlRlSettings(text: string): YamlRlSettings {
+/** `currentContext` stands in for a file that leaves the context out, which keeps the store's. */
+export function parseYamlRlSettings(
+  text: string,
+  currentContext?: number,
+): YamlRlSettings {
   const parsed = yaml.load(text) as Record<string, unknown> | null;
   const training = parsed?.training as Record<string, unknown> | undefined;
-  return parseRlSection(parsed?.rl, training?.max_seq_length);
+  return parseRlSection(
+    parsed?.rl,
+    training?.max_seq_length ?? currentContext,
+  );
 }
 
 /** A saved run's objective, `rl_settings` and `reward_specs`. */
@@ -272,11 +283,13 @@ function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
     // The backend's range: anything else would only fail at Start.
     intInRange(r.format_warmup_steps, 0, 1000) ?? undefined,
   );
-  // An omitted count gets the backend's default, not the store's 0; a written 0 stays.
+  // An omitted count gets the backend's default, not the store's 0, when the context is known
+  // to fit it; a written 0 stays.
   if (
     out.grpoReasoningFormat === true &&
     out.grpoFormatWarmupSteps === undefined &&
-    !(isNum(context) && context < GRPO_FORMAT_WARMUP_MIN_CONTEXT)
+    isNum(context) &&
+    context >= GRPO_FORMAT_WARMUP_MIN_CONTEXT
   ) {
     out.grpoFormatWarmupSteps = GRPO_FORMAT_WARMUP_STEPS;
   }
@@ -298,20 +311,29 @@ function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
     out.grpoSystemPrompt = "";
   }
   if (Array.isArray(r.rewards)) {
+    // The backend takes each reward once, so a repeated name keeps its first entry.
+    const seen = new Set<string>();
     out.grpoRewards = r.rewards.flatMap((item) => {
       const x = item as Record<string, unknown> | null;
-      return x && typeof x.name === "string" && x.name
-        ? [
-            {
-              name: x.name,
-              weight:
-                isNum(x.weight) && x.weight >= -10 && x.weight <= 10
-                  ? x.weight
-                  : 1,
-            },
-          ]
-        : [];
+      if (!x || typeof x.name !== "string" || !x.name || seen.has(x.name)) {
+        return [];
+      }
+      seen.add(x.name);
+      const weight =
+        isNum(x.weight) && x.weight >= -10 && x.weight <= 10 ? x.weight : 1;
+      return [{ name: x.name, weight }];
     });
+  }
+  // A config that names the format but not its prompt or rewards gets that format's, not
+  // whatever the store had.
+  if (out.grpoReasoningFormat !== undefined) {
+    const reasoning = out.grpoReasoningFormat;
+    out.grpoSystemPrompt ??= reasoning
+      ? GRPO_REASONING_SYSTEM_PROMPT
+      : GRPO_DEFAULT_SYSTEM_PROMPT;
+    out.grpoRewards ??= (
+      reasoning ? GRPO_REASONING_REWARDS : GRPO_DEFAULT_REWARDS
+    ).map((r) => ({ ...r }));
   }
   return out;
 }

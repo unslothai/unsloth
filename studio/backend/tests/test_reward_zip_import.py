@@ -168,3 +168,18 @@ def test_a_zip_with_too_many_entries_is_refused_before_parsing(monkeypatch):
 def test_a_zip_without_an_end_record_is_not_a_zip():
     with pytest.raises(rewards.RewardError, match = "not a valid ZIP"):
         rewards.import_reward_zip(b"PK\x03\x04 not really a zip")
+
+
+def test_a_zip_that_understates_its_entry_count_is_still_refused(monkeypatch):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+        for i in range(rewards._MAX_ZIP_ENTRIES + 1):
+            archive.writestr(f"{i}", b"")
+    data = bytearray(buf.getvalue())
+    end = data.rfind(b"PK\x05\x06")
+    data[end + 8 : end + 12] = b"\x00\x00\x00\x00"  # both entry counts claim 0
+    monkeypatch.setattr(
+        rewards.zipfile, "ZipFile", lambda *a, **k: pytest.fail("parsed the whole directory")
+    )
+    with pytest.raises(rewards.RewardError, match = "more than 2000 files"):
+        rewards.import_reward_zip(bytes(data))

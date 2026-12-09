@@ -30,6 +30,7 @@ import {
   type RuleType,
   formatScore,
   importReward,
+  rowWithReference,
   useRewardPreview,
 } from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- through the barrel, js-yaml would load at startup.
@@ -205,6 +206,8 @@ export function RewardEditorDialog({
   library,
   completion: sampleCompletion,
   referenceFor,
+  row = null,
+  mapping = null,
   onClose,
   onSaved,
 }: {
@@ -212,6 +215,9 @@ export function RewardEditorDialog({
   library: RewardRecord[];
   completion: string;
   referenceFor: (column: string) => string;
+  /** The preview row and role mapping: scored raw, as training reads the cell. */
+  row?: Record<string, unknown> | null;
+  mapping?: Record<string, string> | null;
   onClose: () => void;
   onSaved: (record: RewardRecord) => void;
 }): ReactElement {
@@ -250,8 +256,11 @@ export function RewardEditorDialog({
           weight: 1,
         },
       ],
-      // No row: this reference is what the draft compares against. Empty is missing.
-      reference: reference || null,
+      // With a row the backend reads the raw cell (as training does) unless it was edited;
+      // with none, this reference is what the draft compares against. Empty is missing.
+      reference: row ? referenceEdit : reference || null,
+      row: row && rowWithReference(row, referenceEdit, [rule.compare_to]),
+      mapping,
     },
     completion,
   );
@@ -301,7 +310,7 @@ export function RewardEditorDialog({
     }
   };
 
-  // A dirty draft only closes through Cancel, not a stray click or Escape.
+  // A dirty draft only closes through Cancel, not the corner ×, a stray click or Escape.
   const guard = (event: Event) => {
     if (dirty) {
       event.preventDefault();
@@ -312,6 +321,7 @@ export function RewardEditorDialog({
     <Dialog open={true} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 sm:max-w-2xl"
+        showCloseButton={!dirty}
         onInteractOutside={guard}
         onEscapeKeyDown={guard}
       >
@@ -403,7 +413,7 @@ export function RewardEditorDialog({
               >
                 <Input
                   aria-label={t("rl.rewardEditor.referenceColumn")}
-                  value={column}
+                  value={String(rule.compare_to)}
                   onChange={(e) => setRule({ compare_to: e.target.value })}
                 />
               </SectionField>

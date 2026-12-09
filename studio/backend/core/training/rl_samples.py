@@ -69,6 +69,7 @@ class SampleRecorder:
         group_size: int,
         min_interval: float = MIN_INTERVAL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        active: Optional[Callable[[], bool]] = None,
     ):
         self.names = names
         self.weights = weights
@@ -76,6 +77,8 @@ class SampleRecorder:
         self.group_size = max(1, group_size)
         self.min_interval = min_interval
         self.clock = clock
+        # TRL scores eval completions with the same reward functions: only training is shown.
+        self.active = active or (lambda: True)
         self._scores: dict[str, list] = {}
         self._last_emit: Optional[float] = None
 
@@ -90,6 +93,9 @@ class SampleRecorder:
         ):
             scores = func(prompts = prompts, completions = completions, **kwargs)
             try:
+                if not self.active():
+                    self._scores.clear()
+                    return scores
                 self._scores[name] = list(scores or [])
                 if is_last:
                     self._emit(prompts, completions, kwargs)
@@ -112,6 +118,7 @@ class SampleRecorder:
         n = min(self.group_size, len(completions))
         answers = kwargs.get("answer")
         state = kwargs.get("trainer_state")
+        step = getattr(state, "global_step", None)
         items = []
         for i in range(n):
             rewards = {
@@ -130,7 +137,8 @@ class SampleRecorder:
             )
         self.sink(
             {
-                "step": getattr(state, "global_step", None),
+                # Generated before the optimizer step; TRL logs these rewards under the next one.
+                "step": None if step is None else step + 1,
                 "prompt": _prompt_text(
                     (prompts or [None])[0], (kwargs.get(PROMPT_TURNS_COLUMN) or [None])[0]
                 ),
@@ -149,6 +157,7 @@ def record_samples(
     reward_specs: list[dict],
     sink: Optional[Callable[[dict], None]],
     group_size: int,
+    active: Optional[Callable[[], bool]] = None,
 ) -> list[Callable]:
     if sink is None or not funcs:
         return funcs
@@ -157,5 +166,6 @@ def record_samples(
         [float(s.get("weight", 1.0)) for s in reward_specs],
         sink,
         group_size,
+        active = active,
     )
     return [recorder.wrap(i, f) for i, f in enumerate(funcs)]
