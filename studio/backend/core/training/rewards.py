@@ -819,8 +819,12 @@ def score_rule(
         return done(rule["missing"], "missing_response" if part is None else "missing_reference")
     reference = str(reference)
     if rule.get("reference_extract"):
+        had_reason = explanation is not None and "reason" in explanation
         extracted = _extract(reference, rule["reference_extract"], explanation)
         _explain(explanation, reference_fallback = extracted is None)
+        if extracted is None and not had_reason and explanation is not None:
+            # The whole reference is used instead, so a timeout here doesn't decide the score.
+            explanation.pop("reason", None)
         reference = reference if extracted is None else extracted
     _explain(explanation, reference = reference)
     if kind == "exact_match":

@@ -135,6 +135,21 @@ def test_rl_lengths_fit_inside_max_seq_length():
     assert prompt + completion <= 512
 
 
+def test_rl_lengths_keep_a_set_completion_and_warn_on_a_clamp():
+    warnings = []
+    # Only the completion is set: it is kept and the prompt gets the rest, with no warning.
+    assert rl_lengths("grpo", 2048, {"max_completion_length": 1800}, warnings.append) == (248, 1800)
+    assert warnings == []
+    # Both set and too long: the completion is cut to fit, and that is said.
+    assert rl_lengths(
+        "grpo", 2048, {"max_prompt_length": 512, "max_completion_length": 1800}, warnings.append
+    ) == (512, 1536)
+    assert len(warnings) == 1 and "1800" in warnings[0] and "1536" in warnings[0]
+    warnings.clear()
+    assert rl_lengths("grpo", 1024, {"max_completion_length": 5000}, warnings.append) == (16, 1008)
+    assert len(warnings) == 1 and "5000" in warnings[0]
+
+
 def test_rl_log_metrics_picks_rl_keys_only():
     logs = {
         "loss": 0.1,
