@@ -331,6 +331,14 @@ def _install_host_lengths_carry() -> None:
     accelerate_data_loader.send_to_device = send_to_device
 
 
+def _install_packed_router_aux_mask(model) -> None:
+    try:
+        from ..models.moe_router_aux import install_packed_router_aux_mask
+        install_packed_router_aux_mask(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
+
+
 def enable_sample_packing(
     model,
     trainer,
@@ -350,6 +358,7 @@ def enable_sample_packing(
         return
     _enable_hf_packed_attention(model, trainer)
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -392,6 +401,7 @@ def enable_padding_free_metadata(model, trainer):
         return
     # Before the already-wrapped return: a reused collator's new trainer still needs scoping.
     _scope_flash_attention_impl(model, trainer)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
