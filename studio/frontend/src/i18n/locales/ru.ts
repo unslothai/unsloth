@@ -698,6 +698,8 @@ export const ru = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Для Strata требуется полная установка Unsloth Studio.",
+    useLlamaCpp: "Использовать llama.cpp",
     gpu: "GPU",
     gpuHelp: "Выберите, какие GPU использовать.",
     parallelism: "Режим нескольких GPU",
@@ -930,8 +932,10 @@ export const ru = {
     compactUnsupported: "Для сжатия нужна модель GGUF или MLX с поддержкой инструментов",
   },
   chatFiles: {
+    search: "Поиск по именам файлов или промптам",
+    otherFiles: "Другие файлы",
+    preview: "Предпросмотр {name}",
     title: "Файлы в этом чате",
-    code: "Фрагменты кода",
     showInChat: "Показать в чате",
     download: "Скачать {name}",
     saveFailed: "Не удалось сохранить {name}.",
@@ -4088,6 +4092,10 @@ export const ru = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Сообщать об использовании токенов",
+        description: "Запрашивает у эндпоинта точное число токенов, чтобы панель контекста показывала реальное использование. Отключите, если эндпоинт отклоняет запросы.",
+      },
       title: "API",
       description: "Доступ к Unsloth через OpenAI-совместимый API.",
       readDocs: "Читать документацию API",
@@ -4281,7 +4289,7 @@ export const ru = {
         "Документация, заметки о выпусках, обратная связь и сведения о сборке.",
       studioVersion: "Версия Unsloth",
       packageVersion: "Версия пакета",
-      desktopAppVersion: "Версия настольного приложения",
+      backendVersion: "Версия серверной части",
       desktopAppVersionUnavailable: "Недоступно",
       llamaCppVersion: "Версия llama.cpp",
       audioCppVersion: "Версия audio.cpp",
@@ -4367,7 +4375,7 @@ export const ru = {
         desktopAvailableDescription:
           "Установите обновление сейчас. После установки настольное приложение перезапустится.",
         desktopExternalServer:
-          "Подключено к серверу Unsloth на порту {port}, который это приложение не запускало, например к `unsloth studio` в терминале. Остановите его там, где он был запущен, затем закройте и снова откройте приложение для обновления.",
+          "Подключено к серверу Unsloth на порту {port}, который это приложение не запускало, например к `unsloth studio` в терминале. Обновление сначала остановит этот сервер.",
         desktopManualInstall:
           "Откройте страницу выпуска, чтобы установить последнюю версию пакета для Linux.",
         desktopCheckFailed: "Не удалось проверить наличие обновлений",
@@ -4382,6 +4390,7 @@ export const ru = {
         retryCheck: "Повторить попытку",
         checking: "Проверка…",
         updateNow: "Обновить сейчас",
+        stopServerAndUpdate: "Остановить сервер и обновить",
         openReleasePage: "Открыть страницу выпуска",
         unknownInstall:
           "Не удалось определить способ установки Unsloth. Для установки через установщик или PyPI используйте команды выше.",
@@ -5834,6 +5843,7 @@ export const ru = {
       filter: "Фильтр",
       source: "Источник",
       fileType: "Тип файла",
+      unfiledOnly: "Только элементы вне папок",
       clearFilters: "Сбросить фильтры",
       workflow: "Создано в",
       uploaded: "Загруженные",
@@ -6156,6 +6166,14 @@ export const ru = {
     },
   },
   projectsPage: {
+    newFolder: "Новая папка",
+    newSubfolder: "Новая подпапка",
+    renameFolder: "Переименовать папку",
+    deleteFolder: "Удалить папку",
+    folderName: "Название папки",
+    folderOptions: "Параметры папки",
+    moveToFolder: "Переместить в папку",
+    removeFromFolder: "Убрать из папки",
     title: "Проекты",
     search: "Поиск проектов",
     importExport: "Импорт / экспорт проектов",

@@ -3028,6 +3028,8 @@ export function ModelConfigPage({
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
   const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const effectiveKv = useChatRuntimeStore((s) => s.loadedEffectiveKvCacheDtype);
+  const specFallbackReason = useChatRuntimeStore((s) => s.specFallbackReason);
   const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
   const loadedIsDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
@@ -3815,6 +3817,7 @@ export function ModelConfigPage({
   const runtimeGpuMemoryMode =
     runtimeConfig.gpuMemoryMode ?? gpuMemoryModeFallback;
   // Read the classification as a tri-state: an unclassified GGUF may be DiffusionGemma.
+  const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
@@ -3832,7 +3835,8 @@ export function ModelConfigPage({
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
-          cacheTypeKv: runtimeConfig.kvCacheDtype,
+          engramPrecision: runtimeConfig.engramPrecision ?? null,
+          cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
             ? null
             : resolveEstimateContext(savedContextPin(config)),
@@ -3848,11 +3852,10 @@ export function ModelConfigPage({
           // Same substitution as applyPerModelConfigToRuntime: no per-model override sends null
           // (read as Auto) while the selector shows the global fallback, so a global Off row
           // charged an 11 GB DSpark sidecar.
-          speculativeType: resolveSpeculativeType(
-            runtimeConfig.speculativeType,
-            speculativeFallback,
-            targetIsMlx,
-          ),
+          speculativeType:
+            pricingResident && specFallbackReason
+              ? "off"
+              : resolveSpeculativeType(runtimeConfig.speculativeType, speculativeFallback, targetIsMlx),
           specDraftNMax: runtimeConfig.specDraftNMax,
           specDraftModel: targetIsMlx ? (runtimeConfig.specDraftModel ?? null) : null,
           specDraftCacheType: runtimeConfig.specDraftCacheDtype ?? null,

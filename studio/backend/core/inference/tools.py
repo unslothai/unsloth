@@ -5842,6 +5842,198 @@ def _cmd_reading(command: str) -> str:
     return _CMD_CONTROL_RE.sub(" & ", text)
 
 
+# Each alternative starts on a distinct character, so matching stays linear; an open quote runs to the end.
+_CMD_OPERAND = r'(?=\S)(?:"[^"]*"|[^\s"])*(?:"[^"]*)?'
+_CMD_CONDITION = (
+    rf"(?:/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+{_CMD_OPERAND}"
+    rf'|(?=[^\s=])(?:"[^"]*"|[^\s"=])*\s*==\s*{_CMD_OPERAND}'
+    rf"|{_CMD_OPERAND}\s+(?:equ|neq|lss|leq|gtr|geq)\s+{_CMD_OPERAND})"
+)
+_CMD_PREFIX_RE = re.compile(
+    rf"(?i)(?:\s*@+|\s*(?:if\s+{_CMD_CONDITION}|call|else|for\s[^&|()]*\([^()]*\)\s*do)(?=\s))+"
+)
+
+
+# Arguments split on space and tab only, as Windows splits them (a no-break space is part of a name).
+_CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^ \t"<>])+')
+# Escaped metacharacters stay one word; an escaped quote becomes a placeholder, not a quote.
+_CMD_ESCAPES = {"&": "", "|": "", "(": "", ")": "", "<": "", ">": "", '"': "\ue006"}
+_CMD_UNESCAPES = {v: k for k, v in _CMD_ESCAPES.items()}
+_CMD_ESCAPE_RE = re.compile(r'"[^"]*"?|\^(.?)')
+_CMD_CONSOLE_NAMES = frozenset({"con", "con:", "conin$"})
+_CMD_DEVICE_NAMES = frozenset({"con", "conin$", "nul", "aux", "prn"})
+_CMD_STDIN_READERS = frozenset({"more", "sort", "find", "findstr"})
+_CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
+_CMD_MAX_NESTING = 16
+# cmd.exe refuses a longer line, so it cannot wait on one.
+_CMD_MAX_LINE = 8191
+_CMD_COPY_LIST_RE = re.compile(r'(?:"[^"]*"?|[^,;"])+')
+_CMD_COPY_JOIN_RE = re.compile(r'(?:"[^"]*"?|[^+"])+')
+
+
+def _is_cmd_console(word: str) -> bool:
+    return word.strip('"').lower() in _CMD_CONSOLE_NAMES
+
+
+def _cmd_unescape(match: "re.Match[str]") -> str:
+    if match.group(0).startswith('"'):
+        return match.group(0)
+    char = match.group(1)
+    return _CMD_ESCAPES.get(char, char)
+
+
+def _cmd_segments(text: str) -> "list[tuple[str, bool]]":
+    """(command, piped_in) per simple command, prefixes stripped; ( ) group only at a command start."""
+    segments, current, piped, blank, depth, quoted = [], [], False, True, 0, False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if blank and not quoted and not ch.isspace():
+            prefix = _CMD_PREFIX_RE.match(text, i)
+            if prefix and prefix.end() > i:
+                i = prefix.end()
+                continue
+        boundary = None
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in "&|":
+            double = text[i + 1 : i + 2] == ch
+            boundary, step = ch == "|" and not double, 2 if double else 1
+        elif not quoted and ch == "(" and blank:
+            depth, boundary, step = depth + 1, False, 1
+        elif not quoted and ch == ")" and depth:
+            depth, boundary, step = depth - 1, False, 1
+        if boundary is None:
+            current.append(ch)
+            blank = blank and ch.isspace()
+            i += 1
+            continue
+        if blank and ch == "(":
+            # `a | (b)` still pipes into b.
+            boundary = piped
+        segments.append(("".join(current), piped))
+        current, piped, blank = [], boundary, True
+        i += step
+    segments.append(("".join(current), piped))
+    return [(segment, piped_in) for segment, piped_in in segments if segment.strip()]
+
+
+def _more_pauses(names: "list[str]") -> bool:
+    """True when more pauses between files; files are never read, so each one counts as text."""
+    for index, name in enumerate(names):
+        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
+            return False
+        if any(ch in name for ch in "*?") or index < len(names) - 1:
+            return True
+    return False
+
+
+def _cmd_start_target(args: "list[str]") -> "list[str]":
+    rest = list(args)
+    if rest and rest[0].startswith('"'):
+        rest.pop(0)
+    while rest and rest[0].startswith("/"):
+        flag = rest.pop(0).lower()
+        if flag in ("/d", "/node", "/affinity") and rest:
+            rest.pop(0)
+    return rest
+
+
+def _cmd_waits_for_a_key(
+    command: str,
+    isolated: bool = True,
+    console_stdin: bool = False,
+    depth: int = 0,
+) -> bool:
+    """True when cmd would block on a key press. Reads only the text, before any sandbox grant."""
+    if len(command) > _CMD_MAX_LINE:
+        return False
+    if depth > _CMD_MAX_NESTING:
+        return True
+    text = _CMD_ESCAPE_RE.sub(_cmd_unescape, command)
+    for segment, piped_in in _cmd_segments(text):
+        words = _CMD_WORD_RE.findall(segment)
+        operands, stdin_console, redirected_in, i = [], False, False, 0
+        while i < len(words):
+            word = words[i]
+            if word.lstrip("0123456789").startswith(("<", ">")):
+                if "<" in word and i + 1 < len(words):
+                    redirected_in = True
+                    stdin_console = _is_cmd_console(words[i + 1])
+                i += 2
+                continue
+            operands.append(word)
+            i += 1
+        if console_stdin and not redirected_in and not piped_in:
+            stdin_console = True
+        if not operands:
+            continue
+        program, _, glued = operands[0].strip('"').partition("/")
+        name, extension = ntpath.splitext(ntpath.basename(program))
+        # A .bat or .cmd is a script, not the pager; cmd still reads `type.bat` as the builtin type.
+        if extension.lower() in (".bat", ".cmd") and name.lower() not in ("type", "copy", "set"):
+            continue
+        name = name.lower()
+        args = ([f"/{glued}"] if glued else []) + operands[1:]
+        flags = [a.lower() for a in args if a.startswith("/")]
+        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
+            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
+            nested = " ".join(rest)
+            # cmd /c drops one outer quote pair; escapes inside it are left for the inner cmd to consume.
+            quoted = len(nested) > 1 and nested[0] == nested[-1] == '"'
+            if quoted:
+                nested = nested[1:-1]
+            for placeholder, char in _CMD_UNESCAPES.items():
+                nested = nested.replace(placeholder, f"^{char}" if quoted else char)
+            if _cmd_waits_for_a_key(nested, isolated, stdin_console, depth + 1):
+                return True
+            continue
+        if name == "start":
+            # On the host a started more can keep the console (and the call) waiting; MXC has none.
+            target = _cmd_start_target(args)
+            if (
+                not isolated
+                and target
+                and _cmd_waits_for_a_key(" ".join(target), isolated, False, depth + 1)
+            ):
+                return True
+            continue
+        if name == "sort":
+            files, skip_value = [], False
+            for a in args:
+                if skip_value:
+                    skip_value = False
+                elif a.lower() in _CMD_SORT_VALUE_FLAGS:
+                    skip_value = True
+                elif not a.startswith("/"):
+                    files.append(a)
+        else:
+            files = [a for a in args if not a.startswith(("/", "+"))]
+        if name in ("find", "findstr") and not any(f.startswith(("/c:", "/g:")) for f in flags):
+            files = files[1:]
+        # Windows find reads the console only inside MXC; on the host it gets end of input.
+        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"find"}
+        if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
+            return True
+        if name == "copy":
+            parts = [p for f in files for p in _CMD_COPY_LIST_RE.findall(f)]
+            if (
+                parts
+                and len(parts) <= 2
+                and any(_is_cmd_console(src) for src in _CMD_COPY_JOIN_RE.findall(parts[0]))
+            ):
+                return True
+        elif name == "type" and any(_is_cmd_console(f) for f in files):
+            return True
+        elif name == "sort" and len(files) == 1 and _is_cmd_console(files[0]):
+            return True
+        elif name == "more":
+            plain = [a.strip('"') for a in args]
+            if _more_pauses([a for a in plain if not a.startswith(("/", "+"))]):
+                return True
+    return False
+
+
 # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
 _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
     "unsloth_classifying_sandbox_level", default = None
@@ -13329,15 +13521,13 @@ def _edit_file_replace_all(value: object) -> "bool | None":
     return None
 
 
-def _edit_file_created_sentinel(target: str, workdir: str) -> str:
-    """__FILES__ row offering a download for a new file; only servable paths (inside workdir, within
-    depth) qualify; edits are skipped since the creating row already serves current bytes."""
+def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
+    """Return the canonical relative path only when the sandbox route can serve it."""
     try:
         root = os.path.realpath(workdir)
         relative = os.path.relpath(target, root)
-        size = os.stat(target).st_size
     except (OSError, ValueError):
-        return ""
+        return None
     parts = relative.split(os.sep)
     if (
         parts[0] == os.pardir
@@ -13345,8 +13535,19 @@ def _edit_file_created_sentinel(target: str, workdir: str) -> str:
         or len(_user_path_parts(parts, root)) > _MAX_SANDBOX_PATH_SEGMENTS
         or not all(_servable_segment(part) for part in parts)
     ):
+        return None
+    return "/".join(parts)
+
+
+def _edit_file_created_sentinel(target: str, workdir: str) -> str:
+    name = _edit_file_downloadable_name(target, workdir)
+    if name is None:
         return ""
-    return "\n__FILES__:" + json.dumps([{"name": "/".join(parts), "size": size}])
+    try:
+        size = os.stat(target).st_size
+    except OSError:
+        return ""
+    return "\n__FILES__:" + json.dumps([{"name": name, "size": size}])
 
 
 def _edit_file_parent(
@@ -13682,6 +13883,11 @@ def _edit_file_apply(
     )
     if error:
         return error
+    if session_id:
+        relative = _edit_file_downloadable_name(target, _get_workdir(session_id))
+        if relative is not None:
+            # The ./ form records the resolved sandbox path without adding another download chip.
+            name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
     return _edit_file_receipt(
         before,
@@ -25189,6 +25395,11 @@ _CMD_MULTILINE_REFUSED = (
     "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
     "command. Send one line per call and chain dependent commands with &&."
 )
+_CMD_KEYPRESS_REFUSED = (
+    "Execution error: the Terminal runs cmd, and this command waits for a key press it can never "
+    "get (more pauses between files; con reads the keyboard), so it would hang until the timeout. "
+    "Print files with type, e.g. type a.txt b.txt, or run more on one file at a time."
+)
 
 
 def _bash_exec(
@@ -25237,6 +25448,13 @@ def _bash_exec(
         command = command.strip()
         if "\n" in command or "\r" in command:
             return _CMD_MULTILINE_REFUSED
+    if profile in _CMD_PROFILES:
+        try:
+            waits = _cmd_waits_for_a_key(command, profile == "cmd_isolated")
+        except (ValueError, RecursionError):
+            waits = False
+        if waits:
+            return _CMD_KEYPRESS_REFUSED
 
     # Block dangerous commands (skipped when the sandbox is disabled)
     contained: set[str] = set()

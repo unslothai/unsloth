@@ -763,6 +763,8 @@ export const pl = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata wymaga pełnej instalacji Unsloth Studio.",
+    useLlamaCpp: "Użyj llama.cpp",
     gpu: "Procesory GPU",
     gpuHelp: "Wybierz procesory GPU do użycia.",
     parallelism: "Tryb wielu GPU",
@@ -1034,8 +1036,10 @@ export const pl = {
       "Kompaktowanie wymaga modelu GGUF lub MLX z obsługą narzędzi",
   },
   chatFiles: {
+    search: "Szukaj w nazwach plików lub promptach",
+    otherFiles: "Inne pliki",
+    preview: "Pokaż podgląd {name}",
     title: "Pliki w tym czacie",
-    code: "Fragmenty kodu",
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
@@ -4312,6 +4316,10 @@ export const pl = {
         "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub tymczasowy publiczny adres URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Raportuj użycie tokenów",
+        description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
+      },
       title: "API",
       description:
         "Uzyskaj dostęp do Unsloth przez API zgodne z OpenAI i Anthropic.",
@@ -4611,7 +4619,7 @@ export const pl = {
         "Dokumentacja, informacje o wersji, opinie i informacje o kompilacji.",
       studioVersion: "Wersja Unsloth",
       packageVersion: "Wersja pakietu",
-      desktopAppVersion: "Wersja aplikacji komputerowej",
+      backendVersion: "Wersja backendu",
       desktopAppVersionUnavailable: "Niedostępna",
       llamaCppVersion: "Wersja llama.cpp",
       audioCppVersion: "Wersja audio.cpp",
@@ -4698,7 +4706,7 @@ export const pl = {
         desktopAvailableDescription:
           "Zaktualizuj teraz, a aplikacja komputerowa uruchomi się ponownie po zakończeniu.",
         desktopExternalServer:
-          "Połączono z serwerem Unsloth na porcie {port}, którego ta aplikacja nie uruchomiła, na przykład `unsloth studio` w terminalu. Zatrzymaj go tam, gdzie został uruchomiony, a następnie zamknij i ponownie otwórz aplikację, aby ją zaktualizować.",
+          "Połączono z serwerem Unsloth na porcie {port}, którego ta aplikacja nie uruchomiła, na przykład `unsloth studio` w terminalu. Aktualizacja najpierw zatrzyma ten serwer.",
         desktopManualInstall:
           "Otwórz stronę wydania, aby zainstalować najnowszy pakiet dla systemu Linux.",
         desktopCheckFailed: "Nie udało się sprawdzić aktualizacji",
@@ -4711,6 +4719,7 @@ export const pl = {
         retryCheck: "Spróbuj ponownie",
         checking: "Sprawdzanie...",
         updateNow: "Aktualizuj teraz",
+        stopServerAndUpdate: "Zatrzymaj serwer i zaktualizuj",
         openReleasePage: "Otwórz stronę wydania",
         unknownInstall:
           "Nie udało się wykryć sposobu instalacji Unsloth. W przypadku instalacji instalatorem lub z PyPI użyj powyższych poleceń.",
@@ -6232,6 +6241,7 @@ export const pl = {
       filter: "Filtr",
       source: "Źródło",
       fileType: "Typ pliku",
+      unfiledOnly: "Tylko elementy poza folderami",
       clearFilters: "Wyczyść filtry",
       workflow: "Utworzone za pomocą",
       uploaded: "Przesłane",
@@ -6574,6 +6584,14 @@ export const pl = {
     },
   },
   projectsPage: {
+    newFolder: "Nowy folder",
+    newSubfolder: "Nowy podfolder",
+    renameFolder: "Zmień nazwę folderu",
+    deleteFolder: "Usuń folder",
+    folderName: "Nazwa folderu",
+    folderOptions: "Opcje folderu",
+    moveToFolder: "Przenieś do folderu",
+    removeFromFolder: "Usuń z folderu",
     title: "Projekty",
     search: "Szukaj projektów",
     importExport: "Import / eksport projektów",

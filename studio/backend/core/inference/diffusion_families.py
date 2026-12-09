@@ -504,6 +504,7 @@ _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.ffn_down",
 )
 
+_FLUX2_KLEIN_FP8_KEEP = ("modulation", "timestep_embed", "norm_out", "context_embedder")
 # All 101 int8 Linear widths are 256-divisible.
 _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "context_embedder",
@@ -626,6 +627,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.2 Klein",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX2_KLEIN_TURING_AUTO_INT8,
+            # FP8 only: timestep conditioning and text projection stay bf16, the layers BFL's own fp8 file keeps
+            # bf16. L4, 4B, 4 steps, 16 renders vs bf16: LPIPS mean 0.108 -> 0.081 (BFL fp8 0.082), max 0.314 -> 0.147.
+            # The hosted fp8 file predates this: refused online (dense weights quantised instead), used offline; int8 unchanged.
+            fp8_exclude_tokens = _FLUX2_KLEIN_FP8_KEEP,
             # LPIPS vs fp16 (4B, T4 W8A8, 16 renders): plain 0.103 -> ConvRot 0.037; A100 0.092 -> 0.034.
             int8_convrot = ConvRotSpec(
                 group = 256,
@@ -2108,10 +2113,8 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
         else:
             from utils.hf_cache_settings import active_hf_hub_cache
 
-            copy_id = next(c for c in _RETIRED_FULL_COPIES if c == key.lower())
-            # A load by id resolves refs/main (offline too): a commit-pinned snapshot with no main ref is not found.
-            repo = Path(active_hf_hub_cache()) / f"models--{copy_id.replace('/', '--')}"
-            commit = (repo / "refs" / "main").read_text(encoding = "utf-8").strip()
+            repo = Path(active_hf_hub_cache()) / f"models--{key.replace('/', '--')}"
+            commit = (repo / "refs" / "main").read_text(encoding = "utf-8")
             root = repo / "snapshots" / commit if commit else None
         if root is None or not root.is_dir():
             return False
@@ -2123,7 +2126,7 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
             excluded_components = ("transformer",) if companion else (),
             fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
         )
-    except (OSError, UnicodeDecodeError, StopIteration):
+    except (OSError, UnicodeDecodeError):
         return False
 
 

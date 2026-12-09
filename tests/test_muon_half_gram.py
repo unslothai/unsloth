@@ -18,6 +18,12 @@ _OPT = os.path.join(
 CO = (3.4445, -4.7750, 2.0315)
 
 
+@pytest.fixture(autouse = True)
+def _direct_iteration(monkeypatch):
+    """These tests pin the direct half-Gram iteration; the Gram-space path has its own (test_muon_gram_ns.py)."""
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+
+
 def _load():
     name = "_test_muon_half_gram_muon"
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon.py"))

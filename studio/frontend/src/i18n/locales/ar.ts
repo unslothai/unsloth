@@ -698,6 +698,8 @@ export const ar = {
     },
   },
   managedEngines: {
+    strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth Studio.",
+    useLlamaCpp: "استخدام llama.cpp",
     gpu: "وحدات GPU",
     gpuHelp: "اختر وحدات GPU التي تريد استخدامها.",
     parallelism: "وضع تعدد وحدات GPU",
@@ -929,8 +931,10 @@ export const ar = {
     compactUnsupported: "ضغط المحادثة يتطلب نموذج GGUF أو MLX يدعم الأدوات",
   },
   chatFiles: {
+    search: "البحث في أسماء الملفات أو الموجّهات",
+    otherFiles: "ملفات أخرى",
+    preview: "معاينة {name}",
     title: "الملفات في هذه المحادثة",
-    code: "مقتطفات التعليمات البرمجية",
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",
@@ -4075,6 +4079,10 @@ export const ar = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "الإبلاغ عن استخدام الرموز",
+        description: "يطلب من نقطة النهاية أعداد الرموز الدقيقة ليعرض شريط السياق الاستخدام الفعلي. أوقفه إذا رفضت نقطة النهاية الطلبات.",
+      },
       title: "API",
       description: "الوصول إلى Unsloth عبر واجهة API المتوافقة مع OpenAI.",
       readDocs: "قراءة وثائق API",
@@ -4267,7 +4275,7 @@ export const ar = {
       description: "الوثائق وملاحظات الإصدار والآراء ومعلومات النسخة.",
       studioVersion: "إصدار Unsloth",
       packageVersion: "إصدار الحزمة",
-      desktopAppVersion: "إصدار تطبيق سطح المكتب",
+      backendVersion: "إصدار الواجهة الخلفية",
       desktopAppVersionUnavailable: "غير متاح",
       llamaCppVersion: "إصدار llama.cpp",
       audioCppVersion: "إصدار audio.cpp",
@@ -4351,7 +4359,7 @@ export const ar = {
         desktopAvailableDescription:
           "حدّث الآن، وسيُعاد تشغيل تطبيق سطح المكتب عند اكتمال التحديث.",
         desktopExternalServer:
-          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. أوقفه من المكان الذي شُغّل منه، ثم أغلق التطبيق وأعد فتحه للتحديث.",
+          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. يؤدي التحديث إلى إيقاف هذا الخادم أولًا.",
         desktopManualInstall:
           "افتح صفحة الإصدار لتثبيت أحدث حزمة لنظام Linux.",
         desktopCheckFailed: "تعذّر التحقق من وجود تحديثات",
@@ -4363,6 +4371,7 @@ export const ar = {
         retryCheck: "إعادة المحاولة",
         checking: "جارٍ التحقق...",
         updateNow: "التحديث الآن",
+        stopServerAndUpdate: "إيقاف الخادم والتحديث",
         openReleasePage: "فتح صفحة الإصدار",
         unknownInstall:
           "تعذّر اكتشاف طريقة تثبيت Unsloth. لعمليات تثبيت المثبّت أو PyPI، استخدم الأوامر أعلاه.",
@@ -5805,6 +5814,7 @@ export const ar = {
       filter: "تصفية",
       source: "المصدر",
       fileType: "نوع الملف",
+      unfiledOnly: "العناصر غير الموجودة في مجلد فقط",
       clearFilters: "مسح عوامل التصفية",
       workflow: "أُنشئ باستخدام",
       uploaded: "مرفوعة",
@@ -6127,6 +6137,14 @@ export const ar = {
     },
   },
   projectsPage: {
+    newFolder: "مجلد جديد",
+    newSubfolder: "مجلد فرعي جديد",
+    renameFolder: "إعادة تسمية المجلد",
+    deleteFolder: "حذف المجلد",
+    folderName: "اسم المجلد",
+    folderOptions: "خيارات المجلد",
+    moveToFolder: "نقل إلى مجلد",
+    removeFromFolder: "إزالة من المجلد",
     title: "المشاريع",
     search: "البحث في المشاريع",
     importExport: "استيراد / تصدير المشاريع",

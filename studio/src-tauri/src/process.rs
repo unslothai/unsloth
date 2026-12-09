@@ -1247,6 +1247,8 @@ pub struct BackendProcess {
     /// Set by the start watchdog, under this mutex, once it commits to server-start-timeout; port
     /// validation then refuses to claim.
     pub start_timed_out: bool,
+    /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
+    pub model_loads_in_flight: u64,
 }
 
 impl BackendProcess {
@@ -1299,6 +1301,7 @@ pub(crate) fn adopt_verified_backend(
     proc.diagnostics_session = None;
     proc.adopted_watchdog_generation = None;
     proc.start_timed_out = false;
+    proc.model_loads_in_flight = 0;
     proc.owned = Some(OwnedBackendHandle::adopted(
         verified.owner,
         verified.port,
@@ -1527,6 +1530,7 @@ impl Default for BackendProcess {
             diagnostics_session: None,
             adopted_watchdog_generation: None,
             start_timed_out: false,
+            model_loads_in_flight: 0,
         }
     }
 }
@@ -3464,6 +3468,7 @@ pub fn start_backend(
         proc.diagnostics_session = None;
         proc.adopted_watchdog_generation = None;
         proc.start_timed_out = false;
+        proc.model_loads_in_flight = 0;
         proc.owned = None;
         let generation = proc.generation;
 
@@ -3900,6 +3905,20 @@ fn start_watchdog(
     });
 }
 
+/// The count from a backend `model_loads_in_flight` line, logged on every model load start and end.
+pub(crate) fn model_loads_in_flight_count(line: &str) -> Option<u64> {
+    const EVENT: &str = "\"model_loads_in_flight\"";
+    const COUNT: &str = "\"count\":";
+    let at = line.find(EVENT)?;
+    let count_at = line[at..].find(COUNT)?;
+    let digits: String = line[at + count_at + COUNT.len()..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
 /// Read a child stream; stdout parses TAURI_PORT candidates and emits server-crashed on unexpected close.
 fn read_output_stream<R: std::io::Read>(
     stream: R,
@@ -3957,6 +3976,9 @@ fn read_output_stream<R: std::io::Read>(
                         candidate_port = detected_port;
                         if proc.logs.len() >= MAX_LOG_LINES {
                             proc.logs.pop_front();
+                        }
+                        if let Some(count) = model_loads_in_flight_count(&text) {
+                            proc.model_loads_in_flight = count;
                         }
                         proc.logs.push_back(log_line.clone());
                         true
@@ -4296,13 +4318,40 @@ fn stop_adopted_backend(
 // An accepted shutdown first lets a training run save, within the backend's 120 s default budget.
 const ATTACHED_SHUTDOWN_WAIT: Duration = Duration::from_secs(130);
 
+/// Only a refusal counts as stopped: a busy backend can let a connect time out.
+fn wait_for_attached_port_refusal(port: u16, timeout: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if crate::desktop_backend_owner::port_refuses_connections_blocking(
+            port,
+            crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+        ) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 pub fn stop_attached_backend(port: u16) -> Result<(), String> {
-    if !crate::desktop_backend_owner::port_is_listening_blocking(port, Duration::from_millis(150)) {
+    if crate::desktop_backend_owner::port_refuses_connections_blocking(
+        port,
+        crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+    ) {
         return Ok(());
     }
-    if try_exact_port_http_shutdown(port, "Attached backend")
-        && wait_for_port_disconnect(port, ATTACHED_SHUTDOWN_WAIT)
-    {
+    // Not ours, so it may have been replaced since it was probed: verify on the connection itself.
+    let requested = match crate::desktop_backend_owner::verified_port_http_shutdown_blocking(port) {
+        Ok(()) => {
+            info!("Attached backend exact-port HTTP shutdown requested on port {port}");
+            true
+        }
+        Err(error) => {
+            warn!("Attached backend exact-port HTTP shutdown failed on port {port}: {error}");
+            false
+        }
+    };
+    if requested && wait_for_attached_port_refusal(port, ATTACHED_SHUTDOWN_WAIT) {
         return Ok(());
     }
     Err(format!(

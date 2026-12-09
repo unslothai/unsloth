@@ -203,7 +203,14 @@ def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
         return False
     with _LOCK:
         current = getattr(mod, _PREPARE, None)
-        if getattr(current, "__unsloth_q21_fused__", False):
+        installed = _STATE.get("installed")
+        chain, hops = current, 0
+        while installed is not None and chain is not None and chain is not installed and hops < 16:
+            chain, hops = getattr(chain, "__wrapped__", None), hops + 1
+        # ours on top, or under another wrapper (Q2.1 eager step): never wrap twice nor drop the other owners
+        if getattr(current, "__unsloth_q21_fused__", False) or (
+            installed is not None and chain is installed
+        ):
             _STATE.setdefault("owners", set()).add(owner)
             return True
         from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest

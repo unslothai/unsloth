@@ -1097,7 +1097,7 @@ def _gguf_training_preflight(
         )
     from utils.transformers_version import gguf_training_transformers_ready
 
-    ready, detail = gguf_training_transformers_ready()
+    ready, detail = gguf_training_transformers_ready(gguf_file)
     if not ready:
         raise _training_start_error(409, "training_gguf_needs_transformers", detail)
     logger.info(

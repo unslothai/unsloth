@@ -760,6 +760,8 @@ export const id = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth Studio.",
+    useLlamaCpp: "Gunakan llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",
@@ -1026,8 +1028,10 @@ export const id = {
       "Pemadatan memerlukan model GGUF atau MLX yang mendukung alat",
   },
   chatFiles: {
+    search: "Cari nama file atau prompt",
+    otherFiles: "File lainnya",
+    preview: "Pratinjau {name}",
     title: "File di obrolan ini",
-    code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
@@ -4264,6 +4268,10 @@ export const id = {
         "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Laporkan penggunaan token",
+        description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
       title: "API",
       description:
         "Akses Unsloth melalui API yang kompatibel dengan OpenAI dan Anthropic.",
@@ -4562,7 +4570,7 @@ export const id = {
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
       studioVersion: "Versi Unsloth",
       packageVersion: "Versi Paket",
-      desktopAppVersion: "Versi Aplikasi Desktop",
+      backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
       llamaCppVersion: "Versi llama.cpp",
       audioCppVersion: "Versi audio.cpp",
@@ -4647,7 +4655,7 @@ export const id = {
         desktopAvailableDescription:
           "Perbarui sekarang dan aplikasi desktop akan dimulai ulang setelah selesai.",
         desktopExternalServer:
-          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Hentikan server itu di tempat ia dijalankan, lalu tutup dan buka kembali aplikasi untuk memperbarui.",
+          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Pembaruan akan menghentikan server itu terlebih dahulu.",
         desktopManualInstall:
           "Buka halaman rilis untuk menginstal paket Linux terbaru.",
         desktopCheckFailed: "Tidak dapat memeriksa pembaruan",
@@ -4660,6 +4668,7 @@ export const id = {
         retryCheck: "Coba lagi",
         checking: "Memeriksa...",
         updateNow: "Perbarui sekarang",
+        stopServerAndUpdate: "Hentikan server dan perbarui",
         openReleasePage: "Buka halaman rilis",
         unknownInstall:
           "Tidak dapat mendeteksi cara Unsloth diinstal. Untuk instalasi melalui penginstal atau PyPI, gunakan perintah di atas.",
@@ -6178,6 +6187,7 @@ export const id = {
       filter: "Filter",
       source: "Sumber",
       fileType: "Jenis file",
+      unfiledOnly: "Hanya item di luar folder",
       clearFilters: "Hapus filter",
       workflow: "Dibuat dengan",
       uploaded: "Diunggah",
@@ -6523,6 +6533,14 @@ export const id = {
     },
   },
   projectsPage: {
+    newFolder: "Folder baru",
+    newSubfolder: "Subfolder baru",
+    renameFolder: "Ganti nama folder",
+    deleteFolder: "Hapus folder",
+    folderName: "Nama folder",
+    folderOptions: "Opsi folder",
+    moveToFolder: "Pindahkan ke folder",
+    removeFromFolder: "Keluarkan dari folder",
     title: "Proyek",
     search: "Cari proyek",
     importExport: "Impor / Ekspor proyek",

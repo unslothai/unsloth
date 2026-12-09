@@ -69,7 +69,10 @@ function world() {
   let mutation: () => void = () => {};
   let observers = 0, disconnected = 0, frameId = 0;
   const frames = new Map<number, () => void>();
-  const exports: { observeMessageWindow?: (root: ElementFake, holder: ElementFake, content: ElementFake, adjust?: (deltaPx: number) => void) => () => void } = {};
+  const exports: {
+    observeMessageWindow?: (root: ElementFake, holder: ElementFake, content: ElementFake, adjust?: (deltaPx: number) => void) => () => void;
+    restoreWindowedMessage?: (viewport: ElementFake, root: ElementFake) => void;
+  } = {};
   vm.runInNewContext(outputText, {
     exports, window: win, document: doc,
     requestAnimationFrame: (callback: () => void) => { frames.set(++frameId, callback); return frameId; },
@@ -93,6 +96,7 @@ function world() {
   };
   return {
     add, viewport, doc, win, html, media, flush,
+    restoreForJump: (root: ElementFake) => exports.restoreWindowedMessage!(viewport, root),
     near: (root: ElementFake, near: boolean, top = near ? 0 : -5000) => { root.top = top; intersections([{ target: root, isIntersecting: near }]); flush(); },
     select: (value: boolean) => { selected = value; doc.fire("selectionchange"); flush(); },
     find: (value: boolean) => { if (value) html.setAttribute("data-find-bar-open", ""); else html.removeAttribute("data-find-bar-open"); mutation(); flush(); },
@@ -128,6 +132,17 @@ test("find, print and selection reconnect every body until the operation ends", 
   w.win.fire("afterprint"); w.flush(); assert.equal(a.parked() && b.parked(), true);
   w.media.matches = true; w.media.fire("change"); assert.equal(a.parked() || b.parked(), false);
   a.cleanup(); b.cleanup();
+});
+
+test("a file jump restores just its own message before looking for the selected file", () => {
+  const w = world(), target = w.add(), other = w.add();
+  w.near(target.root, false);
+  w.near(other.root, false);
+  w.restoreForJump(target.root);
+  assert.equal(target.content.parent, target.holder);
+  assert.equal(other.parked(), true);
+  target.cleanup();
+  other.cleanup();
 });
 
 test("focus and select-all reconnect before browser default actions; dragging does not detach", () => {

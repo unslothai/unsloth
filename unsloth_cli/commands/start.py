@@ -2088,7 +2088,20 @@ def _public_model_ids(value: Optional[str]) -> set:
             if part.startswith("models--") and parts[index + 1 : index + 2] == ["snapshots"]:
                 ids.add(part[len("models--") :].replace("--", "/"))
                 break
+        ids |= {_ollama_public_model_id(value)} - {None}
     return ids
+
+
+def _ollama_public_model_id(path: str) -> Optional[str]:
+    try:
+        from hub.services.models.ollama import (
+            ollama_manifest_ref_for_path,
+            ollama_model_ref_public_id,
+        )
+        ref = ollama_manifest_ref_for_path(path)
+        return ollama_model_ref_public_id(ref) if ref else None
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def _model_id_matches(
@@ -2469,11 +2482,15 @@ def _resolve_model(
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         same_checkpoint = not _names_another_quant(status_snapshot, load)
         # preload_check deliberately survives: it is the only gate before the load evicts the shared model (_require_gguf_for_codex runs after _connect returns). An older server answers this listing from the full catalog, which also carries cached-but-unloaded entries (loaded == False); matching one would skip /api/inference/load and leave the agent pointed at a model that is not resident, so only attach to an entry that is actually loaded.
+    ollama_id = _ollama_public_model_id(requested) if requested else None
     loaded_match = next(
         (
             m
             for m in models
-            if _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+            if (
+                _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+                or (ollama_id is not None and m.get("id") == ollama_id)
+            )
             and m.get("loaded") is not False
         ),
         None,
@@ -5566,7 +5583,7 @@ def _ask_for_local_model(
     picker = functools.partial(pick_model_entry, keep = accepts if needs_format_check else None)
 
     def choose(check_access: bool):
-        from unsloth_cli._model_catalog import list_chat_models
+        from unsloth_cli._model_catalog import list_chat_models, ollama_load_target
 
         entries = (
             list_chat_models(gguf_variant = gguf_variant) if gguf_variant else list_chat_models()
@@ -5577,7 +5594,7 @@ def _ask_for_local_model(
             entries = [entry for entry in entries if entry.model in allowed]
             empty_hint = f"No {kind} available to this account. Pass an allowed model with --model <hf-id-or-path>."
         entry = picker(Console(), prompt = "Load", empty_hint = empty_hint, entries = entries)
-        return entry.model, _picked_load_options(entry, load)
+        return ollama_load_target(entry.model), _picked_load_options(entry, load)
 
     if account is None:
         return choose(False)
@@ -5698,6 +5715,9 @@ def _connect(
     gguf_only: bool = False,
 ) -> tuple:
     _refuse_npu_model(model)
+    if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
+        from unsloth_cli._model_catalog import ollama_load_target
+        model = ollama_load_target(model)
     local_model_picked = False
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)

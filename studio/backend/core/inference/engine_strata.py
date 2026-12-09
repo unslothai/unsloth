@@ -28,7 +28,7 @@ print("Downloaded the Strata installer")
 
 
 def _homes(env_path: Path) -> dict:
-    return {
+    homes = {
         "STRATA_DATA_DIR": str(env_path / "share" / "strata"),
         "STRATA_BIN_DIR": str(env_path / "bin"),
         "XDG_DATA_HOME": str(env_path / "share"),
@@ -36,6 +36,10 @@ def _homes(env_path: Path) -> dict:
         "XDG_STATE_HOME": str(env_path / "state"),
         "XDG_CACHE_HOME": str(env_path / "cache"),
     }
+    if platform.system() == "Windows":
+        # Windows Strata keeps settings.json and profiles under %APPDATA%, shared with a standalone Strata.
+        homes["APPDATA"] = homes["XDG_CONFIG_HOME"]
+    return homes
 
 
 def qwen4_catalog_build(model, gguf_file):
@@ -48,6 +52,12 @@ def qwen4_catalog_build(model, gguf_file):
     return None
 
 
+FULL_INSTALL_REQUIRED = (
+    "Strata needs the full Unsloth install. In the desktop app, open "
+    "Settings > General > Install type > Upgrade to full install."
+)
+
+
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
@@ -58,6 +68,15 @@ class Strata(ServerEngine):
     exact_token_count = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
+
+    def install_reason(self) -> str | None:
+        from importlib.util import find_spec
+
+        from utils.hardware.hardware import _installed_without_torch
+
+        if _installed_without_torch() or find_spec("torch") is None:
+            return FULL_INSTALL_REQUIRED
+        return None
 
     def install(self, env_path, run, progress):
         feed = f"{_RELEASES}/v{self.version}"

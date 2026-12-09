@@ -734,6 +734,8 @@ export const th = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata ต้องใช้ Unsloth Studio แบบติดตั้งเต็มรูปแบบ",
+    useLlamaCpp: "ใช้ llama.cpp",
     gpu: "GPU",
     gpuHelp: "เลือก GPU ที่จะใช้",
     parallelism: "โหมดหลาย GPU",
@@ -978,8 +980,10 @@ export const th = {
     compactUnsupported: "การย่อการสนทนาต้องใช้โมเดล GGUF หรือ MLX ที่รองรับเครื่องมือ",
   },
   chatFiles: {
+    search: "ค้นหาชื่อไฟล์หรือพรอมต์",
+    otherFiles: "ไฟล์อื่น ๆ",
+    preview: "ดูตัวอย่าง {name}",
     title: "ไฟล์ในแชทนี้",
-    code: "ส่วนย่อยของโค้ด",
     showInChat: "แสดงในแชท",
     download: "ดาวน์โหลด {name}",
     saveFailed: "ไม่สามารถบันทึก {name} ได้",
@@ -4101,6 +4105,10 @@ export const th = {
         "เข้าถึง Unsloth เครื่องนี้จากอุปกรณ์อื่นของคุณผ่านเครือข่ายภายในหรือ URL สาธารณะชั่วคราว",
     },
     apiKeys: {
+      requestUsage: {
+        label: "รายงานการใช้โทเค็น",
+        description: "ขอจำนวนโทเค็นที่แน่นอนจากเอนด์พอยต์ เพื่อให้แถบบริบทแสดงการใช้งานจริง ปิดหากเอนด์พอยต์ปฏิเสธคำขอ",
+      },
       title: "API",
       description: "เข้าถึง Unsloth ผ่าน API ที่เข้ากันได้กับ OpenAI และ Anthropic",
       readDocs: "อ่านเอกสาร API",
@@ -4392,7 +4400,7 @@ export const th = {
       description: "เอกสาร บันทึกประจำรุ่น ความคิดเห็น และข้อมูลบิลด์",
       studioVersion: "เวอร์ชัน Unsloth",
       packageVersion: "เวอร์ชันแพ็กเกจ",
-      desktopAppVersion: "เวอร์ชันแอปเดสก์ท็อป",
+      backendVersion: "เวอร์ชันแบ็กเอนด์",
       desktopAppVersionUnavailable: "ไม่พร้อมใช้งาน",
       llamaCppVersion: "เวอร์ชัน llama.cpp",
       audioCppVersion: "เวอร์ชัน audio.cpp",
@@ -4474,7 +4482,7 @@ export const th = {
         desktopAvailableDescription:
           "อัปเดตตอนนี้ แล้วแอปเดสก์ท็อปจะรีสตาร์ทเมื่ออัปเดตเสร็จ",
         desktopExternalServer:
-          "เชื่อมต่อกับเซิร์ฟเวอร์ Unsloth บนพอร์ต {port} ที่แอปนี้ไม่ได้เริ่ม เช่น `unsloth studio` ในเทอร์มินัล ให้หยุดเซิร์ฟเวอร์จากที่ที่เริ่มไว้ แล้วออกและเปิดแอปอีกครั้งเพื่ออัปเดต",
+          "เชื่อมต่อกับเซิร์ฟเวอร์ Unsloth บนพอร์ต {port} ที่แอปนี้ไม่ได้เริ่ม เช่น `unsloth studio` ในเทอร์มินัล การอัปเดตจะหยุดเซิร์ฟเวอร์นั้นก่อน",
         desktopManualInstall: "เปิดหน้ารุ่นเผยแพร่เพื่อติดตั้งแพ็กเกจ Linux ล่าสุด",
         desktopCheckFailed: "ไม่สามารถตรวจหาการอัปเดตได้",
         desktopCheckFailedDescription: "ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
@@ -4485,6 +4493,7 @@ export const th = {
         retryCheck: "ลองอีกครั้ง",
         checking: "กำลังตรวจสอบ...",
         updateNow: "อัปเดตตอนนี้",
+        stopServerAndUpdate: "หยุดเซิร์ฟเวอร์และอัปเดต",
         openReleasePage: "เปิดหน้ารุ่นเผยแพร่",
         unknownInstall:
           "ไม่สามารถตรวจหาวิธีติดตั้ง Unsloth ได้ สำหรับการติดตั้งด้วยตัวติดตั้งหรือ PyPI ให้ใช้คำสั่งด้านบน",
@@ -5922,6 +5931,7 @@ export const th = {
       filter: "ตัวกรอง",
       source: "แหล่งที่มา",
       fileType: "ประเภทไฟล์",
+      unfiledOnly: "เฉพาะรายการที่ไม่ได้อยู่ในโฟลเดอร์",
       clearFilters: "ล้างตัวกรอง",
       workflow: "สร้างด้วย",
       uploaded: "อัปโหลด",
@@ -6251,6 +6261,14 @@ export const th = {
     },
   },
   projectsPage: {
+    newFolder: "โฟลเดอร์ใหม่",
+    newSubfolder: "โฟลเดอร์ย่อยใหม่",
+    renameFolder: "เปลี่ยนชื่อโฟลเดอร์",
+    deleteFolder: "ลบโฟลเดอร์",
+    folderName: "ชื่อโฟลเดอร์",
+    folderOptions: "ตัวเลือกโฟลเดอร์",
+    moveToFolder: "ย้ายไปยังโฟลเดอร์",
+    removeFromFolder: "นำออกจากโฟลเดอร์",
     title: "โปรเจกต์",
     search: "ค้นหาโปรเจกต์",
     importExport: "นำเข้า / ส่งออกโปรเจกต์",

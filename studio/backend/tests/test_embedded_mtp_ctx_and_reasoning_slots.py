@@ -217,6 +217,9 @@ def _spilled(
 @pytest.fixture
 def _raise_caps_the_context(monkeypatch):
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    # These cases price the reasoning floor against 4 default slots; the spilled MoE slot default
+    # (test_moe_spill_default_slots.py) would serve 2 before the floor is reached.
+    monkeypatch.setenv(lc._MOE_SPILL_SLOTS_ENV, "off")
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.5)
 

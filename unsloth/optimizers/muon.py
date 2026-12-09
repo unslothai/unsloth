@@ -19,7 +19,8 @@ __all__ = [
 DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
-_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
+# match_rms_adamw_unit (RMS 1.0, 5x match_rms_adamw): short LoRA runs measured AdamW 8-bit adapter updates at RMS 0.25-0.85.
+_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "match_rms_adamw_unit", "spectral_unclamped")
 _MAX_STACK_BYTES = 128 << 20
 
 
@@ -29,6 +30,8 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
         ratio = math.sqrt(max(1, A / B))
     elif adjust_lr_fn == "match_rms_adamw":
         ratio = 0.2 * math.sqrt(max(A, B))
+    elif adjust_lr_fn == "match_rms_adamw_unit":
+        ratio = math.sqrt(max(A, B))
     elif adjust_lr_fn == "spectral_unclamped":
         ratio = math.sqrt(A / B)
     else:
@@ -370,10 +373,16 @@ def _agreed_half_gram(Y):
     return verdict
 
 
+def _bf16_tuner_entry(k, key):
+    """Autotuner cache key k for tuner key `key` with bfloat16 operands: the Gram-space path tunes float16 entries
+    under the same (rows, columns, batch, epilogue) prefix, and replicas agree on the bfloat16 tiles only."""
+    return tuple(k[: len(key)]) == key and "torch.float16" not in k[len(key) :]
+
+
 def _half_gram_config(kernel, key):
     syrk = kernel._syrk
     for k, config in getattr(syrk, "cache", {}).items():
-        if tuple(k[: len(key)]) == key:
+        if _bf16_tuner_entry(k, key):
             for i, c in enumerate(syrk.configs):
                 # A disk-cached autotune (TRITON_CACHE_AUTOTUNING) restores an equal Config, not the same object.
                 if c is config or c == config:
@@ -386,7 +395,7 @@ def _pin_half_gram_config(kernel, key, index):
     cache = getattr(syrk, "cache", None)
     if cache is None or not 0 <= index < len(syrk.configs):
         return False
-    hits = [k for k in cache if tuple(k[: len(key)]) == key]
+    hits = [k for k in cache if _bf16_tuner_entry(k, key)]
     for k in hits:
         cache[k] = syrk.configs[index]
     return bool(hits)
@@ -492,6 +501,15 @@ def _agree_half_gram(
 
 def _use_half_gram(Y, dtype):
     """Untraceable checks come after _compiling(): no graph break."""
+    return _half_gram_gate(Y, dtype)
+
+
+def _half_gram_gate(
+    Y,
+    dtype,
+    rows_ok = None,
+):
+    """_use_half_gram's checks; rows_ok(Y) replaces its row gate."""
     if dtype != torch.bfloat16 or _compiling():
         return False
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
@@ -513,9 +531,13 @@ def _use_half_gram(Y, dtype):
     if _replica_ranks():
         return bool(_agreed_half_gram(Y))
     if mode != "force":
-        rows = _half_gram_rows(Y.device)
-        if rows is None or Y.size(-2) < rows:
-            return False
+        if rows_ok is not None:
+            if not rows_ok(Y):
+                return False
+        else:
+            rows = _half_gram_rows(Y.device)
+            if rows is None or Y.size(-2) < rows:
+                return False
     if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
         return False
     return _half_gram_kernel() is not None
@@ -564,6 +586,172 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     return out
 
 
+# Gram-space Newton-Schulz on CUDA (bfloat16 stacks with n / m >= _GRAM_GPU_MIN_ASPECT, short side m on the
+# half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
+# 2048 x 6144 stack drops from ~25 m^3 to ~19 m^3 multiply-adds. float16 inside, restarted every
+# _GRAM_GPU_BLOCK steps (3-step blocks: ~16 m^3, but low-rank inputs lost up to ~5% accuracy to the a^3 gain on
+# float16 roundoff). Off by default; UNSLOTH_MUON_GRAM_NS=1 turns it on.
+_GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
+_GRAM_GPU_MIN_ASPECT = 1.5
+_GRAM_GPU_BLOCK = 2
+_GRAM_GPU_CALLS = {"triton": 0}
+# Iteration counts the float16 Gram recurrence was validated for; more steps grow directions float16 cannot hold.
+_GRAM_GPU_MAX_STEPS = 5
+
+
+def _gram_gpu_enabled():
+    """Opt-in (UNSLOTH_MUON_GRAM_NS=1): float16 inside, so gradients with rows many orders of magnitude below the
+    largest, or a step running out of memory after its first block, fare worse than on the default direct path."""
+    return os.environ.get(_GRAM_GPU_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+# Gated on stack work (count * m * m * n), not rows: a stack of MoE experts (512 / 768 x 2048) fills the card, a lone
+# small matrix loses to the ~18 launches. Smallest work measured faster per card (all words of the name must match);
+# unlisted cards keep the row gate.
+_GRAM_GPU_MIN_WORK = (
+    (("A100",), 16 << 30),
+    (("L4",), 6 << 30),
+    (("RTX", "PRO", "6000", "Blackwell"), 6 << 30),
+)
+_GRAM_GPU_MIN_SIDE = 256  # shorter sides leave the 64 to 128-row tiles mostly empty
+# Stack cap for Gram-space shapes: their m x m tiles need many experts per launch (_SMALL_GPU_STACK_BYTES is 8 MB).
+_GRAM_GPU_STACK_BYTES = 64 << 20
+_GRAM_GPU_WORK_BY_DEVICE = {}
+
+
+def _gram_gpu_min_work(device):
+    """Smallest count * m * m * n that takes the Gram-space path on this card, or None (not measured: never)."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _GRAM_GPU_WORK_BY_DEVICE:
+        words = set(torch.cuda.get_device_name(index).replace("-", " ").split())
+        _GRAM_GPU_WORK_BY_DEVICE[index] = next(
+            (w for names, w in _GRAM_GPU_MIN_WORK if words.issuperset(names)), None
+        )
+    return _GRAM_GPU_WORK_BY_DEVICE[index]
+
+
+def _gram_gpu_rows_ok(Y):
+    """The Gram-space path's gate in place of the half-Gram row gate: enough work in the stack on a listed card."""
+    work = _gram_gpu_min_work(Y.device)
+    m, n = Y.shape[-2:]
+    count = Y.size(0) if Y.dim() == 3 else 1
+    return work is not None and m >= _GRAM_GPU_MIN_SIDE and count * m * m * n >= work
+
+
+def _gram_stack_bytes(device, m, n, dtype):
+    """Stack cap for (m, n) matrices the Gram-space path may take on this device, else 0 (the usual cap)."""
+    if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
+        return 0
+    lo, hi = min(m, n), max(m, n)
+    if lo < _GRAM_GPU_MIN_SIDE or lo * _GRAM_GPU_MIN_ASPECT > hi or not _gram_gpu_enabled():
+        return 0
+    if os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+        return 0
+    try:
+        listed = _gram_gpu_min_work(device) is not None
+        rows = _half_gram_rows(device)
+        if listed and _half_gram_kernel() is None:
+            return 0
+    except Exception:
+        return 0
+    # Shapes already past the row gate keep their cap: bigger stacks of them measured slower (L4 2048 x 6144 +3%).
+    return _GRAM_GPU_STACK_BYTES if listed and (rows is None or lo < rows) else 0
+
+
+def _gram_gpu_blocks(ns_steps):
+    full, rest = divmod(ns_steps, _GRAM_GPU_BLOCK)
+    return (_GRAM_GPU_BLOCK,) * full + ((rest,) if rest else ())
+
+
+def _gram_gpu_coefficients_ok(ns_coefficients):
+    """Only the default coefficients, as plain numbers: float16 accuracy and range (the accumulator Q holds the
+    product of a block's polynomials, 3.4445^2 ~ 12 here) were validated for them. Others take the direct path."""
+    if ns_coefficients is None:
+        return True
+    try:
+        a, b, c = ns_coefficients
+    except (TypeError, ValueError):
+        return False
+    if not all(type(x) in (int, float) for x in (a, b, c)):
+        return False
+    return (a, b, c) == DEFAULT_NS_COEFFICIENTS
+
+
+def _use_gram_gpu(
+    Y,
+    dtype,
+    ns_steps,
+    ns_coefficients = None,
+):
+    """Y is the wide (m <= n) normalized stack. DDP replicas keep the agreed direct half-Gram: their own autotune of
+    these kernels could round differently per rank."""
+    if not 0 < ns_steps <= _GRAM_GPU_MAX_STEPS or _compiling():
+        return False
+    # A full float16 accumulation setting would reach the float16 Q @ Y of a bfloat16 step.
+    if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+        return False
+    if not _gram_gpu_enabled():
+        return False
+    if not _gram_gpu_coefficients_ok(ns_coefficients):
+        return False
+    m, n = Y.shape[-2:]
+    if m * _GRAM_GPU_MIN_ASPECT > n or _replica_ranks():
+        return False
+    return _use_half_gram(Y, dtype) or _half_gram_gate(Y, dtype, rows_ok = _gram_gpu_rows_ok)
+
+
+def _gram_gpu_planned_rows(device):
+    """Smallest short side the memory planners price as Gram-space on this device, or None when it cannot run there
+    (switched off, not CUDA, ROCm, a card off the half-Gram table)."""
+    off = ("0", "false", "no", "off")
+    if not _gram_gpu_enabled():
+        return None
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    if mode in off or device.type != "cuda" or torch.version.hip is not None:
+        return None
+    if mode == "force":
+        return 0
+    try:
+        rows = _half_gram_rows(device)
+        if _gram_gpu_min_work(device) is not None:
+            # The work gate can take stacks down to _GRAM_GPU_MIN_SIDE rows.
+            rows = _GRAM_GPU_MIN_SIDE if rows is None else min(rows, _GRAM_GPU_MIN_SIDE)
+        return rows
+    except Exception:
+        return None
+
+
+def _gram_gpu_ns(box, ns_coefficients, ns_steps):
+    """None (box[0] handed back) when the kernel fails before the input is consumed, as _half_gram_ns."""
+    shape = _half_gram_shape(box[0])
+    try:
+        out = _half_gram_kernel().gram_newton_schulz_sym(
+            box, ns_coefficients, _gram_gpu_blocks(ns_steps)
+        )
+    except torch.cuda.OutOfMemoryError as exc:
+        if not box:
+            raise
+        _HALF_GRAM_OOM_SHAPES.add(shape)
+        if not _HALF_GRAM_OOM_SEEN:
+            _HALF_GRAM_OOM_SEEN.append(repr(exc))
+            print(
+                f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
+            )
+        return None
+    except Exception as exc:
+        if not box:
+            raise
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on."
+        )
+        return None
+    _GRAM_GPU_CALLS["triton"] += 1
+    return out
+
+
 def _zeropower_2d(
     grad,
     ns_coefficients,
@@ -589,6 +777,13 @@ def _zeropower_2d(
         if tall:
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+        if _use_gram_gpu(ortho_grad, dtype, ns_steps, ns_coefficients):
+            box = [ortho_grad[None]]
+            del ortho_grad
+            out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+            if out is not None:
+                return out[0].T if tall else out[0]
+            ortho_grad = box.pop()[0]
         if _use_half_gram(ortho_grad, dtype):
             box = [ortho_grad[None]]
             del ortho_grad
@@ -666,6 +861,13 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         Y = Y.half()
     if transpose:
         Y = Y.mT
+    if _use_gram_gpu(Y, dtype, ns_steps, ns_coefficients):
+        box = [Y]
+        del Y
+        out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+        if out is not None:
+            return out.mT if transpose else out
+        Y = box.pop()
     if _use_half_gram(Y, dtype):
         box = [Y]
         del Y
@@ -728,7 +930,30 @@ def _stack_bytes(device):
     return min(_STACK_BYTES[key], _MAX_STACK_BYTES)
 
 
-def _chunk_layout(grads, ns_dtype):
+def _per_stack(
+    device,
+    m,
+    n,
+    dtype,
+    stack_dtype,
+    gram = True,
+):
+    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    cap = _stack_bytes(device)
+    if gram:
+        cap = max(cap, min(_gram_stack_bytes(device, m, n, dtype), _MAX_STACK_BYTES))
+    per_stack = max(1, cap // max(1, m * n * itemsize))
+    if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
+        per_stack = 1
+    return per_stack
+
+
+def _chunk_layout(
+    grads,
+    ns_dtype,
+    gram = True,
+):
+    """gram False: the usual stack cap only (CUDA graph plans, where the Gram-space path never runs)."""
     out, buckets = [], {}
     for i, g in enumerate(grads):
         # Not dict.setdefault: torch 2.4 Dynamo graph-breaks on it.
@@ -739,10 +964,7 @@ def _chunk_layout(grads, ns_dtype):
     for (device, (m, n)), members in buckets.items():
         dtype = _ns_dtype(device, ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-        itemsize = torch.empty((), dtype = stack_dtype).element_size()
-        per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
-        if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
-            per_stack = 1
+        per_stack = _per_stack(device, m, n, dtype, stack_dtype, gram)
         pieces = []
         for i in members:
             g = grads[i]
@@ -770,6 +992,8 @@ def _stacking(device, ns_dtype):
         device.type,
         _stack_bytes(device),
         _per_matrix_device(device),
+        _gram_gpu_enabled()
+        and os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() not in ("0", "false", "no", "off"),
         str(_ns_dtype(device, ns_dtype)),
     )
 
@@ -1046,7 +1270,11 @@ def _spec_covers(spec, shape):
     if axis >= len(shape):
         return False
     n = shape[axis]
-    return sum(len(range(*s.indices(n))) for s in slices) == n
+    # torch 2.10 cannot trace slice.indices or sum's generator/reduce path.
+    covered = 0
+    for s in slices:
+        covered += len(range(n)[s])
+    return covered == n
 
 
 class UnslothMuon(torch.optim.Optimizer):
@@ -1098,6 +1326,8 @@ class UnslothMuon(torch.optim.Optimizer):
         self.process_group = process_group
         self.momentum_8bit = bool(momentum_8bit)
         self.fused_blocks = dict(fused_blocks or {}) if split_fused else {}
+        # Creating an instance attribute inside the compiled step breaks torch 2.10 Dynamo.
+        self._fused_views = {}
         self._ns_replicated = {}
         muon_defaults = {
             "momentum": momentum,
@@ -1507,7 +1737,11 @@ class UnslothMuon(torch.optim.Optimizer):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
 
         chunks = []
-        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(grads, self.ns_dtype):
+        # DDP replicas never take the Gram-space path (_use_gram_gpu), so they keep the usual cap.
+        layout_gram = not _replica_ranks()
+        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(
+            grads, self.ns_dtype, gram = layout_gram
+        ):
             alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
             chunk = []
             for i, e, k in layout:
@@ -1569,7 +1803,7 @@ class UnslothMuon(torch.optim.Optimizer):
             axis, slices = spec
             n, stride = p.shape[axis], p.stride(axis)
             for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
-                for row, t in zip(out, (v, gv, bv, p, s.indices(n)[0] * stride)):
+                for row, t in zip(out, (v, gv, bv, p, range(n)[s].start * stride)):
                     row.append(t)
         return out
 
@@ -1628,9 +1862,7 @@ class UnslothMuon(torch.optim.Optimizer):
             dtype = _ns_dtype(lp.device, self.ns_dtype)
             # Bounded Newton-Schulz workspace, as _chunk_layout splits stacks.
             stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-            per = max(1, _stack_bytes(lp.device) // max(1, m * n * stack_dtype.itemsize))
-            if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(lp.device):
-                per = 1
+            per = _per_stack(lp.device, m, n, dtype, stack_dtype, gram = not replicated)
             for e in range(0, lp.size(0), per):
                 b = lb[e : e + per]
                 update = lg[e : e + per].lerp(b, momentum) if nesterov else b
@@ -1654,7 +1886,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return _owner_rounds(shapes, owners, world, stack_dtype, budget)
         key = (
             tuple(shapes), world, budget, str(stack_dtype), str(dtype), gather_temp, self.batched,
-            str(self.ns_dtype), _stacking(device, self.ns_dtype),
+            str(self.ns_dtype), _stacking(device, self.ns_dtype), _gram_gpu_planned_rows(device),
         )  # fmt: skip
         ladder = _ROUND_LADDERS.get(key)
         if ladder is None:
@@ -1790,7 +2022,7 @@ class UnslothMuon(torch.optim.Optimizer):
             if mine:
                 placeholders = [_Matrix(shapes[i], device) for i in mine]
                 layout = (
-                    _chunk_layout(placeholders, self.ns_dtype)
+                    _chunk_layout(placeholders, self.ns_dtype, gram = not replicated)
                     if self.batched
                     else [
                         ([(j, None, 1)], 1, *shapes[i], device, dtype, stack_dtype)
@@ -2292,7 +2524,7 @@ def _bump_versions(params):
 
 
 def _graph_sizes(grads, ns_dtype):
-    layout = _chunk_layout(grads, ns_dtype)
+    layout = _chunk_layout(grads, ns_dtype, gram = False)
     if len({str(c[6]) for c in layout}) != 1:
         return None
     stack_dtype, device = layout[0][6], layout[0][4]
@@ -2782,11 +3014,26 @@ def _owner_layout(mine, shapes, device, batched, ns_dtype, dtype, stack_dtype):
     return [(count, m, n) for _, count, m, n, *_ in _chunk_layout(placeholders, ns_dtype)]
 
 
-def _ns_stack_bytes(count, m, n, stack, ns):
+def _ns_stack_bytes(
+    count,
+    m,
+    n,
+    stack,
+    ns,
+    gram_rows = None,
+):
     """(peak, kept) bytes of one owner Newton-Schulz stack: the stack and the direct-form iteration (Y, Y Y^T,
     the polynomial, the next Y), and the orthogonalized result it keeps. fp16 NS keeps a float32 stack and makes a
     float16 copy; a single matrix also keeps its stack alive until the iteration returns."""
     mn, ss = m * n, min(m, n) ** 2
+    # bfloat16 wide stacks may take the Gram-space path (_use_gram_gpu): its float16 copy of the input sits beside
+    # R and B, and its block holds Y, R, B, T and Q. stack != ns is float16 NS, which never takes it.
+    gram = (
+        gram_rows is not None
+        and stack == ns == 2
+        and gram_rows <= min(m, n)
+        and min(m, n) * _GRAM_GPU_MIN_ASPECT <= max(m, n)
+    )
     if stack != ns:
         if count == 1:
             return stack * mn + max(
@@ -2794,11 +3041,22 @@ def _ns_stack_bytes(count, m, n, stack, ns):
             ), ns * mn
         return count * max((stack + ns) * mn, ns * max(mn + 2 * ss, 2 * mn + ss)), count * ns * mn
     if count == 1:
-        return ns * max(3 * mn + 2 * ss, 2 * mn + 3 * ss), ns * mn
-    return count * ns * max(mn + 2 * ss, 2 * mn + ss), count * ns * mn
+        return ns * max(3 * mn + 2 * ss, (2 * mn + 4 * ss) if gram else (2 * mn + 3 * ss)), ns * mn
+    work = max(mn + 2 * ss, 2 * mn + ss, *((2 * mn + 2 * ss, mn + 4 * ss) if gram else ()))
+    return count * ns * work, count * ns * mn
 
 
-def _owner_round_peak(shapes, rounds, world, rank, layout, stack, out, gather_temp):
+def _owner_round_peak(
+    shapes,
+    rounds,
+    world,
+    rank,
+    layout,
+    stack,
+    out,
+    gather_temp,
+    gram_rows = None,
+):
     """Peak bytes the owner rounds hold on one rank, in _owner_ns_mesh's order: the gathered round, the next round's
     send / receive buffers in flight, its Newton-Schulz stacks and kept results, the reply buffers, and the previous
     round's reply until it is applied. stack / out / gather_temp: element sizes (stack dtype, NS output dtype, the
@@ -2830,7 +3088,7 @@ def _owner_round_peak(shapes, rounds, world, rank, layout, stack, out, gather_te
             gather(k + 1)
         kept = 0
         for count, m, n in layout(owned[rank]):
-            transient, result = _ns_stack_bytes(count, m, n, stack, out)
+            transient, result = _ns_stack_bytes(count, m, n, stack, out, gram_rows)
             alloc(transient)
             alloc(result - transient)
             kept += result
@@ -2855,6 +3113,7 @@ def _round_ladder(
 ):
     """[(round bytes, peak over ranks, rounds)], halving the round size until each owner sends one weight a round."""
     stack, out = _itemsize(stack_dtype), _itemsize(dtype)
+    gram_rows = _gram_gpu_planned_rows(torch.device(device))
 
     def layout(mine):
         return _owner_layout(mine, shapes, device, batched, ns_dtype, dtype, stack_dtype)
@@ -2863,7 +3122,7 @@ def _round_ladder(
     while True:
         rounds = _owner_rounds(shapes, owners, world, stack_dtype, budget)
         peak = max(
-            _owner_round_peak(shapes, rounds, world, r, layout, stack, out, gather_temp)
+            _owner_round_peak(shapes, rounds, world, r, layout, stack, out, gather_temp, gram_rows)
             for r in range(world)
         )
         ladder.append((budget, peak, rounds))
@@ -3121,7 +3380,7 @@ def _parse_optim_args(optim_args):
             if value not in _ADJUST_LR_FNS:
                 raise ValueError(
                     f"Unsloth: optim = 'muon' optim_args adjust_lr_fn={value!r} is not one of "
-                    "original, match_rms_adamw, spectral_unclamped."
+                    "original, match_rms_adamw, match_rms_adamw_unit, spectral_unclamped."
                 )
             parsed[key] = value
         else:
