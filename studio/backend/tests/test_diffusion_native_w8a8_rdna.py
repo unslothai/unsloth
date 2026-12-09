@@ -321,3 +321,73 @@ def test_rotq_launch_uses_the_cards_warps(shipped_rotq, monkeypatch):
     x = torch.zeros(4, 512, dtype = torch.float16)
     rdna._rotq_launch(x, 0)
     assert seen == {"warps": 8, "bm": 64, "bk": 32}
+
+
+_SHARED_GEMM_TILES = {
+    "mm_large": (128, 128, 128, 8, 8, 2),
+    "mm_large_short_k": (64, 128, 128, 8, 4, 2),
+    "mm_small": (64, 64, 64, 8, 4, 2),
+}
+
+
+@pytest.fixture
+def shipped_gemm_tiles(monkeypatch):
+    monkeypatch.delenv(rdna.RDNA_TILES_ENV, raising = False)
+    monkeypatch.setattr(rdna, "_OVERRIDES", {})
+    for name, tile in _SHARED_GEMM_TILES.items():
+        monkeypatch.setitem(rdna._CFG, name, tile)
+    monkeypatch.setattr(rdna, "_ARCH_BY_CARD", {})
+
+
+@pytest.mark.parametrize(
+    "arch", ["gfx1151", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1200", "", None]
+)
+def test_gemm_tiles_unchanged_off_gfx1201(shipped_gemm_tiles, arch):
+    # Every card but gfx1201 keeps the shared (gfx1151-measured) tiles.
+    assert rdna._mm_cfg(512, 3072, arch) == _SHARED_GEMM_TILES["mm_small"]
+    assert rdna._mm_cfg(4160, 4096, arch) == _SHARED_GEMM_TILES["mm_large_short_k"]
+    assert rdna._mm_cfg(4160, 12288, arch) == _SHARED_GEMM_TILES["mm_large"]
+    assert rdna._mm_cfg(4160, 4096) == _SHARED_GEMM_TILES["mm_large_short_k"]
+
+
+def test_gemm_tiles_gfx1201_are_the_measured_ones(shipped_gemm_tiles):
+    # R9700 sweep at the Qwen-Image-2.1 1024^2 shapes: one stage, 4 warps; small-M calls keep the shared tile.
+    assert rdna._mm_cfg(4160, 4096, "gfx1201") == (128, 128, 128, 8, 4, 1)
+    assert rdna._mm_cfg(4301, 3072, "gfx1201") == (128, 128, 128, 8, 4, 1)
+    assert rdna._mm_cfg(4160, 12288, "gfx1201") == (64, 128, 128, 8, 4, 1)
+    assert rdna._mm_cfg(512, 4096, "gfx1201") == _SHARED_GEMM_TILES["mm_small"]
+
+
+def test_gemm_tile_env_override_beats_the_arch_table(shipped_gemm_tiles, monkeypatch):
+    tile = (64, 64, 128, 8, 4, 2)
+    monkeypatch.setattr(rdna, "_OVERRIDES", {"mm_large_short_k": tile})
+    monkeypatch.setitem(rdna._CFG, "mm_large_short_k", tile)
+    assert rdna._mm_cfg(4160, 4096, "gfx1201") == tile
+    assert rdna._mm_cfg(4160, 12288, "gfx1201") == (64, 128, 128, 8, 4, 1)
+
+
+def test_gemm_tile_arch_tiles_are_bit_exact_shapes(shipped_gemm_tiles):
+    # Same kernel, other blocking: int32 accumulation and the fp32 epilogue keep the output bit-identical, so the
+    # tiles must be ones the kernel can launch (power-of-two blocks, BLOCK_K a multiple of the int8 WMMA K of 16).
+    for table in rdna._ARCH_CFG.values():
+        for name, (bm, bn, bk, gm, warps, stages) in table.items():
+            assert name in ("mm_large", "mm_large_short_k", "mm_small")
+            for v in (bm, bn, bk):
+                assert v >= 16 and v & (v - 1) == 0
+            assert gm >= 1 and warps in (4, 8) and stages >= 1
+
+
+def test_gemm_launch_reads_the_operand_cards_arch_once(shipped_gemm_tiles, monkeypatch):
+    from core.inference import rocm_bf16
+
+    asked = []
+
+    def arch(_torch, index):
+        asked.append(index)
+        return {0: "gfx1201", 1: "gfx1151"}[index]
+
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", arch)
+    assert rdna._card_arch(torch.device("cuda", 0)) == "gfx1201"
+    assert rdna._card_arch(torch.device("cuda", 0)) == "gfx1201"
+    assert rdna._card_arch(torch.device("cuda", 1)) == "gfx1151"
+    assert asked == [0, 1]

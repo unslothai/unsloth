@@ -37,6 +37,17 @@ _CFG = {
     "mm_small": (64, 64, 64, 8, 4, 2),
 }
 _SHORT_K = 4096
+# Per-arch GEMM tiles where a card's own sweep beat the shared ones (bit-identical output: same int32 accumulation and
+# fp32 epilogue). gfx1201 (R9700, Triton 3.6) at the Qwen-Image-2.1 1024^2 shapes, 4160 / 4301 rows: K 4096 at
+# 128x128x128 / 4 warps / 1 stage 0.84-0.88x the shared tile's time (N 4096, 12288, 24576), K 12288 at
+# 64x128x128 / 4 warps / 1 stage 0.91x. An explicit UNSLOTH_NATIVE_INT8_RDNA_TILES entry still wins.
+_ARCH_CFG = {
+    "gfx1201": {
+        "mm_large": (64, 128, 128, 8, 4, 1),
+        "mm_large_short_k": (128, 128, 128, 8, 4, 1),
+    },
+}
+_ARCH_BY_CARD: dict = {}
 RDNA_TILES_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILES"
 
 
@@ -382,10 +393,33 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     return out
 
 
-def _mm_cfg(m: int, k: int) -> tuple:
-    if m < 1024:
-        return _CFG["mm_small"]
-    return _CFG["mm_large_short_k"] if k <= _SHORT_K else _CFG["mm_large"]
+def _mm_cfg(
+    m: int,
+    k: int,
+    arch: Optional[str] = None,
+) -> tuple:
+    name = "mm_small" if m < 1024 else "mm_large_short_k" if k <= _SHORT_K else "mm_large"
+    if name not in _OVERRIDES:
+        tuned = _ARCH_CFG.get(str(arch or ""), {}).get(name)
+        if tuned is not None:
+            return tuned
+    return _CFG[name]
+
+
+def _card_arch(device: Any) -> str:
+    """gfx arch of the operand's card, read once per card ("" when unreadable)."""
+    index = getattr(device, "index", None)
+    arch = _ARCH_BY_CARD.get(index)
+    if arch is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import _device_gfx_arch
+            arch = _device_gfx_arch(torch, index)
+        except Exception:  # noqa: BLE001
+            arch = ""
+        _ARCH_BY_CARD[index] = arch
+    return arch
 
 
 def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
@@ -393,7 +427,7 @@ def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
 
     import torch
 
-    cfg = _mm_cfg(m, k)
+    cfg = _mm_cfg(m, k, _card_arch(xq.device))
     tile = race.pick(xq.device.index, _launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
     if tile is not None:
         try:

@@ -816,10 +816,12 @@ def test_rocm_auto_stays_off_elsewhere(monkeypatch):
 
 
 def test_rocm_auto_table_is_the_measured_one():
-    """ROCM_AUTO_DITS as measured on gfx1151: Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows."""
+    """ROCM_AUTO_DITS as measured: gfx1151 Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows; gfx1201
+    Qwen-Image-2.1 on Linux."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
+        ("gfx1201", "linux"): {"QwenImage21Transformer2DModel"},
     }
 
 
