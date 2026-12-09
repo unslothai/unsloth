@@ -323,6 +323,10 @@ def grpo_reward_inputs(
     return [out.pop("prompt")], {k: [v] for k, v in out.items()}
 
 
+class _EmptyPreference(ValueError):
+    """A preference row whose chosen or rejected reply has nothing in it."""
+
+
 def format_rl_dataset(
     dataset,
     objective: str,
@@ -330,8 +334,11 @@ def format_rl_dataset(
     keep_columns: tuple[str, ...] = (),
     num_proc: Optional[int] = None,
     system_prompt: Optional[str] = None,
+    on_warning: Optional[Callable[[str], None]] = None,
 ):
-    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one."""
+    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one.
+    Preference rows with an empty chosen or rejected reply are skipped (and counted in a warning);
+    only a dataset with no usable row is refused."""
     columns = list(getattr(dataset, "column_names", None) or [])
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
@@ -406,10 +413,7 @@ def format_rl_dataset(
             ):
                 if not _has_reply(branch) or cell is None:
                     # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
-                    raise ValueError(
-                        f"{objective.upper()} needs a chosen and a rejected reply in every row; "
-                        f"a row has an empty {name} cell."
-                    )
+                    raise _EmptyPreference(name)
             from utils.datasets.chat_templates import _drop_none_values
 
             shared = 0
@@ -445,6 +449,11 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
+            # The reply trained on is the last one; an empty earlier assistant turn stays in the
+            # prompt as it is (dropping it would put two user turns together).
+            for name in ("chosen", "rejected"):
+                if not _has_reply(out[name]):
+                    raise _EmptyPreference(name)
         if not any(
             m["role"] != "system" and (m.get("tool_calls") or str(m.get("content") or "").strip())
             for m in out["prompt"]
@@ -464,11 +473,36 @@ def format_rl_dataset(
             out["chat_template_kwargs"] = {}
         return out
 
+    parallel = {"num_proc": num_proc} if num_proc and num_proc > 1 else {}
+    if objective != "grpo":
+
+        def usable(row: dict) -> bool:
+            try:
+                convert(row)
+            except _EmptyPreference:
+                return False
+            return True
+
+        source, total = dataset, len(dataset)
+        dataset = dataset.filter(usable, **parallel)
+        skipped = total - len(dataset)
+        if skipped and not len(dataset):
+            try:
+                convert(source[0])
+                empty = "chosen or rejected"
+            except _EmptyPreference as exc:
+                empty = str(exc)
+            raise ValueError(
+                f"{objective.upper()} needs a chosen and a rejected reply; every row has an empty "
+                f"one (the first has an empty {empty} reply)."
+            )
+        if skipped and on_warning is not None:
+            on_warning(
+                f"Skipped {skipped:,} of {total:,} rows with an empty chosen or rejected reply."
+            )
+
     drop = [c for c in columns if c not in extra]
-    kwargs = {"remove_columns": drop}
-    if num_proc and num_proc > 1:
-        kwargs["num_proc"] = num_proc
-    return dataset.map(convert, **kwargs), roles
+    return dataset.map(convert, remove_columns = drop, **parallel), roles
 
 
 def _has_tool_ended_prompts(dataset) -> bool:
