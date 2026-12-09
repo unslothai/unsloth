@@ -57,6 +57,7 @@ __all__ = [
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
     "gguf_dense_load_goes_packed",
+    "gguf_packed_offload_default",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -2276,6 +2277,75 @@ def gguf_dense_load_goes_packed(
         f"Unsloth: dequantizing `{gguf_file}` would hold {need / 2**30:.1f} GiB in host RAM, but only "
         f"{available / 2**30:.1f} GiB is available, so it loads with gguf_packed = True (LoRA on the frozen GGUF "
         "blocks). Pass gguf_packed = False to force the dense load."
+    )
+    return True
+
+
+_AUTO_OFFLOAD_VRAM_SHARE = 0.6
+
+
+def gguf_packed_offload_default(
+    model_name,
+    kwargs,
+    device_map = None,
+    full_finetuning = False,
+    fast_inference = False,
+    use_gradient_checkpointing = "unsloth",
+    token = None,
+    revision = None,
+):
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or not kwargs.get(GGUF_PACKED_KWARG):
+        return False
+    if kwargs.get("offload_layers") is not None or kwargs.get("block_swap_layers") is not None:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_OFFLOAD", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or not use_gradient_checkpointing:
+        return False
+    if isinstance(
+        use_gradient_checkpointing, str
+    ) and use_gradient_checkpointing.strip().lower() in (
+        "false",
+        "0",
+        "no",
+        "none",
+        "off",
+    ):
+        return False
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            return False
+        from ._utils import block_swap_load_device
+        from ._uma_safetensors import is_integrated_unified_memory_gpu
+
+        device = block_swap_load_device(device_map)
+        if device is None or is_integrated_unified_memory_gpu():
+            return False
+        # ROCm keeps the old default until measured on discrete AMD cards.
+        if getattr(torch.version, "hip", None):
+            return False
+        free = int(torch.cuda.mem_get_info(device)[0])
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        need = sum(os.path.getsize(path) for path in paths)
+    except Exception:
+        return False
+    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+        return False
+    kwargs["offload_layers"] = "auto"
+    print(
+        f"Unsloth: `{gguf_file}` is {need / 2**30:.1f} GiB packed with {free / 2**30:.1f} GiB free on the GPU, so it "
+        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM). Pass "
+        "offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
     )
     return True
 
