@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
+from hub.services.models import local_model_actions as actions
 from utils.account_context import OWNER, run_as
 from utils.models import model_config
 from utils.paths import storage_roots
@@ -18,7 +20,12 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
 
 
-def _make_merged(directory: Path, *, base_model: str | None = None, shards: list[str] | None = None) -> Path:
+def _make_merged(
+    directory: Path,
+    *,
+    base_model: str | None = None,
+    shards: list[str] | None = None,
+) -> Path:
     directory.mkdir(parents = True, exist_ok = True)
     (directory / "config.json").write_text(json.dumps({"model_type": "llama"}), encoding = "utf-8")
     if base_model is not None:
@@ -123,3 +130,61 @@ def test_merged_export_with_eagle3_drafter_lists_once_as_merged():
     assert [(name, path, kind, base) for name, path, kind, base in exported] == [
         ("eagle-merged", str(merged), "merged", "unsloth/Qwen3-4B"),
     ]
+
+
+def test_delete_refuses_export_that_gained_a_nested_export():
+    exports = run_as(OWNER, storage_roots.exports_root)
+    target = _make_merged(exports / "customer-support", base_model = "unsloth/Qwen3-4B")
+
+    # Initially listed as a single one-level export.
+    exported = run_as(OWNER, model_config.scan_exported_models)
+    assert [name for name, _p, _k, _b in exported] == ["customer-support"]
+
+    # Another tab saves a LoRA inside the folder while the delete dialog is open.
+    nested = _make_lora(target / "checkpoint-2-adapter")
+
+    with pytest.raises(HTTPException) as caught:
+        run_as(OWNER, actions._delete_blocking, target, set())
+    assert caught.value.status_code == 409
+    assert (target / "model.safetensors").is_file()
+    assert (nested / "adapter_config.json").is_file()
+
+
+def test_delete_allows_plain_export_and_merged_with_eagle3_drafter():
+    exports = run_as(OWNER, storage_roots.exports_root)
+    plain = _make_merged(exports / "plain-merged")
+    with_eagle3 = _make_merged(exports / "eagle-merged")
+    (with_eagle3 / "drafter.json").write_text(
+        json.dumps({"strategy": "eagle3", "files": ["eagle3"]}),
+        encoding = "utf-8",
+    )
+    _make_merged(with_eagle3 / "eagle3")
+
+    run_as(OWNER, actions._delete_blocking, plain, set())
+    assert not plain.exists()
+
+    run_as(OWNER, actions._delete_blocking, with_eagle3, set())
+    assert not with_eagle3.exists()
+
+
+def test_delete_outside_exports_root_with_nested_weights_is_still_deleted(tmp_path):
+    custom_root = tmp_path / "custom"
+    target = _make_merged(custom_root / "my-model")
+    _make_merged(target / "nested-weights")
+
+    run_as(OWNER, actions._delete_blocking, target, {actions._identity(custom_root)})
+
+    assert not target.exists()
+    assert custom_root.is_dir()
+
+
+def test_delete_refuses_plain_run_dir_inside_exports_root_with_nested_export():
+    exports = run_as(OWNER, storage_roots.exports_root)
+    run_dir = exports / "my-run"
+    nested = _make_merged(run_dir / "checkpoint-1-merged")
+
+    with pytest.raises(HTTPException) as caught:
+        run_as(OWNER, actions._delete_blocking, run_dir, set())
+    assert caught.value.status_code == 409
+    assert (nested / "config.json").is_file()
+    assert (nested / "model.safetensors").is_file()

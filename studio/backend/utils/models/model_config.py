@@ -4081,9 +4081,7 @@ def _has_complete_merged_weights(directory: Path) -> bool:
 
 
 def _is_eagle3_drafter_child(
-    parent_dir: Path,
-    child_dir: Path,
-    parent_export_type: Optional[str],
+    parent_dir: Path, child_dir: Path, parent_export_type: Optional[str]
 ) -> bool:
     return (
         parent_export_type == "merged"
@@ -4093,9 +4091,7 @@ def _is_eagle3_drafter_child(
 
 
 def _classify_export_dir(
-    directory: Path,
-    *,
-    require_complete_merged: bool = False,
+    directory: Path, *, require_complete_merged: bool = False
 ) -> Tuple[Optional[str], Optional[str], Optional[List[Path]]]:
     """Classify an export directory as (export_type, base_model, gguf_files) or (None, None, None)."""
     from core.inference.diffusion_lora import is_image_lora_file
@@ -4134,9 +4130,7 @@ def _classify_export_dir(
     gguf_list = [
         f
         for f in _iter_gguf_files(directory)
-        if not _is_mmproj(f.name)
-        and not _is_imatrix_path(f.name)
-        and not is_image_lora_file(f)
+        if not _is_mmproj(f.name) and not _is_imatrix_path(f.name) and not is_image_lora_file(f)
     ]
     if gguf_list:
         return "gguf", None, gguf_list
@@ -4144,10 +4138,7 @@ def _classify_export_dir(
     return None, None, None
 
 
-def _has_nested_export(
-    directory: Path,
-    parent_export_type: Optional[str] = None,
-) -> bool:
+def _has_nested_export(directory: Path, parent_export_type: Optional[str] = None) -> bool:
     """Return True if any direct subdirectory is itself an export (excluding an EAGLE-3 drafter)."""
     try:
         children = list(directory.iterdir())

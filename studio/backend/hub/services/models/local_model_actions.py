@@ -74,6 +74,15 @@ def _protected_roots(custom_folders: list[dict]) -> set[str]:
     return {_identity(root) for root in roots if str(root)} | _hf_cache_roots()
 
 
+def _is_under_exports_root(target: Path, resolved: str) -> bool:
+    from utils.paths.storage_roots import resolve_export_dir, within_account
+
+    if not within_account(target):
+        return False
+    root = _identity(resolve_export_dir())
+    return resolved.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def _delete_blocking(target: Path, protected: set[str]) -> None:
     is_link = target.is_symlink()
     # A symlink alias is judged by where it sits, not where it points: only the alias is removed.
@@ -97,6 +106,17 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
                 detail = "This model is a scanned folder itself; remove the folder instead",
             )
     if target.is_dir() and not is_link:
+        if _is_under_exports_root(target, resolved):
+            from utils.models.model_config import _classify_export_dir, _has_nested_export
+            export_type, _, _ = _classify_export_dir(target)
+            if _has_nested_export(target, parent_export_type = export_type):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = (
+                        "This export folder contains another exported model; "
+                        "delete the nested export first"
+                    ),
+                )
         shutil.rmtree(target)
     elif is_link or target.exists():
         from utils.models.model_config import colocated_split_shards
