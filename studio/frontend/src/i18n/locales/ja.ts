@@ -4123,7 +4123,7 @@ export const ja = {
       description: "ドキュメント、リリースノート、フィードバック、およびビルド情報。",
       studioVersion: "Unsloth バージョン",
       packageVersion: "パッケージバージョン",
-      desktopAppVersion: "デスクトップアプリのバージョン",
+      backendVersion: "バックエンドのバージョン",
       desktopAppVersionUnavailable: "利用できません",
       llamaCppVersion: "llama.cpp バージョン",
       audioCppVersion: "audio.cpp バージョン",

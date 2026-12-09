@@ -4174,7 +4174,7 @@ export const hi = {
       description: "दस्तावेज़, रिलीज़ नोट्स, प्रतिक्रिया, और बिल्ड जानकारी।",
       studioVersion: "Unsloth संस्करण",
       packageVersion: "पैकेज संस्करण",
-      desktopAppVersion: "डेस्कटॉप ऐप संस्करण",
+      backendVersion: "बैकएंड संस्करण",
       desktopAppVersionUnavailable: "उपलब्ध नहीं",
       llamaCppVersion: "llama.cpp संस्करण",
       audioCppVersion: "audio.cpp संस्करण",

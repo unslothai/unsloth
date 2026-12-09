@@ -4094,7 +4094,7 @@ export const zhCN = {
       description: "文档、发布说明、反馈和 Unsloth 构建信息。",
       studioVersion: "Unsloth 版本",
       packageVersion: "包版本",
-      desktopAppVersion: "桌面应用版本",
+      backendVersion: "后端版本",
       desktopAppVersionUnavailable: "不可用",
       llamaCppVersion: "llama.cpp 版本",
       audioCppVersion: "audio.cpp 版本",

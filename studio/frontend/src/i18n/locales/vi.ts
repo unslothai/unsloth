@@ -4462,7 +4462,7 @@ export const vi = {
         "Tài liệu, ghi chú phát hành, phản hồi và thông tin bản dựng.",
       studioVersion: "Phiên bản Unsloth",
       packageVersion: "Phiên bản gói",
-      desktopAppVersion: "Phiên bản ứng dụng máy tính",
+      backendVersion: "Phiên bản backend",
       desktopAppVersionUnavailable: "Không khả dụng",
       llamaCppVersion: "Phiên bản llama.cpp",
       audioCppVersion: "Phiên bản audio.cpp",

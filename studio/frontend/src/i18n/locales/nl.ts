@@ -4506,7 +4506,7 @@ export const nl = {
         "Documentatie, releaseopmerkingen, feedback en buildinformatie.",
       studioVersion: "Unsloth-versie",
       packageVersion: "Pakketversie",
-      desktopAppVersion: "Versie van desktop-app",
+      backendVersion: "Backendversie",
       desktopAppVersionUnavailable: "Niet beschikbaar",
       llamaCppVersion: "llama.cpp-versie",
       audioCppVersion: "audio.cpp-versie",

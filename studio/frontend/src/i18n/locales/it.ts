@@ -4056,7 +4056,7 @@ export const it = {
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
       studioVersion: "Versione di Unsloth",
-      desktopAppVersion: "Versione dell'app desktop",
+      backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
       llamaCppVersion: "Versione di llama.cpp",

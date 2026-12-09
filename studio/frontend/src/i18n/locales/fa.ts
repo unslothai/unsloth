@@ -4446,7 +4446,7 @@ export const fa = {
       description: "مستندات، یادداشت‌های انتشار، بازخورد و اطلاعات ساخت.",
       studioVersion: "نسخهٔ Unsloth",
       packageVersion: "نسخهٔ بسته",
-      desktopAppVersion: "نسخهٔ برنامهٔ دسکتاپ",
+      backendVersion: "نسخهٔ بک‌اند",
       desktopAppVersionUnavailable: "در دسترس نیست",
       llamaCppVersion: "نسخهٔ llama.cpp",
       audioCppVersion: "نسخهٔ audio.cpp",

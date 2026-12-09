@@ -4220,7 +4220,7 @@ export const fr = {
         "Documentation, notes de version, retours et informations de compilation.",
       studioVersion: "Version d'Unsloth",
       packageVersion: "Version du paquet",
-      desktopAppVersion: "Version de l’application de bureau",
+      backendVersion: "Version du backend",
       desktopAppVersionUnavailable: "Indisponible",
       llamaCppVersion: "Version de llama.cpp",
       audioCppVersion: "Version d'audio.cpp",

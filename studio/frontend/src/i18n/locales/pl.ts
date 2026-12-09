@@ -4510,7 +4510,7 @@ export const pl = {
         "Dokumentacja, informacje o wersji, opinie i informacje o kompilacji.",
       studioVersion: "Wersja Unsloth",
       packageVersion: "Wersja pakietu",
-      desktopAppVersion: "Wersja aplikacji komputerowej",
+      backendVersion: "Wersja backendu",
       desktopAppVersionUnavailable: "Niedostępna",
       llamaCppVersion: "Wersja llama.cpp",
       audioCppVersion: "Wersja audio.cpp",

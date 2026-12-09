@@ -4255,7 +4255,7 @@ export const zhTW = {
       description: "文件、版本資訊、意見回饋與組建資訊。",
       studioVersion: "Unsloth 版本",
       packageVersion: "套件版本",
-      desktopAppVersion: "桌面應用程式版本",
+      backendVersion: "後端版本",
       desktopAppVersionUnavailable: "無法取得",
       llamaCppVersion: "llama.cpp 版本",
       audioCppVersion: "audio.cpp 版本",

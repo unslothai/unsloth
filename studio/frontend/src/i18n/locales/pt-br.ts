@@ -4182,7 +4182,7 @@ export const ptBR = {
         "Documentação, notas de lançamento, feedback e informações da compilação.",
       studioVersion: "Versão do Unsloth",
       packageVersion: "Versão do pacote",
-      desktopAppVersion: "Versão do aplicativo de desktop",
+      backendVersion: "Versão do backend",
       desktopAppVersionUnavailable: "Indisponível",
       llamaCppVersion: "Versão do llama.cpp",
       audioCppVersion: "Versão do audio.cpp",

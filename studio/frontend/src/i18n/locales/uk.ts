@@ -4493,7 +4493,7 @@ export const uk = {
         "Документація, нотатки до випуску, відгуки й відомості про збірку.",
       studioVersion: "Версія Unsloth",
       packageVersion: "Версія пакета",
-      desktopAppVersion: "Версія застосунку для комп’ютера",
+      backendVersion: "Версія серверної частини",
       desktopAppVersionUnavailable: "Недоступно",
       llamaCppVersion: "Версія llama.cpp",
       audioCppVersion: "Версія audio.cpp",
