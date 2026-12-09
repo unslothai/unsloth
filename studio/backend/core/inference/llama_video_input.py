@@ -243,20 +243,24 @@ def shrink_video_for_llama(
         sampled_fps,
         tools,
     )
+    raw_len = len(raw)
     with _SHRUNK_CACHE_LOCK:
-        cached = _SHRUNK_CACHE.get(len(raw))
+        cached = _SHRUNK_CACHE.get(raw_len)
     if cached is not None and cached[0] == key:
         return cached[1]
-    shrunk_b64 = _shrink_uncached(raw, video_b64, tools, max_bytes, max_pixels, sampled_fps, env)
+    # The helper must hold the only reference, so its `del raw` frees the upload before ffmpeg runs.
+    held = [raw]
+    del raw
+    shrunk_b64 = _shrink_uncached(held, video_b64, tools, max_bytes, max_pixels, sampled_fps, env)
     if shrunk_b64 is not video_b64 and len(shrunk_b64) <= _SHRUNK_CACHE_MAX_CHARS:
         with _SHRUNK_CACHE_LOCK:
             _SHRUNK_CACHE.clear()
-            _SHRUNK_CACHE[len(raw)] = (key, shrunk_b64)
+            _SHRUNK_CACHE[raw_len] = (key, shrunk_b64)
     return shrunk_b64
 
 
 def _shrink_uncached(
-    raw: bytes,
+    held: list[bytes],
     video_b64: str,
     tools: tuple[str, str],
     max_bytes: int,
@@ -265,6 +269,7 @@ def _shrink_uncached(
     env: Optional[Mapping[str, str]],
 ) -> str:
     ffmpeg, ffprobe = tools
+    raw = held.pop()
     try:
         with tempfile.TemporaryDirectory(prefix = "unsloth-video-") as tmp:
             source = Path(tmp) / "clip"

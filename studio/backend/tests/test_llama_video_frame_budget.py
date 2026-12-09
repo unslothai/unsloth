@@ -337,6 +337,38 @@ def test_a_replayed_clip_is_shrunk_once_and_byte_identical(tmp_path, monkeypatch
 
 
 @needs_ffmpeg
+def test_the_decoded_upload_is_freed_before_the_encode(tmp_path, monkeypatch):
+    import tracemalloc
+
+    path = tmp_path / "heavy.mkv"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+        + ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "3"]
+        + ["-c:v", "mpeg4", "-q:v", "1", str(path)],
+        check = True,
+    )
+    raw_len = path.stat().st_size
+    clip = base64.b64encode(path.read_bytes()).decode()
+    real_run = llama_video_input._run
+    held = []
+
+    def run(argv, *args, **kwargs):
+        if "matroska" in argv:
+            held.append(tracemalloc.get_traced_memory()[0])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(llama_video_input, "_run", run)
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        assert shrink_video_for_llama(clip, _CAP) != clip
+    finally:
+        tracemalloc.stop()
+    assert len(held) == 1
+    assert held[0] - before < raw_len // 2, (held[0] - before, raw_len)
+
+
+@needs_ffmpeg
 def test_a_rotated_phone_clip_comes_out_upright(tmp_path):
     clip = _clip(tmp_path, "portrait.mp4", "1280x720", rotation = 90)
     assert _probe(tmp_path, clip)["rotation"] != 0
