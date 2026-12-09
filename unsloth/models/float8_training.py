@@ -900,6 +900,27 @@ def _micro_batch_tokens(inputs):
     return None
 
 
+def _int8_masters_fit_on_device(
+    bases,
+    device,
+    headroom = 512 * 1024 * 1024,
+):
+    if not isinstance(device, torch.device) or device.type != "cuda":
+        return True
+    try:
+        need = 0
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is not None:
+                sizes = state.resident_bytes(module)
+                need += sizes["master_host"] - sizes.get("int8", sizes["fp8"])
+        free, _ = torch.cuda.mem_get_info(device)
+        free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    except Exception:
+        return True
+    return need + headroom <= free
+
+
 def settle_int8_lora_auto(model, inputs):
     """At the first training step: an automatic int8 base on a micro-batch too small to win goes back to bfloat16
     (masters back on the GPU, int8 codes dropped; the memory a bfloat16 LoRA run uses). Returns 'bf16', 'int8'
@@ -925,6 +946,13 @@ def settle_int8_lora_auto(model, inputs):
     )
     floor = int8_lora_auto_min_tokens(hidden, sms)
     if tokens >= floor:
+        return "int8"
+    if not _int8_masters_fit_on_device(owner.__dict__["_unsloth_fp8_lora_bases"], device):
+        # A restore that runs out of memory halfway would leave some layers int8 and some bfloat16.
+        print(
+            f"Unsloth: {tokens} tokens per micro-batch is below the int8 LoRA floor ({floor}), but the 16-bit "
+            "weights no longer fit on the GPU; keeping the int8 base."
+        )
         return "int8"
     restore_fp8_lora_for_inference(model)
     for module in model.modules():

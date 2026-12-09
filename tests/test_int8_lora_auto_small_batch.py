@@ -190,3 +190,22 @@ def test_trainer_settles_once_at_the_first_step(monkeypatch):
     assert trainer.training_step(trainer.model, first) == "stepped"
     assert trainer.training_step(trainer.model, second) == "stepped"
     assert calls == [(trainer.model, first)]
+
+
+def test_keeps_int8_when_the_masters_no_longer_fit(monkeypatch):
+    class _SizedState(_State):
+        def resident_bytes(self, module):
+            return {"fp8": 1 << 20, "int8": 1 << 20, "master_device": 0, "master_host": 4 << 30}
+
+    model, states = _auto_model(2048)
+    for lora in model:
+        lora.base_layer.__dict__["_unsloth_fp8_lora"].__class__ = _SizedState
+    bases = model.__dict__["_unsloth_fp8_lora_bases"]
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 30, 1 << 34))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    assert not f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (16 << 30, 1 << 34))
+    assert f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0))
+    # CPU / unknown device: nothing to check.
+    assert f8t._int8_masters_fit_on_device(bases, None)
