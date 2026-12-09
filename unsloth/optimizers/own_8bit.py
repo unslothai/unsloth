@@ -12,6 +12,7 @@ __all__ = [
     "own_8bit_enabled",
     "patch_bitsandbytes_optimizers",
     "match_installed_decay_order",
+    "embedding_state_8bit",
     "ROUTED",
 ]
 
@@ -428,6 +429,72 @@ _ROUTES_32BIT = {
 }
 
 
+_EMBEDDING_ENV = "UNSLOTH_OWN_8BIT_EMBEDDING_STATE"
+
+
+def _embedding_8bit_wanted():
+    """UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0 keeps the Trainer's 32-bit embedding state. Read per call."""
+    return os.environ.get(_EMBEDDING_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _trainer_embedding_override(mng, override):
+    """True when override is the {"optim_bits": 32} the Trainer registers on an nn.Embedding weight
+    (bitsandbytes' StableEmbedding and per-parameter override_config calls keep theirs)."""
+    if type(override) is not dict or override != {"optim_bits": 32}:
+        return False
+    for module, attr, config in getattr(mng, "module_weight_config_triple", ()):
+        if config is override:
+            return (
+                attr == "weight"
+                and isinstance(module, torch.nn.Embedding)
+                and type(module).__name__ != "StableEmbedding"
+            )
+    return False
+
+
+def _param_on_own_kernel_device(p):
+    """CUDA, not ROCm: where the own 8-bit kernel steps the weight."""
+    return p.is_cuda and not _stand_in()._is_rocm_torch(torch)
+
+
+def embedding_state_8bit(optimizer, gindex, pindex, config):
+    """Under 8-bit Adam / AdamW, give the Trainer's nn.Embedding weights (and a lm_head tied to one) 8-bit
+    blockwise state instead of the 32-bit override when Unsloth's own 8-bit kernel steps them: on a
+    150k-vocabulary model the 32-bit moments are ~1.2 GB of a 0.6B full finetune. config is the merged
+    get_config dict; returned (updated in place)."""
+    if (
+        config.get("optim_bits") != 32
+        or getattr(getattr(optimizer, "args", None), "optim_bits", 32) != 8
+    ):
+        return config
+    if (
+        getattr(optimizer, "optimizer_name", None) != "adam"
+        or getattr(optimizer, "is_paged", False)
+        or not own_8bit_enabled("adam")
+        or not _embedding_8bit_wanted()
+    ):
+        return config
+    mng = getattr(optimizer, "mng", None)
+    if mng is None:
+        return config
+    p = optimizer.param_groups[gindex]["params"][pindex]
+    override = mng.pid2config.get(id(p))
+    if override is None:
+        override = mng.index2config.get((gindex, pindex))
+    if _trainer_embedding_override(mng, override) and _param_on_own_kernel_device(p):
+        config["optim_bits"] = 8
+    return config
+
+
+def _embedding_get_config(original):
+    @functools.wraps(original)
+    def get_config(self, gindex, pindex, group):
+        return embedding_state_8bit(self, gindex, pindex, original(self, gindex, pindex, group))
+
+    get_config.__dict__[_MARK] = True
+    return get_config
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
@@ -528,5 +595,9 @@ def patch_bitsandbytes_optimizers():
             patched = True
     if "step" not in base2.__dict__ and callable(getattr(base8, "step", None)):
         base2.step = _route_step(base2, base8)
+        patched = True
+    get_config = base8.__dict__.get("get_config")
+    if callable(get_config) and not getattr(get_config, _MARK, False):
+        base8.get_config = _embedding_get_config(get_config)
         patched = True
     return patched

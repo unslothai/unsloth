@@ -755,6 +755,10 @@ class Optimizer8bit(torch.optim.Optimizer):
         p = self.param_groups[gindex]["params"][pindex]
         if id(p) in self.mng.pid2config:
             config.update(self.mng.pid2config[id(p)])
+        if config["optim_bits"] == 32 and self.args.optim_bits == 8:
+            # The Trainer's 32-bit embedding override: 8-bit state where Unsloth's kernel steps it.
+            from unsloth.optimizers.own_8bit import embedding_state_8bit
+            embedding_state_8bit(self, gindex, pindex, config)
         return config
 
     def init_state(self, group, p, gindex, pindex):
