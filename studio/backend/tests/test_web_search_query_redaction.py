@@ -312,6 +312,7 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "curl -x proxy.example.com:8080 https://example.com",
         "curl: option --user: requires parameter",
         "curl --cert C:\\certs\\client.pem https://example.com",
+        "curl -e https://www.example.com https://api.example.com 403",
         "pre-authorization: approval required for MRI",
         'What does "Bearer authentication" mean?',
         'debug {"value":"Bearer","name":"Authorization"} 401',

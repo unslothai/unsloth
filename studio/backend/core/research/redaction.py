@@ -181,14 +181,15 @@ _CURL_USER = re.compile(
     # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
     # -x / --proxy may embed "user:password@" without a scheme.
     # A long option needs its separator: "option --user: requires parameter" is an error message.
-    r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?:--user|--proxy-user)(?:\s+|=))"
+    # Short options are case-sensitive (-e is --referer, -E is --cert); long ones are not.
+    r"(?s)\b(?i:curl)\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?i:--user|--proxy-user)(?:\s+|=))"
     r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:|:\S)"""
-    r"|--(?:proxy-)?pass(?:\s+|=)\S"
+    r"|(?i:--(?:proxy-)?pass)(?:\s+|=)\S"
     # --cert file:password; a Windows drive ("C:\\certs") is part of the file name.
-    r"|(?:-E(?:\s+|=)?|(?:--cert|--proxy-cert)(?:\s+|=))['\"]?"
+    r"|(?:-E(?:\s+|=)?|(?i:--cert|--proxy-cert)(?:\s+|=))['\"]?"
     r"(?:[A-Za-z]:[\\/][^\s:'\"]+|(?![A-Za-z]:[\\/])[^\s:'\"]+):[^\s'\"]"
-    r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
-    r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
+    r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|(?i:--proxy))(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
+    r"|(?i:--oauth2-bearer)(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
 # A subscript assignment names its credential in brackets: headers["X-API-Key"] = "...".
 _SUBSCRIPT_LABEL = re.compile(
