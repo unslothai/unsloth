@@ -205,6 +205,7 @@ import {
   supportsProviderPromptCaching,
   toExternalBackendProviderType,
   isGeminiApiProviderType,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 } from "../external-providers";
 
 import {
@@ -2160,7 +2161,6 @@ function extractVideoPartBase64(
     : filePart.data;
 }
 
-/** Base64 of the clip on the newest user turn only; replaying an older one would re-sample it into frames. */
 export function findLatestUserVideoBase64(
   messages: RunMessages,
 ): string | undefined {
@@ -2183,6 +2183,44 @@ export function findLatestUserVideoBase64(
     break;
   }
   return undefined;
+}
+
+function previousVideoTurn(messages: RunMessages) {
+  if (findLatestUserVideoBase64(messages)) return undefined;
+  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
+  for (const message of earlier.reverse()) {
+    const visible = modelVisibleMessage(message);
+    const parts = [
+      ...(visible.content ?? []),
+      ...("attachments" in visible
+        ? (visible.attachments ?? []).flatMap((attachment) => attachment.content ?? [])
+        : []),
+    ];
+    for (const part of parts) {
+      const base64 = extractVideoPartBase64(part);
+      if (base64) {
+        const { mimeType } = part as unknown as { mimeType: string };
+        return { id: message.id, url: `data:${mimeType};base64,${base64}` };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function hasUncountableChatVideo(messages: RunMessages): boolean {
+  if (findLatestUserVideoBase64(messages)) return true;
+  const state = useChatRuntimeStore.getState();
+  const checkpoint = state.params.checkpoint;
+  if (
+    !isServedByLlamaCpp({
+      loadedIsGguf: state.loadedIsGguf,
+      activeGgufVariant: state.activeGgufVariant,
+      activeNativePathToken: state.activeNativePathToken,
+      checkpoint,
+    }) ||
+    !state.models?.find((model) => model.id === checkpoint)?.hasVideoInput
+  ) return false;
+  return previousVideoTurn(pruneOutboundHistory(messages, true)) !== undefined;
 }
 
 /**
@@ -2373,6 +2411,7 @@ export function buildLocalTokenCountReasoning(
     reasoningEnabled,
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
     supportsPreserveThinking,
     preserveThinking,
   } = state;
@@ -2380,6 +2419,7 @@ export function buildLocalTokenCountReasoning(
   const localReasoningEffort = clampReasoningEffortToLevels(
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   );
   return {
     ...(supportsReasoning
@@ -2397,6 +2437,11 @@ export function buildLocalTokenCountReasoning(
       ? { preserve_thinking: preserveThinking }
       : {}),
   };
+}
+
+// Never for a temporary chat: discarding it deletes nothing, so its tasks would outlive their card.
+function offersBackgroundTasks(threadId: string | null | undefined): boolean {
+  return !!threadId && !isThreadIncognito(threadId);
 }
 
 /** The tool flags a completion would send, so the count includes the schemas and the action nudge. */
@@ -2498,6 +2543,7 @@ export async function buildLocalTokenCountExtras(
     sandbox_level: sandboxLevel,
     // Off suppresses the loop, and the relay renders no schemas or nudge: same zero.
     max_tool_calls_per_message: maxToolCallsPerMessage,
+    background_tool_calls: offersBackgroundTasks(threadId),
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [
@@ -2809,6 +2855,9 @@ type QueuedResolvedModelRuntime = {
   reasoningEffortLevels: ReturnType<
     typeof reasoningCapsFromLoad
   >["reasoningEffortLevels"];
+  reasoningEffortDefault: ReturnType<
+    typeof reasoningCapsFromLoad
+  >["reasoningEffortDefault"];
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   loadedContextLength: number | null;
@@ -2846,6 +2895,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
   "preserveThinking",
   "supportsTools",
@@ -2991,6 +3041,7 @@ function queuedResolvedModelFromStore(
     reasoningStyle: state.reasoningStyle,
     supportsReasoningOff: state.supportsReasoningOff,
     reasoningEffortLevels: state.reasoningEffortLevels,
+    reasoningEffortDefault: state.reasoningEffortDefault,
     supportsPreserveThinking: state.supportsPreserveThinking,
     preserveThinking: state.preserveThinking,
     loadedContextLength: state.loadedContextLength,
@@ -4983,6 +5034,7 @@ export function createOpenAIStreamAdapter(
                 reasoningStyle: queuedEmptyModelRuntime.reasoningStyle,
                 supportsReasoningOff: queuedEmptyModelRuntime.supportsReasoningOff,
                 reasoningEffortLevels: queuedEmptyModelRuntime.reasoningEffortLevels,
+                reasoningEffortDefault: queuedEmptyModelRuntime.reasoningEffortDefault,
                 supportsPreserveThinking:
                   queuedEmptyModelRuntime.supportsPreserveThinking,
                 preserveThinking: queuedEmptyModelRuntime.preserveThinking,
@@ -5086,7 +5138,8 @@ export function createOpenAIStreamAdapter(
           reasoningStyle: runtime.reasoningStyle,
           reasoningEffort: runtime.reasoningEffort,
           reasoningEffortLevels: runtime.reasoningEffortLevels,
-          clampReasoningEffort: clampReasoningEffortToLevels,
+          clampReasoningEffort: (effort, levels) =>
+            clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
         });
         const researchProjectId = await resolveProjectId(
           resolvedThreadId,
@@ -5386,6 +5439,9 @@ export function createOpenAIStreamAdapter(
               reasoningEffortLevels:
                 queuedEmptyModelRuntime?.reasoningEffortLevels ??
                 liveRuntime.reasoningEffortLevels,
+              reasoningEffortDefault:
+                queuedEmptyModelRuntime?.reasoningEffortDefault ??
+                liveRuntime.reasoningEffortDefault,
               supportsPreserveThinking:
                 queuedEmptyModelRuntime?.supportsPreserveThinking ??
                 liveRuntime.supportsPreserveThinking,
@@ -5636,6 +5692,10 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
+      const replayVideo =
+        isGgufForCompaction && activeModel?.hasVideoInput
+          ? previousVideoTurn(survivingMessages)
+          : undefined;
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -5662,6 +5722,14 @@ export function createOpenAIStreamAdapter(
                 input_audio: { data },
                 studio_replay: true as const,
               })),
+            ];
+          }
+          if (replayVideo && message.id === replayVideo.id && turn?.role === "user") {
+            turn.content = [
+              ...(typeof turn.content === "string"
+                ? [{ type: "text" as const, text: turn.content }]
+                : turn.content ?? []),
+              { type: "video_url" as const, video_url: { url: replayVideo.url } },
             ];
           }
           return isExternalRequest
@@ -6723,6 +6791,7 @@ export function createOpenAIStreamAdapter(
         reasoningStyle,
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       } = runtime;
       const externalReasoningCaps: ReturnType<
         typeof getExternalReasoningCapabilities
@@ -6766,6 +6835,7 @@ export function createOpenAIStreamAdapter(
       const localReasoningEffort = clampReasoningEffortToLevels(
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
         externalProvider?.providerType === "custom" &&
@@ -7190,6 +7260,9 @@ export function createOpenAIStreamAdapter(
               ...(providerSupportsPreserveThinking(externalProvider?.providerType)
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
+              ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+                ? { cancel_id: cancelId }
+                : {}),
               stream: true,
               stream_options: { include_usage: true },
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
@@ -7263,6 +7336,7 @@ export function createOpenAIStreamAdapter(
                       runtime.toolCallTimeout >= 9999
                         ? 9999
                         : runtime.toolCallTimeout * 60,
+                    background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                     // Self-hosted models often emit calls as text, so heal here too instead of the process default.
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // false, not omitted: omission follows UNSLOTH_TOOL_CALL_NUDGE, which the
@@ -7529,6 +7603,7 @@ export function createOpenAIStreamAdapter(
                     const mins = runtime.toolCallTimeout;
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
+                  background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                 }
               : // Explicit false keeps UI-off tools disabled; --enable-tools still overrides it
                 // and sees no exhaustive enabled_tools list, so it can supply the default catalog.

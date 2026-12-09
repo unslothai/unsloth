@@ -932,7 +932,9 @@ def test_other_families_keep_their_rocm_auto_tables():
     assert sorted(dtq._FAMILY_RDNA_EXPLICIT_W8A8) == [
         "flux.3-klein",
         "flux.3-klein-base",
+        "krea-2",
         "ltx-2.5",
+        "z-image",
     ]
     assert ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})
 

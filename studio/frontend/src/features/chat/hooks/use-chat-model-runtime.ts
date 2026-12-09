@@ -2859,6 +2859,8 @@ export function useChatModelRuntime() {
               reasoningStyle,
               supportsReasoningOff: reasoningStyle !== "reasoning_effort",
               reasoningEffortLevels,
+              reasoningEffortDefault: (loadResponse.reasoning_effort_default ??
+                null) as ReasoningEffort | null,
               reasoningEffort: clampedReasoningEffort,
               supportsPreserveThinking,
               preserveThinking:

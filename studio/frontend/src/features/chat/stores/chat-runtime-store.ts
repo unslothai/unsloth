@@ -3017,6 +3017,7 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   supportsTools: boolean;
@@ -5050,6 +5051,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   reasoningEffort: "medium",
   supportsReasoningOff: false,
   reasoningEffortLevels: ["low", "medium", "high"],
+  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
   supportsPreserveThinking: false,
   preserveThinking: false,
@@ -6179,6 +6181,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffortDefault: null,
       supportsPreserveThinking: false,
       supportsTools: false,
       supportsBuiltinWebSearch: false,

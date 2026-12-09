@@ -255,8 +255,24 @@ def test_gate_off_on_cuda_and_cpu(monkeypatch):
     monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", False)
     monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
     monkeypatch.setattr(torch.version, "hip", None)
+    # is_rocm_torch also reads the +rocm tag, so strip it too
+    plain = str(torch.version.__version__).split("+")[0]
+    monkeypatch.setattr(torch.version, "__version__", plain)
+    monkeypatch.setattr(torch, "__version__", plain)
     assert fast_lora._ktail_device_indices() == frozenset()
     assert not fast_lora._ktail_pad(torch.zeros(1))
+
+
+def test_gate_reads_rocm_tag_without_hip(monkeypatch):
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.version, "__version__", "2.11.0+rocm7.14.0")
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.14.0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = "gfx1201")
+    )
+    assert fast_lora._ktail_device_indices() == frozenset({0})
 
 
 def test_gate_resolved_at_import():
@@ -265,6 +281,10 @@ def test_gate_resolved_at_import():
 
 @pytest.mark.parametrize("force", [False, True])
 def test_compiled_lora_backward_has_no_graph_break(ktail, force):
+    if not fast_lora.TRACE_LORA_FUNCTIONS:
+        # Before torch 2.11 fast_lora._apply is torch._dynamo.disable'd on purpose (and Dynamo skips
+        # torch.autograd.grad), so the fused backward is never traced and a K-tail break cannot show here.
+        pytest.skip(reason = "the fused LoRA Functions are traced only on torch >= 2.11")
     ktail(force)
     torch._dynamo.reset()
     g = torch.Generator().manual_seed(2)

@@ -20,7 +20,7 @@ training:
 lora:
   lora_r: 16
   lora_alpha: 16
-  lora_dropout: 0.1
+  lora_dropout: 0.0
   target_modules:
     - "q_proj"
     - "k_proj"

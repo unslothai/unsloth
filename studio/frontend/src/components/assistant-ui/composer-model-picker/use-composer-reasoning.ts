@@ -78,6 +78,9 @@ export function useComposerReasoning(
   const reasoningEffortLevels = useChatRuntimeStore(
     (s) => s.reasoningEffortLevels,
   );
+  const reasoningEffortDefault = useChatRuntimeStore(
+    (s) => s.reasoningEffortDefault,
+  );
   const setReasoningEffort = useChatRuntimeStore((s) => s.setReasoningEffort);
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
@@ -107,6 +110,7 @@ export function useComposerReasoning(
       reasoningStyle,
       supportsReasoningOff,
       reasoningEffortLevels,
+      reasoningEffortDefault,
     });
   }, [
     paneKey,
@@ -118,6 +122,7 @@ export function useComposerReasoning(
     reasoningStyle,
     supportsReasoningOff,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   ]);
   const paneCaps =
     pane && paneReasoning?.caps?.forId === pane.id ? paneReasoning.caps : null;
@@ -163,7 +168,11 @@ export function useComposerReasoning(
   // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
-      ? clampReasoningEffortToLevels(chosenEffort, ladder)
+      ? clampReasoningEffortToLevels(
+          chosenEffort,
+          ladder,
+          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+        )
       : chosenEffort;
   const isEffort =
     supports &&

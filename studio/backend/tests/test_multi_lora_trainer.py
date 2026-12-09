@@ -881,6 +881,30 @@ def test_a_hybrid_packs_only_with_the_varlen_kernels(monkeypatch, varlen):
     assert mlt._packs(_base()) is True
 
 
+def test_a_mask_builder_without_position_ids_packs_with_the_hook():
+    # OPT builds its causal mask without position_ids: unhooked, the probe sees the whole row leak.
+    transformers = pytest.importorskip("transformers")
+    from unsloth.utils import packing
+
+    if not hasattr(packing, "install_packed_mask_position_ids"):
+        pytest.skip("this unsloth has no packed mask position_ids hook")
+    config = transformers.OPTConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        ffn_dim = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        word_embed_proj_dim = 32,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    model = transformers.OPTForCausalLM(config)
+    if not packing._blind_mask_builder_calls(type(model.model.decoder)):
+        pytest.skip("this transformers passes position_ids to OPT's mask builder")
+    assert mlt._packs(model) is True
+    assert model.model.decoder._unsloth_mask_position_ids_hooked
+
+
 def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
     rows = [([i] * n, [-100] + [i] * (n - 1)) for i, n in enumerate([5, 9, 3, 7, 4], start = 1)]
     packed, lengths = mlt._pack_rows(rows, 12)
