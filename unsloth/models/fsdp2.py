@@ -343,15 +343,14 @@ def _gate_fused_lora(
     from .llama import _decline_fused_lora_for_fsdp, _fused_lora_modules
 
     fused = _fused_lora_modules(model)
-    if not fused:
-        # GGUF int8 codes on bases outside fused kernels (UNSLOTH_GGUF_LORA_INT8=1) would stay whole on every rank.
-        try:
-            from .gguf_packed import drop_gguf_int8_codes
-            drop_gguf_int8_codes(model)
-        except torch.cuda.OutOfMemoryError:
-            raise
-        except Exception:
-            pass
+    # GGUF int8 codes on bases outside fused kernels (UNSLOTH_GGUF_LORA_INT8=1) would stay whole on every rank.
+    try:
+        from .gguf_packed import drop_gguf_int8_outside_fused
+        drop_gguf_int8_outside_fused(model)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception:
+        pass
     if not fused or os.environ.get("UNSLOTH_FORCE_FUSED_LORA", "0") == "1":
         model._unsloth_fsdp2_fused_lora = len(fused)
         return len(fused)

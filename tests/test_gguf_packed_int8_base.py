@@ -57,8 +57,13 @@ class _Fake:
 
     def int8_lora_dgrad(self, dy, wq, ws, wqt, delta):
         self.calls.append("dgrad" if delta is None else "dgrad+delta")
+        dy.data_ptr()  # as the raw-pointer kernels read it
         y = dy @ wq
         return y if delta is None else y + delta
+
+    def dequantize_weight(self, wq, ws, dtype):
+        self.calls.append("dequantize")
+        return wq.to(dtype)
 
 
 @pytest.fixture
@@ -492,6 +497,50 @@ def test_fsdp2_gate_frees_codes_without_fused_layers(fake):
     assert (
         "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
     )
+
+
+def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 2
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+
+    def oom(base):
+        raise torch.cuda.OutOfMemoryError("restore")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gp, "_restore_gguf_packed", oom)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+def test_fsdp_keeps_codes_only_under_the_fused_kernels(monkeypatch, fake):
+    bases = [_packed_linear(), _packed_linear()]
+    for b in bases:
+        b.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    gp.drop_gguf_int8_outside_fused(model)
+    assert "_unsloth_gguf_int8_codes" in bases[0].__dict__
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in bases[1].__dict__
+
+
+def test_batched_input_gradients_skip_the_raw_pointer_kernels(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(8, 256, requires_grad = True)
+    y = m(X)
+    G = torch.randn(3, 8, 256)
+    (dX,) = torch.autograd.grad(y, X, G, is_grads_batched = True)
+    torch.testing.assert_close(dX, G @ w)
+    assert "dgrad" not in fake.calls
 
 
 def test_forward_runs_int8_with_an_int8_input_gradient(fake):

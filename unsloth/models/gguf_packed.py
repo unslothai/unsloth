@@ -1541,9 +1541,10 @@ def prepare_gguf_int8(model):
             continue
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
         if decided is True and fused is not None and id(base) not in fused:
-            # Accepted under =1, now Auto: back to packed (a switch back to =1 prepares it again).
-            _drop_gguf_int8([base])
+            # Accepted under =1, now Auto: back to packed (a switch back to =1 prepares it again, also after an
+            # OOM restoring its blocks).
             base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+            _drop_gguf_int8([base])
             marked = True
             continue
         if decided is True and "_unsloth_gguf_packed_home" not in base.__dict__:
@@ -1652,6 +1653,22 @@ def prepare_gguf_int8(model):
     return len(bases)
 
 
+def drop_gguf_int8_outside_fused(model):
+    """FSDP shards the packed bases; only the fused LoRA kernels gather them before use, so other bases (int8
+    through forward) would keep full codes on every rank: free those."""
+    fused = _gguf_int8_fused_bases(model)
+    if not fused:
+        drop_gguf_int8_codes(model)
+        return
+    _drop_gguf_int8(
+        [
+            m
+            for m in model.modules()
+            if isinstance(m, UnslothGGUFLinear) and _gguf_int8_wanted(m) and id(m) not in fused
+        ]
+    )
+
+
 def _drop_gguf_int8(bases):
     """Turn the int8 base off on these layers and free any codes already made."""
     for base in bases:
@@ -1659,6 +1676,14 @@ def _drop_gguf_int8(bases):
         base.__dict__.pop("_unsloth_gguf_int8_codes", None)
         base.__dict__.pop("_unsloth_packed_state", None)
         _restore_gguf_packed(base)
+
+
+def _no_storage(t):
+    try:
+        t.data_ptr()
+    except RuntimeError:
+        return True
+    return False
 
 
 class _GGUFInt8LinearFunction(torch.autograd.Function):
@@ -1672,7 +1697,11 @@ class _GGUFInt8LinearFunction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, dy):
         wq, ws = ctx.saved_tensors
-        return _int8_kernels().int8_lora_dgrad(dy, wq, ws, None, None), None, None
+        i8 = _int8_kernels()
+        if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
+            # A batched grad (is_grads_batched: functorch hides its level here) has no storage for raw pointers.
+            return dy @ i8.dequantize_weight(wq, ws, dy.dtype), None, None
+        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
 
 
 class GgufInt8PackedState(GgufPackedState):
