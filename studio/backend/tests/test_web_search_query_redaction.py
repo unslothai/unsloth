@@ -59,7 +59,7 @@ def _outgoing(sent) -> str:
 
 
 @pytest.mark.parametrize(
-    "query, kept",
+    "query, public",
     [
         (f"openai 401 invalid api key api_key={KEY}", "openai 401 invalid api key"),
         (f"curl 403 Authorization: Bearer {TOKEN} github", "curl 403 github"),
@@ -86,12 +86,12 @@ def _outgoing(sent) -> str:
         ("salesforce bearer 00Dxx0000001gPFEAY!AQ0ARzXsABCxyz1234567890 docs", "salesforce docs"),
     ],
 )
-def test_web_search_never_sends_credentials_to_search_engines(engines, query, kept):
-    result = tools.execute_tool("web_search", {"query": query})
-    assert "Title: Result" in result
-    assert engines.text == [kept]
-    for secret in (KEY, TOKEN, PASSWORD):
-        assert secret not in _outgoing(engines)
+def test_web_search_skips_queries_holding_credentials(engines, query, public):
+    assert tools.execute_tool("web_search", {"query": query}) == tools.PRIVATE_SEARCH_QUERY
+    assert _outgoing(engines) == ""
+    # The model is told to search again without the credential; that query goes out as written.
+    tools.execute_tool("web_search", {"query": public})
+    assert engines.text == [public]
 
 
 @pytest.mark.parametrize(
@@ -144,19 +144,19 @@ def test_credentials_in_ambiguous_text_never_reach_search_engines(engines, query
     assert result == tools.PRIVATE_SEARCH_QUERY or "Title: Result" in result
 
 
-def test_long_queries_keep_every_public_term():
+def test_long_queries_are_scanned_whole():
     words = " ".join(f"word{i}" for i in range(650))
-    query = f"{words} Authorization: Basic YTpi final_terms"
-    cleaned = tools._sanitize_public_query(query, credentials_only = True)
-    assert cleaned == f"{words} final_terms"
+    assert tools._sanitize_public_query(words, credentials_only = True) == words
+    with pytest.raises(ValueError):
+        tools._sanitize_public_query(f"{words} Authorization: Basic YTpi", credentials_only = True)
 
 
 def test_wikipedia_fallback_never_receives_credentials(engines):
     engines.text_results = False
     tools.execute_tool("web_search", {"query": f"openai 401 api_key={KEY}"})
+    assert _outgoing(engines) == ""
+    tools.execute_tool("web_search", {"query": "openai 401"})
     assert engines.wikipedia
-    assert KEY not in _outgoing(engines)
-    assert "sk-proj" not in _outgoing(engines)
 
 
 def test_image_queries_never_send_credentials(engines):
@@ -167,7 +167,7 @@ def test_image_queries_never_send_credentials(engines):
     )
     tools.execute_tool("web_search", {"image_queries": [f"Corgi {KEY}"]}, search_images = True)
     tools.execute_tool("web_search", {"query": f"dogs {KEY}"}, search_images = True)
-    assert sorted(engines.images) == ["Beagle", "Corgi", "Pug", "dogs"]
+    assert engines.images == ["Pug"]
     assert KEY not in _outgoing(engines) and TOKEN not in _outgoing(engines)
 
 

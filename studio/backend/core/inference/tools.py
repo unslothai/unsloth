@@ -19821,8 +19821,8 @@ SEARCH_QUERY_TOO_LONG = (
     "Search again with only the key terms."
 )
 PRIVATE_SEARCH_QUERY = (
-    "Search skipped: the query held a key, token or password that could not be safely "
-    "removed, and those are never sent to search engines."
+    "Search skipped: the query held a key, token or password, which is never sent to search "
+    "engines. Search again without it."
 )
 IMAGE_SEARCH_MAX_QUERIES = 5
 IMAGE_SEARCH_PER_QUERY = 2

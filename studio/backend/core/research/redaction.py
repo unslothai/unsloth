@@ -8,7 +8,6 @@ from __future__ import annotations
 import difflib
 import ipaddress
 import re
-from collections import Counter
 from urllib.parse import quote, quote_plus, unquote
 
 
@@ -449,16 +448,6 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
     return found and bool(_QUERY_AMBIGUOUS.search(query))
 
 
-def _keep_common(tokens: list[str], other: list[str]) -> list[str]:
-    available = Counter(other)
-    kept = []
-    for token in tokens:
-        if available[token]:
-            available[token] -= 1
-            kept.append(token)
-    return kept
-
-
 def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
     original = query
     # Keep only tokens the plain passes also keep, so this can never remove less than they do.
@@ -467,6 +456,15 @@ def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str
     with_authorization = _redact_public_query(
         query, authorization = True, credentials_only = credentials_only
     )
+    if credentials_only:
+        # Chat never sends a rewritten query: any detected credential refuses the whole search.
+        if (
+            plain != original.split()
+            or with_authorization != plain
+            or _risky_chat_query(original, " ".join(plain))
+        ):
+            raise ValueError("Query held a credential")
+        return original
     credentials, exact = set(), set()
     found = [
         value
@@ -478,21 +476,6 @@ def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str
         for match in _QUERY_AUTHORIZATION_ARRAY.finditer(query)
         for value in _array_values(match)
     ]
-    if credentials_only:
-        # A removed value may be echoed elsewhere ("...:pw@db ... pw rejected"); remove the echoes too.
-        found += [
-            value
-            for match in _QUERY_URL_PASSWORD.finditer(query)
-            for value in (match["password"], unquote(match["password"]))
-        ]
-        found += [m[1] for m in _QUERY_BEARER.finditer(query) if not _BEARER_PROSE.fullmatch(m[1])]
-        found += [
-            match["value"].strip("\"'“”‘’")
-            for pattern in (_QUERY_CREDENTIAL, _QUERY_NAMED_ASSIGNMENT)
-            for match in pattern.finditer(query)
-            if (pattern is _QUERY_CREDENTIAL or _credential_label(match["label"]))
-            and not _scheme_only(match["label"], match["value"])
-        ]
     for value in found:
         trimmed = value.rstrip(_TOKEN_PUNCTUATION + ".!?")
         for variant in {value, trimmed, trimmed.rstrip("=")}:
@@ -508,9 +491,7 @@ def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str
     exact.discard("")
     plain = [token for token in plain if not any(piece in token for piece in credentials)]
     tokens = plain
-    if with_authorization != plain and credentials_only:
-        tokens = _keep_common(plain, with_authorization)
-    elif with_authorization != plain:
+    if with_authorization != plain:
         # 600 tokens cover the 500-character output; the matcher is quadratic past that.
         plain, with_authorization = plain[:600], with_authorization[:600]
         matcher = difflib.SequenceMatcher(None, plain, with_authorization, autojunk = False)
@@ -524,14 +505,7 @@ def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str
         query = re.sub(
             rf"(?:(?<![\w.~+-])|(?<=%[0-9A-Fa-f]{{2}}))(?:{echo})(?![\w~+-])", " ", query
         )
-    if credentials_only:
-        if _risky_chat_query(original, query):
-            raise ValueError("Query held a credential that cannot be removed safely")
-        if query.split() == original.split():
-            return original
-    query = " ".join(query.split())
-    if not credentials_only:
-        query = query.strip(" ,;:-")[:500]
+    query = " ".join(query.split()).strip(" ,;:-")[:500]
     if not any(character.isalnum() for character in query):
         raise ValueError("Research query contained only private or credential-like data")
     return query
