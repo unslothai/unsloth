@@ -168,9 +168,9 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
     global _transformers_load
     previous = _transformers_load
     _transformers_load = None
+    # Transformers and MLX chat both run on the orchestrator's worker.
     if (
         response.is_gguf
-        or response.is_mlx
         or response.is_npu
         or response.is_audio
         or response.is_diffusion
@@ -220,7 +220,11 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
                 "require_idle": False,
             }
         ),
-        extra = {"transformers": True, "user_loaded": user_initiated},
+        extra = {
+            "transformers": True,
+            "mlx": bool(response.is_mlx),
+            "user_loaded": user_initiated,
+        },
     )
 
 
@@ -285,7 +289,7 @@ class RoundTrip:
         if snap is None:
             raise SwapUnavailable(
                 "Error: the chat model cannot be swapped out for the image model "
-                "(load a single GGUF or Transformers chat model)."
+                "(load a single GGUF, MLX or Transformers chat model)."
             )
         if self.cancel.is_set():
             return ERR_STOPPED
@@ -453,11 +457,15 @@ class StudioChat:
         )
 
     async def save_kv(self, snap: ChatSnapshot, should_abort) -> Optional[dict]:
-        if snap.extra.get("transformers"):
+        if snap.extra.get("mlx"):
+            from routes.inference import _peek_inference_backend
+            save = _peek_inference_backend().save_prompt_cache_for_resume
+        elif snap.extra.get("transformers"):
             return None
-        llama = self._llama()
+        else:
+            save = self._llama().save_slots_for_resume
         try:
-            return await asyncio.to_thread(llama.save_slots_for_resume, should_abort)
+            return await asyncio.to_thread(save, should_abort)
         except Exception as exc:  # noqa: BLE001 - a cold prompt reprocess still works
             logger.info("chat image swap: KV save skipped: %s", exc)
             return None
@@ -505,6 +513,11 @@ class StudioChat:
         if snap.extra.get("transformers"):
             from routes import inference
 
+            if kv:
+                from core.inference.llama_keepwarm import _set_kv_resume
+
+                # Restored by the next load, as after any eviction; no identity: it holds a Process.
+                _set_kv_resume({**kv, "origin": "swap"})
             launch = snap.launch
             if snap.credential is not None:
                 account_id, token = snap.credential
