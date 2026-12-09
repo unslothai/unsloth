@@ -13,7 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def _call_bytes():
@@ -34,9 +36,9 @@ class HeterogeneousConfig:
         self.intermediate_size = 2048
         self.vocab_size = 32000
         self._per_layer = {"head_dim", "num_key_value_heads"}
-        self.per_layer_config = [
-            SimpleNamespace(head_dim = 256, num_key_value_heads = 8)
-        ] * 5 + [SimpleNamespace(head_dim = 512, num_key_value_heads = 1)]
+        self.per_layer_config = [SimpleNamespace(head_dim = 256, num_key_value_heads = 8)] * 5 + [
+            SimpleNamespace(head_dim = 512, num_key_value_heads = 1)
+        ]
 
     def __getattribute__(self, key):
         if key in object.__getattribute__(self, "__dict__").get("_per_layer", ()):

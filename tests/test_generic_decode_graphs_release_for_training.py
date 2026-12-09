@@ -8,7 +8,9 @@ import types
 
 import pytest
 import torch
-from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 ENV = "UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING"
 GB = 1 << 30

@@ -13,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 from torch.nn import functional as F
-from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 MODELS = Path(__file__).resolve().parents[2] / "unsloth" / "models"
 

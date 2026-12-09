@@ -25,7 +25,9 @@ from typing import Optional, Tuple
 import pytest
 import torch
 from torch.nn import functional as F
-from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def _linear(projection, inputs, out):

@@ -14,7 +14,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 torch = pytest.importorskip("torch")
 
