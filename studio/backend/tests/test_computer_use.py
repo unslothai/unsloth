@@ -734,7 +734,10 @@ def test_the_dock_over_unsloths_window_asks_first_on_macos(desktop):
     mac._pid_at = lambda x, y: 2 if y >= 740 else 7
     desktop.window_at = mac.window_at
     desktop.front = FrontWindow(
-        app = "Unsloth", app_id = "ai.unsloth.studio", title = "Unsloth", pid = 7,
+        app = "Unsloth",
+        app_id = "ai.unsloth.studio",
+        title = "Unsloth",
+        pid = 7,
         bounds = unsloth.bounds,
     )
     look()

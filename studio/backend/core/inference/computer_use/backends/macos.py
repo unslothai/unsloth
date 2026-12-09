@@ -93,8 +93,13 @@ def _load() -> tuple[Any, Any]:
     sig(lib, "AXUIElementCreateSystemWide", ref)
     sig(lib, "AXUIElementSetMessagingTimeout", i32, ref, ctypes.c_float)
     sig(
-        lib, "AXUIElementCopyElementAtPosition",
-        i32, ref, ctypes.c_float, ctypes.c_float, ctypes.POINTER(ref),
+        lib,
+        "AXUIElementCopyElementAtPosition",
+        i32,
+        ref,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.POINTER(ref),
     )
     sig(lib, "AXUIElementGetPid", i32, ref, ctypes.POINTER(i32))
     for name in (
@@ -460,6 +465,7 @@ class MacBackend(Backend):
 
     def window_at(self, x: float, y: float) -> Optional[FrontWindow]:
         from ..policy import is_own_window, is_security_prompt
+
         dock = 0
         for layer, _number, window in self._windows():
             if window.bounds is None or not window.contains(x, y):
