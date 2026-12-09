@@ -57,6 +57,7 @@ import {
   nameInsideName,
   nameSpelling,
   namesAreCapitalised,
+  restOfName,
   spellingInsideName,
   stripTags,
 } from "./translate-names";
@@ -499,7 +500,8 @@ async function spellNames(
   // A surname inside a full name is spelled from it, not asked alone: on its own
   // "Way" also reads as a common word, and the model translates that instead.
   const longNames = found.filter(
-    (name) => !found.some((other) => other !== name && nameInsideName(name, other)),
+    (name) =>
+      !found.some((other) => other !== name && nameInsideName(name, other)),
   );
   const names: NameSpelling[] = [];
   const spell = async (source: string): Promise<NameSpelling | null> => {
@@ -520,29 +522,44 @@ async function spellNames(
     const spelled = await spell(source);
     if (spelled) names.push(spelled);
   }
+  // Taken from a longer name only when the rest of that name's own spelling
+  // accounts for the other words, or the name's own spelling sits inside it.
+  const fromLonger = async (
+    source: string,
+    longer: readonly NameSpelling[],
+  ): Promise<string | null> => {
+    for (const { source: other, target } of longer) {
+      const rest = restOfName(source, other);
+      const restSpelled = rest === null ? null : await spell(rest);
+      const derived = restSpelled
+        ? spellingInsideName(target, restSpelled.target)
+        : null;
+      const spelled = derived ? nameSpelling(source, derived) : null;
+      if (spelled) return spelled;
+    }
+    const alone = await spell(source);
+    const inside = longer.some(({ target }) =>
+      nameInsideName(
+        alone?.target ?? "",
+        target.trim().split(/\s+/u).join(" "),
+      ),
+    );
+    return alone && inside ? alone.target : null;
+  };
   for (const source of found) {
     if (longNames.includes(source)) continue;
-    const knownSpellings = [
-      ...names,
-      ...[...known.entries()].flatMap(([knownSource, target]) =>
-        target ? [{ source: knownSource, target }] : [],
-      ),
-    ];
-    const spelled = spellingInsideName(source, knownSpellings);
-    if (spelled) {
-      known.set(source, spelled);
-      names.push({ source, target: spelled });
-      continue;
-    }
-    // A longer name was spelled but does not line up word for word: asking alone
-    // invites the common-word reading, so leave this one out. With no longer
-    // spelling to take from, fall back to asking.
-    const longerSpelled = knownSpellings.some(({ source: knownSource }) =>
-      nameInsideName(source, knownSource),
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other)
+        ? [{ source: other, target }]
+        : [],
     );
-    if (longerSpelled) continue;
-    const fallback = await spell(source);
-    if (fallback) names.push(fallback);
+    const spelled =
+      longer.length > 0
+        ? await fromLonger(source, longer)
+        : ((await spell(source))?.target ?? null);
+    if (!spelled) continue;
+    known.set(source, spelled);
+    names.push({ source, target: spelled });
   }
   return names;
 }

@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   nameInsideName,
+  restOfName,
   spellingInsideName,
 } from "../src/features/translate/translate-names.ts";
 
@@ -19,42 +20,33 @@ test("a surname is inside its full name, a full name is not inside itself", () =
   assert.equal(nameInsideName("Way", "Devin"), false);
 });
 
-test("the surname spelling is the matching part of the full name spelling", () => {
-  assert.equal(
-    spellingInsideName("Way", [
-      { source: "Devin Way", target: "डेविन वे" },
-    ]),
-    "वे",
-  );
-  assert.equal(
-    spellingInsideName("Picard", [
-      { source: "Jean-Luc Picard", target: "Жан-Люк Пикар" },
-    ]),
-    "Пикар",
-  );
-  assert.equal(
-    spellingInsideName("Devin", [
-      { source: "Devin Way", target: "डेविन वे" },
-    ]),
-    "डेविन",
-  );
+test("the rest of a name is the words around the part that opens or closes it", () => {
+  assert.equal(restOfName("Way", "Devin Way"), "Devin");
+  assert.equal(restOfName("Devin", "Devin Way"), "Way");
+  assert.equal(restOfName("Victoria", "Lake Victoria"), "Lake");
+  assert.equal(restOfName("Picard", "Jean-Luc Picard"), "Jean-Luc");
+  assert.equal(restOfName("Ronald", "John Ronald Tolkien"), null);
+  assert.equal(restOfName("Way", "Waylon Park"), null);
 });
 
-test("an unaligned spelling derives nothing rather than a wrong part", () => {
+test("the part's spelling is what the rest's own spelling leaves behind", () => {
+  assert.equal(spellingInsideName("डेविन वे", "डेविन"), "वे");
+  assert.equal(spellingInsideName("डेविन वे", "वे"), "डेविन");
+  assert.equal(spellingInsideName("Жан-Люк Пикар", "Жан-Люк"), "Пикар");
+  // Word order flips in Hindi: Lake Victoria is Victoria Lake.
+  assert.equal(spellingInsideName("विक्टोरिया झील", "झील"), "विक्टोरिया");
+  // Partly kept: the caller rejects Delhi as an unchanged spelling.
+  assert.equal(spellingInsideName("Nueva Delhi", "Nueva"), "Delhi");
+});
+
+test("no correspondence derives nothing rather than a wrong part", () => {
+  // Same word count is not alignment: झील is "lake", not Victoria.
+  assert.equal(spellingInsideName("विक्टोरिया झील", "लेक"), null);
   // No spaces to slice by: 德文韦 covers both words at once.
-  assert.equal(
-    spellingInsideName("Way", [{ source: "Devin Way", target: "德文韦" }]),
-    null,
-  );
-  assert.equal(
-    spellingInsideName("Way", [
-      { source: "Devin Way", target: "डेविन वे जीते" },
-    ]),
-    null,
-  );
-  assert.equal(
-    spellingInsideName("Way", [{ source: "Waylon Park", target: "वेलेन पार्क" }]),
-    null,
-  );
-  assert.equal(spellingInsideName("Way", []), null);
+  assert.equal(spellingInsideName("德文韦", "德文"), null);
+  // The rest's spelling sits in the middle, so what is left is not one run.
+  assert.equal(spellingInsideName("ए डेविन बी", "डेविन"), null);
+  // Common-word reading of the rest: रास्ता is not in the full spelling.
+  assert.equal(spellingInsideName("डेविन वे", "रास्ता"), null);
+  assert.equal(spellingInsideName("डेविन", "डेविन"), null);
 });

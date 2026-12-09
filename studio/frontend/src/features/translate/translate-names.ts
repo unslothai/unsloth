@@ -62,33 +62,38 @@ export function nameInsideName(shorter: string, longer: string): boolean {
   const shortWords = shorter.split(" ");
   if (shortWords.length >= longWords.length) return false;
   return longWords.some(
-    (_, at) => longWords.slice(at, at + shortWords.length).join(" ") === shorter,
+    (_, at) =>
+      longWords.slice(at, at + shortWords.length).join(" ") === shorter,
   );
 }
 
+/** The words of `longer` around `name` when `name` opens or closes it; null otherwise. */
+export function restOfName(name: string, longer: string): string | null {
+  if (longer.startsWith(`${name} `)) return longer.slice(name.length + 1);
+  if (longer.endsWith(` ${name}`)) return longer.slice(0, -name.length - 1);
+  return null;
+}
+
 /**
- * The part of a longer name's spelling that belongs to `name` inside it, word for
- * word. Asked alone, a surname like Way also reads as a common word; inside
- * Devin Way its spelling is already settled. Null when the words do not line up.
+ * What is left of a longer name's spelling once the rest of the name's own
+ * spelling is taken out. Word positions alone prove nothing: "Lake Victoria" is
+ * "विक्टोरिया झील" in Hindi. Null unless the rest appears once, at either end.
  */
 export function spellingInsideName(
-  name: string,
-  known: readonly NameSpelling[],
+  longerTarget: string,
+  restTarget: string,
 ): string | null {
-  const nameWords = name.split(" ");
-  for (const { source, target } of known) {
-    const sourceWords = source.split(" ");
-    if (nameWords.length >= sourceWords.length) continue;
-    const at = sourceWords.findIndex(
-      (_, start) =>
-        sourceWords.slice(start, start + nameWords.length).join(" ") === name,
-    );
-    if (at < 0) continue;
-    const targetWords = target.trim().split(/\s+/u);
-    if (targetWords.length !== sourceWords.length) continue;
-    return targetWords.slice(at, at + nameWords.length).join(" ");
-  }
-  return null;
+  const words = longerTarget.trim().split(/\s+/u);
+  const rest = restTarget.trim().split(/\s+/u).join(" ");
+  const restLength = rest.split(" ").length;
+  if (restLength >= words.length) return null;
+  const starts = words.flatMap((_, at) =>
+    words.slice(at, at + restLength).join(" ") === rest ? [at] : [],
+  );
+  if (starts.length !== 1) return null;
+  const at = starts[0];
+  if (at !== 0 && at + restLength !== words.length) return null;
+  return [...words.slice(0, at), ...words.slice(at + restLength)].join(" ");
 }
 
 /** The name as the model wrote it on its own; null when it kept the original or wrote more than a name. */
