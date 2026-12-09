@@ -23,6 +23,7 @@ from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._frozen_prefix import install_frozen_prefix_skip
+from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
@@ -63,6 +64,7 @@ except ImportError:  # unsloth_zoo predating the helper (unsloth-zoo#1751)
                 _fsdp_unshard(submodule)
 
 
+from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
     _resolved_revision,
     DEFAULT_DEVICE_MAP,
@@ -90,6 +92,7 @@ from .loader_utils import (
     requested_device_map,
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
+    auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     sync_load_when_quantizing,
@@ -4568,6 +4571,7 @@ class FastLlamaModel:
                 offload_layers, "does not support fast_inference or classification heads."
             )
         _ddp_auto_swap = False
+        _expert_lora_note = None
         if offload_layers == "auto":
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
@@ -4600,6 +4604,7 @@ class FastLlamaModel:
                 ),
             )
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
+            _expert_lora_note = auto_plan_expert_lora_note()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5015,6 +5020,8 @@ class FastLlamaModel:
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        if _expert_lora_note:
+            setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
         attach_offload_layers(
             model,
             _block_swap_saved,
@@ -5846,7 +5853,11 @@ class FastLlamaModel:
                 lora_config = lora_config,
             ),
         ):
-            model = _get_peft_model(model, lora_config)
+            try:
+                model = _get_peft_model(model, lora_config)
+            except torch.OutOfMemoryError as error:
+                raise_if_expert_lora_shortfall(model, error)
+                raise
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)
@@ -5886,6 +5897,8 @@ class FastLlamaModel:
         model = FastLlamaModel.patch_peft_model(
             model, use_gradient_checkpointing, _defer_fp8_lora = True
         )
+        # UNSLOTH_NF4_EMBEDDING=1: frozen untied token tables in NF4 (before the auto offload looks at them).
+        quantize_frozen_embeddings_nf4(model)
         offload_embedding_if_tight(model)
         install_block_swap(
             model,

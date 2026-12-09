@@ -244,6 +244,7 @@ import {
   type SidebarOrganizeBy,
   type SidebarProjectSort,
 } from "@/features/chat/stores/sidebar-organization-store";
+import { useSidebarCollapseStore } from "@/features/chat/stores/sidebar-collapse-store";
 import type { ProjectRecord } from "@/features/chat/types";
 import {
   type ChatNavigationState,
@@ -332,6 +333,7 @@ import {
   useState,
   type ComponentProps,
   type ComponentType,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
@@ -384,6 +386,7 @@ type NavRowDef = {
   // Capability not yet measured: rendered with a spinner, neither enabled nor greyed.
   pending?: boolean;
   pendingTooltip?: string;
+  description?: string;
   // Greyed out but clickable: Train on an upgradable Chat only install opens the full install dialog.
   dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
@@ -998,6 +1001,28 @@ const MORE_DOTS_ICON: IconSvgElement = [
 ];
 const MORE_DOTS_NOTICE_ICON = withNoticeDot(MORE_DOTS_ICON);
 
+function MoreItemDescription({
+  description,
+  hint,
+  side,
+  children,
+}: {
+  description?: string;
+  hint?: string;
+  side: "left" | "right";
+  children: ReactElement;
+}) {
+  if (!description || hint) return children;
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipContent side={side} sideOffset={8} className="tooltip-compact">
+        {description}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function MoreMenuItem({
   icon,
   label,
@@ -1005,6 +1030,7 @@ function MoreMenuItem({
   disabled,
   dimmed,
   tooltip,
+  description,
   badge,
   spinner,
   newAction,
@@ -1017,6 +1043,7 @@ function MoreMenuItem({
   disabled?: boolean;
   dimmed?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   newAction?: NavRowDef["newAction"];
@@ -1024,6 +1051,7 @@ function MoreMenuItem({
   onIntent?: () => void;
 }) {
   return (
+    <MoreItemDescription description={description} hint={tooltip} side="right">
     <DropdownMenuItem
       disabled={disabled}
       // keep the tooltip while capability measurement leaves the row enabled.
@@ -1056,6 +1084,7 @@ function MoreMenuItem({
         </button>
       )}
     </DropdownMenuItem>
+    </MoreItemDescription>
   );
 }
 
@@ -1065,6 +1094,7 @@ type MediaMoreSubmenuProps<Id extends string> = {
   active: boolean;
   disabled?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   onIntent?: () => void;
@@ -1079,6 +1109,7 @@ function MediaMoreSubmenu<Id extends string>({
   active,
   disabled,
   tooltip,
+  description,
   badge,
   spinner,
   onIntent,
@@ -1095,6 +1126,8 @@ function MediaMoreSubmenu<Id extends string>({
 }) {
   return (
     <DropdownMenuSub>
+      {/* Left: the workflow submenu opens to the right. */}
+      <MoreItemDescription description={description} hint={tooltip} side="left">
       <DropdownMenuSubTrigger
         disabled={disabled}
         title={tooltip}
@@ -1115,6 +1148,7 @@ function MediaMoreSubmenu<Id extends string>({
           <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
         )}
       </DropdownMenuSubTrigger>
+      </MoreItemDescription>
       <DropdownMenuSubContent {...contentProps} className="sidebar-more-menu w-44 p-1">
         {tabs.map((tab) => (
           <DropdownMenuItem
@@ -1500,7 +1534,10 @@ export function AppSidebar() {
 
   const isChatRoute = pathname.startsWith("/chat");
   const isStudioRoute = pathname === "/studio" || pathname.startsWith("/studio/");
-  const [chatOpen, setChatOpen] = useState(true);
+  const collapsedKeys = useSidebarCollapseStore((state) => state.collapsedKeys);
+  const setSidebarOpen = useSidebarCollapseStore((state) => state.setOpen);
+  const chatOpen = !collapsedKeys.includes("recents");
+  const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1529,16 +1566,8 @@ export function AppSidebar() {
   const handleMoreTooltipOpenChange = useCallback((next: boolean) => {
     if (!(next && moreFocusReturning.current)) setMoreTooltipOpen(next);
   }, []);
-  const [runsOpen, setRunsOpen] = useState(true);
-
-  useEffect(() => {
-    if (!isChatRoute) return;
-    queueMicrotask(() => setChatOpen(true));
-  }, [isChatRoute]);
-  useEffect(() => {
-    if (!isStudioRoute) return;
-    queueMicrotask(() => setRunsOpen(true));
-  }, [isStudioRoute]);
+  const runsOpen = !collapsedKeys.includes("runs");
+  const setRunsOpen = (open: boolean) => setSidebarOpen("runs", open);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -1923,9 +1952,11 @@ export function AppSidebar() {
       ),
     [listedChatItems, pinnedIdSet, sectionByChatId, organizeBy],
   );
-  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const pinnedOpen = !collapsedKeys.includes("pinned");
+  const setPinnedOpen = (open: boolean) => setSidebarOpen("pinned", open);
   const pinnedPages = usePinnedPages();
-  const [projectsOpen, setProjectsOpen] = useState(true);
+  const projectsOpen = !collapsedKeys.includes("projects");
+  const setProjectsOpen = (open: boolean) => setSidebarOpen("projects", open);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
   const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
@@ -2035,19 +2066,19 @@ export function AppSidebar() {
     setProjectPageLimit((count) => count + SIDEBAR_PAGE_SIZE);
   }, []);
   // Default expanded; the row toggles this. Show-more reveals chats past the limit.
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const collapsedProjectIds = useMemo(() => {
+    const prefix = projectOrderScope("");
+    return new Set(
+      collapsedKeys
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
+  }, [collapsedKeys]);
   const [expandedChatProjectIds, setExpandedChatProjectIds] = useState<
     Set<string>
   >(() => new Set());
   const toggleProjectCollapsed = (id: string) =>
-    setCollapsedProjectIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSidebarOpen(projectOrderScope(id), collapsedProjectIds.has(id));
   const toggleProjectShowAll = (id: string) =>
     setExpandedChatProjectIds((prev) => {
       const next = new Set(prev);
@@ -2377,18 +2408,13 @@ export function AppSidebar() {
     }
     return map;
   }, [customSectionRows]);
-  const [collapsedSectionIds, setCollapsedSectionIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const collapsedSectionIds = useMemo(
+    () => new Set(collapsedKeys.map(customSectionIdOf).filter((id) => id !== null)),
+    [collapsedKeys],
   );
   const setCustomSectionOpen = useCallback((sectionId: string, open: boolean) => {
-    setCollapsedSectionIds((prev) => {
-      if (prev.has(sectionId) !== open) return prev;
-      const next = new Set(prev);
-      if (open) next.delete(sectionId);
-      else next.add(sectionId);
-      return next;
-    });
-  }, []);
+    setSidebarOpen(customSectionScope(sectionId), open);
+  }, [setSidebarOpen]);
   const customSectionProjectRecords = useMemo(
     () =>
       visibleCustomSections.flatMap((section) =>
@@ -3428,6 +3454,7 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      description: t("shell.navigation.imagesDescription"),
       active: pathname === "/images" || pathname.startsWith("/images/"),
       onClick: () => {
         navigateFromRow({ to: "/images" });
@@ -3471,6 +3498,7 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
       disabled: videoDisabled,
       tooltip: videoDisabledHint,
@@ -3487,6 +3515,7 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      description: t("shell.navigation.audioDescription"),
       active: pathname === "/audio" || pathname.startsWith("/audio/"),
       onClick: () => {
         navigateFromRow({ to: "/audio" });
@@ -3516,6 +3545,7 @@ export function AppSidebar() {
     export: {
       icon: Download01Icon,
       label: t("shell.navigation.export"),
+      description: t("shell.navigation.exportDescription"),
       active: pathname === "/export" || pathname.startsWith("/export/"),
       spinner: exportInProgress,
       onClick: () => {
@@ -6266,9 +6296,16 @@ export function AppSidebar() {
                         : row.active
                     }
                     disabled={rowState.disabled}
-                    tooltip={rowState.tooltip}
+                    tooltip={
+                      rowState.tooltip ??
+                      (sidebarRowsLabelled ? row.description : undefined)
+                    }
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
-                    alwaysTooltip={rowState.pending || Boolean(row.dimmed)}
+                    alwaysTooltip={
+                      rowState.pending ||
+                      Boolean(row.dimmed) ||
+                      (sidebarRowsLabelled && Boolean(row.description))
+                    }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
@@ -6427,6 +6464,7 @@ export function AppSidebar() {
                             active: row.active,
                             disabled: rowState.disabled,
                             tooltip: rowState.tooltip,
+                            description: row.description,
                             spinner: rowState.spinner,
                             onIntent: row.onIntent,
                             onOpen: () => {
@@ -6468,6 +6506,7 @@ export function AppSidebar() {
                                 ? `${rowState.tooltip} Click to install it.`
                                 : rowState.tooltip
                             }
+                            description={row.description}
                             spinner={rowState.spinner}
                             newAction={row.newAction}
                             onSelect={row.onClick}

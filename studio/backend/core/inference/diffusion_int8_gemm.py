@@ -1702,6 +1702,8 @@ def _launch_or_ref(index: int, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> A
 
 # index -> shape keys whose CUTLASS race waits for the first image to end (diffusion_int8_cutlass_defer)
 _CUT_DEFER_KEYS: dict = {}
+# index -> the race cache key a shipped pre-raced table was offered to this process (``diffusion_int8_cutlass_preraced``)
+_CUT_PRERACED: dict = {}
 
 
 def _cut_misses(index: int, recs: list) -> tuple:
@@ -1806,12 +1808,14 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
     missed: list = []
     try:
         import torch
-        if (
+
+        image_load = bool(
             recs
             and triton_gemm
             and not f16_card
@@ -1821,7 +1825,12 @@ def _plan_or_defer(
             and cutlass_wanted(torch.cuda.get_device_capability(index))
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
-        ):
+        )
+        if recs:
+            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
+            # only image loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load)
+        if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
@@ -4843,7 +4852,9 @@ def _weight_card(module: Any) -> Optional[int]:
 
 
 def _gemm_probe_jobs(index: int) -> list:
-    """``device_config``'s cold-card ``_probe`` calls (preferred, fallback and per-shape tiles) as warm-up jobs."""
+    """``device_config``'s cold-card compiles as warm-up jobs: the arch tile's and the per-shape tiles' ``_probe``, the
+    TMA probe, and on an unlisted arch ``unlisted_config``'s (``_unlisted_probe_jobs``). The fallback tile, probed only
+    when the arch tile fails, compiles then. Only the serial probes decide; a job just fills the kernel cache."""
     from functools import partial
 
     import torch
@@ -4854,17 +4865,59 @@ def _gemm_probe_jobs(index: int) -> list:
         return []
     cap = torch.cuda.get_device_capability(index)
     if unlisted_arch(cap):
-        return []
+        return _unlisted_probe_jobs(index, cap)
     want = arch_config(cap)
     if want is None:
         return []
-    if _stored_cfg(index, cap, want) is not None:
-        return []  # a later process reads the verdict back: nothing to compile ahead of it
-    cfgs: list = []
-    for cfg in (want, _FALLBACK_CONFIG, *(rule[4] for rule in shape_tiles(cap))):
-        if cfg is not None and cfg not in cfgs:
-            cfgs.append(cfg)
-    return [partial(_probe, index, cfg) for cfg in cfgs]
+    jobs: list = []
+    if _stored_cfg(index, cap, want) is None:  # stored: a later process reads the verdict back
+        cfgs: list = []
+        for cfg in (want, *(rule[4] for rule in shape_tiles(cap))):
+            if cfg is not None and cfg not in cfgs:
+                cfgs.append(cfg)
+        jobs = [partial(_probe, index, cfg) for cfg in cfgs]
+    tma = tma_config(cap)
+    if (
+        tma is not None
+        and _tensor_descriptor() is not None
+        and not isinstance(_stored_verdict(index, f"tma|{_cfg_key(tma)}"), bool)
+    ):
+        jobs.append(partial(_probe, index, tma, tma = True))
+    return jobs
+
+
+def _stored_verdict(index: int, slot: str) -> Any:
+    """The persisted verdict in ``slot`` for card ``index``, or None. Never raises."""
+    try:
+        return _cfg_store(index).get(f"cuda:{int(index)}", slot)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+    """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
+    stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
+    thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    from functools import partial
+
+    mode = unlisted_mode()
+    if not unlisted_wanted(cap, mode):
+        return []
+    fallback = _stored_verdict(index, f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}")
+    if fallback is False:
+        return []  # a refused fallback ends unlisted_config: no race, no latency check
+    jobs: list = []
+    if not isinstance(fallback, bool):
+        jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
+    if mode == "force" or not race_enabled():
+        return jobs
+    cached = _race_cache_load(_race_key(index))
+    if cached is None:
+        jobs += [partial(_probe, index, t) for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG]
+    elif cached != _FALLBACK_CONFIG:
+        jobs.append(partial(_probe, index, cached))
+    return jobs
 
 
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
@@ -4932,6 +4985,9 @@ def start_early_probe_prewarm(
             return False
         import torch
 
+        # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
+        from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
+
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         with _EARLY_LOCK:
@@ -4957,6 +5013,9 @@ def start_early_probe_prewarm(
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    with _EARLY_LOCK:
+        if not _EARLY_PREWARM:
+            return  # nothing started: no torch import, no CUDA query
     try:
         import torch
 

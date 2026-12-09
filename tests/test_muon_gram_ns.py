@@ -8,6 +8,7 @@ oracle error within the direct bfloat16 path's own."""
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -45,9 +46,12 @@ def _torch_sym_gram(
     beta = 0.0,
     W = None,
 ):
+    """The kernel's contract: float32 accumulate and epilogue (float64 stays float64), stored in X's dtype."""
     W = X if W is None else W
-    out = alpha * torch.bmm(X, W.mT)
-    return out if Y is None else out + beta * Y
+    acc = torch.float64 if X.dtype == torch.float64 else torch.float32
+    out = alpha * torch.bmm(X.to(acc), W.to(acc).mT)
+    out = out if Y is None else out + beta * Y.to(acc)
+    return out.to(X.dtype)
 
 
 def _ns64(X, steps = 5):
@@ -89,11 +93,11 @@ def test_restarted_gram_recurrence_equals_direct_newton_schulz_in_fp64(monkeypat
     torch.testing.assert_close(out, _ns64(X, sum(blocks)), rtol = 1e-9, atol = 1e-9)
 
 
-def test_blocks_restart_every_three_steps():
+def test_blocks_restart_every_two_steps():
     M = _load()
-    assert M._gram_gpu_blocks(5) == (3, 2)
-    assert M._gram_gpu_blocks(3) == (3,)
-    assert M._gram_gpu_blocks(7) == (3, 3, 1)
+    assert M._gram_gpu_blocks(5) == (2, 2, 1)
+    assert M._gram_gpu_blocks(3) == (2, 1)
+    assert M._gram_gpu_blocks(4) == (2, 2)
     assert M._gram_gpu_blocks(1) == (1,)
 
 
@@ -104,6 +108,10 @@ def test_dispatch(monkeypatch):
     _cuda_like(monkeypatch, M)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     with torch.no_grad():
+        assert not M._use_gram_gpu(
+            wide, torch.bfloat16, 5
+        )  # opt-in: off unless UNSLOTH_MUON_GRAM_NS=1
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         assert M._use_gram_gpu(wide, torch.bfloat16, 5)
         assert M._use_gram_gpu(torch.empty(2048, 3072, dtype = torch.bfloat16), torch.bfloat16, 5)
         # Square-ish: no FLOP saving over the direct half-Gram.
@@ -145,7 +153,7 @@ def test_work_gate_takes_expert_stacks(monkeypatch, name):
     """Below the half-Gram row gate a stack takes the Gram-space path once count * m * m * n reaches the card's
     measured minimum; one expert alone does not. Unlisted cards keep the current path."""
     M = _load()
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M, name)
     M._GRAM_GPU_WORK_BY_DEVICE.clear()
@@ -181,7 +189,7 @@ def test_gram_stack_cap(monkeypatch):
     """On a small card the 8 MB cap holds 2 experts of 768 x 2048; shapes the Gram-space path can take get the
     larger cap, so a stack carries enough work. Others (square, too thin, kill switches, CPU) keep the usual cap."""
     M = _load()
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
     M._GRAM_GPU_WORK_BY_DEVICE.clear()
@@ -203,7 +211,11 @@ def test_gram_stack_cap(monkeypatch):
     for env, off in (("UNSLOTH_MUON_GRAM_NS", "0"), ("UNSLOTH_MUON_HALF_GRAM", "0")):
         monkeypatch.setenv(env, off)
         assert per(768, 2048) == 2
-        monkeypatch.delenv(env)
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+        monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # opt-in: unset keeps the usual cap
+    assert per(768, 2048) == 2
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     # A full Gram-cap stack of an eligible shape clears the small card's work gate.
     for m in (256, 512, 768, 1024, 1536):
         count = M._GRAM_GPU_STACK_BYTES // (m * 4 * m * 2)
@@ -212,7 +224,7 @@ def test_gram_stack_cap(monkeypatch):
 
 def test_chunk_layout_stacks_experts_for_the_gram_path(monkeypatch):
     M = _load()
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
     M._GRAM_GPU_WORK_BY_DEVICE.clear()
@@ -226,10 +238,27 @@ def test_chunk_layout_stacks_experts_for_the_gram_path(monkeypatch):
     assert max(c[1] for c in M._chunk_layout(grads, None, gram = False)) == 2
 
 
+def test_planner_prices_work_gated_shapes(monkeypatch):
+    """Memory planners price the Gram-space path down to _GRAM_GPU_MIN_SIDE rows on a work-gate card only."""
+    M = _load()
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    cuda = torch.device("cuda", 0)
+    assert M._gram_gpu_planned_rows(cuda) == M._GRAM_GPU_MIN_SIDE
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    M._HALF_GRAM_ROWS_BY_DEVICE.clear()
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA H100 80GB HBM3")
+    assert M._gram_gpu_planned_rows(cuda) == M._half_gram_rows(cuda)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")
+    assert M._gram_gpu_planned_rows(cuda) is None
+
+
 def _on_cpu(monkeypatch, M, kernel, gram):
     _cuda_like(monkeypatch, M)
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.setattr(M, "_half_gram_kernel", lambda: kernel)
     monkeypatch.setattr(M, "_HALF_GRAM_BROKEN", [])
     monkeypatch.setattr(kernel, "sym_gram", gram)
@@ -353,14 +382,16 @@ def test_gram_matches_fp64_within_the_direct_paths_error(monkeypatch, kind, shap
 
 
 @needs_cuda_triton
-def test_expert_stack_takes_the_gram_path_by_default(monkeypatch):
-    """Default switches on a listed card: a full stack of 768 x 2048 experts runs the Gram-space path (its fp64
+def test_expert_stack_takes_the_gram_path_when_enabled(monkeypatch):
+    """UNSLOTH_MUON_GRAM_NS=1 on a listed card: a full stack of 768 x 2048 experts runs the Gram-space path (its fp64
     error within the cuBLAS path's), one expert alone keeps the direct path."""
     M = _load()
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     if M._gram_gpu_min_work(torch.device("cuda", 0)) is None:
-        pytest.skip("card not on the Gram-space work table")
+        pytest.skip(
+            reason = "this GPU is not on _GRAM_GPU_MIN_WORK, so the work gate never fires here"
+        )
     count = M._GRAM_GPU_STACK_BYTES // (768 * 2048 * 2)
     X64 = torch.randn(
         count,
@@ -446,3 +477,241 @@ def test_gram_path_only_for_coefficients_float16_can_hold(monkeypatch, coefficie
         out = M.zeropower_via_newtonschulz(X, coefficients, 3, 1e-7)
     assert M._GRAM_GPU_CALLS["triton"] == before + int(ok)
     assert torch.isfinite(out).all()
+
+
+def test_tall_input_enters_the_gram_iteration_row_major(monkeypatch):
+    """A tall stack arrives transposed (column-major): every Gram sees one row-major layout from the first call."""
+    kernel = _kernel_module()
+    strides = []
+
+    def gram(
+        X,
+        Y = None,
+        alpha = 1.0,
+        beta = 0.0,
+        W = None,
+    ):
+        if Y is None:
+            strides.append(X.stride())
+        return _torch_sym_gram(X, Y, alpha, beta, W)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    X = torch.randn(2, 40, 16, dtype = torch.bfloat16).mT
+    X = X / torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(X.dtype)
+    kernel.gram_newton_schulz_sym([X], CO, (3, 2))
+    assert len(strides) == 2 and strides[0] == strides[1] == (16 * 40, 40, 1)
+
+
+def test_owner_round_planner_prices_the_gram_space_peak():
+    M = _load()
+    mn, ss = 2048 * 3072, 2048**2
+    peak, kept = M._ns_stack_bytes(10, 2048, 3072, 2, 2, 2048)
+    assert peak == 10 * 2 * max(2 * mn + 2 * ss, mn + 4 * ss) and kept == 10 * 2 * mn
+    # Square and float32 stacks keep the direct-iteration price.
+    mm = 2048 * 2048
+    assert M._ns_stack_bytes(3, 2048, 2048, 2, 2, 2048)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
+    assert M._ns_stack_bytes(10, 2048, 3072, 4, 4, 2048)[0] == 10 * 4 * max(
+        mn + 2 * ss, 2 * mn + ss
+    )
+    # float16 NS (float32 stack) never takes the Gram-space path.
+    assert M._ns_stack_bytes(4, 2048, 3072, 4, 2, 2048)[0] == 4 * max(
+        6 * mn, 2 * max(mn + 2 * ss, 2 * mn + ss)
+    )
+
+
+def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_run(monkeypatch):
+    M = _load()
+    mn, ss = 2048 * 3072, 2048**2
+    direct = 10 * 2 * max(mn + 2 * ss, 2 * mn + ss)
+    assert M._ns_stack_bytes(10, 2048, 3072, 2, 2)[0] == direct  # no Gram-space on the device
+    assert (
+        M._ns_stack_bytes(10, 2048, 3072, 2, 2, 4096)[0] == direct
+    )  # short side below the card's rows
+    _cuda_like(monkeypatch, M)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == M._GRAM_GPU_MIN_SIDE  # L4 work gate
+    assert M._gram_gpu_planned_rows(torch.device("cpu")) is None
+    for env, on in (("UNSLOTH_MUON_GRAM_NS", "1"), ("UNSLOTH_MUON_HALF_GRAM", "1")):
+        monkeypatch.setenv(env, "0")
+        assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
+        monkeypatch.setenv(env, on)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # opt-in: unset prices the direct path
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 0
+
+
+def test_weak_rows_survive_the_float16_iterate(monkeypatch):
+    """Rows ~1e-7 of the strongest normalize below float16's smallest subnormal: the scaled iterate keeps them."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    X = torch.full((1, 16, 40), 1e-7, dtype = torch.float64)
+    X[..., 1::2] *= -1
+    X[:, 0] = 1
+    X = X + 1e-8 * torch.randn(
+        X.shape, generator = torch.Generator().manual_seed(3), dtype = torch.float64
+    )
+    X = (X / torch.linalg.vector_norm(X)).to(torch.bfloat16)
+    assert X[:, 1:].abs().max() < 6e-8  # rounds to zero in float16
+    out = kernel.gram_newton_schulz_sym([X.clone()], CO, (3, 2)).double()
+    ref = _ns64(X)
+    weak, weak_ref = out[:, 1:].norm(), ref[:, 1:].norm()
+    assert weak_ref > 0 and abs(weak - weak_ref) / weak_ref < 0.2, (weak, weak_ref)
+
+
+@needs_cuda_triton
+def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
+    """One dominant row, the rest ~2e-6: normalized, the weak rows sit below float16's subnormals unless scaled."""
+    M = _load()
+    X = torch.full((2048, 6144), 2.25e-6, device = "cuda", dtype = torch.float64)
+    X[:, 1::2] *= -1
+    X[0] = 1
+    ref = _ns64(X)
+    X = X.to(torch.bfloat16)
+    outs = {}
+    for gram in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", gram)
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+        with torch.no_grad():
+            outs[gram] = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7).double()
+    e_direct, e_gram = (((outs[g] - ref).norm() / ref.norm()).item() for g in ("0", "1"))
+    assert e_gram <= 1.25 * e_direct + 2e-3, (e_gram, e_direct)
+    assert outs["1"][1:].norm() > 0.5 * ref[1:].norm()
+
+
+@pytest.mark.parametrize("at", [3, 4, 5, 6])  # the first (2-step) block makes 6 calls
+def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
+    """Out of memory after the input was released but inside the first block: the direct path still runs on it."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(4))
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    calls = []
+
+    def gram(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == at:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _torch_sym_gram(*args, **kwargs)
+
+    _on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set())
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    assert torch.equal(out, expected)
+    assert M._HALF_GRAM_OOM_SHAPES
+
+
+def test_out_of_memory_after_the_first_block_propagates(monkeypatch):
+    kernel = _kernel_module()
+    calls = []
+
+    def gram(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 11:  # the second block's first Gram (the first block makes 10)
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _torch_sym_gram(*args, **kwargs)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    X = torch.randn(1, 16, 40, dtype = torch.bfloat16)
+    box = [X / torch.linalg.vector_norm(X.float()).to(X.dtype)]
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        kernel.gram_newton_schulz_sym(box, CO, (3, 2))
+    assert box == []
+
+
+def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
+    M = _load()
+    _cuda_like(monkeypatch, M)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
+    assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 6, CO)
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 25, CO)
+
+
+@needs_cuda_triton
+def test_two_row_gradient_keeps_the_recurrence_symmetric(monkeypatch):
+    """Rounded B R products are not symmetric inside diagonal tiles; unsymmetrized, P R P amplifies it."""
+    M = _load()
+    X = torch.zeros(2048, 6144, device = "cuda", dtype = torch.float64)
+    X[0, :8] = torch.tensor([2.0, -2, -2, -2, 2, 2, 2, 2])
+    X[1, :8] = torch.tensor([-4.0, 4, 4, 4, -4, -4, 0, 0])
+    ref = _ns64(X)
+    X = X.to(torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
+    errors = {}
+    for gram in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", gram)
+        with torch.no_grad():
+            out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7).double()
+        errors[gram] = ((out - ref).norm() / ref.norm()).item()
+    assert errors["1"] <= 1.25 * errors["0"] + 2e-3, errors
+
+
+@needs_cuda_triton
+def test_second_operand_products_store_symmetric_tiles():
+    kernel = _kernel_module()
+    A = torch.randn(1, 512, 512, device = "cuda", dtype = torch.float16)
+    R = (A @ A.mT / 512).half()
+    B = (R.float() @ R.float()).half()
+    out = kernel.sym_gram(B, R, alpha = 1.0, beta = 0.5, W = R)
+    assert torch.equal(out, out.mT)
+
+
+def test_small_cross_terms_keep_the_weak_rows_sign(monkeypatch):
+    """Strong rows of ones and weak rows ~5e-5 of them: unscaled, the cross terms of R, B and Q fall into float16's
+    subnormals and the weak rows' update flips sign."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    X = torch.full((1, 64, 384), 5e-5, dtype = torch.float64)
+    X[:, :32] = 1
+    X = (X / torch.linalg.vector_norm(X)).to(torch.bfloat16)
+    ref = _ns64(X)
+    out = kernel.gram_newton_schulz_sym([X.clone()], CO, (3, 2)).double()
+    weak, weak_ref = out[:, 32:], ref[:, 32:]
+    assert torch.sign(weak).eq(torch.sign(weak_ref)).all()
+    assert (weak - weak_ref).norm() / weak_ref.norm() < 0.1
+
+
+def test_full_float16_accumulation_takes_the_direct_path(monkeypatch):
+    M = _load()
+    _cuda_like(monkeypatch, M)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
+    assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+    monkeypatch.setattr(
+        torch.backends.cuda, "matmul", types.SimpleNamespace(allow_fp16_accumulation = True)
+    )
+    assert not M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+
+
+def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
+    """The two-operand specialization first compiles inside the first block, after the input was released."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(5))
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+
+    def gram(*args, **kwargs):
+        if kwargs.get("W") is not None:
+            raise RuntimeError("injected compile failure")
+        return _torch_sym_gram(*args, **kwargs)
+
+    _on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    assert torch.equal(out, expected)
+    assert M._HALF_GRAM_BROKEN

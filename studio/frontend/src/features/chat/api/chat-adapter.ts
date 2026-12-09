@@ -343,6 +343,8 @@ import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
+import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
+import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
@@ -5418,6 +5420,12 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      // Single chat also runs as "base", so only a compare pair takes pane choices.
+      const comparePane = options.pairId ? options.modelType : undefined;
+      runtime = withComparePaneQwenSampling(
+        withComparePaneReasoning(runtime, comparePane),
+        comparePane,
+      );
       const { params } = runtime;
       if (
         options.pairId &&

@@ -48,7 +48,8 @@ def _syrk(
     scn,
     alpha,
     beta,
-    EPI: tl.constexpr,  # compile-time: adds beta * Y to alpha * X W^T when True
+    EPI: tl.constexpr,  # compile-time: alpha * X W^T + beta * Y when True, else alpha * X W^T
+    SYM: tl.constexpr,  # compile-time: symmetrize diagonal tiles (X W^T with W != X is symmetric only exactly)
     BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
     BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
@@ -84,6 +85,12 @@ def _syrk(
             other = 0.0,
         )
         acc = alpha * acc + beta * y.to(tl.float32)
+    else:
+        acc = alpha * acc
+    if SYM:
+        # Off-diagonal tiles are mirrored; a diagonal tile of a rounded B R product is not symmetric, and the
+        # Gram recurrence (P R P) amplifies that asymmetry.
+        acc = tl.where(i == j, 0.5 * (acc + tl.trans(acc)), acc)
     out = acc.to(C.dtype.element_ty)
     cb = C + b.to(tl.int64) * scb
     mask = (rm[:, None] < M) & (rn[None, :] < M)
@@ -114,7 +121,7 @@ def sym_gram(
     beta = 0.0,
     W = None,
 ):
-    """X: (B, M, K) CUDA -> X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
+    """X: (B, M, K) CUDA -> alpha * X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
     W (B, M, K): X @ W^T instead of X @ X^T, only for a symmetric product (X and W^T commuting symmetric matrices)."""
     nb, M, K = X.shape
     if W is None:
@@ -151,6 +158,7 @@ def sym_gram(
             alpha,
             beta,
             EPI = Y is not None,
+            SYM = W is not X,
             enable_fp_fusion = True,
         )
     return C
@@ -193,6 +201,14 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
     return Y
 
 
+# The float16 stack is held times this power of two (exact), so entries far below the largest stay out of float16's
+# subnormal range; the m x n products stay below ~50x of it (Q's gain over a block times the stack's spectral norm).
+_GRAM_SCALE = 512.0
+# The m x m matrices (R, B, T, Q) are held times this power of two, so their small cross terms stay out of float16's
+# subnormal range; the largest (Q, gain <= ~41 over even a 3-step block) stays below 41 * 256 ~ 10.5k.
+_GRAM_SQ_SCALE = 256.0
+
+
 def gram_newton_schulz_sym(
     box,
     ns_coefficients,
@@ -204,12 +220,17 @@ def gram_newton_schulz_sym(
     the half-Gram tiles) and touches the m x n stack only twice (R = Y Y^T, then Y <- Q Y). Takes the stack (B, m, n),
     m <= n, out of box and returns it in its dtype. `inner` float16: 3 more mantissa bits than bfloat16 keep R's
     roundoff from growing ~a^2 per step; each block restarts from the new Y. The input stays intact until both kernel
-    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back."""
+    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back, as does any
+    failure (out of memory, a later specialization failing to compile) anywhere in the first block."""
     a, b, c = ns_coefficients
     X = box.pop()
     dtype = X.dtype
     try:
-        Y = X.to(inner)
+        # Row-major like newton_schulz_sym: a tall (transposed) input would otherwise tune and compile the first
+        # Gram on a column-major layout and the later blocks on another, after the input is gone.
+        # Scaled before the cast: X's small entries reach float16 intact.
+        Y = torch.empty(X.shape, dtype = inner, device = X.device)
+        torch.mul(X, _GRAM_SCALE, out = Y)
     except BaseException:
         box.append(X)
         raise
@@ -217,32 +238,51 @@ def gram_newton_schulz_sym(
         del Y
         return X
     try:
-        R = sym_gram(Y)
-        B = sym_gram(R, R, alpha = c, beta = b)
+        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+        B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
     except BaseException:
         _drop_tuner_args()
         box.append(X)
         raise
     del X
-    for index, steps in enumerate(blocks):
-        Q = None
-        for step in range(steps):
-            if index or step:
-                if step == 0:
-                    R = sym_gram(Y)
-                B = sym_gram(R, R, alpha = c, beta = b)
-            if step + 1 < steps:
-                T = sym_gram(B, R, alpha = 1.0, beta = a, W = R)  # P R = a R + B R
-                del R  # one square buffer fewer at the peak
-                R = sym_gram(B, T, alpha = 1.0, beta = a, W = T)  # P R P
-                del T
-            if Q is None:
-                Q = B
-                Q.diagonal(dim1 = -2, dim2 = -1).add_(a)
-            else:
-                Q = sym_gram(B, Q, alpha = 1.0, beta = a, W = Q)  # P Q = a Q + B Q
-            del B
-        del R
-        Y = torch.bmm(Q, Y)
-        del Q
-    return Y.to(dtype)
+    T = Q = None
+    first = True
+    try:
+        for index, steps in enumerate(blocks):
+            for step in range(steps):
+                if index or step:
+                    if step == 0:
+                        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+                    B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
+                if step + 1 < steps:
+                    T = sym_gram(B, R, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = R)  # P R = a R + B R
+                    R = None  # one square buffer fewer at the peak
+                    R = sym_gram(B, T, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = T)  # P R P
+                    T = None
+                if Q is None:
+                    Q = B
+                    Q.diagonal(dim1 = -2, dim2 = -1).add_(a * _GRAM_SQ_SCALE)
+                else:
+                    Q = sym_gram(B, Q, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = Q)  # P Q = a Q + B Q
+                B = None
+            R = None
+            # beta = 0 ignores the input; alpha unscales Q in the float32 epilogue, before the float16 store.
+            Y = torch.baddbmm(Y, Q, Y, beta = 0, alpha = 1 / _GRAM_SQ_SCALE)
+            Q = None
+            first = False
+    except Exception as exc:
+        # Out of memory, or a later specialization (the two-operand product) failing to compile or launch.
+        if not first:
+            raise
+        failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
+    else:
+        return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)
+    # Out of the handler, so its traceback no longer holds the failed products' operands. The first block has not
+    # touched Y: hand the input back (exact from the scaled float16 copy down to ~1e-7 of the normalized stack) so
+    # the caller falls back to the direct iteration.
+    R = B = T = Q = None
+    _drop_tuner_args()
+    box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
+    del Y
+    oom, message = failure
+    raise torch.cuda.OutOfMemoryError(message) if oom else RuntimeError(message)
