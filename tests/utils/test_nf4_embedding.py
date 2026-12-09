@@ -485,3 +485,23 @@ def test_assign_load_does_not_decode_old_table(monkeypatch):
         model2 = Toy()
         _convert(model2, monkeypatch)
         model2.per_layer.load_state_dict({"weight": torch.randn(10, 512)}, assign = True)
+
+
+def test_rejected_plain_tensor_assignment_keeps_rows(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    emb = model.per_layer
+    ids = torch.tensor([[1, 2]])
+    ref = emb(ids)
+    with pytest.raises(TypeError):
+        emb.weight = torch.full(tuple(emb.weight.shape), 5.0, dtype = emb.weight.dtype)
+    assert torch.equal(emb(ids), ref)
+
+
+def test_to_empty_from_meta(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    emb = model.per_layer
+    emb.to("meta").to_empty(device = "cpu")
+    assert emb.nf4_packed.device.type == "cpu" and emb.nf4_absmax.device.type == "cpu"
+    assert emb.nf4_absmax.dtype == torch.float32

@@ -207,7 +207,7 @@ def _nf4_weight_get(self):
 
 def _nf4_setattr(self, name, value):
     if name == "weight":
-        _restore_plain(self, value if isinstance(value, torch.Tensor) else None)
+        _restore_plain(self, value if isinstance(value, nn.Parameter) else None)
     nn.Module.__setattr__(self, name, value)
 
 
@@ -269,11 +269,12 @@ def _nf4_deepcopy(self, memo):
 def _nf4_apply(self, fn, *args, **kwargs):
     # Module casts move the logical dtype; the scales stay fp32 and a forced output dtype is kept.
     new = fn(torch.empty(0, dtype = self._nf4_dtype))
-    absmax = self._buffers.pop("nf4_absmax")  # a half() cast would round the scales
+    # Scales go through fn as int32 bits: moves and to_empty apply, float casts skip them.
+    absmax = self._buffers.pop("nf4_absmax")
     try:
         out = type(self)._unsloth_nf4_base_class._apply(self, fn, *args, **kwargs)
     finally:
-        self._buffers["nf4_absmax"] = absmax.to(self.nf4_packed.device)
+        self._buffers["nf4_absmax"] = fn(absmax.view(torch.int32)).view(torch.float32)
     if new.is_floating_point() and new.dtype != self._nf4_dtype:
         if not self.__dict__.get("_nf4_out_fixed", False):
             object.__setattr__(self, "_nf4_out_dtype", new.dtype)
