@@ -786,10 +786,10 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
             continue
         rel = path.relative_to(snapshot_dir).as_posix()
         if is_main_strata_filename(rel):
-            from utils.models.model_config import _strata_local_pack_ready
-
-            ready = _strata_local_pack_ready(path)
-            selected.setdefault(gguf_variant_key(rel), None if ready else _UNJUDGEABLE_FAMILY)
+            if not is_appledouble_metadata(path):
+                from utils.models.model_config import _strata_local_pack_ready
+                ready = _strata_local_pack_ready(path)
+                selected.setdefault(gguf_variant_key(rel), None if ready else _UNJUDGEABLE_FAMILY)
             continue
         if (
             not is_gguf_filename(rel)

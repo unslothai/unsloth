@@ -2709,7 +2709,8 @@ async def get_gguf_variants_answer(
             return tuple(
                 file
                 for file in requirement.expected_files
-                if _is_mtp_drafter_path(file.path) and not _is_mmproj_filename(file.path)
+                if (_is_mtp_drafter_path(file.path) or _is_ple_table_filename(file.path))
+                and not _is_mmproj_filename(file.path)
             )
 
         def _snapshot_has_companions(by_filename: dict[str, int], companions: tuple) -> bool:

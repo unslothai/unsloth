@@ -708,3 +708,72 @@ def test_qwen4_pack_without_its_ple_table_is_not_a_completed_variant(tmp_path):
     assert _completed_gguf_variants(tmp_path) == {"SQ-64"}
     (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 64)
     assert _completed_gguf_variants(tmp_path) == {"SQ-64", "Balanced"}
+
+
+def test_appledouble_metadata_does_not_vouch_for_an_empty_pack(tmp_path):
+    from hub.utils.inventory_scan import _completed_gguf_variants
+
+    (tmp_path / "._Hy4-Flash-SQ-64.strata").write_bytes(b"\x00\x05\x16\x07" + b"\0" * 60)
+    (tmp_path / "Hy4-Flash-SQ-64.strata").write_bytes(b"")
+    assert _completed_gguf_variants(tmp_path) == set()
+
+
+def test_online_variant_is_not_downloaded_without_its_ple_table(monkeypatch, tmp_path):
+    import asyncio
+
+    from hub.services.models import gguf_variants
+    from hub.utils import inventory_scan
+
+    sizes = {
+        "Qwen4-35B-A3B-Compact.strata": 64,
+        "Qwen4-35B-A3B-PLE-Q4.gguf": 32,
+    }
+
+    class _Api:
+        def __init__(self, token = None):
+            pass
+
+        def model_info(
+            self,
+            repo_id,
+            files_metadata = False,
+            timeout = None,
+            **kwargs,
+        ):
+            return SimpleNamespace(
+                tags = ["gguf"],
+                library_name = None,
+                pipeline_tag = "text-generation",
+                sha = "a" * 40,
+                siblings = [
+                    SimpleNamespace(rfilename = name, size = size, lfs = {"sha256": f"sha-{name}"})
+                    for name, size in sizes.items()
+                ],
+            )
+
+    hub_cache = tmp_path / "hub"
+    repo_dir = hub_cache / "models--strata-engine--Qwen4-35B-A3B-Strata"
+    snapshot = repo_dir / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text("a" * 40)
+    (snapshot / "Qwen4-35B-A3B-Compact.strata").write_bytes(b"x" * 64)
+    monkeypatch.setattr("huggingface_hub.HfApi", _Api)
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub_cache))
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda **_kw: [hub_cache])
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = hub_cache),
+    )
+    inventory_scan.invalidate_hf_cache_scans()
+
+    def _row():
+        answer = asyncio.run(
+            gguf_variants.get_gguf_variants_response("strata-engine/Qwen4-35B-A3B-Strata")
+        )
+        return next(row for row in answer.variants if row.quant == "Compact")
+
+    assert _row().downloaded is False
+    (snapshot / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 32)
+    inventory_scan.invalidate_hf_cache_scans()
+    assert _row().downloaded is True
