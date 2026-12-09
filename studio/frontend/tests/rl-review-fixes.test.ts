@@ -83,3 +83,13 @@ test("a reward column named like an Object property is a column, not a role", ()
   }
   assert.equal(isRlRole("answer"), true);
 });
+
+test("a YAML that lists a GRPO reward twice keeps its first entry, as the backend takes each once", () => {
+  const parsed = parseYamlRlSettings(
+    "rl:\n  objective: grpo\n  rewards:\n    - {name: exact-answer, weight: 2}\n    - {name: strict-xml-format}\n    - {name: exact-answer, weight: 5}\n",
+  );
+  assert.deepEqual(parsed.grpoRewards, [
+    { name: "exact-answer", weight: 2 },
+    { name: "strict-xml-format", weight: 1 },
+  ]);
+});
