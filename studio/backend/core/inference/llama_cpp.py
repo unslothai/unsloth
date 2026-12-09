@@ -3755,7 +3755,7 @@ def _is_companion_gguf_path(path: str) -> bool:
         return False
     if "mmproj" in p:
         return True
-    if _gguf_names.is_imatrix_filename(p):
+    if _gguf_names.is_imatrix_filename(p) or _gguf_names.is_engram_table_path(path):
         return True
     return _gguf_names.is_mtp_drafter_path(path)
 

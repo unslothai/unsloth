@@ -16,6 +16,7 @@ from hub.utils.gguf import (
     gguf_variant_family,
     gguf_variant_key,
     is_big_endian_gguf_path,
+    is_engram_table_path,
     is_gguf_filename,
     is_imatrix_filename,
     is_mmproj_filename,
@@ -158,6 +159,7 @@ def is_main_gguf_variant_path(path: str, variant: str) -> bool:
         and not is_mmproj_filename(path)
         and not is_mtp_drafter_path(path)
         and not is_imatrix_filename(path)
+        and not is_engram_table_path(path)
         # The endian predicate reads a quant TOKEN, so hand it the label: given the qualified key it cannot see a parent-only quant and drops the file, leaving the plan with no main files.
         and not is_big_endian_gguf_path(path, extract_quant_label(path))
         and gguf_variant_key(path).lower() == variant.lower()
@@ -503,7 +505,12 @@ def build_gguf_variant_plans(
         if name is None:
             continue
         # Keep companions out of the quant grouping so a drafter never lands in a variant's main files: the root mtp-*.gguf carries a quant label. An imatrix leaves entirely rather than joining companions_expected, since no variant needs llama-quantize's calibration data downloaded.
-        if is_mmproj_filename(name) or is_mtp_drafter_path(name) or is_imatrix_filename(name):
+        if (
+            is_mmproj_filename(name)
+            or is_mtp_drafter_path(name)
+            or is_imatrix_filename(name)
+            or is_engram_table_path(name)
+        ):
             continue
         quant = gguf_variant_key(name).lower()
         # The endian predicate reads a quant TOKEN, so a qualified key would make it misread the path and drop the file from every plan.
