@@ -5475,8 +5475,10 @@ class ModelConfig:
                         except Exception:
                             pass
 
-                if not is_strata_remote and has_vision and any(
-                    _is_strata_filename(v.filename) for v in variants
+                if (
+                    not is_strata_remote
+                    and has_vision
+                    and any(_is_strata_filename(v.filename) for v in variants)
                 ):
                     # In a mixed GGUF+Strata repo, *-Vision.strata must not flag a text-only GGUF as vision.
                     try:

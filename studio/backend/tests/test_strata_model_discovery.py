@@ -813,4 +813,6 @@ def test_nested_local_qwen4_strata_pack_finds_repo_root_ple(tmp_path):
     pack.write_bytes(b"STRATA" * 16)
 
     assert model_config.detect_gguf_model(str(pack)) == str(pack)
-    assert model_config._find_local_gguf_by_variant(str(tmp_path), "Balanced/Qwen4-35B-A3B-Balanced") == str(pack)
+    assert model_config._find_local_gguf_by_variant(
+        str(tmp_path), "Balanced/Qwen4-35B-A3B-Balanced"
+    ) == str(pack)
