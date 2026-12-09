@@ -774,6 +774,7 @@ export interface OpenAIChatDelta {
   role?: string;
   /** Magistral streams structured content parts: read through extractDeltaText. */
   content?: string | unknown[] | null;
+  refusal?: string | null;
   tool_calls?: OpenAIToolCallPart[];
   extra_content?: Record<string, unknown>;
 }
