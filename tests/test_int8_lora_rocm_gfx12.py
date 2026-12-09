@@ -204,6 +204,63 @@ def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
         f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = 0)
 
 
+def test_mixed_amd_host_defers_the_check_to_the_resolved_map(monkeypatch):
+    # cuda:0 (current) is a gfx1100; max_memory puts an automatic map on cuda:1 (gfx1201).
+    archs = {0: ("gfx1100", (11, 0)), 1: ("gfx1201", (12, 0))}
+
+    def _index(device = None):
+        if device is None:
+            return 0
+        return device if isinstance(device, int) else (torch.device(device).index or 0)
+
+    _amd(monkeypatch, "gfx1100", (11, 0))
+    for name in ("RANK", "LOCAL_RANK", "WORLD_SIZE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(
+            gcnArchName = archs[_index(device)][0], name = "AMD Radeon"
+        ),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: archs[_index(device)][1]
+    )
+    monkeypatch.setattr(torch.version, "hip", "7.13")
+    device = f8t._target_cuda_index("auto")
+    assert device is None
+    assert (
+        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = device)
+        == "int8_lora_rotated"
+    )
+    model = types.SimpleNamespace(hf_device_map = {"model": 1, "lm_head": "cuda:1"})
+    f8t.check_int8_lora_model_gpus(model, "int8_lora_rotated")
+    model.hf_device_map = {"model": 0, "lm_head": "cpu"}
+    with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
+        f8t.check_int8_lora_model_gpus(model, "int8_lora_rotated")
+    f8t.check_int8_lora_model_gpus(model, None)
+    # No visible GPU can run it: still refused before the load.
+    archs[1] = ("gfx1100", (11, 0))
+    with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
+        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = device)
+
+
+def test_nvidia_automatic_map_still_resolves_on_the_current_gpu(monkeypatch):
+    for name in ("RANK", "LOCAL_RANK", "WORLD_SIZE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: False)
+    assert f8t._target_cuda_index("auto") == 0
+    f8t.check_int8_lora_model_gpus(
+        types.SimpleNamespace(hf_device_map = {"": 0}), "int8_lora_rotated"
+    )
+
+
 def test_torchrun_automatic_map_resolves_on_the_local_rank(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setenv("RANK", "1")

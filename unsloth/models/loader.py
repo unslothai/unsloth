@@ -51,6 +51,7 @@ from .float8_training import (
     resolve_float8_training,
     resolve_fp8_lora,
     _target_cuda_index,
+    check_int8_lora_model_gpus,
     int8_lora_from_env,
     fp8_checkpoint_kept_for_int8,
 )
@@ -2546,6 +2547,7 @@ class FastLanguageModel(FastLlamaModel):
         model = _mark_forced_float32(model, False)
         # Full finetuning delegates to FastModel above, so this path is always LoRA.
         model = _mark_full_finetuning(model, False)
+        check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(
                 model, qat_scheme = qat_scheme, fast_inference = fast_inference
@@ -4274,6 +4276,7 @@ class FastModel(FastBaseModel):
             )
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
+        check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and float8_training is None:
             fp8_lora = int8_lora_from_env(
                 model,
