@@ -1226,10 +1226,16 @@ def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
     monkeypatch.setattr(
         hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = cache)
     )
+    saved = tmp_path / "location A" / "hub" / ".unsloth-strata"
+    (saved / "models").mkdir(parents = True)
+    settings = tmp_path / "engines" / "strata" / "config" / "strata" / "settings.json"
+    settings.parent.mkdir(parents = True)
+    settings.write_text(json.dumps({"data_dir": str(saved)}), encoding = "utf-8")
     monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
     monkeypatch.setattr(engine_install, "status", lambda engine: {})
     engine_install.remove("strata")
     assert not (cache / ".unsloth-strata").exists() and (cache / "models--other").is_dir()
+    assert not saved.exists() and saved.parent.is_dir()
 
 
 def test_strata_skips_hashing_where_hard_links_fail(tmp_path, monkeypatch):
