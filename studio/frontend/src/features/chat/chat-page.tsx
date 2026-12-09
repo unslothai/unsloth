@@ -1437,7 +1437,10 @@ function CompareShell({
         >
           {children}
         </div>
-        <div className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1">
+        <div
+          data-wallpaper-reading-surface=""
+          className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
+        >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
           <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
         </div>
@@ -1696,9 +1699,11 @@ function GeneralCompareHeader({
         id: value,
         ggufVariant: selectedGgufVariant ?? null,
         config: selectedConfig ?? null,
+        reasoningPane: side === "left" ? "model1" : "model2",
       },
     }),
     [
+      side,
       models,
       loraModels,
       externalModels,

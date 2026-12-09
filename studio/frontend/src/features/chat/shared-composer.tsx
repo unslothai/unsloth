@@ -177,6 +177,10 @@ import { McpComposerButton } from "./mcp-composer-button";
 import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
+import {
+  type ComparePaneKey,
+  withComparePaneReasoning,
+} from "./stores/compare-reasoning-store";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { NewProjectDialog } from "./components/new-project-dialog";
@@ -1053,10 +1057,12 @@ export function SharedComposer({
     effectiveReasoningEnabled && displayedEffort !== "none";
   const reasoningDisabled =
     !modelLoaded || !(effectiveSupportsReasoning || supportsPreserveThinking);
+  // Model compare sets thinking in each pane's picker.
   const showReasoningControl =
-    effectiveSupportsReasoning ||
-    effectiveReasoningAlwaysOn ||
-    supportsPreserveThinking;
+    !model1 &&
+    (effectiveSupportsReasoning ||
+      effectiveReasoningAlwaysOn ||
+      supportsPreserveThinking);
   const isEffort =
     effectiveReasoningStyle === "reasoning_effort" ||
     effectiveReasoningStyle === "enable_thinking_effort";
@@ -1734,6 +1740,7 @@ export function SharedComposer({
       };
       async function ensureModelLoaded(
         sel: CompareModelSelection,
+        pane: ComparePaneKey,
       ): Promise<string> {
         throwIfCompareCancelled(compareSignal);
         // Connected models run at the provider; /load would start the torch loader.
@@ -2112,7 +2119,8 @@ export function SharedComposer({
           ? recommendedValuesForPick(
               resolveQwenThinkingParams(
                 resp.model,
-                (resp.reasoning_always_on ?? false) || paneState.reasoningEnabled,
+                (resp.reasoning_always_on ?? false) ||
+                  withComparePaneReasoning(paneState, pane).reasoningEnabled,
               ),
               paneState.activePresetSource,
               paneState.presetEditedKeys,
@@ -2301,7 +2309,7 @@ export function SharedComposer({
             description: name1,
             duration: Infinity,
           });
-          const status1 = await ensureModelLoaded(model1);
+          const status1 = await ensureModelLoaded(model1, "model1");
           throwIfCompareCancelled(compareSignal);
           releaseCompareModelLifecycle();
           toast("Generating with Model 1…", {
@@ -2336,7 +2344,7 @@ export function SharedComposer({
               duration: Infinity,
             });
           }
-          const status2 = await ensureModelLoaded(model2);
+          const status2 = await ensureModelLoaded(model2, "model2");
           throwIfCompareCancelled(compareSignal);
           releaseCompareModelLifecycle();
           toast("Generating with Model 2…", {

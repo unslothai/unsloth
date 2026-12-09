@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { useCompareReasoningStore, withComparePaneReasoning } = await import(
+  "../src/features/chat/stores/compare-reasoning-store.ts"
+);
+
+const runtime = { reasoningEnabled: true, reasoningEffort: "medium" as const, other: 1 };
+
+test("each compare pane sends its own thinking; an unset pane follows the global choice", () => {
+  useCompareReasoningStore.setState({ byPane: {} });
+  assert.equal(withComparePaneReasoning(runtime, "model1"), runtime);
+  const { setChoice } = useCompareReasoningStore.getState();
+  setChoice("model1", { enabled: false });
+  setChoice("model2", { effort: "high" });
+  assert.deepEqual(withComparePaneReasoning(runtime, "model1"), {
+    ...runtime,
+    reasoningEnabled: false,
+  });
+  assert.deepEqual(withComparePaneReasoning(runtime, "model2"), {
+    ...runtime,
+    reasoningEffort: "high",
+  });
+  for (const modelType of [undefined, "base", "lora"]) {
+    assert.equal(withComparePaneReasoning(runtime, modelType), runtime);
+  }
+});
+
+test("recording a pane's capabilities keeps its thinking choice", () => {
+  useCompareReasoningStore.setState({ byPane: {} });
+  const { setChoice, setCaps } = useCompareReasoningStore.getState();
+  setChoice("model1", { effort: "low" });
+  setCaps("model1", {
+    forId: "unsloth/Qwen3.8-27B-GGUF",
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    reasoningStyle: "enable_thinking_effort",
+    supportsReasoningOff: true,
+    reasoningEffortLevels: ["low", "medium", "high"],
+  });
+  const pane = useCompareReasoningStore.getState().byPane.model1;
+  assert.equal(pane?.effort, "low");
+  assert.equal(pane?.caps?.forId, "unsloth/Qwen3.8-27B-GGUF");
+});
+
+test("model compare drops the composer's Thinking pill and applies each pane's choice", () => {
+  const composer = readSrc("features/chat/shared-composer.tsx");
+  assert.match(composer, /const showReasoningControl =\s*!model1 &&/);
+  assert.match(composer, /ensureModelLoaded\(model1, "model1"\)/);
+  assert.match(composer, /ensureModelLoaded\(model2, "model2"\)/);
+  assert.match(composer, /withComparePaneReasoning\(paneState, pane\)\.reasoningEnabled/);
+  assert.match(
+    readSrc("features/chat/api/chat-adapter.ts"),
+    /runtime = withComparePaneReasoning\(runtime, options\.modelType\);/,
+  );
+  const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
+  assert.match(hook, /if \(pane\) \{\s*setPaneChoice\(pane\.key, \{\s*enabled: true,/);
+  assert.match(hook, /if \(pane\) \{\s*setPaneChoice\(pane\.key, \{ enabled: false \}\);\s*return;/);
+});
+
+test("the compare composer strip takes the wallpaper wash, not an opaque background", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const shell = page.slice(page.indexOf("function CompareShell"), page.indexOf("function LoraCompareContent"));
+  assert.match(shell, /data-wallpaper-reading-surface=""\s*className="shrink-0 bg-background/);
+});

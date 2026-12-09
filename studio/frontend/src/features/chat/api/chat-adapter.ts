@@ -343,6 +343,7 @@ import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
+import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
@@ -5418,6 +5419,7 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      runtime = withComparePaneReasoning(runtime, options.modelType);
       const { params } = runtime;
       if (
         options.pairId &&

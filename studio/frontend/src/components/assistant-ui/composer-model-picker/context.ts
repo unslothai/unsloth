@@ -11,6 +11,7 @@ import type {
   ModelSelectorChangeMeta,
   PerModelConfig,
 } from "@/features/model-picker";
+import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
 import { createContext, useContext } from "react";
 
 export interface ComposerModelPickerSource {
@@ -41,9 +42,10 @@ export interface ComposerModelPickerSource {
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
-  /** A choice owned outside Chat (Compare, API page): no reasoning controls, Eject only while `loaded`. */
+  /** A choice owned outside Chat (Compare, API page): Eject only while `loaded`; reasoning controls only with `reasoningPane`. */
   selection?: {
     id: string;
+    reasoningPane?: ComparePaneKey;
     ggufVariant: string | null;
     loaded?: boolean;
     loading?: boolean;

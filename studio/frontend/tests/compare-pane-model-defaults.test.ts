@@ -29,6 +29,9 @@ const { resolveQwenThinkingParams } = await import(
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
+const { useCompareReasoningStore, withComparePaneReasoning } = await import(
+  "../src/features/chat/stores/compare-reasoning-store.ts"
+);
 
 const QWEN = "unsloth/Qwen3-0.6B-GGUF";
 const GEMMA = "unsloth/gemma-3-270m-it-GGUF";
@@ -58,6 +61,8 @@ const commitPaneLoad = new Function(
   "loadedContextForParams",
   "resolveQwenThinkingParams",
   "recommendedValuesForPick",
+  "withComparePaneReasoning",
+  "pane",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
 
@@ -101,6 +106,8 @@ function compareLoad(model: string, gguf = true): void {
     loadedContextForParams,
     resolveQwenThinkingParams,
     recommendedValuesForPick,
+    withComparePaneReasoning,
+    "model1",
   );
 }
 
@@ -209,6 +216,14 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   useChatRuntimeStore.setState({ paramsByModel: {} });
   compareLoad(QWEN35);
   assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
+
+  // The pane's own thinking choice wins over the global one.
+  compareLoad(GEMMA);
+  useChatRuntimeStore.setState({ paramsByModel: {} });
+  useCompareReasoningStore.getState().setChoice("model1", { enabled: true });
+  compareLoad(QWEN35);
+  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
+  useCompareReasoningStore.setState({ byPane: {} });
 });
 
 test("an NPU load keeps its sized window when Lemonade reports no model limit", () => {
