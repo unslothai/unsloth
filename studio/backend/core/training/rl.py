@@ -1029,6 +1029,7 @@ def build_rl_trainer(
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
     reward_isolation: dict = {}
+    built: dict = {"trainer": None}
 
     base = {
         k: v
@@ -1226,6 +1227,7 @@ def build_rl_trainer(
                 reward_specs,
                 sample_sink,
                 args.num_generations,
+                active = lambda: built["trainer"] is None or built["trainer"].model.training,
             ),
         }
         trainer_cls = trl.GRPOTrainer
@@ -1235,6 +1237,7 @@ def build_rl_trainer(
     if eval_dataset is not None:
         kwargs["eval_dataset"] = eval_dataset
     trainer = trainer_cls(**kwargs)
+    built["trainer"] = trainer
     if reward_isolation:
         trainer._unsloth_reward_isolation = reward_isolation
     return trainer

@@ -46,7 +46,8 @@ def test_one_group_per_batch_with_every_reward_and_the_weighted_total():
     out = _run(funcs, answer = ["72"] * 4, trainer_state = SimpleNamespace(global_step = 7))
     assert out[0] == [0.5, 0.0, 0.5, 0.0]  # scores pass through untouched
     [group] = sent
-    assert group["step"] == 7 and group["prompt"] == "What is 48 + 24?" and group["answer"] == "72"
+    # Generated at global_step 7, before the optimizer step; logged under step 8.
+    assert group["step"] == 8 and group["prompt"] == "What is 48 + 24?" and group["answer"] == "72"
     assert [i["completion"] for i in group["items"]] == ["answer 0", "answer 1"]
     assert group["items"][0]["rewards"] == {"format": 0.5, "correct": 2.0}
     assert group["items"][0]["total"] == 4.5
@@ -178,3 +179,16 @@ def test_the_route_returns_only_newer_groups(client):
 def test_the_route_refuses_a_stale_job(client):
     response = client.get("/api/train/rl-samples", params = {"expected_job_id": "old"})
     assert response.status_code == 409
+
+
+def test_eval_batches_are_not_shown_as_training_samples():
+    sent = []
+    training = {"on": False}
+    funcs = record_samples(
+        _funcs(), SPECS, sent.append, group_size = 2, active = lambda: training["on"]
+    )
+    out = _run(funcs, trainer_state = SimpleNamespace(global_step = 3))
+    assert out[0] == [0.5, 0.0, 0.5, 0.0] and sent == []
+    training["on"] = True
+    _run(funcs, trainer_state = SimpleNamespace(global_step = 3))
+    assert len(sent) == 1

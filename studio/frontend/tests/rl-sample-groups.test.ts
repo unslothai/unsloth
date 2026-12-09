@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   KEEP_GROUPS,
@@ -46,4 +47,14 @@ test("a browsed sample stays put across many polls that each trim", () => {
   // Back to following the newest: the parked group is let go on the next trim.
   groups = keepNewest(groups, range(1000, 1001), null);
   assert.ok(!groups.some((g) => g.seq === selected));
+});
+
+test("a run ending keeps the sample being read; only a new run clears the card", () => {
+  const src = readFileSync(
+    new URL("../src/features/studio/sections/charts/rl-samples.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /setSelectedSeq\(null\);[\s\S]*?\}, \[jobId\]\);/);
+  const polling = src.slice(src.indexOf("const poll = async"));
+  assert.doesNotMatch(polling.slice(0, polling.indexOf("}, [jobId, isTraining]);")), /setSelectedSeq\(null\)/);
 });
