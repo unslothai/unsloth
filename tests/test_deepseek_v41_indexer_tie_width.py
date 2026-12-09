@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team.
+"""DeepSeek-V4.1 indexer top-k: equal scores resolve to the lowest key index, so a document's selections and
+log-probs do not depend on how far its row is padded (packed GRPO scores one completion at two widths)."""
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from unsloth.models.deepseek_v41 import indexer_score  # noqa: E402
+from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
+from unsloth.models.deepseek_v41.configuration import DeepseekV41Config  # noqa: E402
+
+
+def _stable_reference(score, k):
+    return score.sort(dim = -1, descending = True, stable = True).indices[..., :k].sort(dim = -1).values
+
+
+@pytest.fixture(params = ["unique_key", "checked"])
+def path(request, monkeypatch):
+    # Both selection paths: the unique (score, index) key for small inputs, the checked top-k for large ones.
+    monkeypatch.setattr(
+        indexer_score, "_UNIQUE_KEY_MAX", 1 << 40 if request.param == "unique_key" else 0
+    )
+    return request.param
+
+
+def test_negative_zero_ties_with_zero(path):
+    # -0.0 first: unfolded, it would rank below +0.0 and lose index 0.
+    score = torch.tensor([[[-0.0, 0.0, 1.0, 0.0, -0.0]]])
+    assert indexer_score.lowest_index_topk(score, 2).tolist() == [[[0, 2]]]
+
+
+def test_lowest_index_topk_matches_a_stable_sort(path):
+    g = torch.Generator().manual_seed(0)
+    for _ in range(100):
+        n = int(torch.randint(1, 200, (1,), generator = g))
+        k = int(torch.randint(1, n + 1, (1,), generator = g))
+        # Few distinct values: many ties, -inf included.
+        score = torch.randint(-3, 3, (2, 4, n), generator = g).float()
+        score[score == -3] = float("-inf")
+        assert torch.equal(indexer_score.lowest_index_topk(score, k), _stable_reference(score, k))
+        assert torch.equal(dsv41.sorted_topk_indices(score, k), _stable_reference(score, k))
+
+
+def test_row_slices_give_the_same_selection(monkeypatch, path):
+    g = torch.Generator().manual_seed(3)
+    score = torch.randint(-2, 2, (2, 9, 40), generator = g).float()
+    want = _stable_reference(score, 6)
+    monkeypatch.setattr(indexer_score, "_TIE_SLICE", 41)  # one row per slice
+    assert torch.equal(indexer_score.lowest_index_topk(score, 6), want)
+
+
+def test_lens_hint_keeps_every_visible_pick_exact(path):
+    g = torch.Generator().manual_seed(4)
+    for _ in range(50):
+        n = int(torch.randint(2, 120, (1,), generator = g))
+        k = int(torch.randint(1, n + 1, (1,), generator = g))
+        score = torch.randint(-2, 2, (2, 7, n), generator = g).float()
+        score[score == -2] = float("-inf")
+        lens = torch.randint(0, n + 1, (7, 1), generator = g)
+        score.masked_fill_(torch.arange(n) >= lens, float("-inf"))
+        got = indexer_score.lowest_index_topk(score, k, lens)
+        want = _stable_reference(score, k)
+        assert torch.equal(torch.where(got < lens, got, -1), torch.where(want < lens, want, -1))
+
+
+def test_without_ties_the_selection_is_the_plain_top_k(path):
+    g = torch.Generator().manual_seed(1)
+    for n, k in ((1, 1), (16, 3), (100, 100), (257, 64)):
+        score = torch.randn(3, 5, n, generator = g)
+        want = score.topk(k, dim = -1).indices.sort(dim = -1).values
+        assert torch.equal(indexer_score.lowest_index_topk(score, k), want)
+
+
+def test_selection_does_not_depend_on_padded_width(path):
+    g = torch.Generator().manual_seed(2)
+    score = torch.randint(0, 2, (1, 6, 20), generator = g).float()
+    for width in (20, 33, 64, 300):
+        padded = torch.cat([score, score.new_full((1, 6, width - 20), float("-inf"))], dim = -1)
+        assert torch.equal(indexer_score.lowest_index_topk(padded, 7), _stable_reference(score, 7))
+
+
+def test_candidate_blocks_take_the_lowest_tied_blocks(path):
+    logits = torch.zeros(1, 1, 16)
+    keep = indexer_score.select_candidate_blocks(logits, torch.tensor([[16]]), 2, 2)
+    # The last block is forced in; one more of the seven tied blocks: block 0.
+    assert keep[0, 0].nonzero().flatten().tolist() == [0, 1, 14, 15]
+
+
+def test_candidate_blocks_compile_without_a_graph_break(path):
+    if indexer_score._LOWEST_INDEX_TOPK_OP is None:
+        pytest.skip("torch.library.custom_op unavailable")
+    torch._dynamo.reset()
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    fn = torch.compile(indexer_score.select_candidate_blocks, backend = backend, fullgraph = True)
+    logits = torch.zeros(1, 3, 16)
+    lens = torch.tensor([[4], [9], [16]])
+    assert torch.equal(
+        fn(logits, lens, 2, 2), indexer_score.select_candidate_blocks(logits, lens, 2, 2)
+    )
+    targets = [str(n.target) for gm in graphs for n in gm.graph.nodes if n.op == "call_function"]
+    assert any("dsv41_lowest_index_topk" in t for t in targets), targets
+
+
+def test_checked_path_lens_hint_returns_in_range_indices(monkeypatch):
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    score = torch.full((1, 3, 10), float("-inf"))
+    lens = torch.tensor([[2], [5], [10]])
+    score.masked_fill_(torch.arange(10) < lens, 1.0)
+    score[0, 2, 9] = 0.5  # one row without ties
+    got = indexer_score.lowest_index_topk(score, 4, lens)
+    assert int(got.max()) < 10
+    want = _stable_reference(score, 4)
+    assert torch.equal(torch.where(got < lens, got, -1), torch.where(want < lens, want, -1))
+
+
+def _tiny_model():
+    text = dict(
+        vocab_size = 512,
+        hidden_size = 64,
+        moe_intermediate_size = 32,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        head_dim = 32,
+        qk_rope_head_dim = 8,
+        q_lora_rank = 32,
+        o_groups = 2,
+        o_lora_rank = 16,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        sliding_window = 4,
+        compress_ratios = [0, 0, 2, 2, 1, 1, 0],
+        kv_source_layer_ids = [2, 4],
+        index_source_layer_ids = [2, 3, 4, 5],
+        candidate_source_layer_id = 4,
+        candidate_topk_blocks = 2,
+        candidate_block_size = 2,
+        index_n_heads = 2,
+        index_head_dim = 16,
+        index_topk = 3,
+        engram_layer_ids = [1, 4],
+        engram_vocab_size = 101,
+        engram_max_ngram_size = 3,
+        engram_n_heads = 2,
+        engram_head_dim = 32,
+        engram_compressed_vocab_size = 97,
+        num_nextn_predict_layers = 0,
+        max_position_embeddings = 1024,
+    )
+    primes, offsets = dsv41.engram_layout(
+        tuple(text["engram_layer_ids"]),
+        text["engram_max_ngram_size"],
+        text["engram_n_heads"],
+        text["engram_vocab_size"],
+    )
+    text["engram_num_embeddings"] = [o[-1] + p[-1][-1] for o, p in zip(offsets, primes)]
+    torch.manual_seed(0)
+    model = dsv41.DeepseekV41ForCausalLM(DeepseekV41Config(text_config = text)).float().eval()
+    model.bind_token_map([i % 97 for i in range(512)])
+    for rows, layer_id in zip(text["engram_num_embeddings"], text["engram_layer_ids"]):
+        model.model.set_engram_table(layer_id, torch.randn(rows, text["engram_head_dim"]) * 0.5)
+    return model
+
+
+def test_document_scores_the_same_at_every_padded_width(path):
+    model = _tiny_model()
+    seen = []
+
+    def hook(module, args, out):
+        seqlen = args[0].shape[1]
+        seen.append(torch.where(out >= 0, out - seqlen, -1)[:, :23])  # rows carry offset = seqlen
+
+    hooks = [
+        m.register_forward_hook(hook)
+        for m in model.modules()
+        if isinstance(m, dsv41.DeepseekV41Indexer)
+    ]
+    g = torch.Generator().manual_seed(5)
+    doc = torch.randint(3, 512, (1, 23), generator = g)
+    runs = {}
+    try:
+        for width in (23, 48, 64):
+            seen.clear()
+            ids = torch.cat([doc, doc.new_full((1, width - 23), 2)], dim = 1)
+            with torch.no_grad():
+                logits = model(input_ids = ids).logits[0, :22].float()
+            logp = torch.log_softmax(logits, -1).gather(-1, doc[0, 1:].unsqueeze(-1))
+            runs[width] = (list(seen), logp)
+    finally:
+        for h in hooks:
+            h.remove()
+    sel23, lp23 = runs[23]
+    assert sel23, "the indexer did not run"
+    for width in (48, 64):
+        sel, lp = runs[width]
+        for a, b in zip(sel23, sel):
+            # A narrower row may hold fewer slots (topk = min(index_topk, compressed length)): pad with -1.
+            k = max(a.shape[-1], b.shape[-1])
+            a = torch.nn.functional.pad(a, (0, k - a.shape[-1]), value = -1)
+            b = torch.nn.functional.pad(b, (0, k - b.shape[-1]), value = -1)
+            assert torch.equal(
+                a, b
+            ), f"selection moved at width {width}; log-probs by {float((lp - lp23).abs().max())}"
+        # Selections are bitwise equal; the rest moves only by GEMM shape rounding (the MoE experts see a different
+        # token count), ~5e-7 here. A tie resolved differently moves log-probs by ~1e-2.
+        drift = float((lp - lp23).abs().max())
+        assert drift < 1e-5, f"log-probs moved at width {width}: {drift}"

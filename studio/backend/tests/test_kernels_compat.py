@@ -283,6 +283,8 @@ def test_hidden_kernels_lets_real_transformers_import(tmp_path):
     (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: kernels\nVersion: {ver}\n")
     backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ, PYTHONPATH = os.pathsep.join([str(tmp_path), backend]))
+    # Studio exports USE_HUB_KERNELS=NO process wide; inherited, transformers skips kernels and "broken" imports fine.
+    env.pop("USE_HUB_KERNELS", None)
     code = "import transformers.activations"
     broken = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, timeout = 300)
     assert broken.returncode != 0 and kc.KERNELS_CONFLICT_MARKER.encode() in broken.stderr
@@ -331,22 +333,22 @@ def test_sidecar_scan_reads_every_tier_and_skips_staging(monkeypatch, tmp_path):
     for name, version in {
         ".venv_t5_530": "5.3.0",
         ".venv_t5_550": "5.5.4",
-        ".venv_t5_510": "5.13.1",
+        ".venv_t5_510": "5.15.1",
         ".venv_t5_latest.staging": "5.2.0",
         ".venv_t5_latest.old": "5.1.0",
     }.items():
         (tmp_path / name / f"transformers-{version}.dist-info").mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    assert sorted(_REAL_SCAN()) == ["5.13.1", "5.3.0", "5.5.4"]
+    assert sorted(_REAL_SCAN()) == ["5.15.1", "5.3.0", "5.5.4"]
 
 
 def test_the_install_spec_keys_on_the_oldest_transformers_that_imports_kernels(monkeypatch):
     # Main env on 5.13+ would allow any kernels, but the 5.3 / 5.5 sidecars import the same kernels.
     _dists(monkeypatch, transformers = "5.13.1", huggingface_hub = "1.33.0")
-    monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: ["5.13.1", "5.5.4", "5.3.0"])
+    monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: ["5.15.1", "5.5.4", "5.3.0"])
     assert kc.oldest_transformers_version() == "5.3.0"
     assert kc.current_kernels_install_spec() == "kernels==0.12.3"
-    monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: ["5.13.1", "5.17.0"])
+    monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: ["5.15.1", "5.17.0"])
     assert kc.current_kernels_install_spec() == "kernels>=0.12.3"
 
 

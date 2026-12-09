@@ -252,12 +252,14 @@ def test_split_names_keep_the_extension_as_written():
     ]
 
 
-def test_a_posix_class_pattern_is_not_proof_the_table_stays_on_the_host():
-    """std::regex reads [[:alpha:]] as a class."""
+def test_a_posix_class_pattern_is_read_as_std_regex_reads_it():
+    """std::regex reads [[:alpha:]] as a class, and the first matching override wins."""
     on_device = lc._override_places_tensor_on_device
     assert on_device(PLE, ["-ot", "per_[[:alpha:]_]+=CUDA0"], {})
-    assert on_device(PLE, ["-ot", "per_[[:alpha:]_]+=CPU,per_layer=CUDA0"], {})
+    assert not on_device(PLE, ["-ot", "per_[[:alpha:]_]+=CPU,per_layer=CUDA0"], {})
     assert not on_device(PLE, ["-ot", "per_[[:alpha:]_]+=CPU"], {})
+    assert on_device(PLE, ["-ot", "per_[[:digit:]]=CPU,per_layer=CUDA0"], {})
+    assert on_device(PLE, ["-ot", "per(=CUDA0"], {})
 
 
 class TestHeaderScan:
@@ -795,6 +797,62 @@ class TestEstimate:
         assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (FLASH_NEXT_TABLE, True)
         assert b.weights_bytes == int(round(self.WEIGHTS)) - FLASH_NEXT_TABLE
         assert b.gpu_bytes == b.total_bytes == b.weights_bytes + b.kv_bytes + b.compute_bytes
+
+    @pytest.mark.parametrize(
+        "mode, loaded", [("on", False), ("off", False), ("off", True), (None, False)]
+    )
+    def test_selected_engram_replaces_bundled(self, breakdown, tmp_path, monkeypatch, mode, loaded):
+        options = {"llama_extra_args": ["--lazy-mode", mode]} if mode else {}
+        if mode is None:
+            header = _header("qwen4exp", [(PLE, [16, 320001536], IQ4_NL)], _ATTN)
+            options["gguf"] = _write(tmp_path / "model.gguf", header)
+        bundled = breakdown(**options)
+        if loaded:
+            header = _header("qwen4exp", [(PLE, [320, 320001536], IQ4_NL)], _ATTN)
+            external = _write(tmp_path / "engram" / "table-BF16.gguf", header)
+            backend = ri.get_llama_cpp_backend()
+            monkeypatch.setattr(backend, "_launch_ple", (_flash_next(tmp_path), external), False)
+        selected_bytes = FLASH_NEXT_TABLE // 2 if loaded else 2 * FLASH_NEXT_TABLE
+        alternate = breakdown(engram_table_bytes = selected_bytes, **options)
+        assert alternate.lookup_table_bytes == selected_bytes
+        if mode is None:
+            assert alternate.lookup_table_on_disk
+            assert alternate.weights_bytes == round(self.WEIGHTS) - 16 * 320001536 // 32 * 18
+            return
+        resident_delta = 0 if bundled.lookup_table_on_disk else selected_bytes - FLASH_NEXT_TABLE
+        assert alternate.lookup_table_on_disk == bundled.lookup_table_on_disk
+        assert alternate.weights_bytes == bundled.weights_bytes + resident_delta
+        assert alternate.gpu_bytes == bundled.gpu_bytes
+
+    def test_estimate_memory_prices_the_selected_engram(self, breakdown, tmp_path, monkeypatch):
+        from core.inference import engram_tables
+        from models.inference import EstimateMemoryRequest
+
+        main = _flash_next(tmp_path)
+        tensors = ri.get_llama_cpp_backend()._gguf_tensor_table(main)
+        file_bytes = sum(tensors.values()) + os.path.getsize(main)
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / GIB)
+        _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
+        config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/engram-gguf")
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        sizes = {(config.gguf_cache_repo, "BF16"): 2 * FLASH_NEXT_TABLE}
+        monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
+
+        def estimate(precision, *overrides):
+            request = EstimateMemoryRequest(
+                model_path = "org/model",
+                engram_precision = precision,
+                n_ctx = 4096,
+                llama_extra_args = ["--lazy-mode", "off", "--no-op-offload", *overrides],
+            )
+            return asyncio.run(ri.estimate_memory(request, current_subject = "test"))
+
+        quote = estimate("BF16", "-ot", r"^blk\.0\.attn_q\.weight$=CPU")
+        assert quote.available and not quote.moe_offload_unmodelled
+        assert quote.lookup_table_bytes == 2 * FLASH_NEXT_TABLE
+        assert estimate("BF16").gpu_bytes - quote.gpu_bytes == tensors["blk.0.attn_q.weight"]
+        missing = estimate("Q8_0")
+        assert not missing.available and missing.reason == "unsizable"
 
     def test_lazy_mode_off_keeps_it_resident_but_still_off_the_gpu(self, breakdown):
         b = breakdown(llama_extra_args = ["-lzm", "off"])

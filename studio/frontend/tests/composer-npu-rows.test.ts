@@ -9,6 +9,7 @@ import type * as NpuApi from "../src/features/npu/api.ts";
 import * as displayName from "../src/features/npu/display-name.ts";
 import * as runtimeVersions from "../src/features/npu/runtime-versions.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
+import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -18,11 +19,14 @@ const api = loadWithStubs<typeof NpuApi>(
     "@/features/auth/api": { authFetch: async () => new Response(null) },
     "@/lib/format-fastapi-error": formatFastApiError,
     "./display-name": displayName,
+    "@/lib/search-match": searchMatch,
     "@/lib/sse-json-events": sseJsonEvents,
     "./runtime-versions": runtimeVersions,
   },
 );
-const { npuMarkOwner, npuPickerRows } = loadWithStubs<typeof NpuRows>(
+const { npuMarkOwner, npuNoticeShown, npuPickerRows } = loadWithStubs<
+  typeof NpuRows
+>(
   new URL(
     "../src/components/assistant-ui/composer-model-picker/npu-rows.ts",
     import.meta.url,
@@ -147,4 +151,28 @@ test("an NPU row is marked by its repo's Hugging Face org, not a letter", () => 
     "FastFlowLM",
   );
   assert.equal(npuMarkOwner({ kind: "hub", id: "unsloth/Qwen3-4B-GGUF" }), null);
+});
+
+test("Discover keeps the NPU notice while a ready runtime lists its models or when listing fails", () => {
+  assert.equal(npuNoticeShown(null), false);
+  assert.equal(
+    npuNoticeShown({ ready: false, listError: null, models: null }),
+    true,
+  );
+  assert.equal(
+    npuNoticeShown({ ready: true, listError: null, models: null }),
+    true,
+  );
+  assert.equal(
+    npuNoticeShown({ ready: true, listError: null, models: [] }),
+    false,
+  );
+  assert.equal(
+    npuNoticeShown({
+      ready: true,
+      listError: "Listing NPU models failed",
+      models: null,
+    }),
+    true,
+  );
 });

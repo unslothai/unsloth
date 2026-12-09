@@ -10,10 +10,13 @@ the PrefixGrouper FlexAttention mask, and hidden states are gathered back to ``[
 Everything after the backbone is unchanged.
 
 Env ``UNSLOTH_DPO_PREFIX_SHARE``: ``auto`` (default: on for CUDA sm80+ when the forward applies
-``prefix_seg_info``), ``1`` (also below sm80), ``0`` (off). A batch is shared only when it saves at
-least ``_MIN_SAVED`` (default 2048) prompt tokens and ``unshared / shared`` tokens is at least ``_TOKR``
-(default 1.3). ``_VERIFY`` (default 1) compares the first shared forward of each backbone with the
-unshared one and turns the feature off for that backbone if they disagree.
+``prefix_seg_info``), ``1`` (also below sm80), ``0`` (off). A batch is shared only when
+``unshared / shared`` tokens is at least ``_TOKR`` (default 1.3) and it saves at least ``_MIN_SAVED``
+prompt tokens: when unset, the larger of 2048 and the cost gate (the saved GEMM time per decoder layer
+reaches ``_LAYER_US``, default 500 us, on this model and GPU; 0 turns the cost gate off); when set, exactly
+that many. ``_VERIFY`` (default 1) compares the first shared forward of each backbone with the unshared
+one and turns the feature off for that backbone if they disagree. ``ENGAGED_COUNT`` counts shared
+forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
 
 Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
 for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
@@ -24,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import inspect
+import math
 import os
 from dataclasses import dataclass
 from typing import List, Optional
@@ -35,12 +39,16 @@ __all__ = [
     "build_pair_layout",
     "preference_prefix_share",
     "wrap_preference_trainer",
+    "wrap_reward_trainer",
     "prefix_share_mode",
 ]
 
 ENGAGED_COUNT = 0
 DECLINED_COUNT = 0
+COST_DECLINED_COUNT = 0
 LAST_VERIFY = None
+# (saved tokens, tok_r) of the last batch build_pair_layout sized, accepted or not.
+_LAST_SIZED = None
 
 _STATE = "_unsloth_dpo_prefix_share_state"
 _UNSAFE = "_unsloth_dpo_prefix_share_unsafe"
@@ -81,6 +89,105 @@ def _min_saved() -> int:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "2048", int)
 
 
+# A shared forward pays a roughly fixed host cost per layer (flex attention, and the layer runs outside
+# the compiled block), so it wins only once the GEMM time it saves per layer is larger. Qwen3-0.6B LoRA
+# C = 256, 2160 tokens saved: A100 +21% step time (+18% with UNSLOTH_BLOCK_COMPILE=0), L4 -25%.
+# _LAYER_US is that break-even: saved tokens x 2 x layer params / measured matmul FLOP/s.
+def _layer_us_threshold() -> float:
+    return _env_number("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US", "500")
+
+
+_MATMUL_FLOPS = {}
+# One 4096 x 4096 operand squared into a preallocated product: 64 MiB live (the operand pair plus a
+# fresh product held 96 MiB). The size the cost gate was tuned at.
+_PROBE_N = 4096
+
+
+def _is_oom(exc) -> bool:
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
+def _matmul_flops(device) -> Optional[float]:
+    """Dense 16-bit GEMM FLOP/s of ``device``, measured once per device; None when it cannot be read.
+    Out of memory is no answer: nothing is cached and the next call probes again."""
+    key = str(device)
+    if key in _MATMUL_FLOPS:
+        return _MATMUL_FLOPS[key]
+    flops = None
+    a = out = None
+    try:
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        n = _PROBE_N
+        with torch.no_grad(), torch.cuda.device(device):
+            # Constant operands: drawing them would advance the training RNG (dropout, sampling).
+            a = torch.full((n, n), 0.5, device = device, dtype = dtype)
+            out = torch.empty_like(a)
+            for _ in range(2):
+                torch.matmul(a, a, out = out)
+            start = torch.cuda.Event(enable_timing = True)
+            end = torch.cuda.Event(enable_timing = True)
+            start.record()
+            for _ in range(5):
+                torch.matmul(a, a, out = out)
+            end.record()
+            end.synchronize()
+            seconds = start.elapsed_time(end) / 1e3
+        if seconds > 0:
+            flops = 5 * 2 * n**3 / seconds
+    except Exception as exc:
+        _log(f"matmul throughput probe failed ({exc!r})")
+        if _is_oom(exc):
+            return None
+    finally:
+        del a, out
+    _MATMUL_FLOPS[key] = flops
+    return flops
+
+
+def _layer_params(causal_lm) -> Optional[int]:
+    """Weights one decoder layer multiplies each token by (attention + gated MLP), from the config."""
+    config = getattr(causal_lm, "config", None)
+    try:
+        hidden = int(config.hidden_size)
+        heads = int(config.num_attention_heads)
+        kv_heads = int(getattr(config, "num_key_value_heads", None) or heads)
+        head_dim = int(getattr(config, "head_dim", None) or hidden // heads)
+        inter = int(config.intermediate_size)
+    except Exception:
+        return None
+    return 2 * hidden * heads * head_dim + 2 * hidden * kv_heads * head_dim + 3 * hidden * inter
+
+
+def _cost_min_saved(causal_lm, device) -> int:
+    """Fewest saved prompt tokens that win on this model and GPU (``_LAYER_US`` of GEMM time per layer);
+    0 when the model or GPU cannot be sized, leaving only the token gates. Cached per model."""
+    threshold_us = _layer_us_threshold()
+    cache = getattr(causal_lm, "_unsloth_dpo_prefix_share_cost_min", None)
+    if cache is not None and cache[:2] == (str(device), threshold_us):
+        return cache[2]
+    params = _layer_params(causal_lm)
+    probed = threshold_us > 0 and params
+    flops = _matmul_flops(device) if probed else None
+    tokens = math.ceil(threshold_us * 1e-6 * flops / (2 * params)) if flops else 0
+    _log(f"cost gate: {tokens} saved tokens (layer {params} params, {flops} FLOP/s)")
+    if probed and flops is None and str(device) not in _MATMUL_FLOPS:
+        return tokens  # the probe ran out of memory: no answer to keep
+    try:
+        causal_lm._unsloth_dpo_prefix_share_cost_min = (str(device), threshold_us, tokens)
+    except Exception:
+        pass
+    return tokens
+
+
+def _effective_min_saved(causal_lm, device) -> int:
+    """UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED when set (0 shares every eligible batch), else the larger of
+    its default and the cost gate."""
+    if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None:
+        return _min_saved()
+    return max(_min_saved(), _cost_min_saved(causal_lm, device))
+
+
 def _verify_on() -> bool:
     return os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1").lower() not in (
         "0",
@@ -116,10 +223,12 @@ def build_pair_layout(
     min_tok_r = None,
     min_saved = None,
     max_segment_cap = None,
+    cost_min_saved = None,
+    count_padding = False,
 ):
-    """PairLayout for ``input_ids`` ``[2B, L]`` (right padded, row ``i`` paired with ``i + B``), or
-    None. Each row keeps at least one own token; positions stay the column index.
-    """
+    """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
+    row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
+    giving a further saved-token floor) runs last: it may probe the GPU."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
@@ -159,14 +268,19 @@ def build_pair_layout(
         specs.append((s, [n_c - s, n_r - s]))
     if max_segment_cap is not None and max(n_list) > max_segment_cap:
         return None
-    unshared = sum(n_list)
-    flat_len = unshared - sum(shared)
+    flat_len = sum(n_list) - sum(shared)
+    unshared = rows * L if count_padding else sum(n_list)
+    saved = unshared - flat_len
     tok_r = unshared / flat_len
+    global _LAST_SIZED
+    _LAST_SIZED = (saved, tok_r)
     if min_tok_r is None:
         min_tok_r = _tokr_threshold()
     if min_saved is None:
         min_saved = _min_saved()
-    if tok_r < min_tok_r or sum(shared) < min_saved:
+    if tok_r < min_tok_r or saved < min_saved:
+        return None
+    if cost_min_saved is not None and saved < cost_min_saved():
         return None
 
     seg, meta = build_seg_info_multigroup(specs, device)
@@ -307,6 +421,8 @@ def _model_eligible(causal_lm, device):
             pass
     if not cached:
         return False
+    if _forwards_are_collective(causal_lm):
+        return False
     from ..utils.prefix_grouper_kernel import compile_check_failed
 
     if compile_check_failed() is not None:
@@ -335,6 +451,25 @@ def _distributed_world():
     except Exception:
         pass
     return 1
+
+
+def _forwards_are_collective(causal_lm):
+    """ZeRO-3 / FSDP2: every forward all-gathers. A rank whose flex compile check fails reruns its
+    forward unshared, so its collectives no longer line up with the other ranks' (hang or wrong
+    gathers). Read live: the DeepSpeed config can go live after the first call."""
+    if _distributed_world() <= 1:
+        return False
+    try:
+        from unsloth_zoo.rl_replacements import grpo_forwards_are_collective
+    except Exception:
+        grpo_forwards_are_collective = None
+    try:
+        if grpo_forwards_are_collective is not None:
+            return bool(grpo_forwards_are_collective(causal_lm))
+        from unsloth_zoo.temporary_patches.utils import zero3_partitioned_training
+        return bool(zero3_partitioned_training())
+    except Exception:
+        return False
 
 
 def _cp_active():
@@ -379,8 +514,13 @@ def _unknown_kwarg_set(kwargs):
 
 
 class _HookState:
-    def __init__(self, causal_lm):
+    def __init__(
+        self,
+        causal_lm,
+        count_padding = False,
+    ):
         self.causal_lm = causal_lm
+        self.count_padding = count_padding
         self.pending = []
 
 
@@ -399,11 +539,17 @@ def _neftune_active(causal_lm):
 
 def _dropout_active(causal_lm):
     """Shared prompt dropout masks would correlate chosen / rejected and change the DPO objective."""
+    dropout_type = torch.nn.modules.dropout._DropoutNd
+    peft_config = getattr(causal_lm, "peft_config", None)
+    if peft_config and any(
+        getattr(config, "lora_dropout", 0) > 0 for config in peft_config.values()
+    ):
+        return any(
+            isinstance(m, dropout_type) and m.training and m.p > 0 for m in causal_lm.modules()
+        )
     modules = getattr(causal_lm, "_unsloth_dps_dropouts", None)
     if modules is None:
-        modules = [
-            m for m in causal_lm.modules() if isinstance(m, torch.nn.modules.dropout._DropoutNd)
-        ]
+        modules = [m for m in causal_lm.modules() if isinstance(m, dropout_type)]
         try:
             causal_lm._unsloth_dps_dropouts = modules
         except Exception:
@@ -412,10 +558,14 @@ def _dropout_active(causal_lm):
 
 
 def _pre_hook(module, args, kwargs):
-    global DECLINED_COUNT
+    global DECLINED_COUNT, COST_DECLINED_COUNT, _LAST_SIZED
     state = getattr(module, _STATE, None)
-    if state is None or args or getattr(module, _UNSAFE, False):
+    if state is None or getattr(module, _UNSAFE, False):
         return None
+    if args:
+        if len(args) != 1 or "input_ids" in kwargs or not isinstance(args[0], torch.Tensor):
+            return None
+        kwargs = dict(kwargs, input_ids = args[0])
     if _neftune_active(state.causal_lm) or _dropout_active(state.causal_lm):
         DECLINED_COUNT += 1
         return None
@@ -433,15 +583,43 @@ def _pre_hook(module, args, kwargs):
     attention_mask = kwargs.get("attention_mask")
     if attention_mask is None or not isinstance(input_ids, torch.Tensor):
         return None
+    _LAST_SIZED = None
+    min_saved = None
+    cost = []
+
+    def cost_min_saved():
+        # Last gate: the cost gate's one-time GEMM probe runs only for a batch that would share.
+        cost.append(_effective_min_saved(state.causal_lm, input_ids.device))
+        return cost[-1]
+
     try:
         layout = build_pair_layout(
-            input_ids, attention_mask, max_segment_cap = _segment_cap(state.causal_lm)
+            input_ids,
+            attention_mask,
+            min_saved = _min_saved(),
+            max_segment_cap = _segment_cap(state.causal_lm),
+            cost_min_saved = (
+                None
+                if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None
+                else cost_min_saved
+            ),
+            count_padding = state.count_padding,
         )
     except Exception as exc:
         _log(f"layout failed ({exc!r}); unshared forward")
         layout = None
+    if cost:
+        min_saved = cost[-1]
     if layout is None:
         DECLINED_COUNT += 1
+        sized = _LAST_SIZED
+        if (
+            sized is not None
+            and min_saved is not None
+            and sized[1] >= _tokr_threshold()
+            and _min_saved() <= sized[0] < min_saved
+        ):
+            COST_DECLINED_COUNT += 1
         return None
     new_kwargs = dict(kwargs)
     new_kwargs["input_ids"] = layout.flat_ids
@@ -451,7 +629,7 @@ def _pre_hook(module, args, kwargs):
     if "causal_mask" in new_kwargs:
         new_kwargs["causal_mask"] = None
     state.pending.append((layout, kwargs))
-    return args, new_kwargs
+    return (), new_kwargs
 
 
 def _hidden_of(output):
@@ -541,7 +719,11 @@ def _post_hook(module, args, kwargs, output):
 
 
 @contextlib.contextmanager
-def preference_prefix_share(trainer, *models):
+def preference_prefix_share(
+    trainer,
+    *models,
+    count_padding = False,
+):
     if prefix_share_mode() == "off" or _cp_active():
         yield
         return
@@ -551,7 +733,10 @@ def preference_prefix_share(trainer, *models):
     if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "is_vision_model", False):
         yield
         return
-    if getattr(getattr(trainer, "args", None), "padding_free", False):
+    # The trainer's own flag: TRL >= 1.0 turns a requested padding_free off and runs padded.
+    if getattr(
+        trainer, "padding_free", getattr(getattr(trainer, "args", None), "padding_free", False)
+    ):
         yield
         return
     handles = []
@@ -581,7 +766,7 @@ def preference_prefix_share(trainer, *models):
                 # A rank-local verify forward would desynchronise sharded collectives.
                 if _verify_on():
                     setattr(backbone, _VERIFIED, True)
-            setattr(backbone, _STATE, _HookState(causal_lm))
+            setattr(backbone, _STATE, _HookState(causal_lm, count_padding))
             handles.append(
                 (
                     backbone,
@@ -614,14 +799,14 @@ def _compile_error_type():
     return PrefixGrouperCompileError
 
 
-def _wrap_method(function):
+def _wrap_method(function, count_padding = False):
     if getattr(function, "_unsloth_dpo_prefix_share", False):
         return function
 
     @functools.wraps(function)
     def wrapped(self, model, *args, **kwargs):
         try:
-            with preference_prefix_share(self, model):
+            with preference_prefix_share(self, model, count_padding = count_padding):
                 return function(self, model, *args, **kwargs)
         except _compile_error_type():
             # Flex failed its first-call check; compile_check_failed() makes this rerun unshared.
@@ -653,3 +838,75 @@ def wrap_preference_trainer(trainer_cls):
         setattr(trainer_cls, name, _wrap_method(function))
         wrapped.append(name)
     return wrapped
+
+
+# TRL >= 0.24: one [2B, L] forward, rows i and i + B pair. Gate on TRL version and owner, never source text.
+_REWARD_ONE_FORWARD_TRL = (0, 24)
+_REWARD_OWNERS = frozenset(("RewardTrainer.compute_loss", "_UnslothRewardTrainer.compute_loss"))
+_REWARD_DECLINE_WARNED = set()
+
+
+def _trl_version():
+    try:
+        import re
+        from importlib.metadata import version
+
+        match = re.match(r"(\d+)\.(\d+)", version("trl"))
+        return (int(match.group(1)), int(match.group(2))) if match else None
+    except Exception:
+        return None
+
+
+def _decline_reward(reason):
+    if reward_prefix_share_on() and reason not in _REWARD_DECLINE_WARNED:
+        _REWARD_DECLINE_WARNED.add(reason)
+        import warnings
+        warnings.warn(
+            f"Unsloth: UNSLOTH_REWARD_PREFIX_SHARE is set but the reward shared-prefix forward is off: {reason}.",
+            stacklevel = 3,
+        )
+    return []
+
+
+def wrap_reward_trainer(trainer_cls):
+    function = None
+    for klass in trainer_cls.__mro__:
+        if "compute_loss" in klass.__dict__:
+            function = klass.__dict__["compute_loss"]
+            break
+    if function is None or not callable(function):
+        return []
+    if getattr(function, "_unsloth_dpo_prefix_share", False):
+        return ["compute_loss"]
+    trl_version = _trl_version()
+    if trl_version is None or trl_version < _REWARD_ONE_FORWARD_TRL:
+        return _decline_reward(
+            f"TRL {trl_version} runs chosen and rejected as two forwards (needs >= 0.24)"
+        )
+    # Custom compute_loss may split the batch differently; only TRL's own (or its Unsloth copy) is safe.
+    if getattr(function, "__qualname__", None) not in _REWARD_OWNERS:
+        return _decline_reward(
+            f"compute_loss is overridden by {getattr(function, '__qualname__', function)!r}"
+        )
+    try:
+        params = list(inspect.signature(function).parameters)
+    except (TypeError, ValueError):
+        return _decline_reward("compute_loss has no readable signature")
+    if len(params) < 2 or params[1] != "model":
+        return _decline_reward("compute_loss does not take the model second")
+    shared = _wrap_method(function, count_padding = True)
+
+    @functools.wraps(function)
+    def compute_loss(self, model, *args, **kwargs):
+        if not reward_prefix_share_on():
+            return function(self, model, *args, **kwargs)
+        return shared(self, model, *args, **kwargs)
+
+    compute_loss._unsloth_dpo_prefix_share = True
+    setattr(trainer_cls, "compute_loss", compute_loss)
+    return ["compute_loss"]
+
+
+def reward_prefix_share_on() -> bool:
+    value = os.environ.get("UNSLOTH_REWARD_PREFIX_SHARE", "0").strip().lower()
+    return value in ("1", "true", "yes", "on")

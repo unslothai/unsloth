@@ -25,6 +25,13 @@ del _install_metadata_cache
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
+# Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
+# stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
+from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
+
+_keep_freed_cpu_memory_committed()
+del _keep_freed_cpu_memory_committed
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -34,12 +41,32 @@ if os.environ.get("UNSLOTH_DEBUG_DISTRIBUTED"):
     _apply_debug_distributed_env()
     del _apply_debug_distributed_env
 
+# Also before any process group (torchrun, accelerate, the Trainer): NCCL reads it at the first communicator.
+from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
+
+_apply_nccl_default_env()
+del _apply_nccl_default_env
+
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
 from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 
 _apply_parallel_env()
 del _apply_parallel_env
+
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
 
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
@@ -52,6 +79,17 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 
 _bind_local_cuda_device()
 del _bind_local_cuda_device
+
+# Without a usable bitsandbytes, 4bit QLoRA runs on Unsloth's NF4 stand-in (unsloth/bnb_shim).
+# Before transformers / PEFT read bitsandbytes availability, after the device binding above (probing
+# an installed bitsandbytes initialises CUDA). UNSLOTH_BNB_SHIM=0 opts out.
+try:
+    from .bnb_shim import install as _install_bnb_shim
+    _install_bnb_shim()
+    del _install_bnb_shim
+except Exception as _bnb_shim_error:
+    print(f"Unsloth: could not set up the bitsandbytes stand-in ({_bnb_shim_error}).")
+    del _bnb_shim_error
 
 # Before transformers, which reads sentencepiece availability during its own import. On Windows
 # the extension is never imported at all: a code integrity policy can refuse it by reputation,
@@ -151,6 +189,9 @@ class _UnslothDeviceStats:
         self.major = 0
         self.minor = 0
         self.multi_processor_count = 0
+        # MLX hosts return this from torch.cuda.get_device_properties. Inductor's cache key reads gcnArchName when
+        # torch.version.cuda is None (CacheBase.get_system), so every CPU torch.compile raised AttributeError there.
+        self.gcnArchName = name
 
 
 class _CPUBackendSelected(Exception):
@@ -266,12 +307,20 @@ if _IS_MLX:
             fix_transformers_untrusted_config_fields as _fix_untrusted_config,
             fix_transformers_chat_template_path_traversal as _fix_template_names,
             fix_transformers_tokenizer_config_vocab_file_override as _fix_vocab_paths,
+            fix_transformers_mistral_regex_hub_error as _fix_mistral_hub,
         )
 
         _fix_untrusted_config()
         _fix_template_names()
         _fix_vocab_paths()
-        del _fix_untrusted_config, _fix_template_names, _fix_vocab_paths
+        _fix_mistral_hub()
+        del _fix_untrusted_config, _fix_template_names, _fix_vocab_paths, _fix_mistral_hub
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
+        _fix_gemma4_tool_args()
+        del _fix_gemma4_tool_args
     except Exception:
         pass
     try:
@@ -401,20 +450,48 @@ if _IS_MLX:
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
+        # mlx-lm reads safetensors only: a GGUF request fails loudly here instead of loading something else.
+        from ._gguf_load import refuse_gguf_on_mlx
+
+        refuse_gguf_on_mlx(args[0] if args else kwargs.get("model_name"), kwargs.get("gguf_file"))
+        # CUDA's vLLM options and defaults; zoo's loader takes none of them.
+        fast_inference = kwargs.pop("fast_inference", False)
+        gpu_memory_utilization = kwargs.pop("gpu_memory_utilization", 0.5)
+        max_lora_rank = kwargs.pop("max_lora_rank", 64)
         # zoo's loader picks the default dtype by device name only; fill it from the GPU family.
         # Not for full finetuning: zoo trains any non-bf16 target in float32, doubling weight memory.
         try:
             bound = _inspect.signature(FastMLXModel.from_pretrained).bind_partial(*args, **kwargs)
-            full_finetuning = bound.arguments.get("full_finetuning", False)
+            bound.apply_defaults()
+            options = bound.arguments
         except Exception:
-            full_finetuning = kwargs.get("full_finetuning", False)
+            options = {"max_seq_length": 2048, "random_state": 3407, **kwargs}
+        full_finetuning = options.get("full_finetuning", False)
         if not full_finetuning and not is_bfloat16_supported():
             if len(args) > 2:
                 if args[2] is None:
                     args = (*args[:2], "float16", *args[3:])
             elif kwargs.get("dtype") is None:
                 kwargs["dtype"] = "float16"
-        return FastMLXModel.from_pretrained(*args, **kwargs)
+        model, tokenizer = FastMLXModel.from_pretrained(*args, **kwargs)
+        try:
+            from unsloth_zoo.mlx import vllm_utils
+        except ImportError:  # a zoo build older than vllm-metal support keeps MLX generation
+            vllm_utils = None
+
+        # fast_inference uses vLLM (vllm-metal) when it is installed, else zoo's batched MLX generation.
+        if vllm_utils is not None and vllm_utils.use_vllm(fast_inference):
+            engine = vllm_utils.load_vllm(
+                model,
+                max_seq_length = options["max_seq_length"],
+                gpu_memory_utilization = gpu_memory_utilization,
+                max_lora_rank = max_lora_rank,
+                enable_lora = not full_finetuning,
+                seed = options["random_state"],
+            )
+            vllm_utils.attach_vllm_engine(model, engine)
+            model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
+        return model, tokenizer
 
     class FastLanguageModel:
         @staticmethod
@@ -487,19 +564,31 @@ if _IS_MLX:
 
     is_bf16_supported = is_bfloat16_supported
 
+    def _mlx_memory_fn(name):
+        import mlx.core as mx
+
+        fn = getattr(mx, name, None)
+        if fn is None and hasattr(mx, "metal"):
+            fn = getattr(mx.metal, name, None)
+        return fn if callable(fn) else None
+
+    def _mlx_memory_bytes(name):
+        fn = _mlx_memory_fn(name)
+        return int(fn()) if fn is not None else 0
+
+    def _mlx_peak_memory_bytes():
+        # mx.reset_peak_memory zeroes the peak, where torch resets it to current usage.
+        return max(_mlx_memory_bytes("get_peak_memory"), _mlx_memory_bytes("get_active_memory"))
+
     def get_gpu_memory_stats():
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
         info = mx.device_info()
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
-        get_peak_memory = getattr(mx, "get_peak_memory", None)
-        if get_peak_memory is None and hasattr(mx, "metal"):
-            get_peak_memory = getattr(mx.metal, "get_peak_memory", None)
-        peak = get_peak_memory() if callable(get_peak_memory) else 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0
-        return stats, _bytes_to_gb(peak), max_memory
+        return stats, _bytes_to_gb(_mlx_peak_memory_bytes()), max_memory
 
     def clear_gpu_memory():
         """Clear MLX's cached GPU memory for compatibility cleanup helpers."""
@@ -556,43 +645,26 @@ if _IS_MLX:
                 return get_device_properties(device).name
 
             def max_memory_reserved(device = None):
-                """Return MLX peak memory in bytes for torch.cuda compatibility API."""
-                return int(get_gpu_memory_stats()[1] * 1024 * 1024 * 1024)
+                """MLX peak memory in exact bytes, never below memory_reserved."""
+                return _mlx_peak_memory_bytes()
 
             def empty_cache():
                 """Clear MLX cache through torch.cuda.empty_cache()."""
                 clear_gpu_memory()
 
-            def _mlx_active_memory_bytes():
-                """Current active MLX memory in bytes (not the peak high-water mark)."""
-                import mlx.core as mx
-
-                get_active = getattr(mx, "get_active_memory", None)
-                if get_active is None and hasattr(mx, "metal"):
-                    get_active = getattr(mx.metal, "get_active_memory", None)
-                return int(get_active()) if callable(get_active) else 0
-
             def memory_current(device = None):
-                """Return CURRENT MLX memory in bytes. torch.cuda.memory_reserved /
-                memory_allocated report live usage, not the peak (that is max_*)."""
-                return _mlx_active_memory_bytes()
+                """Live MLX memory in bytes; the peak is max_*."""
+                return _mlx_memory_bytes("get_active_memory")
 
             def mem_get_info(device = None):
-                """Return (free, total) bytes for torch.cuda compatibility API.
-                Free uses CURRENT active memory, not the peak high-water mark, so
-                a capacity check stays accurate after a transient spike."""
+                """(free, total) bytes; free uses live memory, not the peak, so it recovers after a spike."""
                 total = int(get_gpu_memory_stats()[2] * 1024 * 1024 * 1024)
-                return (max(total - _mlx_active_memory_bytes(), 0), total)
+                return (max(total - memory_current(), 0), total)
 
             def reset_peak_memory_stats(device = None):
-                """Reset MLX's peak-memory counter so a later max_memory_reserved /
-                max_memory_allocated scopes to the run, not earlier model-load peaks."""
-                import mlx.core as mx
-
-                reset = getattr(mx, "reset_peak_memory", None)
-                if reset is None and hasattr(mx, "metal"):
-                    reset = getattr(mx.metal, "reset_peak_memory", None)
-                if callable(reset):
+                """Scope later max_* calls to the run, not earlier model-load peaks."""
+                reset = _mlx_memory_fn("reset_peak_memory")
+                if reset is not None:
                     reset()
 
             def synchronize(device = None):
@@ -1168,6 +1240,7 @@ if _IS_MLX:
         if (
             not getattr(args, "streaming", False)
             and not getattr(args, "preserve_dataset_order", False)
+            and not getattr(args, "group_by_length", False)
             and not getattr(args, "_unsloth_mlx_dataset_order_explicit", False)
             and not _mlx_dataset_order_edited(args)
         ):
@@ -1191,17 +1264,33 @@ if _IS_MLX:
             if max_grad_norm is None and max_grad_value is None and max_grad_leaf_norm is None:
                 args.max_grad_norm = 1.0
 
+    def _mlx_has_text_completions(args, dataset):
+        """True for plain string prompt / completion rows, which no chat template ends."""
+        # A one-shot iterator would lose the row read here.
+        if dataset is None or iter(dataset) is dataset:
+            return False
+        row = next(iter(dataset), None)
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(key), str) for key in ("prompt", "completion")
+        ):
+            return False
+        # Full-sequence loss renders a text or chat column first, and that already ends its turns.
+        other_text = (args.dataset_text_field, "text", "messages", "conversations")
+        return args.completion_only_loss is not False or not any(row.get(key) for key in other_text)
+
     def _apply_unsloth_trainer_mlx_defaults(
         args,
         model = None,
         max_seq_length_explicit = False,
+        train_dataset = None,
     ):
         _default_mlx_dataset_order(args)
 
         if isinstance(args, UnslothTrainingArguments) and not getattr(
             args, "_unsloth_mlx_append_eos_explicit", False
         ):
-            args.append_eos = False
+            # Templated text already ends its turns; plain completions need the EOS TRL appends.
+            args.append_eos = _mlx_has_text_completions(args, train_dataset)
 
         _default_mlx_grad_clip(args)
 
@@ -1492,6 +1581,70 @@ if _IS_MLX:
                 f"cannot be ignored safely: {', '.join(unsupported)}."
             )
 
+    def _mlx_is_text_list(value):
+        return (
+            isinstance(value, list) and bool(value) and all(isinstance(text, str) for text in value)
+        )
+
+    def _mlx_detached(value):
+        # Copies containers but shares other objects: copying a lazy image would load it.
+        shared = {}
+
+        def share(item):
+            if isinstance(item, (dict, list, tuple, set, frozenset)):
+                for child in item.values() if isinstance(item, dict) else item:
+                    share(child)
+            else:
+                shared[id(item)] = item
+
+        try:
+            share(value)
+            return _copy.deepcopy(value, shared)
+        except Exception:
+            return value
+
+    def _mlx_row_formatting_func(formatting_func):
+        # Unsloth's CUDA SFT path calls formatting_func on batches for a list of texts; TRL calls it
+        # per row for one text. MLX formats per row, so a function that returns a list of texts for
+        # a row is batched and gets each row as a one-row batch. Decided on the first row formatted.
+        batched = None
+
+        def one_row_batch(example):
+            return {key: [value] for key, value in example.items()}
+
+        def formatting_func_per_row(example):
+            nonlocal batched
+            if not isinstance(example, dict):
+                return formatting_func(example)
+            if batched is None:
+                # Built first, apart from the row: the row call may change the row in place.
+                batch = one_row_batch(_mlx_detached(example))
+                try:
+                    texts = formatting_func(example)
+                except (IndexError, TypeError):
+                    # A batched function can fail on a row, e.g. indexing past a short string.
+                    # Other errors are the function's own validation and must surface.
+                    try:
+                        texts = formatting_func(batch)
+                    except Exception:
+                        texts = None
+                    if not _mlx_is_text_list(texts):
+                        raise
+                    batched = True
+                    return texts
+                if not _mlx_is_text_list(texts):
+                    # An empty list fits both styles, so the next row decides.
+                    if not (isinstance(texts, list) and not texts):
+                        batched = False
+                    return texts
+                batched = True
+                return formatting_func(batch)
+            if batched:
+                return formatting_func(one_row_batch(example))
+            return formatting_func(example)
+
+        return formatting_func_per_row
+
     class UnslothTrainer(MLXTrainer):
         """Backend-aware public trainer that routes supported SFT notebooks to MLX."""
 
@@ -1503,11 +1656,12 @@ if _IS_MLX:
         def _unsloth_mlx_coerce_args(self, args, overrides):
             return _coerce_mlx_training_args(args, overrides)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             return _apply_unsloth_trainer_mlx_defaults(
                 args,
                 model = model,
                 max_seq_length_explicit = max_seq_length_explicit,
+                train_dataset = train_dataset,
             )
 
         def __init__(self, *args, **kwargs):
@@ -1601,6 +1755,8 @@ if _IS_MLX:
                         "trainer's native batching path."
                     )
 
+            if kwargs.get("formatting_func") is not None:
+                kwargs["formatting_func"] = _mlx_row_formatting_func(kwargs["formatting_func"])
             trainer_kwargs, config_kwargs, ignored_kwargs = _split_mlx_trainer_kwargs(
                 kwargs,
                 self._unsloth_mlx_extra_kwargs,
@@ -1619,6 +1775,10 @@ if _IS_MLX:
                 trainer_kwargs["args"],
                 trainer_kwargs.get("model"),
                 trainer_kwargs.get("max_seq_length") is not None,
+                # A formatting_func renders its own text.
+                None
+                if trainer_kwargs.get("formatting_func") is not None
+                else trainer_kwargs.get("train_dataset"),
             )
 
             super().__init__(**trainer_kwargs)
@@ -1932,7 +2092,7 @@ if _IS_MLX:
                 overrides = {**overrides, "max_grad_leaf_norm": 1.0}
             return _coerce_mlx_training_args(args, overrides, self._unsloth_mlx_config_class)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             # args may be the caller's config, which another trainer can reuse.
             args = _copy.copy(args)
             if not self._unsloth_mlx_keep_dataset_order:
@@ -2212,6 +2372,12 @@ if _IS_MLX:
 
 else:
     try:
+        from .import_fixes import snapshot_cudnn_sdpa_before_import as _snapshot_cudnn_sdpa
+        _snapshot_cudnn_sdpa()
+        del _snapshot_cudnn_sdpa
+    except Exception:
+        pass
+    try:
         # GPU path: load everything from _gpu_init
         from ._gpu_init import *
         from ._gpu_init import __version__
@@ -2223,11 +2389,38 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
+        _fix_gemma4_tool_args()
+        del _fix_gemma4_tool_args
     except Exception:
         pass
 
@@ -2262,7 +2455,7 @@ else:
 
     if any(
         os.environ.get(_name, "").strip() not in ("", "1")
-        for _name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE")
+        for _name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", "UNSLOTH_EP_SIZE")
     ):
         from .models.tp_env import (
             install_tensor_parallel_env_trainer_init as _install_tp_trainer_init,
@@ -2328,11 +2521,6 @@ try:
 except Exception:
     pass
 
-from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
-
-_uninstall_metadata_cache(_metadata_cache_token)
-del _uninstall_metadata_cache, _metadata_cache_token
-
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:
@@ -2341,6 +2529,27 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _sync_tag
     except Exception:
         pass
+
+# Last, after every import that may pull in vLLM (import_fixes.restore_cudnn_sdpa_after_import).
+if not globals().get("_IS_CPU_BACKEND", True):
+    try:
+        from .import_fixes import restore_cudnn_sdpa_after_import as _restore_cudnn_sdpa
+        _restore_cudnn_sdpa()
+        del _restore_cudnn_sdpa
+    except Exception:
+        pass
+    # Zoo's fused forward and mask patch only for models Unsloth loads or trains.
+    try:
+        from unsloth_zoo.fused_losses.forward_install import require_model_marker as _require_marker
+        _require_marker()
+        del _require_marker
+    except Exception:
+        pass
+
+from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
+
+_uninstall_metadata_cache(_metadata_cache_token)
+del _uninstall_metadata_cache, _metadata_cache_token
 
 from ._import_gc import restore_gc_threshold as _restore_gc_threshold
 

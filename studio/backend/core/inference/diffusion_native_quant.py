@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import Any, Callable, Optional
 
 from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NATIVE_INT8 = "int8"
 NATIVE_FP8 = "fp8"
@@ -31,16 +32,20 @@ _INT8PACK_ALIGN = 32
 # chip's own bf16 GEMM by this much (M1: about 1.3x; M3 parity; M5 4x behind, as its 16-bit GEMM uses matrix units).
 _INT8PACK_MIN_SPEEDUP = 1.10
 _INT8PACK_PROBE_ROWS = 1024
-# (dtype, in_features, out_features) of the probed layer -> verdict for this process (one chip per process). Each
-# quantised transformer's layers carry their own verdict, so a later model with other shapes is probed afresh.
+# Per (dtype, in_features, out_features) verdict, per process; other shapes are probed afresh.
 _INT8PACK_PROBED: dict = {}
 # torch._int_mm needs M > 16 and K, N multiples of 8.
 _INT_MM_MIN_ROWS = 17
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Compiled linear holds int32 acc + output chunk (6 B/elem); eager's row budget keeps its peak <= eager's (#15183 used 4x).
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
+# Codes step: 3 B per input feature per row (rotated fp16 + int8), no int32 [M, N]; the fused path's byte budget.
+_CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
+_CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
+# ``0`` joins the eager W8A8 row chunks with torch.cat again instead of writing each into one preallocated output.
+NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 # fp8 codes a native fp8 layer may hold; e5m2 only from a checkpoint (the quantise path writes e4m3fn).
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 # ``0`` quantises host-resident linears on the host again instead of one at a time on the card.
@@ -143,7 +148,9 @@ def _bench_int8pack_vs_dense(layer: Any, dtype: Any, device: Any) -> tuple:
     scale = layer.weight_scale.view(torch.float32).to(device).to(dtype).contiguous()
     w = (w_q.to(dtype) * scale.unsqueeze(1)).contiguous()
     x = torch.randn(_INT8PACK_PROBE_ROWS, layer.in_features, dtype = dtype, device = device)
-    sync = torch.mps.synchronize if device.type == "mps" else (lambda: None)
+    from .diffusion_device import mps_synchronize
+
+    sync = mps_synchronize if device.type == "mps" else (lambda: None)
     kernel = lambda: torch._weight_int8pack_mm(x, w_q, scale)
     dense = lambda: torch.nn.functional.linear(x, w)
     kernel()
@@ -164,9 +171,8 @@ def probe_mps_int8pack(
     device: Any = "mps",
     logger: Any = None,
 ) -> bool:
-    """Time the Metal kernel against a dense ``dtype`` GEMM on ``module``'s largest kernel-eligible layer and stamp
-    the verdict on every eligible layer of ``module``. Verdicts are cached per (dtype, probed shape), so another model
-    with the same largest layer reuses it and one with a different shape is probed. The env override skips the probe."""
+    """Times the Metal kernel against dense GEMM on the largest eligible layer; the verdict covers
+    all eligible layers, cached per (dtype, probed shape); an env override skips the probe."""
     import torch
 
     if mps_int8pack_disabled() or mps_int8pack_forced():
@@ -216,8 +222,7 @@ def probe_mps_int8pack(
 
 
 def snap_scale_up(scale: Any, dtype: Any) -> Any:
-    """``scale`` rounded up to a ``dtype``-exact fp32 value: the Metal kernel takes ``dtype`` scales, so a call-time
-    cast would add per-row gain error (up to 2**-9 in bf16); rounding up never clips a code."""
+    """Scale rounded up to dtype-exact fp32 (never clips); a call-time cast adds gain error."""
     import torch
 
     # nextafter is not implemented on every backend.
@@ -264,6 +269,44 @@ def _row_major_op() -> Any:
     return torch.ops.unsloth_studio.native_row_major
 
 
+def int8_out_buffer_disabled() -> bool:
+    import os
+    return os.environ.get(NATIVE_INT8_OUT_BUFFER_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _rows_into_output(
+    parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any, chunk_temp_bytes: int
+) -> Any:
+    """Row chunks cast to ``like``'s dtype, each copied into its slice of one [rows, cols] output (same bits as
+    torch.cat). The buffer outlives every chunk, so torch.cat stays where one chunk's temporaries
+    (``chunk_temp_bytes``, an upper bound) outweigh the output."""
+    import torch
+
+    parts = iter(parts)
+    if int8_out_buffer_disabled() or rows * cols * like.element_size() < chunk_temp_bytes:
+        return torch.cat([compute(*part).to(like.dtype) for part in parts])
+    out = None
+    start = 0
+    for part in parts:
+        got = compute(*part)
+        if out is None:
+            if (
+                got.requires_grad
+            ):  # each slice write would add a full-size CopySlices to the backward
+                return torch.cat([got.to(like.dtype)] + [compute(*p).to(like.dtype) for p in parts])
+            out = like.new_empty(rows, cols)
+        stop = start + got.shape[0]
+        out[start:stop].copy_(got)
+        del got  # freed before the next chunk allocates
+        start = stop
+    return out
+
+
 def int8_fused_disabled() -> bool:
     import os
     return os.environ.get(NATIVE_INT8_FUSED_ENV, "").strip().lower() in ("0", "false", "no", "off")
@@ -274,8 +317,8 @@ def _own_rotation(h: Any, dtype: Any) -> Any:
     return h.to(dtype, copy = True)
 
 
-def _w8a8_rows(x2: Any, rot_h: Any, weight_q: Any, weight_scale: Any, bias: Any) -> Any:
-    """Eager ``_rotate`` + ``_int_mm_rows`` maths on tensors only, so offload hooks never invalidate the graph."""
+def _w8a8_codes(x2: Any, rot_h: Any) -> tuple:
+    """``_w8a8_rows``' rotation + act quant: (row-major int8 codes [M, K], fp32 row scales [M, 1])."""
     import torch
 
     if rot_h is not None:
@@ -291,6 +334,14 @@ def _w8a8_rows(x2: Any, rot_h: Any, weight_q: Any, weight_scale: Any, bias: Any)
     if rot_h is None:
         op = _FUSED_STATE.get("row_major")
         xq = op(xq) if op is not None else xq.contiguous()
+    return xq, x_scale
+
+
+def _w8a8_rows(x2: Any, rot_h: Any, weight_q: Any, weight_scale: Any, bias: Any) -> Any:
+    """Eager ``_rotate`` + ``_int_mm_rows`` maths on tensors only, so offload hooks never invalidate the graph."""
+    import torch
+
+    xq, x_scale = _w8a8_codes(x2, rot_h)
     acc = torch._int_mm(xq, weight_q.t())
     out = torch.mul(acc, x_scale)
     w_scale = weight_scale.view(torch.float32)
@@ -310,6 +361,8 @@ def _w8a8_rows_into(
 
 # "devices": per card, None once it may run the compiled linear, else why not (its arch, or its compile failed).
 _FUSED_STATE: dict = {"fn": None, "failed": None, "devices": {}}
+# sm75 fp16 no-bias calls served by the CUTLASS GEMM (epilogue bit-equal to ``_w8a8_rows``).
+_CUT16_CALLS = [0]
 _UNSEEN = object()
 
 
@@ -370,8 +423,7 @@ def rocm_rdna_w8a8_ready(ordinal: Optional[int] = None) -> bool:
 
 
 def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
-    """Compiled ``_w8a8_rows`` for an input on ``device`` (current card when None), or None if disabled, no inductor
-    runtime, a ROCm arch other than RDNA3 / RDNA4, or already failed on that card."""
+    """Compiled fn or None if disabled, no inductor, non-RDNA3/4 ROCm, or failed on that card."""
     if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
         return None
     devices = _FUSED_STATE.get("devices")
@@ -419,15 +471,52 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
         return fn
     # Registered in eager, before any trace reads the handle.
     _FUSED_STATE["row_major"] = _row_major_op()
-    # Every key exists before the first trace: older dynamo guards on len(_FUSED_STATE), so adding
-    # "calls" after the first call would recompile each compiled function once.
+    # Older dynamo guards on len(_FUSED_STATE), so every key must exist before first trace.
     _FUSED_STATE.setdefault("calls", 0)
     fn = torch.compile(_w8a8_rows, dynamic = True, fullgraph = True)
     # One graph for every slice offset and chunk height (dynamic storage offset), written in place by inductor.
     _FUSED_STATE["into"] = torch.compile(_w8a8_rows_into, dynamic = True, fullgraph = True)
+    _FUSED_STATE["codes"] = torch.compile(_w8a8_codes, dynamic = True, fullgraph = True)
+    from .diffusion_int8_cutlass import native_mm  # noqa: PLC0415
+
+    _FUSED_STATE["mm"] = torch.compile(native_mm, dynamic = True, fullgraph = True)
     _FUSED_STATE["fn"] = fn
     log.info("diffusion.native_quant: int8 W8A8 linear runs as one compiled function")
     return fn
+
+
+def served_native_mm_ready(index: Any) -> bool:
+    """Whether card index serves non-CUTLASS native calls compiled: reads state only, never compiles or raises."""
+    try:
+        if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
+            return False
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        key = _device_key(torch.device("cuda", index) if index is not None else None)
+        if _FUSED_STATE.get("devices", {}).get(key, None) is not None:
+            return False
+        if _FUSED_STATE["fn"] is not None:
+            return True
+        from .diffusion_speed import torch_compile_runtime_available
+
+        return bool(torch_compile_runtime_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def served_native_mm(index: Any) -> Optional[Callable[..., Any]]:
+    try:
+        import torch
+
+        if not served_native_mm_ready(index):
+            return None
+        if _fused_w8a8(torch.device("cuda", index) if index is not None else None) is None:
+            return None
+        return _FUSED_STATE.get("mm")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _key_label(key: Any) -> str:
@@ -458,9 +547,8 @@ def _autocast_on(x: Any) -> bool:
 
 
 def fused_w8a8_serves(module: Any) -> bool:
-    """Whether ``module`` holds native int8 W8A8 linears that the compiled function serves (CUDA, not ROCm, an
-    inductor runtime, not disabled and not failed). It never runs inside a CUDA-graph capture, so a captured step
-    bakes those linears' eager kernels instead. Never raises."""
+    """Whether int8 W8A8 linears run the compiled function (CUDA, not ROCm, inductor, not disabled
+    or failed); never inside CUDA-graph capture (eager kernels baked); never raises"""
     try:
         if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
             return False
@@ -486,6 +574,14 @@ def fused_w8a8_serves(module: Any) -> bool:
         return False
 
 
+def _traced_fallback_calls() -> list:
+    try:
+        from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
+        return list(_cut._TRACED_FALLBACK)
+    except Exception:  # noqa: BLE001
+        return [0, 0]
+
+
 def fused_w8a8_state() -> dict:
     """``failed``: the process-wide reason, else the first card's; ``devices``: each card's (None = runs it)."""
     devices = dict(_FUSED_STATE.get("devices", {}))
@@ -494,6 +590,8 @@ def fused_w8a8_state() -> dict:
         failed = next((why for why in devices.values() if why is not None), None)
     return {
         "calls": _FUSED_STATE.get("calls", 0),
+        "cutlass16_calls": _CUT16_CALLS[0],
+        "cutlass16_traced_fallback": _traced_fallback_calls(),
         "failed": failed,
         "devices": {_key_label(k): why for k, why in devices.items()},
     }
@@ -522,6 +620,7 @@ def native_linear_class():
     from torch import nn
     from torch.nn import functional as F
 
+    from . import diffusion_int8_cutlass as cut16
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -538,10 +637,9 @@ def native_linear_class():
             scale: Any = None,
             scale_dtype: Any = None,
         ):
-            """``codes`` / ``scale``: int8 (or, for the fp8 scheme, float8_e4m3fn) codes [out, in] and per-row
-            scales made elsewhere, stored as given (``linear`` then supplies only the shapes, dtype and bias).
-            With ``rot_group`` int8 codes are already ConvRot-rotated, so the rotation is installed whether or
-            not activations go int8. ``scale_dtype``: snap int8 scales exact in that dtype (``snap_scale_up``)."""
+            """Codes [out, in] (int8 or float8_e4m3fn) and per-row scale are stored as given; linear
+            gives shapes, dtype, bias. With rot_group, codes are ConvRot-rotated, so rotation is
+            installed even for non-int8 activations; scale_dtype snaps int8 scales exact."""
             super().__init__()
             if scheme not in _QMAX:
                 raise ValueError(f"unsupported native scheme {scheme!r}")
@@ -593,9 +691,7 @@ def native_linear_class():
                     and weight.is_floating_point()
                     and weight.dtype != cast
                 ):
-                    # A manual-cast Linear stores bf16 for a float16 / float32 compute: round to the compute dtype
-                    # first, as a load widened on the host would have (bf16 -> float16 is not exact), so the
-                    # codes are the same either way.
+                    # Round to compute dtype first, like a host-widened load, so codes match.
                     weight = weight.to(cast)
                 with torch.no_grad():
                     w = weight.float()
@@ -638,11 +734,22 @@ def native_linear_class():
             self._int8pack_scales: dict = {}
             # ROCm RDNA: fused rotate+quant and int8 GEMM kernels, probed per card here, in eager, before any trace.
             self._rdna = False
+            # ROCm, shape the kernels take: ``_rdna_on`` then follows the operand's card, not the build card.
+            self._rdna_rocm = False
             if self.act_int8:
-                self._rdna = (
-                    rdna.shape_supported(self.in_features, self.out_features, self.rot_group)
-                    and rdna.prepare()
+                shape_ok = rdna.shape_supported(self.in_features, self.out_features, self.rot_group)
+                # Probe the card the weight is on (the load's device), not whichever card is current.
+                src = getattr(linear, "weight", None)
+                weight_device = (
+                    src.device if isinstance(src, torch.Tensor) and src.is_cuda else None
                 )
+                self._rdna = shape_ok and rdna.prepare(weight_device)
+                if shape_ok and not self._rdna and not rdna.rdna_triton_disabled():
+                    try:
+                        from .rocm_bf16 import is_rocm_torch
+                        self._rdna_rocm = bool(is_rocm_torch(torch))
+                    except Exception:  # noqa: BLE001
+                        self._rdna_rocm = False
                 # NVIDIA: the fused rotation + act quant compiled forwards take, probed once per card in eager. Only
                 # on a live CUDA context (diffusion_speed probes the denoiser's card again before the compile).
                 if (
@@ -653,6 +760,7 @@ def native_linear_class():
                     cuda_rotq.prepare()
             # this load's kill switches (probe results stay cached per card; routing is per Linear, refreshed by install)
             self._cuda_rotq_load, self._cuda_gemm_load = cuda_rotq.load_switches()
+            self._cuda_eager_load = not cuda_rotq.eager_disabled()
 
         def _widen(self, codes: Any) -> Any:
             """Exact float32 values of a row slice of ``weight_q``, as the eager branches below."""
@@ -665,7 +773,7 @@ def native_linear_class():
 
         def _stored_weight(self, dtype: Any) -> Any:
             scale = self.weight_scale.view(torch.float32)
-            if not torch.compiler.is_compiling() and fused_dequant_enabled():
+            if not _thread_compiling() and fused_dequant_enabled():
                 return dequant_rows(
                     self.weight_q,
                     scale,
@@ -675,7 +783,7 @@ def native_linear_class():
                 )
             if self.scheme != NATIVE_FP8:
                 wide = self.weight_q.to(torch.float32)
-            elif torch.compiler.is_compiling():
+            elif _thread_compiling():
                 wide = fp8_bits_to_float32(self.weight_q, self.fp8_format)
             elif self.weight_q.device.type == "mps":
                 lut = fp8_lookup_table(self.fp8_format, str(self.weight_q.device))
@@ -693,7 +801,7 @@ def native_linear_class():
                 and x.dtype is torch.float32
                 and x.device.type == "cpu"
                 and self.weight_q.device.type == "cpu"
-                and not torch.compiler.is_compiling()
+                and not _thread_compiling()
                 and not (torch.is_grad_enabled() and x.requires_grad)
             ):
                 out = _cpu_widen_scratch(self.weight_q.numel()).view(self.weight_q.shape)
@@ -719,8 +827,7 @@ def native_linear_class():
 
         @property
         def weight(self) -> Any:
-            """The dense weight, rebuilt on each read. Code that reads a wrapped Linear's weight directly
-            (PEFT's DoRA forward reads ``base_layer.weight``) keeps working; nothing holds it."""
+            """Rebuilt on each read and never held, so direct readers (PEFT DoRA) still work."""
             return self.dequantized_weight(self.compute_dtype)
 
         def _int_mm_ok(self, rows: int) -> bool:
@@ -738,7 +845,7 @@ def native_linear_class():
             x_scale = x_scale.clamp_(min = 1e-12).div_(127.0)
             xq = torch.mul(x2, x_scale.reciprocal()).round_().clamp_(-127, 127).to(torch.int8)
             # A rotated input is a matmul output, row-major; an un-rotated one follows its producer's layout.
-            if not self.rot_group and (torch.compiler.is_compiling() or not xq.is_contiguous()):
+            if not self.rot_group and (_thread_compiling() or not xq.is_contiguous()):
                 op = getattr(self, "_row_major", None)
                 xq = op(xq) if op is not None else xq.contiguous()
             return self._int_mm_from_q(xq, x_scale, x2.dtype)
@@ -750,13 +857,24 @@ def native_linear_class():
                 self.bias is None
                 and x_dtype == torch.float16
                 and xq.is_cuda
-                and not torch.compiler.is_compiling()
+                and _thread_compiling()
+                and getattr(self, "_cut16_traced", False)
+            ):
+                # armed from a shipped verdict: an opaque op keeps the CUTLASS GEMM (same bits)
+                return cut16.traced_gemm(xq, x_scale, self.weight_q, w_scale)
+            if (
+                self.bias is None
+                and x_dtype == torch.float16
+                and xq.is_cuda
+                and not _thread_compiling()
             ):
                 from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
                 tile = _cut.native_tile(xq, self.weight_q, x_scale, w_scale)
                 if tile is not None:
                     try:
                         return _cut.native_gemm(xq, self.weight_q, x_scale, w_scale, tile)
+                    except torch.cuda.OutOfMemoryError:
+                        raise  # _int_mm's int32 accumulator is larger; the plan is not at fault
                     except Exception:  # noqa: BLE001 - the stock maths below
                         _cut._NATIVE_PLAN.clear()
             acc = torch._int_mm(xq, self.weight_q.t())
@@ -771,7 +889,7 @@ def native_linear_class():
             """NVIDIA, traced forward only: the fused rotation + act quant (``diffusion_native_w8a8_cuda``)."""
             if not (
                 self.rot_group
-                and torch.compiler.is_compiling()
+                and _thread_compiling()
                 and x.is_cuda
                 and x.dtype == torch.bfloat16
                 and cuda_rotq.shape_ok(self.in_features, self.rot_group)
@@ -801,6 +919,75 @@ def native_linear_class():
                 out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
             return out.reshape(*x.shape[:-1], self.out_features)
 
+        def _cuda_eager_on(self, x: Any) -> bool:
+            if not (
+                self.rot_group
+                and x.is_cuda
+                and x.dtype == torch.bfloat16
+                and not _thread_compiling()
+                and getattr(self, "_cuda_eager_load", True)
+                and getattr(self, "_cuda_rotq_load", True)
+                and cuda_rotq.shape_ok(self.in_features, self.rot_group)
+            ):
+                return False
+            # raw launches carry no autograd edge (input or trainable bias) and no autocast dtype, and tracers miss them
+            if torch.is_grad_enabled() and (
+                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+            ):
+                return False
+            if _autocast_on(x) or cuda_rotq.eager_traced():
+                return False
+            rows = x.numel() // max(1, self.in_features)
+            index = x.device.index
+            if not (self._int_mm_ok(rows) and cuda_rotq.eager_ready(index)):
+                return False
+            # No fused-dequant GEMM: ``_w8a8_rows`` fuses the epilogue, so defer to it where inductor serves it.
+            if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
+                return False
+            bias = (
+                None if self.bias is None else self.bias.dtype
+            )  # the GEMM specialises on HAS_BIAS and its dtype
+            return cuda_rotq.eager_shape_warm(
+                (index, rows, self.in_features, self.out_features, bias)
+            )
+
+        def _eager_gemm_on(self, index: Any) -> bool:
+            return (
+                getattr(self, "_cuda_gemm_load", True)
+                and bool(cuda_rotq._STATE["gemm"].get(index))
+                and index not in cuda_rotq._STATE.get("gemm_probing", ())
+                and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
+            )
+
+        def _forward_cuda_eager(self, x: Any) -> Any:
+            x2 = x.reshape(-1, self.in_features)
+            index = x.device.index
+            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+            ws = self.weight_scale.view(torch.float32)
+            gemm_on = self._eager_gemm_on(index)
+            cuda_rotq.eager_note(index, gemm_on)
+            if gemm_on:
+                out = cuda_rotq._gemm_launch(xq, self.weight_q, xs, ws, self.bias)
+            else:
+                rows = x2.shape[0]
+                # cuBLAS keeps an int32 + fp32 [rows, N] pair per call: the eager row budget caps them.
+                chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
+                if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+                    out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
+                else:
+                    n = -(-rows // chunk)
+                    out = _rows_into_output(
+                        zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n)),
+                        lambda q, s: self._int_mm_from_q(q, s, x.dtype),
+                        rows,
+                        self.out_features,
+                        x2,
+                        # int32 product + fp32 epilogue + fp32 bias term per chunk row, fp32 bias and row scales
+                        12 * -(-rows // n) * self.out_features
+                        + 4 * (self.out_features + -(-rows // n)),
+                    )
+            return out.reshape(*x.shape[:-1], self.out_features)
+
         def _forward_rdna(self, x: Any) -> Any:
             x2 = x.reshape(-1, self.in_features)
             xq, xs = rdna.rotq(x2, self.rot_group)
@@ -810,13 +997,17 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _rdna_on(self, x: Any) -> bool:
-            if not (self._rdna and x.is_cuda and x.dtype in (torch.bfloat16, torch.float16)):
+            if not (
+                (self._rdna or self._rdna_rocm)
+                and x.is_cuda
+                and x.dtype in (torch.bfloat16, torch.float16)
+            ):
                 return False
             # The custom ops have no backward: a graph that needs input gradients keeps the stock maths.
             if x.requires_grad and torch.is_grad_enabled():
                 return False
             index = x.device.index
-            if not torch.compiler.is_compiling() and index not in rdna._STATE["on"]:
+            if not _thread_compiling() and index not in rdna._STATE["on"]:
                 rdna.prepare(x.device)
             return rdna.enabled_for(index) and self._int_mm_ok(
                 x.numel() // max(1, self.in_features)
@@ -827,16 +1018,95 @@ def native_linear_class():
             rows = x2.shape[0]
             # Eager materialises fp32 [rows, features] temporaries (inductor fuses them): cap them per chunk.
             chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
-            if torch.compiler.is_compiling() or rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+            if _thread_compiling() or rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
                 out = self._int_mm_rows(x2).to(x.dtype)
             else:
-                out = torch.cat(
-                    [
-                        self._int_mm_rows(part).to(x.dtype)
-                        for part in torch.tensor_split(x2, -(-rows // chunk))
-                    ]
+                n = -(-rows // chunk)
+                part_rows = -(-rows // n)
+                out = _rows_into_output(
+                    ((part,) for part in torch.tensor_split(x2, n)),
+                    self._int_mm_rows,
+                    rows,
+                    self.out_features,
+                    x2,
+                    # fp32 (two on CPU, mixed-dtype promotion) + int8 activation codes, or int8 codes + int32
+                    # product + two fp32 epilogue terms; plus fp32 bias and row scales
+                    max(
+                        9 * part_rows * self.in_features,
+                        part_rows * (self.in_features + 12 * self.out_features),
+                    )
+                    + 4 * (self.out_features + part_rows),
                 )
             return out.reshape(*x.shape[:-1], self.out_features)
+
+        def _forward_cutlass16(self, x2: Any, rot_h: Any, rows: int) -> Any:
+            """sm75 fp16, no bias: compiled codes + CUTLASS GEMM; None where its race kept cuBLAS or autocast is on."""
+            if self.bias is not None or x2.dtype != torch.float16:
+                return None
+            codes = _FUSED_STATE.get("codes")
+            if codes is None or _autocast_on(x2):
+                return None
+            from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
+
+            entry = _cut._NATIVE_PLAN.get(
+                (x2.device.index, int(self.weight_q.shape[0]), int(self.weight_q.shape[1]))
+            )
+            if not entry:
+                return None
+            chunk = _CUT16_CHUNK_BYTES // (_CUT16_ROW_BYTES_PER_IN * max(1, self.in_features))
+            parts = (
+                (x2,)
+                if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
+                else torch.tensor_split(x2, -(-rows // chunk))
+            )
+            if any(entry.get(_cut.native_point(part.shape[0])) is None for part in parts):
+                return None
+            if len(parts) == 1:
+                return self._cutlass16_rows(codes, x2, rot_h, _cut)
+            out = None
+            start = 0
+            for part in parts:
+                got = self._cutlass16_rows(codes, part, rot_h, _cut)
+                if got is None:
+                    return None
+                if out is None:
+                    out = got.new_empty(rows, self.out_features)
+                stop = start + part.shape[0]
+                out[start:stop].copy_(got)
+                del got
+                start = stop
+            return out
+
+        def _cutlass16_rows(self, codes: Any, x2: Any, rot_h: Any, _cut: Any) -> Any:
+            try:
+                xq, xs = codes(x2, rot_h)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except Exception:  # noqa: BLE001 - a compile failure keeps the compiled ``_w8a8_rows``
+                _FUSED_STATE["codes"] = None
+                return None
+            ws = self.weight_scale.view(torch.float32)
+            tile = _cut.native_tile(xq, self.weight_q, xs, ws)
+            if tile is not None:
+                try:
+                    out = _cut.native_gemm(xq, self.weight_q, xs, ws, tile)
+                    _CUT16_CALLS[0] += 1
+                    _FUSED_STATE["calls"] = _FUSED_STATE.get("calls", 0) + 1
+                    return out
+                except torch.cuda.OutOfMemoryError:
+                    raise  # as for the codes: _int_mm needs more, and every plan stays valid
+                except Exception:  # noqa: BLE001 - the same maths in eager below
+                    _cut._NATIVE_PLAN.clear()
+            # This fallback makes an int32 [M, N] product: its rows keep the fused path's int32 budget.
+            acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
+            if n == 1:
+                acc = torch._int_mm(xq, self.weight_q.t())
+                return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            out = x2.new_empty(xq.shape[0], self.out_features)
+            for q, s, o in zip(xq.tensor_split(n), xs.tensor_split(n), out.tensor_split(n)):
+                o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
+            return out
 
         def _forward_fused(self, x: Any) -> Any:
             """Chunked compiled forward; None = use eager kernels (also during CUDA graph capture)."""
@@ -857,6 +1127,9 @@ def native_linear_class():
             # Detached: guards on a view's base / Parameter shape would recompile per layout / layer.
             x2 = x.reshape(-1, in_f).detach()
             rot_h = self.rot_h if self.rot_group else None
+            out = self._forward_cutlass16(x2, rot_h, rows)
+            if out is not None:
+                return out.reshape(*x.shape[:-1], self.out_features)
             bias = self.bias.detach() if self.bias is not None else None
             chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(in_f, self.out_features)
             try:
@@ -936,7 +1209,6 @@ def native_linear_class():
             return x.device.type == "mps" and x.numel() > 0 and self._int8pack_layer_ok(x.dtype)
 
         def int8pack_engaged(self, dtype: Any) -> bool:
-            """Whether a ``dtype`` forward on the stored device takes the Metal int8 kernel."""
             device = self.weight_q.device
             return (
                 device.type == "mps"
@@ -963,11 +1235,11 @@ def native_linear_class():
                 and self.bias is None
                 and x.is_cuda
                 and x.dtype == torch.float16
-                and not torch.compiler.is_compiling()
+                and not _thread_compiling()
             ):
-                # race once per card and shape, before any graph capture
+                # once per card and shape, before any graph capture: a stored verdict, or a race at idle
                 from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
-                _cut.native_prepare(self.weight_q, x.dtype, False)
+                _cut.native_prepare_or_defer(self.weight_q, x.dtype, False)
             if self._int8pack_ok(x):
                 out = self._forward_int8pack(x)
                 if out is not None:
@@ -976,7 +1248,10 @@ def native_linear_class():
                 return self._forward_rdna(x)
             if self.act_int8 and self._cuda_rotq_on(x):
                 return self._forward_cuda_rotq(x)
-            if self.act_int8 and x.is_cuda and not torch.compiler.is_compiling():
+            # Uncompiled: launch the probed kernels directly, ahead of the compiled ``_w8a8_rows`` below.
+            if self.act_int8 and self._cuda_eager_on(x):
+                return self._forward_cuda_eager(x)
+            if self.act_int8 and x.is_cuda and not _thread_compiling():
                 out = self._forward_fused(x)
                 if out is not None:
                     return out
@@ -1005,7 +1280,6 @@ def is_native_linear(module: Any) -> bool:
 
 
 def is_native_quantised(module: Any) -> bool:
-    """Whether any layer of ``module`` has been swapped for a native weight-only Linear."""
     try:
         return any(is_native_linear(sub) for sub in module.modules())
     except Exception:  # noqa: BLE001 -- a probe must never replace the failure it describes
@@ -1021,8 +1295,7 @@ def apply_native_weight_quant(
     logger: Any = None,
     scale_dtype: Any = None,
 ) -> int:
-    """Swap every Linear ``filter_fn`` keeps for a native weight-only twin; returns layers swapped. One layer
-    at a time; a failure part-way leaves a partial conversion the caller must refuse."""
+    """Returns layers swapped; a failure leaves a partial conversion the caller must refuse."""
     cls = native_linear_class()
     act_int8 = scheme == NATIVE_INT8 and bool(act_int8)
     rot_group = int8_rotation_group() if act_int8 else 0

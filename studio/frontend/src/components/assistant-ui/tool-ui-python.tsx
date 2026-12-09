@@ -12,15 +12,13 @@ import { isSandboxFileList, type SandboxFile } from "./sandbox-files";
 import {
   preferSanitizedFullToolOutput,
   toolResultText,
-  useChatRuntimeStore,
   useChatPreferencesStore,
   useToolAwaitingApproval,
-  useToolOutputFor,
-  useToolPaneScope,
+  useToolOutput,
 } from "@/features/chat";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useToolArgsStatus } from "@assistant-ui/react";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { useSandboxImage } from "./use-sandbox-image";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
@@ -64,11 +62,13 @@ function PythonToolImage({
   filename: string;
 }) {
   // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
-  const { ref, state } = useSandboxImage(pythonToolImagePath(sessionId, filename));
+  const path = pythonToolImagePath(sessionId, filename);
+  const { ref, state } = useSandboxImage(path);
 
   return (
     <img
       ref={ref}
+      data-chat-sandbox-path={path}
       src={state.status === "loaded" ? state.url : undefined}
       alt={filename}
       loading="lazy"
@@ -107,13 +107,11 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   }
 
   // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
-  const paneScope = useToolPaneScope();
-  const fullOutput = useToolOutputFor(
-    useChatRuntimeStore((s) => s.toolFullOutput),
-    paneScope,
-    toolCallId,
+  const fullOutput = useToolOutput("toolFullOutput", toolCallId);
+  const displayOutput = useMemo(
+    () => preferSanitizedFullToolOutput(fullOutput, output),
+    [fullOutput, output],
   );
-  const displayOutput = preferSanitizedFullToolOutput(fullOutput, output);
 
   // The gate opens only once the call parsed, so pending approval means the script is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
@@ -137,6 +135,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     // The script renders outside ToolFallbackContent so it stays visible on reopen, except with
     // tool calls set to collapsed; awaiting approval always shows it. Created files stay outside.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >

@@ -30,10 +30,13 @@ from auth.authentication import (
     require_ui_session_for_local_commands,
 )
 from core.inference.mcp_client import (
+    DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    StdioStderr,
     cache_tools,
     call_tool_structured_sync,
+    capture_stdio_stderr,
     get_cached_tools,
     in_failure_cooloff,
     clear_oauth_tokens_async,
@@ -44,6 +47,7 @@ from core.inference.mcp_client import (
     join_stdio_command,
     list_tools_async,
     oauth_client_kwargs,
+    oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -52,6 +56,7 @@ from core.inference.mcp_client import (
     serialize_mcp_server_mutation,
     stdio_mcp_disabled_reason,
     stdio_mcp_enabled,
+    stdio_probe_error,
     tool_visible_to,
 )
 from core.inference.mcp_config_import import parse_mcp_config
@@ -182,6 +187,15 @@ def _normalize_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
     return out or None
 
 
+def _credential(url: str, headers: dict | None, use_oauth: bool) -> str | list[tuple[str, str]]:
+    # OAuth tokens are keyed by url, so every OAuth server on one url is one account.
+    if use_oauth:
+        return "oauth"
+    # HTTP header names are case-insensitive; env names and all values stay exact.
+    fold = str if is_stdio(url) else str.casefold
+    return sorted((fold(str(k)), str(v)) for k, v in (headers or {}).items())
+
+
 def _image_mappings_active(row: dict) -> bool:
     from core.inference.tools import _enabled_mcp_servers
 
@@ -205,22 +219,25 @@ def _oauth_client(
     return client_id, client_secret or None
 
 
+def _visible_headers(row: dict, include_headers: bool) -> dict | None:
+    # A managed editor row's headers carry the editor's capability token, which no client needs.
+    if include_headers and row.get("builtin_id") not in editors.EDITORS:
+        return parse_server_headers(row) or {}
+    return None
+
+
 def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerResponse:
     return McpServerResponse(
         id = row["id"],
         builtin_id = row.get("builtin_id"),
         display_name = row["display_name"],
         url = row["url"],
-        # A managed editor row's headers carry the editor's capability token, which no client needs.
-        headers = (
-            (parse_server_headers(row) or {})
-            if include_headers and row.get("builtin_id") not in editors.EDITORS
-            else {}
-        ),
+        headers = _visible_headers(row, include_headers) or {},
         is_enabled = bool(row["is_enabled"]),
         use_oauth = bool(row.get("use_oauth")),
         oauth_client_id = row.get("oauth_client_id"),
         has_oauth_client_secret = bool(row.get("oauth_client_secret")),
+        oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
         created_at = row["created_at"],
@@ -260,16 +277,27 @@ def list_builtins(
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
+    detect: Optional[str] = None,
 ):
+    # Install detection reads the disk (and the registry on Windows): only for the app being set up when asked.
+    def wanted(builtin_id: str) -> bool:
+        return detect is None or detect == builtin_id
+
     if via_api_key or no_credential:
-        items = [blender.catalog_item(), *(editors.catalog_item(key) for key in editors.EDITORS)]
+        items = [
+            blender.catalog_item(detect = wanted("blender")),
+            *(editors.catalog_item(key, detect = wanted(key)) for key in editors.EDITORS),
+        ]
         for item in items:
             item.available = False
             item.unavailable_reason = f"An authenticated Unsloth Studio UI session is required for {item.display_name} MCP."
         return items
     return [
-        blender.catalog_item(_builtin_row()),
-        *(editors.catalog_item(key, _builtin_row(key)) for key in editors.EDITORS),
+        blender.catalog_item(_builtin_row(), detect = wanted("blender")),
+        *(
+            editors.catalog_item(key, _builtin_row(key), detect = wanted(key))
+            for key in editors.EDITORS
+        ),
     ]
 
 
@@ -290,9 +318,17 @@ async def test_blender(
         )
     settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
     on_tools = None
-    if row and blender.settings_for(row) == settings:
+    saved = bool(row) and blender.settings_for(row) == settings
+    if saved:
         on_tools = lambda tools: cache_tools(row["id"], tools)
-    return await blender.probe(settings, on_tools = on_tools)
+    result = await blender.probe(settings, on_tools = on_tools)
+    if saved and result.blender_path:
+        mcp_servers_db.update_server(
+            row["id"],
+            {"builtin_config_json": json.dumps({**config, "blender_path": result.blender_path})},
+        )
+        await asyncio.to_thread(close_mcp_sessions, row["url"], parse_server_headers(row))
+    return result
 
 
 @router.put("/builtins/blender", response_model = McpBuiltinResponse)
@@ -537,6 +573,7 @@ async def create_mcp_server(
         image_input_mappings_json = _mappings_json(payload.image_input_mappings),
         oauth_client_id = client_id,
         oauth_client_secret = client_secret,
+        oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
     )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
@@ -573,11 +610,14 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
         changes["oauth_client_id"] = (payload.oauth_client_id or "").strip() or None
     if "oauth_client_secret" in sent:
         changes["oauth_client_secret"] = payload.oauth_client_secret or None
+    if "oauth_callback_host" in sent:
+        changes["oauth_callback_host"] = payload.oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
     # stdio is OAuth-less: drop a stale OAuth flag when switching to a command.
     if "url" in changes and is_stdio(changes["url"]):
         changes["use_oauth"] = False
     if changes.get("use_oauth") is False:
         changes["oauth_client_id"] = changes["oauth_client_secret"] = None
+        changes["oauth_callback_host"] = None
     return changes
 
 
@@ -601,6 +641,12 @@ async def update_mcp_server(
                 status_code = 400,
                 detail = "Use the managed integration setup to configure or enable this server.",
             )
+    # Only OAuth rows hold a host.
+    if not changes.get("use_oauth", old.get("use_oauth")):
+        if "oauth_callback_host" in changes:
+            changes["oauth_callback_host"] = None
+    elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
+        changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
     # A secret belongs to one client at one origin: a new client ID or URL drops it unless replaced.
     if "oauth_client_secret" not in changes and (
@@ -638,7 +684,7 @@ async def update_mcp_server(
         or changes.get("use_oauth") is False
         or any(
             changes.get(k, old.get(k)) != old.get(k)
-            for k in ("oauth_client_id", "oauth_client_secret")
+            for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host")
         )
     ):
         await clear_oauth_tokens_async(old["url"])
@@ -731,19 +777,22 @@ async def refresh_mcp_server_tools(
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
     use_oauth = bool(server.get("use_oauth"))
+    stderr = StdioStderr()
     try:
-        tools = await list_tools_async(
-            url = server["url"],
-            headers = parse_server_headers(server),
-            timeout = probe_timeout(server["url"], use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(server),
-        )
+        with capture_stdio_stderr(server["url"], stderr):
+            tools = await list_tools_async(
+                url = server["url"],
+                headers = parse_server_headers(server),
+                timeout = probe_timeout(server["url"], use_oauth),
+                use_oauth = use_oauth,
+                **oauth_client_kwargs(server),
+            )
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
         current = mcp_servers_db.get_server(server_id)
@@ -752,7 +801,8 @@ async def refresh_mcp_server_tools(
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
             record_probe_failure(server_id, use_oauth)
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+        detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -770,15 +820,22 @@ async def import_mcp_servers(
     no_credential: WithoutCredential = False,
 ):
     """Bulk-register servers from a standard mcpServers JSON config (issue
-    #5936). Each entry rides the existing create path: _validate_url applies
-    the same stdio gate (a stdio entry becomes a per-entry error when stdio is
-    off; http still imports), and entries whose url already exists are skipped
-    so re-importing the same file is idempotent. One bad entry never 400s the
-    whole batch -- failures are reported per entry."""
+    #5936). Entries ride the create path's validation and stdio gate. An entry
+    is skipped when a server on its url has its name or its credential (headers,
+    env for stdio, or OAuth), or hides its headers from this caller, so
+    re-importing adds nothing while separate accounts on one endpoint import.
+    One bad entry never 400s the whole batch -- failures are reported per
+    entry."""
     entries, errors = parse_mcp_config(payload.config)
     created: list[McpServerResponse] = []
     skipped: list[str] = []
-    seen_urls = {row["url"] for row in mcp_servers_db.list_servers()}
+    seen = []
+    for row in mcp_servers_db.list_servers():
+        # Hidden headers match any entry on their url, so the result cannot confirm a guessed secret.
+        visible = _visible_headers(row, include_headers = not no_credential)
+        oauth = bool(row.get("use_oauth")) and not is_stdio(row["url"])
+        credential = None if visible is None else _credential(row["url"], visible, oauth)
+        seen.append((row["display_name"], row["url"], credential))
 
     for entry in entries:
         try:
@@ -792,7 +849,12 @@ async def import_mcp_servers(
         except HTTPException as exc:
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
-        if url in seen_urls:
+        use_oauth = entry.use_oauth and not is_stdio(url)
+        credential = _credential(url, headers, use_oauth)
+        if any(
+            seen_url == url and (seen_name == entry.display_name or seen_cred in (None, credential))
+            for seen_name, seen_url, seen_cred in seen
+        ):
             skipped.append(entry.display_name)
             continue
         server_id = uuid.uuid4().hex[:16]
@@ -802,9 +864,9 @@ async def import_mcp_servers(
             url = url,
             headers_json = json.dumps(headers) if headers else None,
             is_enabled = entry.is_enabled,
-            use_oauth = entry.use_oauth and not is_stdio(url),
+            use_oauth = use_oauth,
         )
-        seen_urls.add(url)
+        seen.append((entry.display_name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
     return McpServerImportResult(created = created, skipped = skipped, errors = errors)
@@ -824,29 +886,46 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    if use_oauth and payload.server_id and client_id and not client_secret:
+    callback_host = payload.oauth_callback_host
+    oauth = {}
+    if use_oauth and payload.server_id:
         stored = mcp_servers_db.get_server(payload.server_id) or {}
-        if stored.get("url") == url and stored.get("oauth_client_id") == client_id:
-            client_secret = stored.get("oauth_client_secret")
+        if stored.get("url") == url:
+            if client_id and not client_secret and stored.get("oauth_client_id") == client_id:
+                client_secret = stored.get("oauth_client_secret")
+            saved_host = stored.get("oauth_callback_host")
+            callback_host = callback_host or saved_host
+            # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
+            if stored.get("use_oauth") and callback_host != saved_host:
+                oauth["oauth_isolated"] = True
+    stderr = StdioStderr()
     try:
-        tools = await list_tools_async(
-            url = url,
-            headers = headers,
-            timeout = probe_timeout(url, use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(
-                {"oauth_client_id": client_id, "oauth_client_secret": client_secret}
-                if use_oauth
-                else {}
-            ),
-        )
+        with capture_stdio_stderr(url, stderr):
+            tools = await list_tools_async(
+                url = url,
+                headers = headers,
+                timeout = probe_timeout(url, use_oauth),
+                use_oauth = use_oauth,
+                **oauth_client_kwargs(
+                    {
+                        "oauth_client_id": client_id,
+                        "oauth_client_secret": client_secret,
+                        "oauth_callback_host": callback_host,
+                    }
+                    if use_oauth
+                    else {}
+                ),
+                **oauth,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+        detail = stdio_probe_error(url, safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 
@@ -868,6 +947,12 @@ def _ui_server_or_404(server_id: str, via_api_key: bool) -> dict:
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
     return server
+
+
+async def _ui_project_gate(server_id: str, session_id: Optional[str]) -> None:
+    from core.inference.tools import mcp_project_excludes
+    if await asyncio.to_thread(mcp_project_excludes, server_id, session_id):
+        raise HTTPException(status_code = 400, detail = "MCP server is not enabled for this project")
 
 
 def _row_still_matches(server_id: str, server: dict) -> bool:
@@ -909,7 +994,7 @@ async def _warm_tool_cache(server: dict) -> None:
 
 
 def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict:
-    from core.inference.tools import mcp_session_scope
+    from core.inference.tools import mcp_project_excludes, mcp_session_scope
     return {
         "url": server["url"],
         "headers": parse_server_headers(server),
@@ -918,7 +1003,10 @@ def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict
         **oauth_client_kwargs(server),
         # execute_tool's key, so a widget reaches the chat's own stdio subprocess.
         "scope": mcp_session_scope(session_id, thread_id),
-        "config_check": lambda: _row_still_matches(server_id, server),
+        "config_check": lambda: (
+            _row_still_matches(server_id, server)
+            and not mcp_project_excludes(server_id, session_id)
+        ),
     }
 
 
@@ -932,6 +1020,7 @@ async def read_mcp_ui_resource(
     via_api_key: ViaApiKey = False,
 ):
     server = _ui_server_or_404(server_id, via_api_key)
+    await _ui_project_gate(server_id, session_id)
     uri = (uri or "").strip()
     # Any ui:// resource (widgets read their own assets), no other scheme: a filesystem server maps file:// onto the host.
     if not uri.startswith(UI_RESOURCE_SCHEME):
@@ -979,6 +1068,7 @@ async def call_mcp_ui_tool(
     if get_tool_policy() is False:
         raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
     server = _ui_server_or_404(server_id, via_api_key)
+    await _ui_project_gate(server_id, payload.session_id)
     tool_name = (payload.tool_name or "").strip()
     if not tool_name:
         raise HTTPException(status_code = 400, detail = "tool_name must not be empty")

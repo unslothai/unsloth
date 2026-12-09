@@ -3,7 +3,6 @@
 
 export { ModelSelector } from "./components/model-selector";
 export { FolderBrowser } from "./components/model-selector/folder-browser";
-export { invalidateLlamaFlagCatalog } from "./api/llama-flags";
 export { ModelRowMenu } from "./components/model-selector/model-row-menu";
 export {
   formatFootprintBytes,
@@ -11,7 +10,8 @@ export {
   ModelRow,
 } from "./components/model-selector/pickers";
 export {
-  makePinRank,
+  makeRepoPinRank,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "./components/model-selector/pinned-models";
@@ -30,7 +30,10 @@ export {
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
-export { SidebarModelConfig } from "./components/sidebar-model-config";
+export {
+  SidebarFailedLoadConfig,
+  SidebarModelConfig,
+} from "./components/sidebar-model-config";
 export { ModelInfo } from "./components/model-info";
 export { hubRepoIdFor } from "./components/model-info-facts";
 export type { ModelPickTarget } from "./components/model-selector/types";
@@ -38,12 +41,17 @@ export {
   fetchModelOverrides,
   modelOverrideKey,
   putModelOverride,
+  resolvePickConfig,
   syncModelOverride,
   type ApiModelOverride,
   type ApiModelOverrides,
 } from "./api/model-overrides";
 export { useActiveModelConfig } from "./hooks/use-active-model-config";
-export { useVllmAvailable, useVllmPlatform } from "./hooks/use-vllm-available";
+export {
+  useCheckpointEngineInstalled,
+  useVllmAvailable,
+  useVllmPlatform,
+} from "./hooks/use-vllm-available";
 export { ManagedEngineOfferDialog } from "./components/managed-engine-offer-dialog";
 export {
   confirmManagedEngineIfNeeded,
@@ -59,7 +67,7 @@ export type {
 } from "./components/model-selector";
 export { modelConfigInstanceKey } from "./model-config/config-signature";
 export { modelConfigDraftKey } from "./model-config/model-config-draft";
-export { splitQuantSuffix } from "./model-config/model-identity";
+export { ggufQuantLabel, splitQuantSuffix } from "./model-config/model-identity";
 export {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
@@ -134,7 +142,10 @@ export { pinDropAnchor } from "./components/model-selector/pinned-models";
 export { usePinnedRowDrag } from "./components/model-selector/use-pinned-row-drag";
 export { describeVariantListingError } from "./components/model-selector/variant-listing-error";
 export { pickerOrderedGgufVariants } from "./components/model-selector/variant-order";
-export { ggufVariantPickerLabel } from "./components/model-selector/variant-presentation";
+export {
+  ggufQuantChipLabel,
+  ggufVariantPickerLabel,
+} from "./components/model-selector/variant-presentation";
 export { connectedModelMarks } from "./components/model-selector/connected-model-meta";
 export { mediaPageForTask } from "./components/model-selector/pickers";
 export {

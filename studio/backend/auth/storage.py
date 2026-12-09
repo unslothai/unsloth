@@ -362,6 +362,19 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         conn.execute("ALTER TABLE refresh_tokens ADD COLUMN is_desktop INTEGER NOT NULL DEFAULT 0")
     if "secret_gen" not in refresh_columns:
         conn.execute("ALTER TABLE refresh_tokens ADD COLUMN secret_gen TEXT")
+    # Separate table, so an older build that never reads it cannot revive a consumed token.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS refresh_token_reuse (
+            token_hash TEXT NOT NULL,
+            username TEXT NOT NULL,
+            is_desktop INTEGER NOT NULL DEFAULT 0,
+            secret_gen TEXT,
+            consumed_at TEXT NOT NULL,
+            reuses INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     conn.commit()
     _auth_schema_ready.add(
         (
@@ -758,7 +771,7 @@ def _managed_account(conn: sqlite3.Connection, account_id: str):
 
 def _revoke_account_credentials(conn: sqlite3.Connection, row) -> None:
     # Legacy tables key on username; resolve it under the same write lock.
-    conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (row["username"],))
+    _delete_refresh_rows(conn, row["username"])
     conn.execute("DELETE FROM api_keys WHERE username = ?", (row["username"],))
     conn.execute("DELETE FROM account_api_keys WHERE account_id = ?", (row["account_id"],))
     conn.execute(
@@ -959,7 +972,7 @@ def update_account_password(
             )
             if cursor.rowcount != 1:
                 return None
-            conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (username,))
+            _delete_refresh_rows(conn, username)
         return secret
     finally:
         conn.close()
@@ -1024,7 +1037,7 @@ def rename_account(account_id: str, username: str) -> dict:
                         "UPDATE auth_user SET username = ?, account_jwt_secret = ? WHERE account_id = ?",
                         (username, secrets.token_urlsafe(64), account_id),
                     )
-                    conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (old,))
+                    _delete_refresh_rows(conn, old)
                     conn.execute(
                         "UPDATE api_keys SET username = ? WHERE username = ? AND account_id = ?",
                         (username, old, account_id),
@@ -1533,7 +1546,7 @@ def update_password(
                 (salt, pwd_hash, jwt_secret, username, expect_password_hash),
             )
         if revoke_refresh_tokens and cursor.rowcount > 0:
-            conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (username,))
+            _delete_refresh_rows(conn, username)
         conn.commit()
         if cursor.rowcount > 0:
             clear_bootstrap_password()
@@ -1571,22 +1584,66 @@ def save_refresh_token(
         conn.close()
 
 
-def _take_refresh_token(conn: sqlite3.Connection, token: str, now: str):
+# A lost rotation answer or a racing tab re-sends the spent token; rotate it again instead of a 401.
+REFRESH_REUSE_GRACE_SECONDS = 60
+# Racing tabs and a lost answer need a few re-rotations; a bound keeps one spent token from minting many.
+REFRESH_REUSE_MAX = 8
+
+
+def _delete_refresh_rows(conn: sqlite3.Connection, username: str) -> None:
+    """Revoke every refresh token of ``username``, including ones inside the reuse window."""
+    conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (username,))
+    conn.execute("DELETE FROM refresh_token_reuse WHERE username = ?", (username,))
+
+
+def _take_refresh_token(
+    conn: sqlite3.Connection,
+    token: str,
+    now: str,
+    *,
+    allow_reuse: bool = False,
+):
     """Inside the caller's BEGIN IMMEDIATE: purge expired rows, then delete-and-return the token's
     row. Returns ``(row, user)`` (the auth_user row) when the token is live and its credential
-    generation still matches, else None; the delete stands either way."""
+    generation still matches, else None; the delete stands either way. ``allow_reuse`` also
+    accepts a token this path consumed within ``REFRESH_REUSE_GRACE_SECONDS``."""
     conn.execute(
         "DELETE FROM refresh_tokens WHERE expires_at < ?",
         (now,),
     )
+    hashes = _hash_candidates(_hash_token(token))
     row = conn.execute(
         f"""
         DELETE FROM refresh_tokens
         WHERE token_hash {_FENCED_HASH_SQL} AND expires_at >= ?
-        RETURNING username, is_desktop, secret_gen
+        RETURNING token_hash, username, is_desktop, secret_gen
         """,
-        (*_hash_candidates(_hash_token(token)), now),
+        (*hashes, now),
     ).fetchone()
+    if allow_reuse:
+        cutoff = (
+            datetime.fromisoformat(now) - timedelta(seconds = REFRESH_REUSE_GRACE_SECONDS)
+        ).isoformat()
+        conn.execute("DELETE FROM refresh_token_reuse WHERE consumed_at < ?", (cutoff,))
+        # Only stamped tokens: a credential change outside this module (CLI reset) still voids them.
+        if row is not None and row["secret_gen"] is not None:
+            conn.execute(
+                """
+                INSERT INTO refresh_token_reuse
+                    (token_hash, username, is_desktop, secret_gen, consumed_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (row["token_hash"], row["username"], row["is_desktop"], row["secret_gen"], now),
+            )
+        elif row is None:
+            row = conn.execute(
+                f"""
+                UPDATE refresh_token_reuse SET reuses = reuses + 1
+                WHERE token_hash {_FENCED_HASH_SQL} AND reuses < ?
+                RETURNING username, is_desktop, secret_gen
+                """,
+                (*hashes, REFRESH_REUSE_MAX),
+            ).fetchone()
     if row is None:
         return None
     user = conn.execute(
@@ -1636,14 +1693,15 @@ class RotatedRefresh(NamedTuple):
 def rotate_refresh_token(
     token: str, new_token: str, new_expires_at: str
 ) -> Optional[RotatedRefresh]:
-    """Swap tokens in one transaction: on failure, including a busy auth.db, the old token stays valid."""
+    """Swap tokens in one transaction: on failure, including a busy auth.db, the old token stays
+    valid. A token rotated here stays exchangeable for ``REFRESH_REUSE_GRACE_SECONDS``."""
     from utils.account_context import ROLE_OWNER
 
     now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        taken = _take_refresh_token(conn, token, now)
+        taken = _take_refresh_token(conn, token, now, allow_reuse = True)
         if taken is None:
             conn.commit()
             return None
@@ -1732,7 +1790,7 @@ def revoke_user_refresh_tokens(username: str, *, account_id: Optional[str] = Non
                 ).fetchone()
                 if row is None or row["username"] != username:
                     return
-            conn.execute("DELETE FROM refresh_tokens WHERE username = ?", (username,))
+            _delete_refresh_rows(conn, username)
     finally:
         conn.close()
 
@@ -1953,31 +2011,41 @@ def revoke_api_key(
         conn.close()
 
 
-def set_api_key_access(
+def update_api_key(
     username: str,
     key_id: int,
-    access: str,
+    *,
+    access: Optional[str] = None,
+    name: Optional[str] = None,
     account_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """Change a user key's access; the updated row, or None when no active user key matched."""
-    if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
-        raise ValueError(f"unknown API key access {access!r}")
-    stored = None if access == API_KEY_ACCESS_FULL else access
+    """Update an active user key and its account copy without rotating its credential."""
+    updates = {}
+    if access is not None:
+        if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+            raise ValueError(f"unknown API key access {access!r}")
+        updates["access"] = None if access == API_KEY_ACCESS_FULL else access
+    if name is not None:
+        updates["name"] = name
+    if not updates:
+        raise ValueError("No API key update provided")
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    values = tuple(updates.values())
     conn = get_connection()
     try:
         scope, params = _key_scope(username, account_id)
-        # Internal keys are never widened or narrowed from outside their workflow.
+        # Internal keys' names and access belong to their workflow.
         cursor = conn.execute(
-            f"UPDATE api_keys SET access = ? WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
-            (stored, key_id, *params),
+            f"UPDATE api_keys SET {assignments} WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
+            (*values, key_id, *params),
         )
         if not cursor.rowcount:
             conn.rollback()
             return None
         conn.execute(
-            "UPDATE account_api_keys SET access = ? "
+            f"UPDATE account_api_keys SET {assignments} "
             "WHERE key_hash = (SELECT key_hash FROM api_keys WHERE id = ?)",
-            (stored, key_id),
+            (*values, key_id),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
@@ -2004,8 +2072,7 @@ def revoke_internal_api_key(key_id: int) -> bool:
 
 
 def delete_internal_api_key(key_id: int) -> bool:
-    """Delete an internal key row and its account copy. For keys minted per call, which would
-    otherwise leave one inactive row behind for every call."""
+    """Delete an internal key and its account copy; per-call keys would pile up inactive rows."""
     conn = get_connection()
     try:
         conn.execute(

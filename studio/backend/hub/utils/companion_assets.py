@@ -60,8 +60,7 @@ def read_companion_links() -> dict[str, list[str]]:
     for checkpoint, bases in raw.items():
         if not isinstance(checkpoint, str) or not isinstance(bases, list):
             continue
-        # A link to a repo nothing loads from any more is dropped on read (and so from the file on the next write):
-        # it would otherwise pin a retired sd-cli repack for as long as the GGUF that once fetched it stays installed.
+        # Drop links to unused repos, else a retired sd-cli repack stays pinned by its GGUF.
         clean = [
             b.strip()
             for b in bases
@@ -254,8 +253,7 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
             h3_te_quant_source,
         )
 
-        # Old released builds kept the identical conditioner outside official/; both locations are this asset.
-        # The GGUF conditioner ships from the GGUF mirror, already covered elsewhere.
+        # Old builds kept it outside official/ too; GGUF's conditioner is covered elsewhere.
         names = [
             n
             for scheme, name in H3_TE_QUANT_FILES.items()
@@ -357,8 +355,7 @@ def _hosted_repo_owners(table, repo) -> set[tuple[str, str, str]]:
 
 
 def _hosted_holds_unknown(table, repo) -> bool:
-    """Whether a hosted repo holds a weight the table does not name (or, if also a base mirror, any foldered
-    file): that may be a user install, so it is preserved."""
+    """Unnamed weight (any foldered file on a base mirror) may be a user install, so keep it."""
     key = _normalise(str(getattr(repo, "repo_id", "") or ""))
     names = _hosted_names(table, key) or set()
     try:
@@ -725,6 +722,20 @@ def _cached_model_repo_ids(cache_scans) -> list[str]:
     return ids
 
 
+def _retired_copy_is_self_contained(repo_id: str) -> bool:
+    """A retired full copy (``unsloth/flux-3-image-klein``) whose every component is on disk loads as itself, so it
+    needs no base: without this its family's mirror (``unsloth/flux-3-image-klein-FP8``, a checkpoint of its own)
+    stayed pinned by it and the FP8 delete was refused. An incomplete copy still counts, it re-fetches from the mirror."""
+    try:
+        from core.inference.diffusion_families import (
+            retired_copy_loads_from_disk,
+            retired_full_copy_base,
+        )
+        return retired_full_copy_base(repo_id) is not None and retired_copy_loads_from_disk(repo_id)
+    except Exception:  # noqa: BLE001 -- unknown means keep the dependency
+        return False
+
+
 def required_companion_bases(
     cache_scans, *, ignore_repo_ids: Iterable[str] = ()
 ) -> dict[str, set[str]]:
@@ -738,6 +749,8 @@ def required_companion_bases(
     for repo_id in _cached_model_repo_ids(cache_scans):
         key = _normalise(repo_id)
         if key in ignored or key not in checkpoints:
+            continue
+        if _retired_copy_is_self_contained(repo_id):
             continue
         bases = _family_bases_for_names(repo_id, pick_names.get(key, []))
         recorded = links.get(key)

@@ -45,17 +45,48 @@ test("moving left or typing a number creates a custom context", () => {
   );
   assert.match(
     panelCode,
-    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? autoValue : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? "Auto" : undefined\}/,
+    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? "Auto" : undefined\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? "Auto" : undefined\}/,
   );
   assert.doesNotMatch(panelCode, /ariaLabel="Context length mode"/);
 });
 
-test("the Auto number editor opens at the fitted or safe offload context", () => {
+test("the Auto number editor opens at the fitted context, never a guessed one", () => {
+  // A loaded GGUF's fitted context seeds the editor; before a load the backend has not
+  // planned Auto yet, so focusing must not turn "Auto" into a fixed fallback like 8192.
   assert.match(
     panelCode,
-    /activeLoadedContext \?\? AUTO_OFFLOAD_CONTEXT_LENGTH/,
+    /autoValue=\{ activeLoadedContext != null \? Math\.min\(Math\.max\(activeLoadedContext, minContext\), maxContext\) : null \}/,
   );
-  assert.match(panelCode, /const AUTO_OFFLOAD_CONTEXT_LENGTH = 8192;/);
+  assert.doesNotMatch(panelCode, /AUTO_OFFLOAD_CONTEXT_LENGTH/);
+  assert.doesNotMatch(panelCode, /activeLoadedContext \?\? 8192/);
+  assert.match(panelCode, /autoValue: number \| null;/);
+  assert.match(
+    panelCode,
+    /activeLoadedContext=\{autoQuote\.loaded\} refitsLoadedContext=\{autoQuote\.refits\}/,
+  );
+});
+
+test("an unplanned Auto editor focuses empty with an Auto placeholder", () => {
+  const input = readFileSync(
+    path.join(
+      here,
+      "..",
+      "src/features/model-picker/components/numeric-value-input.tsx",
+    ),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  // Focus and Escape both seed the draft; neither may inject the stand-in value.
+  const seeds = input.match(
+    /const next = emptyOnFocus \? "" : String\(value\);/g,
+  );
+  assert.equal(seeds?.length, 2);
+  assert.doesNotMatch(input, /const next = String\(value\);/);
+  assert.match(input, /value=\{displayed\} placeholder=\{placeholder\}/);
+  // An empty draft commits nothing, so blurring keeps Auto.
+  assert.match(
+    input,
+    /const parsed = Number\.parseFloat\(raw\); if \(!Number\.isFinite\(parsed\)\) \{ return null; \}/,
+  );
 });
 
 test("the existing info hint owns the mode explanation and fitted result", () => {
@@ -85,8 +116,14 @@ test("once a number is set, the far right is the real maximum and only reset ret
   );
   assert.match(
     panelCode,
-    /<\/InfoHint> \{isAuto \? null : \( <button type="button" onClick=\{\(\) => onChange\(0\)\}[^>]*aria-label="Reset context to Auto"[\s\S]*?<\/button> \)\} <\/span>/,
+    /const reset = isAuto \? null : \( <button type="button" onClick=\{\(\) => onChange\(0\)\}[^>]*aria-label="Reset context to Auto"/,
   );
+});
+
+test("the sidebar puts the context reset beside the number; the picker keeps it by the label", () => {
+  assert.match(panelCode, /<\/InfoHint> \{stacked \? null : reset\} <\/span>/);
+  assert.match(panelCode, /\{stacked \? reset : null\} <NumericValueInput/);
+  assert.match(panelCode, /stacked=\{variant === "sidebar"\}/);
 });
 
 test("the context slider's left gap counts from the label text, with a tighter right gap", () => {
@@ -117,4 +154,18 @@ test("Reset all reads in the same color as Save", () => {
     panelCode,
     /className="text-muted-foreground" disabled=\{ \(pinnedSet !== null/,
   );
+});
+
+test("Auto quotes the loaded window only when the next load keeps it", async () => {
+  const { autoContextQuote } = await import(
+    "../src/features/model-picker/model-config/estimate-context.ts"
+  );
+  const quote = (atBaseline: boolean, active: number | null, pin: number | null) =>
+    autoContextQuote({ atBaseline, activeLoadedContext: active, fixedLayerPin: pin });
+  assert.deepEqual(quote(true, 262144, null), { loaded: 262144, refits: null });
+  // A changed KV cache dtype refits at load.
+  assert.deepEqual(quote(false, 82176, null), { loaded: null, refits: 82176 });
+  // Manual fixed layers reload at the pinned resident window.
+  assert.deepEqual(quote(false, 82176, 82176), { loaded: 82176, refits: null });
+  assert.deepEqual(quote(false, null, null), { loaded: null, refits: null });
 });

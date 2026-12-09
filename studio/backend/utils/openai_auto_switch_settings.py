@@ -13,6 +13,7 @@ import time
 from typing import Any, Mapping, Optional
 
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
+from core.inference.engine_specs import is_managed_engine
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.account_context import OWNER, AccountContext, current_account, is_owner_context, run_as
 
@@ -448,7 +449,7 @@ def normalize_model_override(
         entry["engine_parallelism"] = payload["engine_parallelism"]
     if payload.get("engine_precision") in ("bf16", "fp16", "int4", "int8", "fp8"):
         entry["engine_precision"] = payload["engine_precision"]
-    if payload.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(payload.get("engine")):
         entry["engine"] = payload["engine"]
     if payload.get("engine_kv_cache_dtype") == "fp8":
         entry["engine_kv_cache_dtype"] = "fp8"
@@ -563,6 +564,9 @@ def normalize_model_override(
     if _coerce_bool(payload.get("mlx_fast_verify")):
         entry["mlx_fast_verify"] = True
 
+    if _coerce_bool(payload.get("mlx_preserve_dtype")):
+        entry["mlx_preserve_dtype"] = True
+
     from core.inference.npu_flm_args import NPU_IMG_PRE_RESIZE_MAX, NPU_POWER_MODES
 
     if payload.get("npu_power_mode") in NPU_POWER_MODES:
@@ -676,12 +680,20 @@ def resolve_fit_max_seq_length(override: dict[str, Any], *, is_gguf: bool) -> Op
     return override.get("max_seq_length") or override.get("custom_context_length")
 
 
+def _engine_loads_gguf(engine: Any) -> bool:
+    from core.inference.engine_specs import server_engine
+    server = server_engine(engine)
+    return server is not None and "gguf" in server.formats
+
+
 def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> dict[str, Any]:
     """Default safetensors loads use automatic placement and must not inherit a remembered GPU pin."""
     if not override:
         return {}
     kwargs: dict[str, Any] = {}
-    if not is_gguf and override.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(override.get("engine")) and (
+        not is_gguf or _engine_loads_gguf(override["engine"])
+    ):
         kwargs["engine"] = override["engine"]
         kwargs["engine_parallelism"] = override.get("engine_parallelism", "tensor")
         kwargs["engine_precision"] = override.get("engine_precision", "auto")
@@ -693,6 +705,9 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
             kwargs["gpu_ids"] = override["gpu_ids"]
     elif not is_gguf and override.get("load_in_4bit") is False:
         kwargs["load_in_4bit"] = False
+
+    if not is_gguf and override.get("mlx_preserve_dtype"):
+        kwargs["mlx_preserve_dtype"] = True
 
     max_seq_length = resolve_fit_max_seq_length(override, is_gguf = is_gguf)
     if max_seq_length is not None:
@@ -735,21 +750,23 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     ):
         if override.get(source) is not None and source not in gguf_drops:
             kwargs[target] = override[source]
+    if "engine" in kwargs:
+        kwargs.pop("chat_template_override", None)
 
     mlx_kv_quant = _mlx_kv_quant_of(override)
     if mlx_kv_quant:
         kwargs["mlx_kv_quant"] = mlx_kv_quant
 
+    # MLX reads the micro-batch as its prefill step, the batch as its cap on a batched prefill and
+    # cache_ram as its prompt cache size.
+    for key in ("n_batch", "n_ubatch", "cache_ram"):
+        if override.get(key) is not None:
+            kwargs[key] = override[key]
     if is_gguf:
-        if override.get("n_batch") is not None:
-            kwargs["n_batch"] = override["n_batch"]
-        if override.get("n_ubatch") is not None:
-            kwargs["n_ubatch"] = override["n_ubatch"]
         for key in (
             "load_mode",
             "spec_draft_cache_type",
             "ctx_checkpoints",
-            "cache_ram",
             "engram_precision",
         ):
             if override.get(key) is not None:

@@ -6,8 +6,9 @@
 # https://github.com/axolotl-ai-cloud/axolotl); this one reads GQA kv heads in place and
 # takes any mask whose allowed keys per row are one interval [lo, hi], lo and hi
 # non-decreasing down the rows (causal, packed, right padding, sliding window).
-# UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched.
+# UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched; ROCm (gfx906 only) needs UNSLOTH_HD512_ATTENTION=1.
 
+import inspect
 import os
 import sys
 
@@ -34,10 +35,44 @@ LARGE_HEAD_ENGAGED = {"calls": 0, "fallback": 0}
 PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _SUPPORTED_HEAD_DIMS = (512,)
 _INT32_MAX = 2**31 - 1
+# By gcnArchName: HIP reports the gfx major as the capability (gfx906 -> 9), which the sm80 rule admits.
+_ROCM_ARCHS = ("gfx906",)
+
+
+def _rocm_arch_allowed(device):
+    try:
+        arch = torch.cuda.get_device_properties(device).gcnArchName
+    except Exception:
+        return False
+    return str(arch).split(":", 1)[0].strip().lower() in _ROCM_ARCHS
+
+
+def _rocm_allowlisted_device():
+    if not _is_rocm_torch(torch):
+        return False
+    try:
+        return any(_rocm_arch_allowed(i) for i in range(torch.cuda.device_count()))
+    except Exception:
+        return False
+
+
+def _is_rocm_torch(torch):
+    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
+    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    if getattr(torch.version, "hip", None):
+        return True
+    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
+    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    version = getattr(torch, "__version__", None)
+    if type(version) is not str:
+        version = getattr(getattr(torch, "version", None), "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
 
 
 def _fwd_configs():
-    return [
+    configs = [
         triton.Config({"BLOCK_M": bm, "BLOCK_N": bn}, num_warps = w, num_stages = s)
         for bm, bn, w, s in (
             (32, 32, 4, 1),
@@ -46,10 +81,17 @@ def _fwd_configs():
             (16, 16, 4, 1),
         )
     ]
+    if _rocm_allowlisted_device():
+        configs.append(
+            triton.Config(
+                {"BLOCK_M": 64, "BLOCK_N": 16, "waves_per_eu": 1}, num_warps = 4, num_stages = 2
+            )
+        )
+    return configs
 
 
 def _bwd_configs():
-    return [
+    configs = [
         triton.Config({"BLOCK_M": bm, "BLOCK_N": bn}, num_warps = w, num_stages = 1)
         for bm, bn, w in (
             (16, 32, 4),
@@ -58,10 +100,36 @@ def _bwd_configs():
             (16, 16, 4),
         )
     ]
+    if _rocm_allowlisted_device():
+        configs.append(triton.Config({"BLOCK_M": 64, "BLOCK_N": 32}, num_warps = 4, num_stages = 1))
+    return configs
 
 
-@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"])
-@triton.jit
+def _autotune_cache_kwargs():
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
+        return {}
+    try:
+        if "cache_results" in inspect.signature(triton.autotune).parameters:
+            return {"cache_results": True}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+_AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
+
+
+def _autotune_cache_switch(tuner):
+    # Triton >= 3.4 ORs cache_results with its global switch (TRITON_CACHE_AUTOTUNING, which vLLM
+    # sets); UNSLOTH_LH_AUTOTUNE_CACHE=0 must still keep these kernels off the disk cache.
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0" and hasattr(tuner, "cache_results"):
+        tuner.cache_results = False
+    return tuner
+
+
+@_autotune_cache_switch
+@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
+@triton.jit(do_not_specialize = ["S"])
 def _lh_fwd(
     Q,
     K,
@@ -142,7 +210,7 @@ def _lh_fwd(
     tl.store(LSE + off_bh.to(tl.int64) * S + offs_m, m_i + tl.log2(l_safe), mask = row_ok)
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_pre(
     O,
     DO,
@@ -179,8 +247,9 @@ def _lh_bwd_pre(
     tl.store(DELTA + off_bh.to(tl.int64) * S + offs_m, delta, mask = row_ok)
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
-@triton.jit
+@_autotune_cache_switch
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
+@triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq(
     Q,
     K,
@@ -261,8 +330,9 @@ def _lh_bwd_dq(
     )
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
-@triton.jit
+@_autotune_cache_switch
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
+@triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv(
     Q,
     K,
@@ -396,7 +466,7 @@ def _tma_tile(
     return desc.load([b, h, row0, col0]).reshape(ROWS, HALF)
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["S"])
 def _lh_fwd_tma(
     desc_q,
     desc_k,
@@ -464,7 +534,7 @@ def _lh_fwd_tma(
     tl.store(LSE + off_bh.to(tl.int64) * S + offs_m, m_i + tl.log2(l_safe), mask = row_ok)
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq_tma(
     desc_q,
     desc_k,
@@ -531,7 +601,7 @@ def _lh_bwd_dq_tma(
     tl.store(out + HALF, (dq1 * sm_scale).to(DQ.dtype.element_ty), mask = row_ok[:, None])
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv_tma(
     desc_q,
     desc_k,
@@ -1251,7 +1321,17 @@ def _enabled():
     return _ENABLED[0]
 
 
-_enabled.cache_clear = lambda: _ENABLED.__setitem__(0, None)
+_ROCM_OPT_IN = [None]
+
+
+def _rocm_opted_in():
+    # gfx906 has no matrix cores: slower than SDPA, it only saves memory, so ROCm needs an explicit "1".
+    if _ROCM_OPT_IN[0] is None:
+        _ROCM_OPT_IN[0] = os.environ.get("UNSLOTH_HD512_ATTENTION", "") == "1"
+    return _ROCM_OPT_IN[0]
+
+
+_enabled.cache_clear = lambda: (_ENABLED.__setitem__(0, None), _ROCM_OPT_IN.__setitem__(0, None))
 
 
 def _row_span(x):
@@ -1291,6 +1371,8 @@ _SELF_CHECK = {}
 def _measured_faster_on(device):
     # Timed faster than SDPA on sm80+ only. Pre-Ampere (T4) also lacks the shared memory for the
     # larger tiles and has no bf16, so it keeps SDPA without compiling or autotuning anything.
+    if _is_rocm_torch(torch):
+        return _rocm_opted_in() and _rocm_arch_allowed(device)
     try:
         return torch.cuda.get_device_capability(device)[0] >= 8
     except Exception:
@@ -1347,8 +1429,10 @@ def _self_check(
             and ((a.float() - b).abs().max() <= 0.05 * b.abs().max() + 0.02).item()
             for a, b in zip((out, *grads), (ref, *ref_grads))
         )
+    except torch.cuda.OutOfMemoryError:
+        # Transient: SDPA serves this call; caching it would keep SDPA for the whole run.
+        return False
     except Exception as exc:
-        # Includes OOM: the load worked before this check existed, so SDPA keeps it working.
         _warn_once(
             f"Unsloth: head_dim 512 attention kernel failed its self check ({exc}); using SDPA."
         )
@@ -1433,7 +1517,6 @@ def _make_router(original):
             and kwargs.get("position_bias", None) is None
             and kwargs.get("softcap", None) is None
             and not kwargs.get("output_attentions", False)
-            and torch.version.hip is None
             and _shapes_qualify(query, key, value)
             and not _autocast_dtype_differs(query)
             and not _math_sdpa_requested()
@@ -1487,6 +1570,10 @@ def _make_router(original):
                 except torch.cuda.OutOfMemoryError:
                     LARGE_HEAD_ENGAGED["fallback"] += 1
                 except Exception as exc:
+                    # Non-reentrant checkpointing ends a recompute by raising through the forward, and a
+                    # CheckpointError is a forward / recompute mismatch: neither is a kernel failure.
+                    if type(exc).__name__ in ("_StopRecomputationError", "CheckpointError"):
+                        raise
                     LARGE_HEAD_ENGAGED["fallback"] += 1
                     _SELF_CHECK[(str(query.device), query.dtype)] = False
                     _warn_once(
@@ -1520,7 +1607,9 @@ _PATCHED = [False]
 def patch_large_head_attention(model = None):
     """Routes transformers' sdpa attention through the large head kernel when a call qualifies, else
     the previous sdpa; with a model, installs only if a module has head_dim > 256."""
-    if not _enabled() or not torch.cuda.is_available() or torch.version.hip is not None:
+    if not _enabled() or not torch.cuda.is_available():
+        return False
+    if _is_rocm_torch(torch) and not (_rocm_opted_in() and _rocm_allowlisted_device()):
         return False
     if model is not None:
         head_dims = (getattr(m, "head_dim", 0) for m in model.modules())

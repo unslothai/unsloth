@@ -633,6 +633,21 @@ def test_speed_default_respects_family_cudnn_benchmark_opt_out(monkeypatch):
     assert applied["cudnn_benchmark"] is True and torch.backends.cudnn.benchmark is True
 
 
+def test_minimax_h3_video_holds_cudnn_benchmark_off(monkeypatch):
+    # The Qwen3-VL conditioner's Conv3d patch embed reads the reference clip: a per-process cudnn.benchmark pick there
+    # rendered two clip families for one seed across fresh processes (G4), so the family keeps the flag off.
+    from core.inference.video_families import _FAMILIES
+
+    fam = next(f for f in _FAMILIES if f.name == "minimax-h3")
+    assert fam.cudnn_benchmark is False
+    torch = _stub_torch(monkeypatch)
+    applied = apply_speed_optims(
+        _Pipe(with_compile = True), _target(), is_gguf = False, family = fam, speed_mode = SPEED_DEFAULT
+    )
+    assert applied["cudnn_benchmark"] is False
+    assert torch.backends.cudnn.benchmark is False
+
+
 def test_cudnn_benchmark_opt_out_image_families():
     from core.inference.diffusion_families import _FAMILIES
     off = {fam.name for fam in _FAMILIES if not fam.cudnn_benchmark}
@@ -644,9 +659,12 @@ def test_cudnn_benchmark_opt_out_image_families():
         "flux.1-kontext",
         "flux.2-dev",
         "flux.2-klein",
+        "flux.3-klein",
+        "flux.3-klein-base",
         "z-image",
         "sdxl",
         "moss-image",
+        "krea-2",
     }
 
 
@@ -2424,6 +2442,28 @@ def test_compile_dynamic_is_the_value_the_cache_fingerprint_keys_on():
     assert ds_mod.compile_dynamic(quant, False) is False
     assert ds_mod.compile_dynamic(dense, True) is True
     assert ds_mod.compile_dynamic(None, True) is True
+
+
+def test_dense_qwen_image_21_compiles_with_automatic_dynamic(monkeypatch):
+    from core.inference import diffusion_dynamic_text as dt
+
+    monkeypatch.setattr(dt, "supported", lambda: True)
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, raising = False)
+    QwenImage21Transformer2DModel = type(
+        "QwenImage21Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    Flux3Transformer2DModel = type(
+        "Flux3Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    q21 = QwenImage21Transformer2DModel()
+    assert ds_mod.compile_dynamic(q21, True) is None
+    assert ds_mod.compile_dynamic(q21, False) is False
+    assert ds_mod.compile_dynamic(Flux3Transformer2DModel(), True) is True
+    monkeypatch.setenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, "0")
+    assert ds_mod.compile_dynamic(q21, True) is True
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV)
+    monkeypatch.setattr(dt, "supported", lambda: False)
+    assert ds_mod.compile_dynamic(q21, True) is True
 
 
 def test_max_tier_compiles_torchao_dit_with_automatic_dynamic(monkeypatch):

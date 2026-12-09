@@ -425,7 +425,12 @@ def test_the_first_tokenizer_load_failing_still_reaches_the_retry(monkeypatch):
     trainer = UnslothTrainer()
     trainer.pre_detect_and_load_tokenizer("org/spark", is_dataset_audio = True)
 
-    assert attempts == [None, "LLM"], f"expected a retry under LLM/, got {attempts}"
+    # A failed root load may first try the tokenizer-compat/ subfolder (#21340); the LLM/ retry
+    # must still follow it.
+    assert [a for a in attempts if a != "tokenizer-compat"] == [
+        None,
+        "LLM",
+    ], f"expected a retry under LLM/, got {attempts}"
     assert trainer.tokenizer is not None
     assert trainer._audio_type == "bicodec"
 

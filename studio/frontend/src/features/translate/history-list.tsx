@@ -26,7 +26,7 @@ import {
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
-import { withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -38,14 +38,15 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowDownIcon } from "lucide-react";
-import { useMemo, useState } from "react";
-import { CHAT_HANDOFF_ENTRIES, chatAboutTranslations } from "./chat-handoff";
+import { memo, useDeferredValue, useMemo, useState } from "react";
+import { chatAboutTranslations } from "./chat-handoff";
 import { IconAction } from "./icon-action";
 import { findTranslateLanguage, translateLanguageLabel } from "./languages";
 import {
   TRANSLATE_HISTORY_FILE_NAME,
   type TranslateHistoryEntry,
   exportHistory,
+  recentForChat,
   searchHistory,
 } from "./translate-history";
 import { useTranslateStore } from "./translate-store";
@@ -66,21 +67,26 @@ const BUCKET_LABELS: Record<
   month: "library.chats.groups.month",
 };
 
-export function TranslateHistoryList() {
+// No props, so memo keeps the page's per-keystroke and per-streamed-frame renders off these rows.
+export const TranslateHistoryList = memo(function TranslateHistoryList() {
   const t = useT();
   const locale = useLocale();
+  // formatWhen reads the 12h/24h setting; subscribe so a Settings change still reaches the rows.
+  useTimeFormat();
+  const zone = useTimeZone();
   const history = useTranslateStore((state) => state.history);
   const restore = useTranslateStore((state) => state.restore);
   const removeHistory = useTranslateStore((state) => state.removeHistory);
   const clearHistory = useTranslateStore((state) => state.clearHistory);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [newestFirst, setNewestFirst] = useState(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
   // History is stored newest first.
   const shown = useMemo(() => {
-    const found = searchHistory(history, query);
+    const found = searchHistory(history, deferredQuery);
     return newestFirst ? found : [...found].reverse();
-  }, [history, query, newestFirst]);
+  }, [history, deferredQuery, newestFirst]);
   const navigate = useNavigate();
   const chat = (entries: readonly TranslateHistoryEntry[]) =>
     chatAboutTranslations(entries, navigate);
@@ -99,6 +105,7 @@ export function TranslateHistoryList() {
     }
   };
   // Ordered by time either way, so entries of one date bucket are already adjacent.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: zone moves the date buckets.
   const groups = useMemo(() => {
     const now = Date.now();
     const out: {
@@ -114,7 +121,7 @@ export function TranslateHistoryList() {
       else out.push({ key, bucket, items: [entry] });
     }
     return out;
-  }, [shown]);
+  }, [shown, zone]);
   const groupLabel = (bucket: DateBucket) =>
     bucket.kind === "older"
       ? new Date(bucket.year, bucket.month).toLocaleDateString(locale, {
@@ -123,14 +130,17 @@ export function TranslateHistoryList() {
         })
       : t(BUCKET_LABELS[bucket.kind]);
   const formatWhen = (at: number, bucket: DateBucket["kind"]) =>
-    new Date(at).toLocaleString(
-      locale,
-      bucket === "today" || bucket === "yesterday"
-        ? withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale)
-        : bucket === "week"
-          ? { weekday: "long" }
-          : { month: "short", day: "numeric" },
-    );
+    bucket === "today" || bucket === "yesterday"
+      ? new Date(at).toLocaleString(
+          locale,
+          withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale),
+        )
+      : displayDay(at).toLocaleDateString(
+          locale,
+          bucket === "week"
+            ? { weekday: "long" }
+            : { month: "short", day: "numeric" },
+        );
 
   return (
     <section
@@ -163,7 +173,7 @@ export function TranslateHistoryList() {
               <IconAction
                 icon={Message01Icon}
                 label={t("translate.history.chatRecent")}
-                onClick={() => chat(history.slice(0, CHAT_HANDOFF_ENTRIES))}
+                onClick={() => chat(recentForChat(history))}
               />
               <IconAction
                 icon={Download01Icon}
@@ -322,4 +332,4 @@ export function TranslateHistoryList() {
       </AlertDialog>
     </section>
   );
-}
+});

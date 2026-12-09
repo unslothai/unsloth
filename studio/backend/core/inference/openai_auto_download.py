@@ -7,7 +7,6 @@ one download at a time; auto_map refused, so trust_remote_code is never granted 
 from __future__ import annotations
 
 import asyncio
-import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -304,11 +303,12 @@ def _enough_disk(need_bytes: int) -> tuple[bool, int]:
     """Fails open on an unreadable cache root; the download worker runs its own preflight."""
     try:
         from hub.utils.hf_cache_state import hf_cache_root
+        from utils.download_capacity import download_free_bytes
 
         root = hf_cache_root(create = True)
         if root is None:
             return True, 0
-        free = shutil.disk_usage(root).free
+        free = download_free_bytes(root)
     except Exception:
         return True, 0
     return free >= need_bytes + _DISK_RESERVE_BYTES, free

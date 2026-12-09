@@ -2035,8 +2035,10 @@ def _spec_flags(backend, **kwargs):
 
 
 def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
-    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present."""
+    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present, at the DFlash depth
+    (3 on discrete CUDA, test_dflash_draft_n_max.py), not the MTP one."""
     backend = _spec_backend(monkeypatch)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
     flags = _spec_flags(backend, speculative_type = "auto", dflash_draft_path = "/m/dflash-kquant.gguf")
 
     assert flags == [
@@ -2045,7 +2047,7 @@ def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
         "--spec-type",
         "draft-dflash",
         "--spec-draft-n-max",
-        "2",
+        "3",
     ]
     assert backend._speculative_type == "draft-dflash"
     assert backend._spec_drafter_kind == "dflash"
@@ -2893,6 +2895,8 @@ def _dflash_fetch_during_auto_load(
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_kwargs: "/bin/llama")
     monkeypatch.setattr(backend, "_is_vulkan_backend", lambda _binary = None: False)
     monkeypatch.setattr(backend, "_get_gpu_memory", lambda _binary = None, **_kw: [(0, 4096, 8192)])
+    # Instance, not class: a class patch here outlives conftest's gate fixture and leaks.
+    monkeypatch.setattr(backend, "_dspark_auto_build_allowed", lambda _binary = None: True)
     monkeypatch.setattr(backend, "_gguf_path_is_diffusion", lambda *_args: False)
     monkeypatch.setattr(backend, "_kill_process", lambda: None)
     monkeypatch.setattr(backend, "_download_gguf", lambda **_kwargs: model_file)
@@ -3007,6 +3011,33 @@ def test_auto_skips_dflash_under_tensor_split_when_mtp_is_available(
     )
     assert seen["dflash_fetched"] is False
     assert seen["dflash_promoted"] is False
+
+
+def test_auto_picks_the_layer_drafter_once_the_architecture_refused_tensor(monkeypatch):
+    """A cache-hit tensor request launches the layer split the first load's route retry ran,
+    so Auto must pick the same drafter that retry picked (DFlash), not keep MTP for tensor."""
+    import utils.models.gguf_metadata as gguf_metadata
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(gguf_metadata, "read_gguf_architecture", lambda _path: "nemotron_h_moe")
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_tensor_split_arch_unsupported",
+        classmethod(lambda _cls, _binary, arch: arch == "nemotron_h_moe"),
+    )
+    kwargs = dict(
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        mtp_draft_path = _MTP,
+    )
+    layer_retry = _dflash_fetch_during_auto_load(monkeypatch, tensor_parallel = False, **kwargs)
+    cache_hit = _dflash_fetch_during_auto_load(monkeypatch, tensor_parallel = True, **kwargs)
+
+    assert layer_retry["dflash_fetched"] is True and layer_retry["dflash_promoted"] is True
+    assert cache_hit["dflash_fetched"] is True
+    assert cache_hit["dflash_promoted"] is True
+    assert not any("keeping tensor split" in m for m in cache_hit["log"])
 
 
 def test_auto_skips_dflash_under_tensor_split_from_env(monkeypatch):

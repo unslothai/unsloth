@@ -9,7 +9,7 @@ use crate::desktop_backend_owner::{
 };
 use backend::probe_existing_backends;
 use log::{info, warn};
-pub use managed::managed_install_ready;
+pub use managed::managed_install_not_ready_reason;
 pub(crate) use managed::start_launch_cli_probe;
 use managed::probe_managed_install;
 use std::path::PathBuf;
@@ -264,6 +264,14 @@ pub async fn mutation_blocking_backend_ignoring(
         .find_map(|probe| {
             mutation_blocker_from_probe(probe, &pid_records::live_backend_pid_on_port)
         })
+}
+
+/// Whether `port` still serves a backend the app would attach to; the probe sends no real secret.
+pub async fn attachable_backend_on(port: u16) -> bool {
+    backend::probe_backend_ports(&[])
+        .await
+        .iter()
+        .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
 }
 
 pub async fn desktop_preflight_result() -> DesktopPreflightResult {
