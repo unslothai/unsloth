@@ -101,8 +101,9 @@ def _unpack_tile3(
     MASK: tl.constexpr = (1 << BITS) - 1
     n_ok = rn < N
     kp_ok = rkp < KP
+    rn64 = rn.to(tl.int64)  # int64 row offsets: rn * stride must not wrap in int32
     words = tl.load(
-        P + rn[:, None] * stride_pn + rkp[None, :],
+        P + rn64[:, None] * stride_pn + rkp[None, :],
         mask = n_ok[:, None] & kp_ok[None, :],
         other = 0,
     )
@@ -114,10 +115,10 @@ def _unpack_tile3(
         k3_ok = k3 < K
         g3 = tl.load(G + k3, mask = k3_ok, other = 0)
         m3 = n_ok[:, None, None] & k3_ok[None, :, :]
-        s = tl.load(S + rn[:, None, None] * stride_sn + g3[None, :, :], mask = m3, other = 0.0)
+        s = tl.load(S + rn64[:, None, None] * stride_sn + g3[None, :, :], mask = m3, other = 0.0)
         if HAS_Z:
             zw = tl.load(
-                Z + (rn // PF)[:, None, None] * stride_zn + g3[None, :, :], mask = m3, other = 0
+                Z + (rn64 // PF)[:, None, None] * stride_zn + g3[None, :, :], mask = m3, other = 0
             )
             z = (zw >> ((rn % PF) * BITS)[:, None, None]) & MASK
         else:
@@ -127,9 +128,9 @@ def _unpack_tile3(
         # GROUP % PF == 0 (checked on the host): one group per packed word.
         g = (rkp * PF) // GROUP
         m2 = n_ok[:, None] & kp_ok[None, :]
-        s = tl.load(S + rn[:, None] * stride_sn + g[None, :], mask = m2, other = 0.0)
+        s = tl.load(S + rn64[:, None] * stride_sn + g[None, :], mask = m2, other = 0.0)
         if HAS_Z:
-            zw = tl.load(Z + (rn // PF)[:, None] * stride_zn + g[None, :], mask = m2, other = 0)
+            zw = tl.load(Z + (rn64 // PF)[:, None] * stride_zn + g[None, :], mask = m2, other = 0)
             z = (zw >> ((rn % PF) * BITS)[:, None]) & MASK
             zf = _as_float(z)
             w = (_as_float(q) - zf[:, :, None]) * s.to(tl.float32)[:, :, None]
@@ -201,7 +202,7 @@ def _dequant_kernel(
     )  # fmt: skip
     # compressed-tensors multiplies in the scale dtype, then casts: round the same way twice.
     tl.store(
-        Out + rn[:, None] * stride_on + rk[None, :],
+        Out + rn.to(tl.int64)[:, None] * stride_on + rk[None, :],
         w.to(S.dtype.element_ty).to(Out.dtype.element_ty),
         mask = (rn < N)[:, None] & (rk < K)[None, :],
     )
@@ -594,15 +595,15 @@ def _dequant_repacked_kernel(
         q = tl.permute(tl.reshape(q, (R, 8, 4, 4, 2, 4)), (1, 0, 3, 5, 2, 4))
     q = tl.reshape(q, (TN, R * TK))
     n = tn * TN + tl.arange(0, TN)
-    offs = n[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
+    offs = n.to(tl.int64)[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
     if RAW:
         tl.store(Out + offs, q.to(tl.int8))
     else:
         NG: tl.constexpr = (R * TK) // GROUP
         g = (tk0 * TK) // GROUP + tl.arange(0, NG)
-        s = tl.load(S + n[:, None] * stride_sn + g[None, :]).to(tl.float32)
+        s = tl.load(S + n.to(tl.int64)[:, None] * stride_sn + g[None, :]).to(tl.float32)
         if HAS_Z:
-            zw = tl.load(Z + (n // 8)[:, None] * stride_zn + g[None, :])
+            zw = tl.load(Z + (n.to(tl.int64) // 8)[:, None] * stride_zn + g[None, :])
             z = _as_float((zw >> ((n % 8) * 4)[:, None]) & 15)
         else:
             z = tl.full((TN, NG), 8.0, tl.float32)
