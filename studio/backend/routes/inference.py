@@ -29643,6 +29643,9 @@ async def vad_status(current_subject: str = Depends(get_current_subject)):
     status = await asyncio.to_thread(get_audio_cpp_vad_sidecar().status)
     if account_access.resident_hidden("vad", status.get("loaded_model")):
         status = {**status, "loaded_model": None}
+    # An in-flight load has no published owner yet, so a managed caller sees it only once it's theirs.
+    if status.get("loading") and account_access.resident_hidden("vad", status["loading"]):
+        status = {**status, "loading": None}
     return JSONResponse(content = status)
 
 
