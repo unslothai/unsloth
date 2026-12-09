@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
@@ -76,8 +77,7 @@ def _min_rows() -> int:
 def _compiling() -> bool:
     # Counters are eager-only: a module-global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
         return False
 
@@ -305,6 +305,7 @@ _FP32_OUT: dict = {}  # device index -> whether the tensorwise fp8 GEMM writes f
 
 
 def _fp32_out_runs(index: int) -> bool:
+    """An OOM answers False uncached: it says nothing about the card."""
     if index not in _FP32_OUT:
         ok = False
         try:
@@ -316,7 +317,9 @@ def _fp32_out_runs(index: int) -> bool:
             out = torch._scaled_mm(a, a.t(), scale_a = one, scale_b = one, out_dtype = torch.float32)
             out = out[0] if isinstance(out, tuple) else out
             ok = out.dtype == torch.float32 and float(out[0, 0]) == 32.0
-        except Exception:  # noqa: BLE001 - bf16 accumulator then
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                return False
             ok = False
         _FP32_OUT[index] = ok
     return _FP32_OUT[index]
@@ -644,7 +647,16 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
-                    return tg.traced_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    return tg.traced_gemm(
+                        a_data,
+                        a_scale,
+                        b_data,
+                        b_scale,
+                        bias,
+                        output_dtype,
+                        fast_accum = bool(use_fast_accum),
+                        acc_fp32 = index in fp32_acc,
+                    )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
                     retry_pending(index, a_data.device)
@@ -725,7 +737,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         if fallback
         else ""
     )
-    # The compiled graphs of a card on the fused kernel hold a triton_op the FX / AOT caches key without its source.
+    # FX / AOT caches key the fused kernel's op by name, not source.
     if triton_compiled:
         missing_tag += (
             f":gemm=triton-{'+'.join(str(i) for i in sorted(triton_compiled))}-{tg.source_digest()}"

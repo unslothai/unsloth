@@ -83,6 +83,7 @@ from core.training.diffusion_train_common import (
     bucket_groups,
     discover_image_caption_pairs,
     dit_fp16_dense_reason,
+    dit_fp16_compile_ok,
     dit_fp16_fallback,
     has_functional_torchao,
     flow_bf16_trainable,
@@ -145,8 +146,7 @@ _FLUX_TARGETS = (
 _QWEN_TARGETS = _FLUX_TARGETS
 # Attention + SwiGLU (DiffSynth-Studio's Z-Image recipe); old attention-only runs keep theirs on resume.
 _ZIMAGE_TARGETS = ("to_q", "to_k", "to_v", "to_out.0", "w1", "w2", "w3")
-# The Krea 2 authors' recommended defaults (their DreamBooth script): attention + SwiGLU + text-fusion projector +
-# conditioning embedders. For long runs they suggest narrowing to attention.
+# Krea 2 authors' defaults (attn + SwiGLU + projector + embedders); long runs: attention only.
 _KREA2_TARGETS = (
     "img_in",
     "final_layer.linear",
@@ -214,6 +214,8 @@ class _FamilySpec:
     training_mu: Optional[Callable[..., Optional[float]]] = None
     # Timestep density scheme; "none" (uniform) where the reference trainer draws u uniformly (FLUX.3).
     timestep_density: str = "logit_normal"
+    # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
+    after_adapter: Optional[Callable[..., Any]] = None
 
 
 def _gather_sigmas(sigma_table, indices, device, dtype, n_dim):
@@ -425,8 +427,7 @@ def _load_dit_transformer(
 
 
 def _load_fp8_prequant_transformer(transformer_cls, cfg, device):
-    """The family's hosted fp8 denoiser (the file Studio inference uses) as the fp8 base, skipping the bf16 transformer
-    download; None (load bf16 and quantize, as before) when none is mapped for this exact base or it fails to load."""
+    """Hosted fp8 denoiser as fp8 base (skips bf16 download); None if unmapped or load fails."""
     import logging
 
     from core.training.diffusion_fp8_prequant import load_fp8_transformer, resolve_fp8_checkpoint
@@ -506,8 +507,7 @@ def _apply_int8_w8a8(
     try:
         dev = torch.device(device) if device is not None else next(transformer.parameters()).device
         if dev.type == "cuda":
-            # _int_mm probe on the operands' card: an arch / build without int8 GEMMs (or without int8 tensor
-            # cores) must fall back before any layer is touched.
+            # int8 probe on the operands' card; failure falls back before any layer is touched.
             decline = _int8_gemm_decline(dev)
             if decline:
                 raise RuntimeError(decline)
@@ -529,8 +529,7 @@ def _apply_int8_w8a8(
         return True
     except Exception as exc:  # noqa: BLE001 -- no int8 GEMM here: fall back to the torchao weight-only base
         if any(isinstance(m, FrozenInt8Linear) for m in transformer.modules()):
-            # Failed partway (a device move OOMs between layers): torchao would quantize only the rest, training a
-            # mixed base that compile, the caches and the checkpoint all treat as weight-only int8.
+            # Partial int8 conversion must raise: a mixed base would pass as weight-only int8.
             raise ValueError(
                 f"int8 W8A8 failed after converting part of the base ({exc}); "
                 "use base_precision='nf4' or 'auto'."
@@ -653,8 +652,7 @@ def _probe_lowp(
     transformer,
     device = None,
 ) -> None:
-    """Tiny fwd+bwd probe on 48 unaligned rows: an unverified arch falls back to bf16 at load. ``device`` is where
-    the base will train when it is still on the host."""
+    """Tiny fwd+bwd probe on 48 unaligned rows; an unverified arch falls back to bf16 at load."""
     import torch
     import torch.nn as nn
 
@@ -692,8 +690,7 @@ def _probe_lowp(
 def _lowp_swap_spec(
     transformer, mode: Optional[str], family: Optional[str], device
 ) -> Optional[dict]:
-    """install_dit_block_swap's ``lowp`` for a frozen fp8 / W8A8 base, after the GEMM probe the resident path runs.
-    No fallback: the run asked for this base and block swap together, so a probe failure refuses the run."""
+    """Lowp spec for install_dit_block_swap; no fallback: a failed GEMM probe refuses the run."""
     if mode is None:
         return None
     import torch
@@ -972,8 +969,7 @@ def _auto_fp8_family_ok(spec, base_model) -> bool:
 
 
 def _auto_fp8_run_ok(cfg) -> bool:
-    """Run settings Auto's fp8 pick must respect: a requested block swap streams a bf16 base only, and a resume
-    continues the base its bundle trained on (one that predates the record trained without Auto fp8)."""
+    """No Auto fp8 with block swap (streams bf16 only) or resume of a base trained without it."""
     from core.training.diffusion_block_swap import block_swap_request
 
     if block_swap_request(cfg) is not None:
@@ -1061,8 +1057,7 @@ _AUTO_SWAP_HOST_RESERVE = 4 << 30
 
 
 def _auto_swap_host_ram_ok(spec, cfg) -> bool:
-    """Whether host RAM (cgroup-aware) holds the dense bf16 base for a swapped load; unreadable counts as no, since
-    the int8 path it replaces streams the load and needs far less host RAM."""
+    """Host RAM (cgroup-aware) must fit dense bf16 base; unreadable means no, int8 needs less."""
     try:
         from core.inference.diffusion_prequant_cache import _host_memory_bytes
         _total, avail = _host_memory_bytes()
@@ -1258,8 +1253,7 @@ def _resolve_base_precision(cfg, spec, device) -> str:
                 f"base_precision={mode!r} is not available on this host: torchao is the "
                 "non-functional Windows-ROCm stub. Use base_precision='nf4', 'bf16', or 'auto'."
             )
-        # mxfp8 needs sm100+ (fails after a full dense load); fp8 needs sm89+ (fails in the training
-        # loop).
+        # mxfp8 needs sm100+ (fails after dense load); fp8 needs sm89+ (fails mid-training).
         if mode == "fp8" and device == "cuda":
             try:
                 import torch
@@ -1301,9 +1295,8 @@ def _resolve_base_precision(cfg, spec, device) -> str:
 
             free_gb = trusted_mem_get_info()[0] / 1e9
             capability = torch.cuda.get_device_capability()
-            # The frozen fp8 base runs torch._scaled_mm on NVIDIA sm89+; ROCm reports gfx capabilities that are not.
-            # The cheap gates go first: the probe allocates, runs a GEMM and syncs, and the policy never picks fp8
-            # below sm89 or for an eager run anyway.
+            # fp8 base needs torch._scaled_mm on NVIDIA sm89+ (ROCm reports gfx caps that are not);
+            # never picks fp8 below sm89 or for eager runs; cheap gates first, probe last.
             has_fp8 = (
                 tuple(capability) >= (8, 9)
                 and _auto_run_compiles(cfg)
@@ -1713,8 +1706,7 @@ def _krea2_encode_prompts(pipe, captions, device):
     out = []
     with torch.no_grad():
         for cap in captions:
-            # encode_prompt pads to max_sequence_length ([1, 512] mask). Kept padded: the persistent text cache is
-            # shared with older builds, whose collate concatenates fixed 512-row entries; _krea2_collate trims.
+            # Kept padded to 512 for older builds sharing the text cache; _krea2_collate trims.
             pe, mask = pipe.encode_prompt(
                 prompt = cap,
                 device = device,
@@ -1726,9 +1718,8 @@ def _krea2_encode_prompts(pipe, captions, device):
 
 
 def _krea2_text_rows(pe, mask):
-    """Returns valid rows of a Krea 2 prompt as (pe [1, L, layers, D], all-true mask [1, L]);
-    dropping padded rows is exact (text at rotary origin, no fusion positions, padded row only a
-    masked key sliced away wherever placed); cuts 512 - L rows per step (a third at 512 px)."""
+    """Returns valid rows as (pe [1, L, layers, D], all-true mask [1, L]); dropping padding is exact
+    since padded rows are only masked keys; cuts 512 - L rows per step."""
     import torch
 
     if mask is None:
@@ -1766,8 +1757,7 @@ def _krea2_collate(
     import torch
     import torch.nn.functional as F
 
-    # Valid rows only (older caches still hold the 512-row padded form), padded back to the batch's longest prompt
-    # or the compile pin ``pad_to``; no padding at all means no mask, so attention runs unmasked.
+    # Valid rows (old caches pad to 512); re-pad to longest or pad_to; no mask if unpadded.
     rows = [_krea2_text_rows(pe, mask) for pe, mask in entries]
     target = max(pad_to or 0, max(pe.shape[1] for pe, _ in rows))
     # Decided on the host (the rows come from host-pinned embeds): a device .all() would sync every step.
@@ -1850,9 +1840,8 @@ def _qwen21_load_conditioners(cfg, device, weight_dtype):
 
 
 def _trim_caption_encoder(pipe, family) -> None:
-    """Caption caching reads hidden_states[-1] only, so the untied lm_head (Qwen3-VL-8B: 151936 x 4096, about
-    1.2 GB bf16) is dropped before the encoder reaches the card, as inference and the H3 trainer already do.
-    Bit-identical embeds; UNSLOTH_TE_KEEP_LM_HEAD=1 keeps it."""
+    """Caption embeds are bit-identical: only hidden_states[-1] is read, so the untied lm_head
+    (Qwen3-VL-8B, 1.2 GB bf16) is dropped before the card; UNSLOTH_TE_KEEP_LM_HEAD=1 keeps it."""
     import logging
 
     from core.inference.diffusion_text_encoder_trim import trim_text_encoder
@@ -2199,9 +2188,8 @@ def _flux2_klein_save(
     )
 
 
-# FLUX.3 Klein: diffusers ships only modular blocks, so each helper below mirrors one Flux3AutoBlocks text-to-image
-# block (diffusers 0.42). Recipe per train_dreambooth_lora_flux3_klein.py: undistilled base, target noise - latents,
-# u uniform through the constant 6.93 shift. Suffixes also match image_cond (never run in t2i, so stays zero).
+# FLUX.3 Klein mirrors Flux3AutoBlocks t2i (diffusers 0.42, modular only): undistilled base, target
+# noise - latents, u uniform through 6.93 shift; suffixes match image_cond, unused in t2i.
 _FLUX3_TARGETS = (
     "to_q",
     "to_k",
@@ -2270,6 +2258,102 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
             "black-forest-labs/flux-3-image-klein-base; the adapter also runs on FLUX.3 Klein."
         )
     return transformer
+
+
+# Text-to-image training never passes image_cond_hidden_states, so the image_cond stream never runs; =1 keeps it.
+FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
+_FLUX3_IMAGE_COND_DICTS = (
+    "x_embedders",
+    "early_stream_modulations",
+    "single_stream_modulations",
+    "mode_blocks",
+)
+
+
+def _flux3_keeps_image_cond() -> bool:
+    return (os.environ.get(FLUX3_TRAIN_IMAGE_COND_ENV) or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _resume_bundle_keeps(cfg, marker: str) -> bool:
+    """True when a resumed bundle may hold ``marker`` params (recorded, unknown or unreadable); its state needs them."""
+    path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
+    if not path:
+        return False
+    try:
+        from core.training.diffusion_checkpoint import (
+            checkpoint_step,
+            iter_valid_checkpoints,
+            read_checkpoint,
+            resolve_resume_dir,
+        )
+
+        root = resolve_resume_dir(path)
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        manifests = (
+            [explicit] if explicit is not None else [m for _p, m in iter_valid_checkpoints(root)]
+        )
+    except Exception:  # noqa: BLE001
+        return True
+    for manifest in manifests:
+        names = manifest.get("optimizer_param_names") if isinstance(manifest, dict) else None
+        if not isinstance(names, list) or not names or any(marker in str(n) for n in names):
+            return True
+    return False
+
+
+def _flux3_drop_image_cond(transformer, cfg = None) -> int:
+    import torch
+
+    if _flux3_keeps_image_cond() or _resume_bundle_keeps(cfg, ".image_cond."):
+        return 0
+
+    class RemovedImageCond(torch.nn.Module):
+        def _refuse(self, *args, **kwargs):
+            raise RuntimeError(
+                "FLUX.3 text-to-image training dropped the reference-image (image_cond) stream; set "
+                f"{FLUX3_TRAIN_IMAGE_COND_ENV}=1 to keep it"
+            )
+
+        forward = _refuse
+        __iter__ = _refuse
+
+    dropped = 0
+    for dict_name in _FLUX3_IMAGE_COND_DICTS:
+        modules = getattr(transformer, dict_name, None)
+        if modules is None or "image_cond" not in modules:
+            continue
+        mod = modules["image_cond"]
+        if type(mod).__name__ == "RemovedImageCond":
+            continue
+        dropped += sum(p.numel() for p in mod.parameters())
+        modules["image_cond"] = RemovedImageCond()
+    if dropped:
+        # Pin target_modules to the kept layers: state_dict loaders ignore exclude_modules and warn about it.
+        adapted = {n for n, m in transformer.named_modules() if hasattr(m, "lora_A")}
+        for config in (getattr(transformer, "peft_config", None) or {}).values():
+            config.target_modules = set(adapted)
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "xpu") and torch.xpu.is_available():
+                torch.xpu.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        import logging
+
+        logging.getLogger(__name__).info(
+            "flux.3: text-to-image training, %.2fB image_cond parameters dropped (%s=1 keeps them)",
+            dropped / 1e9,
+            FLUX3_TRAIN_IMAGE_COND_ENV,
+        )
+    transformer._unsloth_image_cond_dropped = dropped
+    return dropped
 
 
 def _flux3_encode_prompts(pipe, captions, device):
@@ -2534,8 +2618,7 @@ _LTX2_TARGETS = (
     "attn2.to_out.0",
 )
 
-# Rotary time is in SECONDS: at 24 fps a still lands on a generated clip's first frame
-# (Lightricks pin images to fps=1.0 instead).
+# Rotary time is SECONDS: 24 fps lands a still on a clip's first frame; Lightricks use fps=1.0.
 _LTX2_TRAIN_FPS = 24.0
 
 
@@ -2897,8 +2980,7 @@ def _ltx25_te_quant(cfg):
 
 
 def _ltx25_conditioning_key(cfg) -> str:
-    """Caption-cache key part naming the encoder that wrote them: int8 and bf16 Gemma 4 captions differ, and the
-    hosted int8 file is a separate artifact from an at-load quantization of the pack's encoder."""
+    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant."""
     from core.inference.video_ltx25 import (
         LTX25_TE_HOSTED_FILE,
         LTX25_TE_HOSTED_FORMAT,
@@ -2939,8 +3021,7 @@ def _ltx25_start_encoder(cfg, device):
 
 
 def _ltx25_worker_resident(worker_device: str, te_quant) -> bool:
-    """Keep Gemma 4 on the card only if it fits beside the connectors already there; a resident
-    worker never falls back on OOM, while others onload, stream or encode on CPU per encode."""
+    """Gemma 4 stays resident only if it fits beside connectors; no OOM fallback for residents."""
     kind = str(worker_device).split(":", 1)[0]
     if kind not in ("cuda", "xpu"):
         return False
@@ -3181,8 +3262,7 @@ def _adapter_saver(spec, transformer):
 
 
 def _wan_training_scheduler(cfg):
-    """FlowMatchEuler with Wan's UniPC ``flow_shift`` baked in; loading it from the UniPC config silently drops the
-    shift. UniPC flow sigmas equal FlowMatchEuler's static shift."""
+    """Wan's flow_shift in FlowMatchEuler (UniPC sigmas match); UniPC config silently drops it."""
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     conf = FlowMatchEulerDiscreteScheduler.load_config(
@@ -3354,6 +3434,7 @@ _SPECS: dict[str, _FamilySpec] = {
         training_scheduler = _flux3_training_scheduler,
         save_takes_metadata = True,
         timestep_density = "none",
+        after_adapter = _flux3_drop_image_cond,
     ),
     "moss-image": _FamilySpec(
         family = "moss-image",
@@ -3474,8 +3555,7 @@ def _canvas(resolution):
 
 
 def _open_resized(path, resolution):
-    """Open + EXIF-orient + cover-resize to the canvas (same geometry as the SDXL loader; a square
-    canvas is the legacy short-side resize). Returns the resized PIL image and its (rw, rh)."""
+    """EXIF-orient, cover-resize as SDXL (square: legacy short side); returns image, (rw, rh)."""
     from PIL import Image, ImageOps
 
     from core.inference.mcp_images import flattened_rgb
@@ -3511,8 +3591,7 @@ def _load_pixel_tensor(path, resolution, center_crop, random_flip, rng):
 
 
 def _precision_agreement_warning(own, agreed, picks) -> Optional[str]:
-    """Data parallel: every rank trains the base the tightest card resolved. Say so when that is not this card's pick
-    (another card was busier, so Auto settled lower), naming every rank's pick."""
+    """Ranks share the tightest card's base; warn when own pick differs, naming all GPU picks."""
     if not picks or len(set(picks)) == 1:
         return None
     per_rank = ", ".join(f"GPU {i}: {p}" for i, p in enumerate(picks))
@@ -3709,9 +3788,8 @@ def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
 
 
 def _rekey_conditioning_cache(pcache, reopen):
-    """The cache under its namespace read again now the conditioners are on disk. A first run reads the source
-    revision before its download ("unresolved"), and a fetch can move ``refs/main``; reopening before any encode
-    keeps this run from serving, or carrying over, entries another revision's weights produced."""
+    """Reopen once conditioners are on disk, before encoding: the pre-download revision is
+    'unresolved', and a fetch can move refs/main, so other revisions' entries are not served."""
     if pcache is None:
         return None
     try:
@@ -3740,8 +3818,7 @@ def _load_warm_conditioning(
     device,
     canvases = None,
 ):
-    """Full cache hit returns (caption_embeds, latent_cache), else (None, None) for the cold path;
-    on a hit the VAE and text encoders are never loaded."""
+    """Full hit: (caption_embeds, latent_cache), else (None, None); VAE/encoders never load."""
     embeds = []
     for cap in to_encode:
         entry = pcache.get(pcache.text_key(cap))
@@ -3895,9 +3972,8 @@ def _nf4_compile_supported() -> bool:
 
 
 def _guard_vae_attention(vae) -> int:
-    """ROCm: route the VAE's single-head attention the way inference does (diffusion_vae_attn_chunked), so a head no
-    fused kernel computes correctly runs exact math. Without it Windows ROCm encoded the training latents through a
-    kernel that returns garbage for head dim 512. Returns the number of modules patched; never raises."""
+    """Routes VAE single-head attention like inference (diffusion_vae_attn_chunked): on Windows ROCm
+    a kernel returns garbage at head dim 512. Returns patched module count; never raises."""
     try:
         from core.inference.diffusion_vae_attn_chunked import install
         return install(vae)
@@ -4161,8 +4237,7 @@ def run_dit_lora_training(
         ),
         num_epochs = 0,
     )
-    # Validate a resume against this run's identity BEFORE the multi-GB phased load, using the RESOLVED LoRA targets
-    # rather than the generic default the config carries.
+    # Validate resume before the multi-GB load; use resolved LoRA targets, not config default.
     identity = identity_for_config(
         cfg,
         dataset_pairs = pairs,
@@ -4349,8 +4424,7 @@ def _train_dit(
                 total = len(image_paths),
             )
     if caption_embeds is not None and sample_texts:
-        # Warm conditioning skips the VAE and encoders, but previews need the VAE and their own embeddings. RNG-isolated:
-        # a run without previews never makes this load, so it must not move the training streams.
+        # Previews need VAE and own embeddings; RNG-isolated, must not move training streams.
         _emit(
             on_event,
             "model_load_started",
@@ -4512,6 +4586,8 @@ def _train_dit(
         )
 
     transformer.add_adapter(_lora_config())
+    if spec.after_adapter is not None:
+        spec.after_adapter(transformer, cfg)
     scaled_mm_calls0 = 0
     if fp16_amp:
         from core.training.diffusion_dit_fp16 import scaled_mm_stats
@@ -4603,6 +4679,8 @@ def _train_dit(
             base_precision, base_is_bnb = "nf4", True
             transformer.requires_grad_(False)
             transformer.add_adapter(_lora_config())
+            if spec.after_adapter is not None:
+                spec.after_adapter(transformer, cfg)
             gc_budget = None
             if cfg.gradient_checkpointing:
                 gc_budget = enable_budgeted_checkpointing(transformer, device)
@@ -4631,14 +4709,14 @@ def _train_dit(
     # LoRA EMA shadows ONLY the trainable adapter params; initialised after the precision conversions so it tracks the final fp32 objects.
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
 
-    # A resume runs only the remaining steps, so the nf4 compile break-even is judged on those.
-    # fp32 islands are unmeasured under regional compile.
-    if fp16_amp:
+    # fp16 compile measured only on the nf4 base (T4, FLUX.2 klein); the fp16 W8A8 int8 base stays eager.
+    fp16_compile = fp16_amp and base_precision == "nf4" and dit_fp16_compile_ok(spec.family)
+    if fp16_amp and not fp16_compile:
         _warn_fp16_compile_declined(cfg, on_event)
     compiled = (
         False
         # The torchao weight-only int8 fallback cannot trace in training, whatever the W8A8 setting asked for.
-        if fp16_amp or (base_precision == "int8" and not w8a8_on)
+        if (fp16_amp and not fp16_compile) or (base_precision == "int8" and not w8a8_on)
         else _maybe_compile_transformer(
             transformer,
             cfg,
@@ -4694,6 +4772,7 @@ def _train_dit(
         cache_vram_handler,
         set_vram_request_handler,
         fast_lora_enabled,
+        fast_lora_lowp_layers,
         fast_lora_stats,
         install_fast_lora,
         mark_lora_updated,
@@ -4703,12 +4782,15 @@ def _train_dit(
     # Eager only: a compiled graph already fuses PEFT's casts. The dequant cache needs CUDA's free-memory probe.
     dequant_cache = None
     fast_lora_layers = 0
+    # LoRA linears on the fast path over a frozen W8A8 int8 / fp8 base (UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0: none).
+    fast_lora_lowp = {}
     fast_lora_hooks = ()
     if not compiled and device in ("cuda", "xpu") and fast_lora_enabled():
         int8_cache = base_precision == "int8" and not w8a8_on
         if _dequant_cache_wanted(base_is_bnb, device, fp16_amp, int8_base = int8_cache):
             dequant_cache = Nf4DequantCache()
         fast_lora_layers = install_fast_lora(transformer, dequant_cache, int8 = int8_cache)
+        fast_lora_lowp = fast_lora_lowp_layers(transformer)
         if fast_lora_layers:
             # After each optimizer step: recast the bf16 masters; after step 1: size the dequant cache.
             fast_lora_hooks = attach_training_hooks(
@@ -4733,6 +4815,7 @@ def _train_dit(
         compiled = compiled,
         base_precision = base_precision,
         fast_lora_layers = fast_lora_layers,
+        fast_lora_lowp_layers = sum(fast_lora_lowp.values()),
         **(_fp16_load_fields(fp16_report) if fp16_amp else {}),
     )
     # Read the commit after the base is on disk: an earlier identity says unresolved, so resume cannot detect a moved repo. Record the repo actually fetched.
@@ -4749,8 +4832,7 @@ def _train_dit(
     transformer.train()
     n_images = len(image_paths)
     batch_size = cfg.train_batch_size
-    # Permutation-cycle index sampler (shared with the SDXL trainer): visits every image once per cycle, so a short
-    # run covers the whole dataset. Bucketed runs draw each batch from one bucket so its latents stack into one shape.
+    # Permutation cycles cover all images in short runs; buckets stack latents into one shape.
     index_sampler = (
         PermutationBatchSampler(n_images, rng)
         if canvases is None
@@ -5199,9 +5281,8 @@ def _train_dit(
             stop_now = stop_latched
         if ddp is not None:
             stop_now = ddp.any_flag(stop_now)
-        # Skipped on the final step and when stopping, since the stop path writes one at the exact step. Data
-        # parallel: rank 0 alone saves. Its RNG state is every rank's (all ranks draw the global batch from the same
-        # streams), so a resume restores it on every rank and ddp.sync_rng() hands rank 0's card generator to the rest.
+        # Skipped on the final and stop steps (the stop path saves there); under DDP only rank 0
+        # saves, its RNG state being every rank's, and resume re-syncs it via ddp.sync_rng().
         if (
             not stop_now
             and (ddp is None or ddp.is_main)
@@ -5231,6 +5312,9 @@ def _train_dit(
             _emit(on_event, "fp16_stats", **fp16_stats)
     if fast_lora_layers:
         stats = {**fast_lora_stats(), **fp16_stats}
+        if fast_lora_lowp:
+            stats["fast_lora_lowp_layers"] = sum(fast_lora_lowp.values())
+            stats["fast_lora_lowp_by_kind"] = dict(fast_lora_lowp)
         if dequant_cache is not None:
             stats["dequant"] = dequant_cache.stats()
             set_vram_request_handler(None)
@@ -5287,7 +5371,16 @@ def _train_dit(
                 _emit(on_event, "warning", message = f"EMA adapter save failed: {exc}")
         if not stopped:
             # A completed run must not leave its own checkpoint for a later resume to roll back to.
-            retire_own_checkpoints(out_dir, preexisting_checkpoints, resumed_here = resumed_here)
+            try:
+                retire_own_checkpoints(
+                    out_dir,
+                    preexisting_checkpoints,
+                    resumed_here = resumed_here,
+                    keep_completed = cfg.save_total_limit == 0,
+                )
+            except OSError as exc:
+                # The adapter is already saved; a failed archive move must not fail the run.
+                _emit(on_event, "warning", message = f"Could not archive checkpoints: {exc}")
         elif not resumed_here:
             # A partial save on a fresh retrain is a LOWER step than leftovers, which would outrank it.
             discard_preexisting_checkpoints(out_dir, preexisting_checkpoints)
@@ -5347,8 +5440,8 @@ def _plan_after_first_step(
 
 
 FP16_COMPILE_DECLINED = (
-    "torch.compile is not used on the fp16 path (GPUs without bf16); compile_transformer='on' is "
-    "ignored and this run trains eager."
+    "torch.compile is not used on this GPU's fp16 path (GPUs without bf16) for this model; "
+    "compile_transformer='on' is ignored and this run trains eager."
 )
 
 
@@ -5393,9 +5486,8 @@ def _dequant_cache_wanted(
     fp16_amp,
     int8_base = False,
 ) -> bool:
-    """nf4 / int8 dequant cache on CUDA and ROCm; off on the fp16 path, whose 16 GB cards it shares with the checkpointing budget
-    (on a T4 both planned from step 1's free memory and step 2 OOMed). int8 runs eager, so the cache is its only
-    relief from torchao's per-call weight cast."""
+    """nf4/int8 dequant cache: on for CUDA/ROCm, off on fp16 (it and the checkpoint budget OOMed a
+    16 GB T4); int8 runs eager; the cache is its only relief from torchao's per-call cast."""
     from core.training.diffusion_gc_budget import rocm_windows_discrete
     from core.training.diffusion_lora_fast import dequant_cache_enabled, int8_dequant_cache_enabled
 

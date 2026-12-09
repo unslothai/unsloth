@@ -12,14 +12,12 @@ SHARED_TSX = REPO / "studio/frontend/src/features/chat/shared-composer.tsx"
 INDEX_CSS = REPO / "studio/frontend/src/index.css"
 
 
-def test_thinking_control_has_compact_hooks_in_the_compare_composer():
+def test_compare_composer_has_no_thinking_pill():
+    # Compare sets thinking per pane (#22318); the compact hooks live on the model chip below.
     source = SHARED_TSX.read_text(encoding = "utf-8")
-    assert 'className="unsloth-thinking-label"' in source
-    # Wrapped in the space scale so it grows with the composer; a bare 15px would not.
-    assert (
-        "unsloth-thinking-caret size-[calc(15px*var(--ui-space-scale,1))]" in source
-    ), "the Thinking caret lost its hook or its scaled 15px size"
-    assert 'data-pill-label="Thinking settings"' in source
+    assert "unsloth-thinking-label" not in source
+    assert "unsloth-thinking-caret" not in source
+    assert 'data-pill-label="Thinking settings"' not in source
 
 
 def test_model_chip_keeps_the_compact_hooks():

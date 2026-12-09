@@ -47,7 +47,7 @@ export {
   normalizeSitePattern,
 } from "./agent/permissions";
 
-export { browserPanelAvailable, setBrowserPanelAvailable } from "./panel-availability";
+export { browserPanelAvailable, setBrowserPanelAvailable, useBrowserPanelAvailable } from "./panel-availability";
 export { PinnedPageRow, usePinnedPages } from "./pinned-page-row";
 export type { PinnedPage } from "./pinned-pages-store";
 

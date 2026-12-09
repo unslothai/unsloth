@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-const MANAGED_ENGINE_LOG_FAMILIES = ["sglang", "vllm"] as const;
-export type ManagedEngineLogFamily = (typeof MANAGED_ENGINE_LOG_FAMILIES)[number];
+const OTHER_LOG_FAMILIES: readonly string[] = [
+  "server",
+  "llama-server",
+  "diffusion-server",
+  "lemonade",
+];
+export type ManagedEngineLogFamily = string;
 
 export function isManagedEngineLogFamily(value: unknown): value is ManagedEngineLogFamily {
-  return MANAGED_ENGINE_LOG_FAMILIES.some((family) => family === value);
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    !OTHER_LOG_FAMILIES.includes(value) &&
+    !value.startsWith("desktop-")
+  );
 }
 
 export function managedEngineFailureLogTarget(detail: unknown): {

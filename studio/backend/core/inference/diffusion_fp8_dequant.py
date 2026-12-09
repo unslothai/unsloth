@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from typing import Any, Callable, Optional
+
+from .rocm_bf16 import is_rocm_torch
 
 # ``0`` widens a whole layer at once again (two float32 matrices per call).
 FP8_DEQUANT_FUSED_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
+INT8_ONE_PASS_ENV = "UNSLOTH_DIFFUSION_INT8_DEQUANT_ONE_PASS"
 # float32 scratch per chunk; a layer whose whole widen fits stays one expression.
 CHUNK_SCRATCH_BYTES_CPU = 16 << 20
 CHUNK_SCRATCH_BYTES_ACCEL = 64 << 20
@@ -21,6 +25,7 @@ _TRITON_STATE: dict = {"kernel": None, "failed": None}
 _BF16_NAN: dict = {}
 # Specialisations launched once in eager, so a CUDA-graph capture may replay-record them.
 _WARM: set = set()
+_PREWARMED: set = set()
 _FMT_ID = {None: 0, "float8_e4m3fn": 1, "float8_e5m2": 2}
 
 
@@ -86,6 +91,60 @@ def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
     )
 
 
+def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
+    import threading
+
+    import torch
+
+    if not fused_dequant_enabled() or _TRITON_STATE["failed"] is not None:
+        return False
+    try:
+        device = torch.device(device)
+        if device.type != "cuda" or not torch.cuda.is_available():
+            return False
+        if dtype not in (torch.bfloat16, torch.float16, torch.float32):
+            return False
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        nan = _bf16_nan(torch.device("cuda", index)) if dtype == torch.bfloat16 else 0
+    except Exception:  # noqa: BLE001 - the first launch compiles as before
+        return False
+    todo = [(index, dtype, fmt) for fmt in sorted({f for f in fmts if _FMT_ID.get(f)})]
+    todo = [key for key in todo if key not in _PREWARMED]
+    if not todo:
+        return False
+    _PREWARMED.update(todo)
+
+    def run() -> None:
+        try:
+            kernel = _TRITON_STATE["kernel"]
+            if kernel is None:
+                kernel = _TRITON_STATE["kernel"] = _build_kernel()
+            with torch.cuda.device(index):
+                for _index, out_dtype, fmt in todo:
+                    # same specialisation as launch_triton: uint8 codes, fp32 scale, cols % 16 == 0
+                    kernel.warmup(
+                        torch.uint8,
+                        torch.float32,
+                        out_dtype,
+                        _TRITON_BLOCK,
+                        FMT = _FMT_ID[fmt],
+                        BF16 = out_dtype == torch.bfloat16,
+                        BF16_NAN = nan,
+                        BLOCK = _TRITON_BLOCK,
+                        num_warps = 4,
+                        enable_fp_fusion = False,
+                        grid = (1,),
+                    )
+        except Exception as exc:  # noqa: BLE001 - the first launch compiles (or falls back) as before
+            import logging
+            logging.getLogger(__name__).debug(
+                "diffusion.fp8_dequant: widen prewarm skipped: %s", exc
+            )
+
+    threading.Thread(target = run, name = "unsloth-fp8-widen-prewarm", daemon = True).start()
+    return True
+
+
 def _triton_ok(codes: Any, dtype: Any) -> bool:
     import torch
 
@@ -111,6 +170,30 @@ def _triton_failed(exc: BaseException) -> None:
     logging.getLogger(__name__).debug(
         "diffusion.fp8_dequant: Triton widen unavailable (%s); chunked torch from here on", exc
     )
+
+
+def int8_one_pass_ok(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
+    """Windows ROCm int8 only; called after the Triton path declined, which this does not re-check."""
+    import torch
+
+    if fmt is not None or getattr(codes, "dtype", None) is not torch.int8:
+        return False
+    if not getattr(codes, "is_cuda", False) or codes.dim() != 2:
+        return False
+    if dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return False
+    if (os.environ.get(INT8_ONE_PASS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return sys.platform == "win32" and is_rocm_torch(torch)
+
+
+def int8_one_pass(codes: Any, scale: Any, dtype: Any) -> Any:
+    """Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)``: float32 multiply, rounded once on store."""
+    import torch
+
+    out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+    torch.mul(codes, scale.reshape(-1, 1), out = out)
+    return out
 
 
 def dequant_rows(
@@ -146,6 +229,8 @@ def dequant_rows(
                 except Exception as exc:  # noqa: BLE001 - no Triton / launch failure: chunked torch below
                     _triton_failed(exc)
                 del out
+    if int8_one_pass_ok(codes, dtype, fmt):
+        return int8_one_pass(codes, scale, dtype)
     cols = codes.numel() // max(1, rows)
     step = chunk_rows(rows, cols, codes.device, 8 if codes.device.type == "mps" else 4)
     if not step:

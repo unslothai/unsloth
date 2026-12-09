@@ -205,10 +205,15 @@ export function studioBackupToConversations(
     const pairId = str(thread.pairId);
     const modelId = str(thread.modelId);
     const createdAt = num(thread.createdAt) ?? messages[0]?.createdAt ?? Date.now();
+    const selected = str(thread.branchHeadId);
+    const branchHeadId = selected && source.some((message) => message.id === selected)
+      ? messageIds.get(selected)
+      : undefined;
     conversations.push({
       title: str(thread.title) ?? `${fallbackTitle} ${index + 1}`,
       threadId,
       messages,
+      ...(branchHeadId ? { branchHeadId } : {}),
       archived: thread.archived === true,
       createdAt,
       thread: {

@@ -247,19 +247,28 @@ def test_unit_scale_switches_key_the_compile_cache(monkeypatch):
         assert us._min_rows() == (int(keyed) if keyed else us._DEFAULT_MIN_ROWS)
 
 
-def test_comfy_prequant_load_installs_the_dispatch():
-    # The ComfyUI branch of load_prequantized_transformer bypasses _load_prequant_checkpoint.
+def test_comfy_quant_loads_install_the_dispatch_only_for_fp8_on_torchao():
+    # The loader installs the dispatch only for fp8 on torchao; the hosted branch no longer installs it for int8 files.
     import ast
     import inspect
 
+    from core.inference import diffusion_comfy_quant as cq
     from core.inference import diffusion_prequant as dp
 
+    tree = ast.parse(inspect.getsource(cq.load_comfy_quant_transformer))
+    guarded = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TQ_FP8 in on_torchao"
+    ]
+    assert guarded, "fp8-on-torchao guard not found"
+    calls = [ast.unparse(n.func) for n in ast.walk(guarded[0]) if isinstance(n, ast.Call)]
+    assert "_install_fp8_unit_scale" in calls
     tree = ast.parse(inspect.getsource(dp.load_prequantized_transformer))
     for node in ast.walk(tree):
         if isinstance(node, ast.If) and "comfy_scan is not None" in ast.unparse(node.test):
             calls = [ast.unparse(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)]
-            assert "load_comfy_prequant" in calls and "_install_fp8_unit_scale" in calls
-            assert calls.index("load_comfy_prequant") < calls.index("_install_fp8_unit_scale")
+            assert "load_comfy_prequant" in calls and "_install_fp8_unit_scale" not in calls
             return
     raise AssertionError("ComfyUI branch not found")
 
@@ -348,10 +357,12 @@ def test_compiled_graph_after_a_cached_rowwise_one_uses_the_dispatcher(tmp_path)
     import sys
     from pathlib import Path
 
-    if _REAL_PROBE_ROWWISE(torch.cuda.current_device()) is not True:
+    probe = _REAL_PROBE_ROWWISE(torch.cuda.current_device())
+    if probe is False:
         pytest.skip(
             "the base arm compiles torchao's row-wise fp8 GEMM, which this torch build lacks on this card"
         )
+    assert probe is True, "the row-wise fp8 probe was inconclusive on this sm_89+ card"
     backend = Path(__file__).resolve().parents[1]
     env = {
         **os.environ,
@@ -504,3 +515,34 @@ def test_the_cache_tag_survives_a_failing_compile_config(monkeypatch):
 
     monkeypatch.setattr(dcc, "apply", boom)
     assert cc.environment_fingerprint()["torch_cache_key_tag"] == "unsloth_fp8_unit_scale=256"
+
+
+def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
+    real_ones = torch.ones
+    monkeypatch.setattr(torch, "ones", lambda *a, device = None, **k: real_ones(*a, **k))
+    calls = []
+    oom = [True]
+
+    def scaled_mm(a, b, scale_a, scale_b, out_dtype, **k):
+        calls.append(out_dtype)
+        if oom[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return torch.full((a.shape[0], b.shape[1]), 32.0, dtype = out_dtype)
+
+    monkeypatch.setattr(torch, "_scaled_mm", scaled_mm)
+    us._FP32_OUT.clear()
+    try:
+        assert us._fp32_out_runs(0) is False
+        assert 0 not in us._FP32_OUT
+        oom[0] = False
+        assert us._fp32_out_runs(0) is True and len(calls) == 2
+        assert us._fp32_out_runs(0) is True and len(calls) == 2
+
+        def refused(*a, **k):
+            raise RuntimeError("fp32 output is not supported")
+
+        us._FP32_OUT.clear()
+        monkeypatch.setattr(torch, "_scaled_mm", refused)
+        assert us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
+    finally:
+        us._FP32_OUT.clear()

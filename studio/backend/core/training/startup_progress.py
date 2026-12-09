@@ -55,3 +55,70 @@ class TrainingStartupProgress:
             return None
         self.loss_reported = True
         return ACTIVE
+
+
+def _decoder_layer_count(model):
+    config = getattr(model, "config", None)
+    get_text = getattr(config, "get_text_config", None)
+    try:
+        config = get_text() if callable(get_text) else config
+    except Exception:
+        pass
+    count = getattr(config, "num_hidden_layers", None)
+    return count if isinstance(count, int) and count > 0 else None
+
+
+def checkpoint_keep_note(model, modules = None):
+    if model is None or not callable(getattr(model, "modules", None)):
+        return None
+    try:
+        modules = model.modules() if modules is None else modules
+        # Other stages' pipeline stand-ins carry the marker but keep nothing.
+        kept = sum(
+            1
+            for m in modules
+            if m.__dict__.get("_unsloth_skip_checkpoint")
+            and not getattr(m, "_unsloth_pipeline_stand_in", False)
+        )
+    except Exception:
+        return None
+    if not kept:
+        return None
+    total = _decoder_layer_count(model)
+    of_total = f" of {total}" if total and total >= kept else ""
+    return (
+        f"Gradient checkpointing keeps {kept}{of_total} decoder layers' activations in spare VRAM "
+        "instead of recomputing them (faster steps)."
+    )
+
+
+def active_status(model):
+    note = checkpoint_keep_note(model)
+    return f"{ACTIVE} {note}" if note else ACTIVE
+
+
+class CheckpointKeepStatus:
+    """Core plans after the first steps, so the markers are re-read on every later log."""
+
+    def __init__(self):
+        self.note = None
+        self._model = None
+        self._modules = ()
+
+    def status(self):
+        return f"{ACTIVE} {self.note}" if self.note else ACTIVE
+
+    def update(self, status, model, training_active):
+        if status != ACTIVE and not training_active:
+            return status
+        if model is not self._model:
+            self._model = model
+            try:
+                self._modules = tuple(model.modules()) if model is not None else ()
+            except Exception:
+                self._modules = ()
+        note = checkpoint_keep_note(model, self._modules)
+        if status != ACTIVE and note == self.note:
+            return status
+        self.note = note
+        return self.status()

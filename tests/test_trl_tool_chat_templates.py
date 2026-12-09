@@ -298,3 +298,27 @@ def test_rollout_processor_gets_its_tokenizers_parser(patched):
     handed = module.with_response_parser(processor, True)
     assert handed is not processor and _parser(handed) == _parser(tokenizer)
     assert _parser(processor) == (None, None)
+
+
+def test_rollout_copy_passes_the_workers_training_template_check(patched):
+    # unsloth/Qwen3-* render like both qwen3 and qwen3_v2; the worker (no Unsloth) refuses the edited template.
+    if not hasattr(trl_utils, "qwen3_v2_chat_template"):
+        pytest.skip("this TRL ships a single Qwen3 template, so there is no duplicate family to resolve")
+    module, originals = patched
+    edited = "{#- Chat template fixes by Unsloth #}\n" + trl_utils.qwen3_v2_chat_template
+    tokenizer = _tokenizer(edited)
+    handed = module.with_response_parser(module.with_trl_known_chat_template(tokenizer), True)
+    child = _child_accepts(handed, originals)
+    assert not trl_utils.is_chat_template_prefix_preserving(child)
+    expected = trl_utils.get_training_chat_template(_tokenizer(edited))
+    assert expected in (trl_utils.qwen3_training_chat_template, trl_utils.qwen3_v2_training_chat_template)
+    assert originals["get_training_chat_template"](child) == expected
+    reference = originals["add_response_schema"](_tokenizer(trl_utils.qwen3_chat_template))
+    assert _parser(child) == _parser(reference)
+    assert tokenizer.chat_template == edited
+
+
+def test_rollout_copy_keeps_a_template_no_family_renders(patched):
+    module, _ = patched
+    tokenizer = _tokenizer(PLAIN)
+    assert module.with_trl_known_chat_template(tokenizer) is tokenizer

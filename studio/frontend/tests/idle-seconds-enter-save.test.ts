@@ -40,6 +40,7 @@ const section = loadWithStubs<typeof SectionModule>(
     "@/components/ui/switch": { Switch: () => null },
     "@/i18n": { useT: () => (key: string) => key },
     "../api/openai-auto-switch": {
+      AUTO_SWITCH_UPDATED_EVENT: "settings-updated",
       loadOpenAIAutoSwitchSettings: async () => ({ ...stored }),
       updateOpenAIAutoSwitchSettings: async (update: Record<string, unknown>) => {
         puts.push(update);
@@ -203,4 +204,17 @@ test("Enter saves the media idle field alone", async () => {
   press(view);
   await flush();
   assert.deepEqual(puts, [{ mediaAutoUnloadIdleSeconds: 0 }]);
+});
+
+test("a settings change refreshes the idle field and preserves an unsaved edit", async () => {
+  const view = await chat(60);
+  stored.autoUnloadIdleSeconds = 120;
+  window.dispatchEvent(new Event("settings-updated"));
+  await flush();
+  assert.equal(view.input().value, "120");
+  type(view, "180");
+  stored.autoUnloadIdleSeconds = 240;
+  window.dispatchEvent(new Event("settings-updated"));
+  await flush();
+  assert.equal(view.input().value, "180");
 });

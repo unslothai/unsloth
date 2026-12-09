@@ -3,6 +3,7 @@
 
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
 import { sessionAccount, useLoginMode } from "../account-session";
 import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
@@ -303,12 +304,10 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         });
 
         if (!response.ok) {
-          let message = t("auth.updateFailed");
-          const errorPayload = (await response
-            .json()
-            .catch(() => null)) as { detail?: string } | null;
-          if (errorPayload?.detail) message = errorPayload.detail;
-          throw new Error(message);
+          const errorPayload = await response.json().catch(() => null);
+          throw new Error(
+            formatApiErrorBody(errorPayload) ?? t("auth.updateFailed"),
+          );
         }
 
         token = (await response.json()) as TokenResponse;
@@ -421,6 +420,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 id="password"
                 aria-describedby={loginMode === "multi" ? "setup-code-hint" : undefined}
                 type={showPassword ? "text" : "password"}
+                data-own-reveal
                 className="pr-10 tracking-[0.02em]"
                 autoComplete="current-password"
                 value={password}
@@ -457,6 +457,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                       changingFromSetupCode ? "current-setup-code-hint" : undefined
                     }
                     type={showPassword ? "text" : "password"}
+                    data-own-reveal
                     className="pr-10 tracking-[0.02em]"
                     autoComplete="current-password"
                     value={password}
@@ -494,6 +495,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 <Input
                   id="new-password"
                   type={showNewPassword ? "text" : "password"}
+                  data-own-reveal
                   className="pr-10 tracking-[0.02em]"
                   autoComplete="new-password"
                   value={newPassword}

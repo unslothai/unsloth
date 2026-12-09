@@ -11,6 +11,12 @@ const FILES_MARKER = "\n__FILES__:";
 /** The tools that run code in the sandbox. Their result is always wrapped: the session is the only record of where it ran. */
 export const SANDBOX_RUN_TOOLS = new Set(["python", "terminal"]);
 
+/** The backend's successful edit receipt carries the resolved ./path (older versions used the basename). */
+export function editedSandboxReceiptPath(toolName: unknown, text: unknown): string | undefined {
+  if (toolName !== "edit_file" || typeof text !== "string") return undefined;
+  return /^Edited ([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)/.exec(text)?.[1];
+}
+
 /**
  * The chat tools that render on the image or video model loaded in Unsloth. They
  * write their output into the sandbox and answer with the file envelope. Keep in step
@@ -246,10 +252,7 @@ export function sandboxSessionInSrc(src: string): string | null {
   return segment ? decodeSegment(segment) : null;
 }
 
-/**
- * The session the src RECORDS wins: files stay where they were written when a chat moves
- * between projects. Only a path that records nothing falls back to the chat's current scope.
- */
+/** Recorded session wins (files stay put when chats move); unrecorded paths use current scope. */
 export function markdownSandboxImageSrc(
   src: string,
   ctx: { threadId: string | undefined; projectId: string | null | undefined },

@@ -20,6 +20,11 @@ VIDEO_DIT_RESIDENT_MEASURED_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED"
 VIDEO_DIT_RESIDENT_WARM_ONLY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY"
 VIDEO_DIT_RESIDENT_OOM_RETRY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY"
 VIDEO_DIT_DECODE_LEND_ENV = "UNSLOTH_VIDEO_DIT_DECODE_LEND"
+VIDEO_OOM_LEAN_RETRY_ENV = "UNSLOTH_VIDEO_OOM_LEAN_RETRY"
+_DENOISER_ATTRS = ("transformer", "transformer_2", "unconditional_transformer")
+# "1": keep denoiser groups resident beside a live CFG-parallel replica too (measured slower: 2x RTX 4060 Ti 16 GB,
+# Wan2.2-TI2V-5B 1280x704x41, 2.69 s/step all streamed vs 2.90 with 9 groups and 3.95 with all 31 resident)
+VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_BESIDE_REPLICA"
 RESIDENT_POLICIES = ("group", "streaming")
 # Single-DiT families measured under the fit (MiniMax-H3 has its own controller, video_minimax_h3_residency).
 RESIDENT_FAMILY_PREFIXES = ("wan", "hunyuanvideo-1.5")
@@ -39,6 +44,7 @@ _COUNTS: dict[str, int] = {
     "groups": 0,
     "cold_skips": 0,
     "oom_retries": 0,
+    "lean_retries": 0,
     "lends": 0,
     "lent_mib": 0,
     "decode_returns": 0,
@@ -72,6 +78,18 @@ def warm_only_enabled() -> bool:
 
 def oom_retry_enabled() -> bool:
     return not _off(VIDEO_DIT_RESIDENT_OOM_RETRY_ENV)
+
+
+def lean_retry_enabled() -> bool:
+    return not _off(VIDEO_OOM_LEAN_RETRY_ENV)
+
+
+# Wan family only (measured on Wan2.2-TI2V-5B); other streamed families keep their own out-of-memory handling.
+LEAN_RETRY_FAMILY_PREFIXES = ("wan",)
+
+
+def lean_retry_applies(family_name: Optional[str]) -> bool:
+    return lean_retry_enabled() and str(family_name or "").startswith(LEAN_RETRY_FAMILY_PREFIXES)
 
 
 def decode_lend_enabled() -> bool:
@@ -270,8 +288,7 @@ def _store_key(key: Any) -> Any:
 
 
 def _key_peaks(key: Any) -> dict:
-    """This process's peaks for ``key``, merged with the persisted store's (other processes' measurements) at every
-    read; the store's own mtime cache keeps that a stat when nothing changed."""
+    """Process peaks for key, merged with the store's (other processes) on read; mtime-cached."""
     peaks = _PEAKS.setdefault(key, {})
     try:
         from .diffusion_measured_peaks import work_peaks
@@ -305,9 +322,8 @@ def measured_extra_mib(key: Any, work: int) -> Optional[int]:
 
 
 def _measured_extra_mib(module: Any, work: int) -> Optional[int]:
-    """The largest recorded peak among completed requests at least as large as ``work``; None when none covers it.
-    A tagged module reads only the peaks of its calibration key (same load AND request mode), which also carries the
-    peaks it recorded itself; the module's own mode-blind table is the fallback for an untagged one."""
+    """Largest peak among completed requests at least as large as work, or None; a tagged module
+    reads only its calibration key (same load and request mode), else its mode-blind table."""
     key = getattr(module, "_unsloth_video_calibration_key", None)
     if key is not None:
         return _covering(_key_peaks(key), work)
@@ -664,14 +680,12 @@ def record_request_peak(pipe: Any, *, logger: Any = None) -> Optional[int]:
             module._unsloth_video_peaks = peaks
         peaks[work] = max(extra, peaks.get(work, 0))
         key = getattr(module, "_unsloth_video_calibration_key", None)
-        # a failed capture absorbed an OOM: this peak is that attempt's, keep it out of the keyed and persisted peaks
-        # a load keyed with CUDA graphs whose graphs no longer run (a poisoned wrapper after a failed capture runs
-        # eager without counting a new failure) records an eager peak a graph-capturing load would undershoot
+        # A failed capture absorbed an OOM: keep its peak out of keyed and persisted peaks; poisoned
+        # graphs make a keyed load record an eager peak that capturing loads undershoot.
         if (
             key is not None
             and _failed_captures() == getattr(module, "_unsloth_video_failed_captures", 0)
-            # a vocoder that fell back to its stored dtype (out of memory, or short of room) ran a pass this key
-            # does not describe: its peak is not the float32 decode's
+            # Vocoder fell back to stored dtype (OOM, no room); not the float32 decode's peak.
             and getattr(module, "_unsloth_video_vocoder_fallbacks", None)
             in (None, _vocoder_fallbacks())
             and _keyed_graphs_live(pipe, key)
@@ -711,6 +725,25 @@ def record_request_peak(pipe: Any, *, logger: Any = None) -> Optional[int]:
         return None
 
 
+def _live_cfg_replica(pipe: Any, module: Any) -> bool:
+    """A CFG-parallel router that still runs the second guidance branch on its replica card."""
+    if (os.environ.get(VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    ):
+        return False
+    router = getattr(module, "__dict__", {}).get("_unsloth_cfg_router")
+    if router is None:
+        try:
+            from .diffusion_multigpu import _CFG_ROUTERS
+            router = _CFG_ROUTERS.get(pipe)
+        except Exception:  # noqa: BLE001 - unweakrefable pipe or no multi-GPU module: no router
+            router = None
+    return router is not None and getattr(router, "disabled_reason", None) is None
+
+
 def fit_for_request(
     pipe: Any,
     *,
@@ -720,9 +753,11 @@ def fit_for_request(
     height: int,
     frames: int,
     logger: Any = None,
+    paired: bool = True,
 ) -> Optional[int]:
     """Re-fit ``pipe.transformer``'s resident set for one request; returns resident MiB or None. Never raises: a
-    failure streams every group again (plain group offload)."""
+    failure streams every group again (plain group offload). ``paired`` = the request can run work on a CFG replica
+    (two guidance branches or a batch split); False keeps the measured fit beside an idle replica."""
     module = getattr(pipe, "transformer", None)
     if module is None or floor_mib is None:
         return None
@@ -776,6 +811,20 @@ def fit_for_request(
                 _COUNTS["measured_fits"] += 1
         reserve = _user_budget_reserve_mib(int(total) >> 20)
         room = max(0, room - reserve)
+        beside_replica = bool(paired) and _live_cfg_replica(pipe, module)
+        if beside_replica:
+            # resident groups beside a live CFG replica leave both cards idle part of every step: stream them all
+            room = 0
+            if logger is not None and not getattr(module, "_unsloth_video_replica_logged", False):
+                try:
+                    module._unsloth_video_replica_logged = True
+                except AttributeError:
+                    pass
+                logger.info(
+                    "video.dit_resident: a CFG-parallel replica runs the second guidance branch; the denoiser streams "
+                    "every group (%s=1 keeps groups resident beside it)",
+                    VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV,
+                )
         top = None
         if not blocks_enabled():
             top = _top_group_mib(module)
@@ -784,7 +833,11 @@ def fit_for_request(
         decode_room = None
         module._unsloth_video_decode_room = None
         pre = pre_decode_extra_mib(module, work) if decode_lend_enabled() else None
-        if pre is not None and not tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ()):
+        if (
+            pre is not None
+            and not beside_replica
+            and not tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+        ):
             lend = max(
                 0,
                 lend_room_mib(
@@ -803,7 +856,11 @@ def fit_for_request(
         over = resident_bytes(module) - (room << 20)
         if over > 0:
             restore = release_resident_groups(
-                pipe, -(-over // (1 << 20)), logger, denoisers_only = True, reason = "a larger request"
+                pipe,
+                -(-over // (1 << 20)),
+                logger,
+                denoisers_only = True,
+                reason = "a live CFG-parallel replica" if beside_replica else "a larger request",
             )
             if restore is not None:
                 released = max(0, current - resident_mib(module))
@@ -926,4 +983,63 @@ def stream_after_oom(pipe: Any, *, logger: Any = None) -> bool:
             logger.warning(
                 "video.dit_resident: could not stream the denoiser after the OOM (%s)", exc
             )
+        return False
+
+
+def restart_pending_peak(pipe: Any) -> None:
+    """Re-baseline pending peaks for a retry, after the failed traceback is dropped and collected. Never raises."""
+    try:
+        import torch
+        for name in _DENOISER_ATTRS:
+            module = getattr(pipe, name, None)
+            pending = (
+                getattr(module, "_unsloth_video_pending", None) if module is not None else None
+            )
+            if pending is not None:
+                work, _start, dev = pending
+                torch.cuda.reset_peak_memory_stats(dev)
+                module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def lean_retry_after_oom(
+    pipe: Any,
+    *,
+    steps_started: int,
+    logger: Any = None,
+) -> bool:
+    """Retry once after an OOM before the first step; the CFG hold alone never justifies it: step 1 runs plain."""
+    if not lean_retry_enabled() or int(steps_started or 0) > 0 or pipe is None:
+        return False
+    try:
+        import gc
+
+        import torch
+
+        from .diffusion_cfg_batch import hold_plain_for_render
+        from .diffusion_offload_prefetch import module_prefetchers, set_request_prefetch_depth
+
+        prefetchers: list = []
+        for name in _DENOISER_ATTRS:
+            prefetchers.extend(module_prefetchers(getattr(pipe, name, None)))
+        deeper = [pf for pf in prefetchers if int(getattr(pf, "depth", 1) or 1) > 1]
+        if not deeper or not set_request_prefetch_depth(deeper, 1):
+            return False
+        levers = ["one group prefetched ahead"]
+        if hold_plain_for_render(pipe, "out of memory before the first step finished", logger):
+            levers.append("CFG branches one call each")
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _COUNTS["lean_retries"] += 1
+        if logger is not None:
+            logger.warning(
+                "video.memory: out of memory before the first denoise step finished; rendering once more with %s",
+                " and ".join(levers),
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 -- the original error is reported instead
+        if logger is not None:
+            logger.warning("video.memory: could not prepare the out-of-memory retry (%s)", exc)
         return False

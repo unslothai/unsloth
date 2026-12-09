@@ -297,6 +297,23 @@ def test_batch_without_encoder_ar_targets_is_finite(model, rows):
     assert float(metrics["encoder_ar_loss"]) == 0.0 and float(metrics["diffusion_loss"]) == 0.0
 
 
+class _ZeroWeight(torch.nn.Module):
+    def forward(self, w):
+        return w * 0
+
+
+def test_encoder_ar_loss_uses_the_fake_quantized_head():
+    m = transformers.DiffusionGemmaForBlockDiffusion.from_pretrained(TINY, dtype = torch.float32)
+    m._unsloth_diffusion_eos_token_id = 1
+    m.train()
+    m.get_output_embeddings().weight_fake_quantizer = _ZeroWeight()
+    batch = _batch(m.config.text_config.vocab_size, m.config.canvas_length)
+    torch.manual_seed(0)
+    _, _, metrics = DIFFUSION_GEMMA_PROFILE.compute_loss(m, batch, _args())
+    expected = torch.log(torch.tensor(float(m.config.text_config.vocab_size)))
+    torch.testing.assert_close(metrics["encoder_ar_loss"], expected)
+
+
 def test_reloaded_adapter_still_refuses_merge(tmp_path):
     from peft import LoraConfig, get_peft_model
 
@@ -367,6 +384,60 @@ def test_self_conditioning_off_skips_the_conditioning_pass(model):
     assert len(calls) == 1
 
 
+def _loss_grads_and_encoder_calls(
+    model,
+    batch,
+    monkeypatch = None,
+    **kw,
+):
+    from unsloth.models import diffusion_gemma_objective as objective
+
+    if monkeypatch is not None:
+        monkeypatch.setattr(objective, "_encoder_has_dropout", lambda encoder: True)
+    calls = []
+    hook = model.model.encoder.register_forward_pre_hook(lambda *a: calls.append(1))
+    try:
+        model.zero_grad(set_to_none = True)
+        torch.manual_seed(0)
+        loss = DIFFUSION_GEMMA_PROFILE.compute_loss(model, batch, _args(**kw))[0]
+        loss.backward()
+    finally:
+        hook.remove()
+        if monkeypatch is not None:
+            monkeypatch.undo()
+    grads = [None if p.grad is None else p.grad.clone() for p in model.parameters()]
+    model.zero_grad(set_to_none = True)
+    return loss.detach(), grads, len(calls)
+
+
+@pytest.mark.parametrize("sc_p", [0.5, 1.0])
+def test_self_conditioning_encodes_the_prefix_once(model, monkeypatch, sc_p):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    loss, grads, calls = _loss_grads_and_encoder_calls(
+        model, batch, diffusion_self_conditioning_p = sc_p
+    )
+    ref_loss, ref_grads, ref_calls = _loss_grads_and_encoder_calls(
+        model, batch, monkeypatch, diffusion_self_conditioning_p = sc_p
+    )
+    assert (calls, ref_calls) == (1, 2)
+    assert torch.equal(loss, ref_loss)
+    for a, b in zip(grads, ref_grads):
+        assert (a is None and b is None) or torch.equal(a, b)
+    assert not model.model.decoder._forward_pre_hooks
+
+
+def test_self_conditioning_with_encoder_dropout_encodes_twice(model):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    attention = [m for m in model.model.encoder.modules() if hasattr(m, "attention_dropout")]
+    try:
+        for m in attention:
+            m.attention_dropout = 0.1
+        assert _loss_grads_and_encoder_calls(model, batch)[2] == 2
+    finally:
+        for m in attention:
+            m.attention_dropout = 0.0
+
+
 def test_full_finetuning_skips_lora():
     from unsloth import FastModel
 
@@ -375,6 +446,19 @@ def test_full_finetuning_skips_lora():
     )
     assert FastModel.get_peft_model(m, r = 4) is m
     assert not any("lora_" in name for name, _ in m.named_parameters())
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "the CPU backend refuses qat_scheme")
+def test_full_finetuning_applies_qat():
+    pytest.importorskip("torchao")
+    from torchao.quantization.qat import FakeQuantizedLinear
+
+    from unsloth import FastModel
+
+    m, _ = FastModel.from_pretrained(
+        TINY, dtype = torch.float32, full_finetuning = True, qat_scheme = "int8-int4"
+    )
+    assert any(isinstance(x, FakeQuantizedLinear) for x in m.modules())
 
 
 def test_caller_config_is_the_one_loaded():

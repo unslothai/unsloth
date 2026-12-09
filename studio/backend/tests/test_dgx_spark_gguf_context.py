@@ -174,13 +174,21 @@ def test_the_unified_preflight_reaches_an_integrated_cuda_soc(monkeypatch):
 
 
 def test_the_apu_message_is_unchanged(monkeypatch):
-    """The AMD wording and its WSL hint are what they were."""
+    """The AMD wording is what it was; the WSL hint shows only on WSL."""
+    import core.inference.llama_cpp as llama_cpp
     from core.inference.llama_cpp import LlamaCppBackend
 
+    monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
     message = LlamaCppBackend._apu_ram_shortfall_message(64 * GIB, 46 * 1024)
 
     assert "unified-memory APU" in message
     assert ".wslconfig" in message
+
+    monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+    message = LlamaCppBackend._apu_ram_shortfall_message(64 * GIB, 46 * 1024)
+
+    assert "unified-memory APU" in message
+    assert ".wslconfig" not in message
 
 
 def test_a_discrete_cuda_host_reaches_no_unified_preflight(monkeypatch):
@@ -219,8 +227,7 @@ def test_the_memory_probe_pays_for_the_classification_up_front(monkeypatch):
 
 
 def test_a_different_mask_is_a_different_question(monkeypatch):
-    """The cache is keyed by the visibility mask, which decides which devices it is
-    about. A cached answer for one mask must not be read as an answer for another."""
+    """Cache is keyed by the visibility mask: one mask's answer must not be read as another's."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
@@ -274,10 +281,12 @@ def test_repricing_keeps_the_soc_wording(monkeypatch):
     assert ".wslconfig" not in backend._last_load_warning
 
 
-def test_repricing_still_says_apu_for_an_apu():
-    """The AMD path keeps the wording and the WSL hint it has always had."""
+def test_repricing_still_says_apu_for_an_apu(monkeypatch):
+    """The AMD path keeps the wording and, on WSL, the WSL hint it has always had."""
+    import core.inference.llama_cpp as llama_cpp
     from core.inference.llama_cpp import LlamaCppBackend
 
+    monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     original = LlamaCppBackend._apu_ram_shortfall_message(64 * GIB, 46 * 1024)
     backend._last_load_warning = original
@@ -362,8 +371,7 @@ def test_an_unconstrained_row_keeps_its_total(monkeypatch):
 
 
 def test_the_preflight_needs_every_credited_device_to_share_the_pool(monkeypatch):
-    """The guard charges the whole model to system RAM, so every credited device must share the
-    pool, or a mixed selection looks oversized."""
+    """Credited devices must share one RAM pool: the guard charges the whole model to it."""
     import sys as _sys
 
     from core.inference.llama_cpp import LlamaCppBackend

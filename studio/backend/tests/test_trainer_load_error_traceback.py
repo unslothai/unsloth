@@ -80,6 +80,7 @@ def test_model_load_error_is_logged_with_its_traceback(monkeypatch, error):
     monkeypatch.setattr(trainer_module, "hf_env_offline", lambda: False)
     trainer = object.__new__(UnslothTrainer)
     trainer.model = trainer.tokenizer = trainer.trainer = None
+    trainer.gguf_file = None
     progress_errors = []
     trainer._update_progress = (
         lambda **kw: progress_errors.append(kw["error"]) if kw.get("error") else None
@@ -93,5 +94,4 @@ def test_model_load_error_is_logged_with_its_traceback(monkeypatch, error):
     assert kwargs.get("exc_info") is True
     # Logged inside the handler, so exc_info=True resolves to the load's own exception.
     assert active is error
-    # The UI still gets the short message, not the traceback.
     assert progress_errors[-1] == str(error)

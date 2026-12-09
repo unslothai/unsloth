@@ -854,6 +854,7 @@ const ReasoningGroupBlock = ({
     (message) => (foldLead ? foldEnd(message.parts, endIndex) - 1 : endIndex),
     [foldLead, endIndex],
   );
+  const hidesToolCalls = !isOpen && foldedToolCount > 0;
   // The answer follows this block directly, with nothing folded in between.
   const closesTrace = useMessageMemo(
     (message) =>
@@ -868,16 +869,19 @@ const ReasoningGroupBlock = ({
   }, [foldLead, isOpen, roundKey]);
   useLayoutEffect(() => () => clearReasoningRound(roundKey), [roundKey]);
 
-  // Detach from bottom on a manual open, or the viewport pins the bottom and shoves the header up.
   const detachFromBottom = useDetachThreadFromBottom();
+  const messageRunning = useAuiState(
+    ({ message }) => message.status?.type === "running",
+  );
+  const detachIfComplete = useCallback(() => {
+    if (!messageRunning) detachFromBottom();
+  }, [detachFromBottom, messageRunning]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      if (open) {
-        detachFromBottom();
-      }
+      if (open) detachIfComplete();
       setOverride(open);
     },
-    [detachFromBottom],
+    [detachIfComplete],
   );
 
   return (
@@ -888,6 +892,8 @@ const ReasoningGroupBlock = ({
       >
         <ReasoningTrigger
           className="min-w-0"
+          data-chat-part-start={hidesToolCalls ? endIndex + 1 : undefined}
+          data-chat-part-end={hidesToolCalls ? copyEndIndex : undefined}
           active={isReasoningStreaming}
           duration={persistedDuration ?? duration}
           foldedToolCount={isOpen ? 0 : foldedToolCount}
@@ -899,7 +905,7 @@ const ReasoningGroupBlock = ({
                 label={tailExpanded ? "Collapse thinking" : "Expand thinking"}
                 aria-expanded={tailExpanded}
                 onClick={() => {
-                  if (!tailExpanded) detachFromBottom();
+                  if (!tailExpanded) detachIfComplete();
                   setTailExpanded(!tailExpanded);
                 }}
               >

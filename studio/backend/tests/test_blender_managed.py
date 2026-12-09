@@ -248,7 +248,7 @@ def test_a_shared_primary_group_is_not_private(monkeypatch):
     me = pwd.getpwuid(os.getuid())
     service._private_group.cache_clear()
     monkeypatch.setattr(grp, "getgrgid", lambda gid: types.SimpleNamespace(gr_mem = []))
-    monkeypatch.setattr(pwd, "getpwall", lambda: [me, types.SimpleNamespace(pw_gid = 20, pw_uid = 501)])
+    monkeypatch.setattr(pwd, "getpwall", lambda: [me, types.SimpleNamespace(pw_gid = 20, pw_uid = me.pw_uid + 1)])
     try:
         assert service._private_group(20) is False  # another user's primary group too (macOS staff)
         assert service._private_group(999999) is True
