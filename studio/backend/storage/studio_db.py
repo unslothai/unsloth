@@ -5628,6 +5628,11 @@ def fork_chat_thread(
             "FROM chat_thread_summaries WHERE thread_id = ?",
             (new_thread_id, source_thread_id),
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) "
+            "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
+            ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
+        )
         for row in ancestry:
             _replace_chat_attachment_inventory(
                 conn,
