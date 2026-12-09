@@ -7601,7 +7601,7 @@ const ComposerToolsMenu: FC<{
         <button
           type="button"
           aria-label="Tools and attachments"
-          data-pill-label="Add files and more"
+          title={plusOpen || hintShown ? undefined : "Add files and more"}
           ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
