@@ -150,6 +150,44 @@ def test_download_size_bound_covers_mtp_folder_entries(monkeypatch, tmp_path):
     assert _download_pick(monkeypatch, LISTING, near_path = str(weight), sizes = sizes) == MTP_Q4
 
 
+def test_size_bound_holds_for_a_qwen4_weight_in_a_neutral_repo(monkeypatch, tmp_path):
+    import huggingface_hub
+    from core.inference.llama_cpp import LlamaCppBackend
+    import core.inference.llama_cpp as llama_cpp_module
+
+    repo = "org/custom-GGUF"
+    weight = tmp_path / WEIGHT
+    weight.write_bytes(b"x" * 4_000)
+    siblings = [
+        SimpleNamespace(rfilename = WEIGHT, size = 4_000),
+        SimpleNamespace(rfilename = MTP_Q8, size = 40_000),
+        SimpleNamespace(rfilename = MTP_Q4, size = 500),
+    ]
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: {"supports_dflash": True}),
+    )
+    monkeypatch.setattr(
+        llama_cpp_module, "_companion_snapshot_sibling", lambda near_path, pick: None
+    )
+    monkeypatch.setattr(
+        huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
+    )
+    picked = {}
+
+    def _fake_companion(*, pick, **_kw):
+        picked["name"] = pick(LISTING)
+        return None
+
+    b = LlamaCppBackend()
+    b._download_companion_gguf = _fake_companion
+    b._download_dflash(hf_repo = repo, near_path = str(weight), binary = "/fake/llama-server")
+    # The oversized Q8_0 sidecar is bounded out, as in a Qwen4-named repo.
+    assert picked.get("name") == MTP_Q4
+
+
 def test_remote_sizes_include_mtp_folder_sidecars(monkeypatch):
     import huggingface_hub
     from core.inference.llama_cpp import LlamaCppBackend
@@ -470,7 +508,9 @@ def test_non_qwen4_launch_pick_ignores_mtp_folder(monkeypatch, repo, weight, ste
 
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
-def test_non_qwen4_remote_sizes_stay_root_only(monkeypatch, repo, weight, stem):
+def test_non_qwen4_remote_sizes_list_mtp_folder_but_launch_ignores_it(
+    monkeypatch, repo, weight, stem
+):
     import huggingface_hub
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -481,7 +521,11 @@ def test_non_qwen4_remote_sizes_stay_root_only(monkeypatch, repo, weight, stem):
     monkeypatch.setattr(
         huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
     )
-    assert LlamaCppBackend._remote_root_gguf_sizes(repo) == {weight: 10}
+    # Sizes are a lookup; the non-Qwen4 launch pick still ignores MTP/ (test_non_qwen4_launch_pick_ignores_mtp_folder).
+    assert LlamaCppBackend._remote_root_gguf_sizes(repo) == {
+        weight: 10,
+        f"MTP/dflash-{stem}-Q8_0.gguf": 20,
+    }
 
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)

@@ -26496,8 +26496,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _remote_root_gguf_sizes(hf_repo: str, hf_token: Optional[str] = None) -> dict[str, int]:
-        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus, for a Qwen4 repo, MTP/ DFlash sidecars."""
-        qwen4 = _is_qwen4_family([hf_repo])
+        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus every MTP/ DFlash sidecar: a lookup only, so it must not decide the family (a Qwen4 weight in a neutrally named repo would lose its bound); the caller's pick does."""
         try:
             from huggingface_hub import model_info
             info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
@@ -26505,7 +26504,7 @@ class LlamaCppBackend:
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
                 if isinstance(name := getattr(sibling, "rfilename", None), str)
-                and ("/" not in name or _is_dflash_sidecar_path(name, qwen4))
+                and ("/" not in name or _is_dflash_sidecar_path(name, qwen4 = True))
             }
         except Exception as exc:
             logger.debug("Could not size the DFlash candidates for %s: %s", hf_repo, exc)
