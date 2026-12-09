@@ -5,7 +5,7 @@
 
 import re
 
-from .cells import wrapped_messages
+from .cells import typed_csv_columns, wrapped_messages
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -161,24 +161,32 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """One column of non-blank strings: raw text, whatever the column is called (prepare_raw_text_dataset renames it)."""
+    """Detect one text column with at least one non-blank string in the sample."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
-    rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
-    if not rows:
-        return False
-    return all(_is_single_string_row(row) for row in rows)
-
-
-def _is_single_string_row(row) -> bool:
-    if not isinstance(row, dict) or len(row) != 1:
-        return False
-    value = next(iter(row.values()))
-    if not isinstance(value, str) or not value.strip() or _is_image_value(value):
-        return False
-    # A column of media paths still needs its other roles mapped.
-    return not value.strip().lower().endswith(_AUDIO_EXTENSIONS) and not _is_video_value(value)
+    has_text = False
+    for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
+        if not isinstance(row, dict) or len(row) != 1:
+            return False
+        value = next(iter(row.values()))
+        if value is not None and not isinstance(value, str):
+            return False
+        text = value.strip() if value is not None else ""
+        if not text:
+            # CSV features identify numeric columns that the loader exposes as strings.
+            if typed_csv_columns(dataset):
+                return False
+            continue
+        # A column of media paths still needs its other roles mapped.
+        if (
+            _is_image_value(value)
+            or text.lower().endswith(_AUDIO_EXTENSIONS)
+            or _is_video_value(value)
+        ):
+            return False
+        has_text = True
+    return has_text
 
 
 def detect_dataset_format(dataset):
