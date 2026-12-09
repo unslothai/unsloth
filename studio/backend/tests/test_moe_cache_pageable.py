@@ -109,12 +109,10 @@ def test_rocm_keeps_the_mapped_cache_off_switch(tmp_path, _moe_cache_host, monke
 def test_cuda_pageable_mapped_experts_need_the_prompt_reuse_build(
     tmp_path, _moe_cache_host, monkeypatch, cause, reuse
 ):
-    import utils.llama_cpp_freshness as freshness
-
     _refuse_pin(monkeypatch)
     _reuse_build(monkeypatch, reuse)
-    marker = {"toolkit_line": "12.4" if cause == "toolkit_12_4" else "13.1"}
-    monkeypatch.setattr(freshness, "read_install_marker", lambda *a, **k: marker)
+    toolkit = (12, 4) if cause == "toolkit_12_4" else (13, 1)
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: toolkit)
     if cause == "device_lookup_off":
         monkeypatch.setenv("LLAMA_MOE_CACHE_DEVICE", "0")
     if cause == "materialize_off":
@@ -125,13 +123,11 @@ def test_cuda_pageable_mapped_experts_need_the_prompt_reuse_build(
 
 
 def test_the_cuda_pageable_truth_table(monkeypatch):
-    import utils.llama_cpp_freshness as freshness
-
     pageable = LlamaCppBackend._cuda_mapped_experts_stay_pageable
     for name in lc._MOE_CACHE_MAPPING_ENVS:
         monkeypatch.delenv(name, raising = False)
-    marker = {}
-    monkeypatch.setattr(freshness, "read_install_marker", lambda *a, **k: marker)
+    toolkit = [None]
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: toolkit[0])
     # llama.cpp copies the mapped experts into host memory when they plus max(2 GiB, 1/16) fit.
     assert not pageable("/x", 14 * GIB, 17 * GIB)
     assert pageable("/x", 14 * GIB, 15 * GIB)
@@ -139,10 +135,10 @@ def test_the_cuda_pageable_truth_table(monkeypatch):
     assert not pageable("/x", 48 * GIB, 52 * GIB)
     assert not pageable("/x", 14 * GIB, None)
     assert not pageable("/x", 0, 1 * GIB)
-    for line, expected in (("12.4", True), ("12.8", False), ("13.3", False), ("", False)):
-        marker["toolkit_line"] = line
-        assert pageable("/x", 14 * GIB, 64 * GIB) is expected, line
-    marker.clear()
+    for found, expected in (((12, 4), True), ((12, 8), False), ((13, 3), False), (None, False)):
+        toolkit[0] = found
+        assert pageable("/x", 14 * GIB, 64 * GIB) is expected, found
+    toolkit[0] = None
     assert pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_DEVICE": "0"})
     assert pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_MATERIALIZE": "0"})
     assert not pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_DEVICE": "1"})
@@ -204,3 +200,17 @@ def test_an_explicit_moe_cache_on_rocm_is_kept_on_an_older_build(
     _reuse_build(monkeypatch, False)
     _backend, cmd = _spilled_qwen4(tmp_path, extra_args = ["--moe-cache-mib", "4096"])
     assert _flag(cmd, "--moe-cache-mib") == "4096", cmd
+
+
+def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
+    # Prebuilt markers record only the runtime line (cuda12 / cuda13), not the toolkit minor.
+    for name, payload, expected in (
+        ("libggml-cuda.so", b"Cuda compilation tools, release 12.4, V12.4.131", (12, 4)),
+        ("ggml-cuda.dll", b"Cuda compilation tools, release 13.3, V.33", (13, 3)),
+        ("libggml-cuda.so", b"no stamp here", None),
+    ):
+        lib_dir = tmp_path / f"{name}-{expected}"
+        lib_dir.mkdir()
+        (lib_dir / name).write_bytes(b"\x00junk" + payload + b"\x00junk")
+        assert lc._ggml_cuda_toolkit(lib_dir) == expected, name
+    assert lc._ggml_cuda_toolkit(tmp_path / "missing") is None

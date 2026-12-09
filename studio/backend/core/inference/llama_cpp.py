@@ -6276,6 +6276,40 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+# nvcc stamps every fatbin it builds with this line, prebuilt or source build alike.
+_CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
+
+
+@functools.lru_cache(maxsize = 16)
+def _lib_cuda_toolkit(path: str, _mtime_ns: int, _size: int) -> Optional[tuple[int, int]]:
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
+            match = _CUDA_TOOLKIT_STAMP_RE.search(data)
+            return (int(match.group(1)), int(match.group(2))) if match else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
+    """CUDA toolkit (major, minor) the ggml CUDA library beside llama-server was built with; None if unknown."""
+    for pattern in _GGML_GPU_LIB_GLOBS["cuda"]:
+        try:
+            candidates = sorted(lib_dir.glob(pattern))
+        except OSError:
+            continue
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+                st = resolved.stat()
+            except OSError:
+                continue
+            if resolved.is_file():
+                found = _lib_cuda_toolkit(str(resolved), st.st_mtime_ns, st.st_size)
+                if found is not None:
+                    return found
+    return None
+
+
 def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
     """Whether the ggml CUDA / HIP library beside llama-server has the quantized banded kernel; fails closed."""
     return _lib_dir_matches(
@@ -21995,16 +22029,14 @@ class LlamaCppBackend:
             if match and int(match.group(0)) == 0:
                 return True
         try:
-            from utils.llama_cpp_freshness import read_install_marker
-
-            marker = (
-                read_install_marker(binary or LlamaCppBackend._find_llama_server_binary()) or {}
+            toolkit = _ggml_cuda_toolkit(
+                _llama_lib_dir(binary or LlamaCppBackend._find_llama_server_binary())
             )
-            match = re.match(r"(\d+)\.(\d+)", str(marker.get("toolkit_line") or ""))
-            if match and (int(match.group(1)), int(match.group(2))) < _CUDA_BATCH_COPY_TOOLKIT:
-                return True
         except Exception as e:  # noqa: BLE001 -- unknown toolkit: judge RAM alone
             logger.debug(f"CUDA toolkit probe failed: {e}")
+            toolkit = None
+        if toolkit is not None and toolkit < _CUDA_BATCH_COPY_TOOLKIT:
+            return True
         need = max(0, int(host_expert_bytes or 0))
         if not need or avail_bytes is None:
             return False
