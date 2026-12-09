@@ -74,7 +74,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, List, Tuple
+from typing import Callable, Iterable, List, Tuple
 import hashlib
 import json
 import threading
@@ -2936,7 +2936,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
         strata_files = [
             f
             for f in _iter_strata_files(p)
-            if _is_main_strata_filename(f.name) and _strata_local_pack_ready(f, search_root = p)
+            if _is_main_strata_filename(f.name) and _strata_local_pack_ready(f)
         ]
         if strata_files:
             strata_files.sort(key = lambda f: (-f.stat().st_size, f.name))
@@ -3372,14 +3372,6 @@ def list_gguf_variants(
             continue
         main_files.append((fname, _qualified_variant_name(fname, label), size))
 
-    from hub.utils.gguf import strata_variant_keys
-
-    gguf_keys = {q for name, q, _s in main_files if not _is_strata_filename(name)}
-    strata_keys = strata_variant_keys(
-        (name for name, _q, _s in main_files), existing_keys = gguf_keys
-    )
-    if strata_keys:
-        main_files = [(name, strata_keys.get(name, q), size) for name, q, size in main_files]
     for quant, (first_file, total_size) in _group_gguf_variant_files(main_files).items():
         variants.append(
             GgufVariantInfo(
@@ -3474,14 +3466,6 @@ def list_local_gguf_variants(
         rel = f.relative_to(p).as_posix()
         main_files.append((rel, _gguf_variant_key(rel), size))
 
-    from hub.utils.gguf import strata_variant_keys
-
-    gguf_keys = {q for name, q, _s in main_files if not _is_strata_filename(name)}
-    strata_keys = strata_variant_keys(
-        (name for name, _q, _s in main_files), existing_keys = gguf_keys
-    )
-    if strata_keys:
-        main_files = [(name, strata_keys.get(name, q), size) for name, q, size in main_files]
     variants = [
         GgufVariantInfo(
             filename = first_file,
@@ -3594,7 +3578,7 @@ def _find_local_gguf_by_variant(
             owned.append(f)
     for f in _iter_strata_files(p, recursive = True):
         rel = f.relative_to(p).as_posix()
-        if not _is_main_strata_filename(rel) or not _strata_local_pack_ready(f, search_root = p):
+        if not _is_main_strata_filename(rel) or not _strata_local_pack_ready(f):
             continue
         label = _extract_strata_variant_label(rel)
         vkey = _gguf_variant_key(rel)
@@ -3628,23 +3612,16 @@ def _find_local_gguf_by_variant(
     return None
 
 
+def _strata_pack_preference(name: str) -> tuple[int, str]:
+    lower = name.lower()
+    rank = next((i for i, pack in enumerate(("balanced", "compact", "ultra")) if pack in lower), 3)
+    return rank, name
+
+
 def _pick_best_strata(files: Iterable[str]) -> Optional[str]:
-    candidates = [f for f in files if _is_main_strata_filename(f)]
-    if not candidates:
-        return None
-    candidates.sort(
-        key = lambda name: (
-            0
-            if "balanced" in name.lower()
-            else 1
-            if "compact" in name.lower()
-            else 2
-            if "ultra" in name.lower()
-            else 3,
-            name,
-        )
+    return min(
+        (f for f in files if _is_main_strata_filename(f)), key = _strata_pack_preference, default = None
     )
-    return candidates[0]
 
 
 def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
@@ -3674,59 +3651,19 @@ def _is_nonempty_file(path: Path) -> bool:
         return False
 
 
-def _strata_requires_ple_table(path: Path) -> bool:
-    return "qwen4" in path.name.lower()
-
-
-def _strata_local_companions_complete(
-    found_path: Path, *, search_root: Optional[Path] = None
-) -> bool:
-    from hub.utils.gguf_plan import (
-        _strata_companion_prefix,
-        _strata_main_prefix,
-        strata_family_match,
-    )
-
-    target_prefix = _strata_main_prefix(found_path.name)
-    dirs_to_check: list[Path] = [found_path.parent]
-    if search_root is not None and search_root.is_dir() and search_root != found_path.parent:
-        dirs_to_check.append(search_root)
-    elif found_path.parent.parent != found_path.parent:
-        dirs_to_check.append(found_path.parent.parent)
-
-    has_ple = False
-    for idx, directory in enumerate(dirs_to_check):
-        try:
-            entries = list(directory.iterdir())
-        except OSError:
-            if idx == 0:
-                return False
-            continue
-        for entry in entries:
-            if not entry.is_file():
-                continue
-            is_ple = _is_ple_table_filename(entry.name)
-            is_side = _is_strata_companion_filename(entry.name)
-            if not (is_ple or is_side):
-                continue
-            if strata_family_match(target_prefix, _strata_companion_prefix(entry.name)) < 0:
-                continue
-            try:
-                if entry.stat().st_size <= 0:
-                    return False
-            except OSError:
-                return False
-            if is_ple:
-                has_ple = True
-    if _strata_requires_ple_table(found_path) and not has_ple:
+def _strata_local_pack_ready(path: Path) -> bool:
+    """A Qwen4 pack launches only with its PLE table beside it (Strata's qwen4_family.PLE_FILES)."""
+    if not _is_nonempty_file(path):
         return False
-    return True
-
-
-def _strata_local_pack_ready(path: Path, *, search_root: Optional[Path] = None) -> bool:
-    return _is_nonempty_file(path) and _strata_local_companions_complete(
-        path, search_root = search_root
-    )
+    if "qwen4" not in path.name.lower():
+        return True
+    try:
+        return any(
+            _is_ple_table_filename(entry.name) and _is_nonempty_file(entry)
+            for entry in path.parent.iterdir()
+        )
+    except OSError:
+        return False
 
 
 def _strata_snapshot_expected_files_ready(snap: Path, expected_files) -> bool:
@@ -3779,32 +3716,20 @@ def _cached_strata_for_load(
     if verify_sizes and not hf_env_offline() and remote_plan is None and manifest_expected is None:
         return None
 
+    expected = (
+        remote_plan.expected_files if remote_plan is not None else None
+    ) or manifest_expected
     for snap in _iter_hf_cache_snapshots(repo_id):
-        found = _find_local_gguf_by_variant(str(snap), variant)
-        if not found or not _is_main_strata_filename(found):
-            strata_rels = [
-                f.relative_to(snap).as_posix()
-                for f in _iter_strata_files(snap, recursive = True)
-                if _is_main_strata_filename(f.name)
-            ]
-            matched_rels = _strata_files_for_variant(strata_rels, variant)
-            found = str(snap / matched_rels[0]) if matched_rels else None
-        if not found or not _is_main_strata_filename(found):
+        matched = _strata_files_for_variant(_main_strata_rel_files(snap), variant)
+        if not matched:
             continue
-        found_path = Path(found)
-        if remote_plan is not None and remote_plan.expected_files:
-            if not _strata_snapshot_expected_files_ready(snap, remote_plan.expected_files):
-                continue
-            return found
-        if manifest_expected is not None:
-            if not _strata_snapshot_expected_files_ready(snap, manifest_expected):
-                continue
-            return found
-        if not _is_nonempty_file(found_path):
-            continue
-        if not _strata_local_companions_complete(found_path, search_root = snap):
-            continue
-        return found
+        found = snap / matched[0]
+        if (
+            _strata_snapshot_expected_files_ready(snap, expected)
+            if expected
+            else _strata_local_pack_ready(found)
+        ):
+            return str(found)
     return None
 
 
@@ -4000,8 +3925,7 @@ def _refused_repo_cached_gguf(
             return strata_file, gguf_variant
         return None
     # Auto: preferred variant first, falling through incomplete ones, across every snapshot.
-    cached_gguf_rel_files = sorted(_hf_cache_main_gguf_files(repo_id, every_snapshot = True))
-    remaining = list(cached_gguf_rel_files)
+    remaining = sorted(_hf_cache_main_gguf_files(repo_id, every_snapshot = True))
     while remaining:
         from hub.utils.gguf import default_gguf_scope
 
@@ -4025,28 +3949,10 @@ def _refused_repo_cached_gguf(
             if f != best
             and not (label and _qualified_variant_name(f, _extract_quant_label(f)) == variant)
         ]
-    remaining_strata = sorted(_hf_cache_main_strata_files(repo_id))
-    from hub.utils.gguf import strata_variant_keys
-
-    cached_gguf_keys = {
-        _qualified_variant_name(f, _extract_quant_label(f))
-        for f in cached_gguf_rel_files
-        if _extract_quant_label(f)
-    }
-    strata_key_map = strata_variant_keys(remaining_strata, existing_keys = cached_gguf_keys)
-    while remaining_strata:
-        best_strata = _pick_best_strata(remaining_strata)
-        if not best_strata:
-            break
-        variant = strata_key_map.get(best_strata) or _gguf_variant_key(best_strata)
-        strata_file = _cached_strata_for_load(repo_id, variant)
-        if strata_file:
+    for pack in sorted(_hf_cache_main_strata_files(repo_id), key = _strata_pack_preference):
+        variant = _gguf_variant_key(pack)
+        if strata_file := _cached_strata_for_load(repo_id, variant):
             return strata_file, variant
-        remaining_strata = [
-            f
-            for f in remaining_strata
-            if f != best_strata and (strata_key_map.get(f) or _gguf_variant_key(f)) != variant
-        ]
     return None
 
 
@@ -5133,31 +5039,11 @@ class ModelConfig:
                     )
 
                 if _is_strata_filename(gguf_file):
-                    from hub.utils.gguf_plan import (
-                        _strata_companion_prefix,
-                        _strata_main_prefix,
-                        strata_family_match,
+                    # Strata reads the Vision sidecar beside the pack.
+                    gguf_is_vision = gguf_is_vision or any(
+                        _is_strata_vision_filename(cand.name) and _is_nonempty_file(cand)
+                        for cand in _iter_strata_files(Path(gguf_file).parent)
                     )
-
-                    target_prefix = _strata_main_prefix(gguf_file)
-                    for vroot in gguf_companion_roots or (str(gguf_dir),):
-                        vdir = Path(vroot)
-                        if not vdir.is_dir():
-                            continue
-                        for cand in _iter_strata_files(vdir, recursive = False):
-                            if not _is_strata_vision_filename(cand.name):
-                                continue
-                            cand_prefix = _strata_companion_prefix(cand.name)
-                            if strata_family_match(target_prefix, cand_prefix) < 0:
-                                continue
-                            try:
-                                if cand.stat().st_size > 0:
-                                    gguf_is_vision = True
-                                    break
-                            except OSError:
-                                continue
-                        if gguf_is_vision:
-                            break
                     mmproj_file = None
                 else:
                     mmproj_file = next(
@@ -5289,36 +5175,20 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
-                # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
-                if not _is_strata_filename(gguf_filename):
+                is_strata_remote = _is_strata_filename(gguf_filename)
+                if not is_strata_remote:
+                    # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
                     audio_cpp_config = cls._from_audio_cpp_identifier(
                         identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
                     )
                     if audio_cpp_config is not None:
                         return audio_cpp_config
+                    if require_llama_server:
+                        _require_llama_server_for_remote_gguf()
+
                 # list_gguf_variants() detects vision & resolves the variant
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
                 variant = gguf_variant
-                is_strata_remote = _is_strata_filename(gguf_filename)
-                if variant and not is_strata_remote:
-                    gguf_claimed = any(
-                        not _is_strata_filename(v.filename)
-                        and v.quant.casefold() == variant.casefold()
-                        for v in variants
-                    )
-                    if not gguf_claimed:
-                        strata_claimed = any(
-                            _is_strata_filename(v.filename)
-                            and v.quant.casefold() == variant.casefold()
-                            for v in variants
-                        )
-                        if strata_claimed or _strata_files_for_variant(
-                            (v.filename for v in variants if _is_strata_filename(v.filename)),
-                            variant,
-                        ):
-                            is_strata_remote = True
-                if require_llama_server and not is_strata_remote:
-                    _require_llama_server_for_remote_gguf()
                 verified_file: Optional[str] = None
                 if variant:
                     from core.inference.llama_cpp import (
@@ -5360,10 +5230,8 @@ class ModelConfig:
                                 )
                 if not variant:  # auto-select best quant/pack
                     if is_strata_remote:
-                        best = _pick_best_strata([v.filename for v in variants]) or gguf_filename
-                        variant = next(
-                            (v.quant for v in variants if v.filename == best),
-                            _gguf_variant_key(best),
+                        variant = _gguf_variant_key(
+                            _pick_best_strata(v.filename for v in variants) or gguf_filename
                         )
                         verified_file = _cached_strata_for_load(
                             identifier, variant, verify_sizes = True, hf_token = hf_token
@@ -5406,54 +5274,6 @@ class ModelConfig:
                     )
                     if sizes:
                         verified_gguf = (identifier, variant, verified_file, sizes)
-
-                if is_strata_remote:
-                    selected_strata_path = None
-                    if variant:
-                        for v in variants:
-                            if v.quant.casefold() == variant.casefold() and _is_strata_filename(
-                                v.filename
-                            ):
-                                selected_strata_path = v.filename
-                                break
-                        if selected_strata_path is None:
-                            matched_paths = _strata_files_for_variant(
-                                (v.filename for v in variants), variant
-                            )
-                            if matched_paths:
-                                selected_strata_path = matched_paths[0]
-                    if selected_strata_path:
-                        try:
-                            from hub.utils.gguf_plan import _strata_companion_files
-
-                            info = _hub_model_info_slow_link(
-                                identifier, hf_token, files_metadata = False
-                            )
-                            companions = _strata_companion_files(
-                                list(getattr(info, "siblings", None) or ()),
-                                selected_strata_path,
-                            )
-                            has_vision = any(
-                                _is_strata_vision_filename(ef.path) for ef in companions
-                            )
-                        except Exception:
-                            pass
-
-                if (
-                    not is_strata_remote
-                    and has_vision
-                    and any(_is_strata_filename(v.filename) for v in variants)
-                ):
-                    # In a mixed GGUF+Strata repo, *-Vision.strata must not flag a text-only GGUF as vision.
-                    try:
-                        info = _hub_model_info_slow_link(identifier, hf_token, files_metadata = False)
-                        has_vision = any(
-                            getattr(s, "rfilename", "").lower().endswith(".gguf")
-                            and _is_mmproj(getattr(s, "rfilename", ""))
-                            for s in (getattr(info, "siblings", None) or ())
-                        )
-                    except Exception:
-                        pass
 
                 # A projector hand-added beside the cached weight (#9286).
                 local_mmproj: Optional[str] = None

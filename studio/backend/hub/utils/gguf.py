@@ -271,34 +271,19 @@ def iter_gguf_files(directory: Path, recursive: bool = False):
             continue
 
 
-def iter_strata_files(directory: Path, recursive: bool = False):
+def iter_strata_files(directory: Path):
+    """Every .strata file under *directory*, bounded like the GGUF walk."""
     if not directory.is_dir():
         return
-    if recursive:
-        seen = 0
-        for dirpath, dirnames, filenames in os.walk(directory, onerror = lambda _e: None):
-            for name in filenames:
-                if is_strata_filename(name):
-                    path = Path(dirpath) / name
-                    if is_appledouble_metadata(path):
-                        continue
-                    yield path
-            seen += len(dirnames) + len(filenames)
-            if seen > _MAX_LOCAL_SCAN_ENTRIES:
-                return
-        return
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return
-    for file in entries:
-        try:
-            if file.is_file() and is_strata_filename(file.name):
-                if is_appledouble_metadata(file):
-                    continue
-                yield file
-        except OSError:
-            continue
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(directory, onerror = lambda _e: None):
+        for name in filenames:
+            path = Path(dirpath) / name
+            if is_strata_filename(name) and not is_appledouble_metadata(path):
+                yield path
+        seen += len(dirnames) + len(filenames)
+        if seen > _MAX_LOCAL_SCAN_ENTRIES:
+            return
 
 
 def pick_best_gguf(filenames: list[str]) -> Optional[str]:
@@ -1099,33 +1084,6 @@ def _apply_gguf_display_labels(
             variant.display_label = f"{variant.quant} · {root_label}"
 
 
-def strata_variant_keys(
-    filenames: Iterable[str], *, existing_keys: Optional[Iterable[str]] = None
-) -> dict[str, str]:
-    """Return path -> variant key for main .strata files, qualifying keys when labels collide with another Strata family or a GGUF variant."""
-    paths = [path for path in filenames if is_main_strata_filename(path)]
-    if not paths:
-        return {}
-    reserved = {str(k).casefold() for k in (existing_keys or ()) if k}
-    by_key: dict[str, set[str]] = {}
-    base_keys: dict[str, str] = {}
-    for path in paths:
-        key = gguf_variant_key(path)
-        base_keys[path] = key
-        by_key.setdefault(key.casefold(), set()).add(gguf_variant_family(path).casefold())
-    result: dict[str, str] = {}
-    for path in paths:
-        base_cf = base_keys[path].casefold()
-        if base_cf in reserved:
-            result[path] = path
-        elif len(by_key[base_cf]) > 1:
-            fam = gguf_variant_family(path)
-            result[path] = path if fam.casefold() in reserved else fam
-        else:
-            result[path] = base_keys[path]
-    return result
-
-
 def group_gguf_variant_files(
     entries, keys: Optional[dict[str, str]] = None
 ) -> dict[str, tuple[str, int]]:
@@ -1627,15 +1585,9 @@ def list_gguf_variants(
             continue
         main_files.append((filename, int(getattr(sibling, "size", 0) or 0)))
 
-    gguf_keys = {
-        gguf_variant_key(path) for path, _size in main_files if not is_strata_filename(path)
-    }
-    strata_keys = strata_variant_keys((path for path, _size in main_files), existing_keys = gguf_keys)
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
-        for quant, (filename, size) in group_gguf_variant_files(
-            main_files, strata_keys or None
-        ).items()
+        for quant, (filename, size) in group_gguf_variant_files(main_files).items()
     ]
 
     variants.sort(key = lambda variant: -variant.size_bytes)
@@ -1727,7 +1679,7 @@ def list_local_gguf_variants(
             continue
         main_files.append((rel, size))
 
-    for file in sorted(iter_strata_files(root, recursive = True)):
+    for file in sorted(iter_strata_files(root)):
         if require_existing_files and not _is_existing_file(file):
             continue
         if is_strata_vision_filename(file.name):
@@ -1759,14 +1711,6 @@ def list_local_gguf_variants(
         )
         else gguf_variant_keys_by_checkpoint(rel for rel, _size in main_files)
     )
-    gguf_keys = {
-        (keys or {}).get(rel) or gguf_variant_key(rel)
-        for rel, _size in main_files
-        if not is_strata_filename(rel)
-    }
-    strata_keys = strata_variant_keys((rel for rel, _size in main_files), existing_keys = gguf_keys)
-    if strata_keys:
-        keys = {**(keys or {}), **strata_keys}
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
         for quant, (filename, size) in group_gguf_variant_files(main_files, keys).items()
