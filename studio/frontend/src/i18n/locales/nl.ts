@@ -1196,6 +1196,10 @@ export const nl = {
       audio: "Audio",
       tasks: "Gepland",
       translate: "Vertalen",
+      imagesDescription: "Afbeeldingen genereren",
+      videoDescription: "Video's genereren",
+      audioDescription: "Audio genereren",
+      exportDescription: "Modellen exporteren",
       trainChecking:
         "Deze computer controleren op ondersteuning voor training...",
       videoChecking: "Deze computer controleren op ondersteuning voor video...",
@@ -3738,6 +3742,7 @@ export const nl = {
         mcp: "MCP",
         skills: "Skills",
         memory: "Geheugen",
+        enhancePrompt: "Prompt verbeteren",
         savedPrompts: "Opgeslagen prompts",
         compareChat: "Chat vergelijken",
         exportChat: "Chat exporteren",
