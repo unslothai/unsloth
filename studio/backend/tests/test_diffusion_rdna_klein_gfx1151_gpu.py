@@ -6,6 +6,7 @@ probe once, on its own thread."""
 
 from __future__ import annotations
 
+import sys
 import threading
 
 import pytest
@@ -69,7 +70,9 @@ def test_klein_shapes_take_todays_tile_without_a_race(fresh):
         assert torch.equal(out, today)
     rep = race.report()
     assert rep["races"] == 0
-    assert sorted(v.get("source") for v in rep["keys"].values()) == ["preraced"] * 3
+    # Windows never races, so nothing is recorded there
+    want = ["preraced"] * 3 if sys.platform.startswith("linux") else []
+    assert sorted(v.get("source") for v in rep["keys"].values()) == want
 
 
 def test_early_kick_runs_the_parity_probe_once_on_its_own_thread(fresh, monkeypatch):
