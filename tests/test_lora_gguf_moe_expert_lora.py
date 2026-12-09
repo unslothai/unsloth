@@ -676,3 +676,43 @@ def test_dense_gemma4_is_left_to_the_converter(tmp_path):
     adapter = tmp_path / "adapter"
     model.save_pretrained(adapter)
     assert _helper()(model, str(adapter), str(tmp_path / "experts")) is None
+
+
+def test_gemma4_expert_lora_reads_the_scale_of_an_offloaded_layer(tmp_path, monkeypatch):
+    import contextlib
+    import sys
+    import types
+
+    model, adapter = _gemma4_peft(tmp_path, ("gate_up_proj", "down_proj"))
+    name = f"base_model.model.model.layers.{LAYERS - 1}.router.per_expert_scale"
+    scale = model.get_parameter(name)
+    real = scale.data.clone()
+    scale.data = torch.empty(0, dtype = real.dtype)
+    fetched = []
+
+    @contextlib.contextmanager
+    def swapped_weights_resident(module):
+        held = [p for p in module.parameters() if p is scale]
+        for p in held:
+            p.data = real.clone()
+            fetched.append(name)
+        try:
+            yield
+        finally:
+            for p in held:
+                p.data = torch.empty(0, dtype = real.dtype)
+
+    fake = types.ModuleType("unsloth_zoo.block_swap")
+    fake.offload_active = lambda: True
+    fake.swapped_weights_resident = swapped_weights_resident
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.block_swap", fake)
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    assert fetched == [name]
+    assert scale.numel() == 0
+    key = f"base_model.model.model.layers.{LAYERS - 1}.experts.down_proj.lora_"
+    A, B = tensors[key + "A.weight"].double(), tensors[key + "B.weight"].double()
+    scale.data = real
+    want = _peft_deltas(model)[(LAYERS - 1, "down_proj")] * real.double().reshape(-1, 1, 1)
+    torch.testing.assert_close(
+        _llama_cpp_delta(A, B, float(config["lora_alpha"])), want, rtol = 1e-5, atol = 1e-6
+    )

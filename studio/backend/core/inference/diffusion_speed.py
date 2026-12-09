@@ -90,6 +90,26 @@ def fp16_accumulation_scope(value: bool) -> Iterator[None]:
             )
 
 
+def fp32_out_gemm_scope(dtype: Any) -> Any:
+    """Scope for an fp16-input GEMM with an fp32 output (``out_dtype = torch.float32``): cuBLAS refuses that
+    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other dtype is a no-op.
+    Entered whatever the flag reads now (another thread's scope may be the one holding it off), and never while
+    this thread compiles: reading the flag there is untraceable, so the check precedes the flag read. Inside a
+    compiled graph the scope does not protect the GEMM. Per-thread check: torch 2.13's flag is process-wide."""
+    try:
+        import torch
+
+        from .diffusion_compiling import is_compiling as _thread_compiling
+
+        if dtype != torch.float16 or _thread_compiling():
+            return nullcontext()
+        if not hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
+            return nullcontext()
+    except Exception:  # noqa: BLE001 - no torch / no flag: nothing to hold
+        return nullcontext()
+    return fp16_accumulation_scope(False)
+
+
 _CUDNN_BENCH_LOCK = threading.RLock()
 _cudnn_bench_scopes: list = []
 _cudnn_bench_base: Optional[bool] = None

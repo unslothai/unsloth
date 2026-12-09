@@ -166,8 +166,8 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
 
 def _docker_image() -> str | None:
     try:
-        return DOCKER_IMAGE_FILE.read_text().strip() or None
-    except OSError:
+        return DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
         return None
 
 

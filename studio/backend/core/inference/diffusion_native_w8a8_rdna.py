@@ -377,6 +377,8 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     bias = bias.contiguous() if bias is not None else None
     m, k = xq.shape
     n = wq.shape[0]
+    if k != wq.shape[1]:  # the kernel would read the weight with the activation's K
+        raise ValueError(f"int8 GEMM: activation width {k} != weight width {wq.shape[1]}")
     out = torch.empty((m, n), device = xq.device, dtype = out_dtype)
     if m == 0:
         return out
@@ -480,8 +482,12 @@ def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
 
 
 def reference_rotq(x2: Any, group: int) -> tuple:
-    """Eager ``_w8a8_rows`` prologue: (int8 codes [M, K], fp32 row scales [M, 1])."""
+    """Eager ``_w8a8_rows`` prologue: (int8 codes [..., K], fp32 row scales [..., 1])."""
     import torch
+
+    if x2.dim() != 2:
+        q, s = reference_rotq(x2.reshape(-1, x2.shape[-1]), group)
+        return q.view(x2.shape), s.view(*x2.shape[:-1], 1)
 
     from .diffusion_convrot import build_convrot_hadamard
 
@@ -499,6 +505,10 @@ def reference_mm_stock(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype:
     """The stock ``_w8a8_rows`` GEMM + epilogue (torch._int_mm needs > 16 rows; fewer go through fp32)."""
     import torch
 
+    if xq.dim() != 2:
+        out = reference_mm_stock(xq.reshape(-1, xq.shape[-1]), xs, wq, ws, bias, out_dtype)
+        return out.view(*xq.shape[:-1], wq.shape[0])
+
     if xq.shape[0] > 16 and xq.is_cuda:
         acc = torch._int_mm(xq, wq.t())
     else:
@@ -511,6 +521,10 @@ def reference_mm_stock(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype:
 
 def reference_mm(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:
     import torch
+
+    if xq.dim() != 2:
+        out = reference_mm(xq.reshape(-1, xq.shape[-1]), xs, wq, ws, bias, out_dtype)
+        return out.view(*xq.shape[:-1], wq.shape[0])
 
     acc = torch.matmul(xq.to(torch.float64), wq.t().to(torch.float64)).to(torch.float32)
     out = acc * xs.reshape(-1, 1) * ws.reshape(1, -1)
@@ -532,20 +546,25 @@ def _ops() -> Optional[types.SimpleNamespace]:
     if custom_op is None:
         return None
     try:
-
+        # Both ops take the activation as it is ([..., K]) and flatten it inside: a compiled caller reshaping to
+        # [rows, K] around them handed Inductor a [numel // s1, s1] view whose width symbol it never bound
+        # (NameError: s1, FLUX.3 klein int8 edit on gfx1151).
         @custom_op(
             f"{_NS}::{_ROTQ_OP}",
             mutates_args = (),
             schema = "(Tensor x, int group) -> (Tensor, Tensor)",
         )
         def _rotq(x, group):
-            return _rotq_launch(x, group)
+            k = x.shape[-1]
+            q, s = _rotq_launch(x.reshape(-1, k), group)
+            # contiguous like the fake: the group-0 stock fallback keeps a strided activation's layout
+            return q.contiguous().view(*x.shape[:-1], k), s.view(*x.shape[:-1], 1)
 
         @_rotq.register_fake
         def _(x, group):
             return (
                 x.new_empty(x.shape, dtype = torch.int8),
-                x.new_empty((x.shape[0], 1), dtype = torch.float32),
+                x.new_empty((*x.shape[:-1], 1), dtype = torch.float32),
             )
 
         @custom_op(
@@ -554,11 +573,14 @@ def _ops() -> Optional[types.SimpleNamespace]:
             schema = "(Tensor xq, Tensor xs, Tensor wq, Tensor ws, Tensor? bias, ScalarType out_dtype) -> Tensor",
         )
         def _mm(xq, xs, wq, ws, bias, out_dtype):
-            return _mm_launch(xq, xs, wq, ws, bias, out_dtype)
+            out = _mm_launch(
+                xq.reshape(-1, xq.shape[-1]), xs.reshape(-1, 1), wq, ws, bias, out_dtype
+            )
+            return out.view(*xq.shape[:-1], wq.shape[0])
 
         @_mm.register_fake
         def _(xq, xs, wq, ws, bias, out_dtype):
-            return xq.new_empty((xq.shape[0], wq.shape[0]), dtype = out_dtype)
+            return xq.new_empty((*xq.shape[:-1], wq.shape[0]), dtype = out_dtype)
     except Exception:  # noqa: BLE001 - a registration failure keeps the stock path
         return None
     ns = getattr(torch.ops, _NS)
@@ -753,8 +775,9 @@ def state() -> dict:
     return {str(k): why for k, why in _STATE["devices"].items()}
 
 
-def rotq(x2: Any, group: int) -> tuple:
-    return _STATE["rotq"](x2, group)
+def rotq(x: Any, group: int) -> tuple:
+    """(int8 codes, fp32 row scales [..., 1]) of ``x`` ([..., K]): pass the activation as it is, not reshaped."""
+    return _STATE["rotq"](x, group)
 
 
 def w8a8_mm(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:

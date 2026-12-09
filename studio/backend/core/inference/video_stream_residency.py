@@ -20,6 +20,8 @@ VIDEO_DIT_RESIDENT_MEASURED_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED"
 VIDEO_DIT_RESIDENT_WARM_ONLY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY"
 VIDEO_DIT_RESIDENT_OOM_RETRY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY"
 VIDEO_DIT_DECODE_LEND_ENV = "UNSLOTH_VIDEO_DIT_DECODE_LEND"
+VIDEO_OOM_LEAN_RETRY_ENV = "UNSLOTH_VIDEO_OOM_LEAN_RETRY"
+_DENOISER_ATTRS = ("transformer", "transformer_2", "unconditional_transformer")
 # "1": keep denoiser groups resident beside a live CFG-parallel replica too (measured slower: 2x RTX 4060 Ti 16 GB,
 # Wan2.2-TI2V-5B 1280x704x41, 2.69 s/step all streamed vs 2.90 with 9 groups and 3.95 with all 31 resident)
 VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_BESIDE_REPLICA"
@@ -42,6 +44,7 @@ _COUNTS: dict[str, int] = {
     "groups": 0,
     "cold_skips": 0,
     "oom_retries": 0,
+    "lean_retries": 0,
     "lends": 0,
     "lent_mib": 0,
     "decode_returns": 0,
@@ -75,6 +78,18 @@ def warm_only_enabled() -> bool:
 
 def oom_retry_enabled() -> bool:
     return not _off(VIDEO_DIT_RESIDENT_OOM_RETRY_ENV)
+
+
+def lean_retry_enabled() -> bool:
+    return not _off(VIDEO_OOM_LEAN_RETRY_ENV)
+
+
+# Wan family only (measured on Wan2.2-TI2V-5B); other streamed families keep their own out-of-memory handling.
+LEAN_RETRY_FAMILY_PREFIXES = ("wan",)
+
+
+def lean_retry_applies(family_name: Optional[str]) -> bool:
+    return lean_retry_enabled() and str(family_name or "").startswith(LEAN_RETRY_FAMILY_PREFIXES)
 
 
 def decode_lend_enabled() -> bool:
@@ -968,4 +983,63 @@ def stream_after_oom(pipe: Any, *, logger: Any = None) -> bool:
             logger.warning(
                 "video.dit_resident: could not stream the denoiser after the OOM (%s)", exc
             )
+        return False
+
+
+def restart_pending_peak(pipe: Any) -> None:
+    """Re-baseline pending peaks for a retry, after the failed traceback is dropped and collected. Never raises."""
+    try:
+        import torch
+        for name in _DENOISER_ATTRS:
+            module = getattr(pipe, name, None)
+            pending = (
+                getattr(module, "_unsloth_video_pending", None) if module is not None else None
+            )
+            if pending is not None:
+                work, _start, dev = pending
+                torch.cuda.reset_peak_memory_stats(dev)
+                module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def lean_retry_after_oom(
+    pipe: Any,
+    *,
+    steps_started: int,
+    logger: Any = None,
+) -> bool:
+    """Retry once after an OOM before the first step; the CFG hold alone never justifies it: step 1 runs plain."""
+    if not lean_retry_enabled() or int(steps_started or 0) > 0 or pipe is None:
+        return False
+    try:
+        import gc
+
+        import torch
+
+        from .diffusion_cfg_batch import hold_plain_for_render
+        from .diffusion_offload_prefetch import module_prefetchers, set_request_prefetch_depth
+
+        prefetchers: list = []
+        for name in _DENOISER_ATTRS:
+            prefetchers.extend(module_prefetchers(getattr(pipe, name, None)))
+        deeper = [pf for pf in prefetchers if int(getattr(pf, "depth", 1) or 1) > 1]
+        if not deeper or not set_request_prefetch_depth(deeper, 1):
+            return False
+        levers = ["one group prefetched ahead"]
+        if hold_plain_for_render(pipe, "out of memory before the first step finished", logger):
+            levers.append("CFG branches one call each")
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _COUNTS["lean_retries"] += 1
+        if logger is not None:
+            logger.warning(
+                "video.memory: out of memory before the first denoise step finished; rendering once more with %s",
+                " and ".join(levers),
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 -- the original error is reported instead
+        if logger is not None:
+            logger.warning("video.memory: could not prepare the out-of-memory retry (%s)", exc)
         return False

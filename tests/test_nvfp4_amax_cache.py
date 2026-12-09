@@ -309,6 +309,12 @@ def test_not_cached_inside_optimizer_step():
 
 def test_fake_cuda_weight_needs_no_gpu():
     from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    # A CPU-only torch aborts the whole worker (std::terminate, not an exception) on abs / amax of a fake CUDA
+    # tensor: probe with an op that raises instead, and skip there.
+    require_fake_cuda_ops(FakeTensorMode())
     with FakeTensorMode():
         p = torch.nn.Parameter(torch.empty(E, 16, 32, device = "cuda"))
         out = cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
