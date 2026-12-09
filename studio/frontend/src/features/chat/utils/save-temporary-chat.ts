@@ -7,8 +7,7 @@ import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { isThreadIncognito } from "./chat-history-storage";
 
-/** Save the shown temporary chat to history. The user can open another chat while the upload runs,
- *  so only a chat still shown afterwards is updated, leaves temporary mode and gets a title. */
+/** The user can open another chat during the upload, so only a chat still shown afterwards is updated. */
 export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise<void> {
   const threadId = aui.threadListItem().getState().remoteId;
   if (!threadId || !isThreadIncognito(threadId)) return;

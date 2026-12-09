@@ -2085,7 +2085,7 @@ function parentsFirst(
 }
 
 /** Save a temporary chat to history in one transaction: a failure leaves at most an empty row,
- *  which a retry reuses. Returns the originals it saved, which the open thread does not have yet. */
+ *  which a retry reuses. */
 export async function persistTemporaryThread({
   threadId,
   modelType,

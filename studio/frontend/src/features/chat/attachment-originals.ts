@@ -103,8 +103,7 @@ export function savedAttachmentOriginals(
   return saved;
 }
 
-/** The open thread with the saved originals on its attachments, or null when none is missing one.
- *  Without them the next full-thread autosave writes the attachments back without their originals. */
+/** The open thread with the saved originals added, or null when none is missing; the next autosave would drop them. */
 export function withSavedAttachmentOriginals(
   exported: ExportedMessageRepository,
   saved: SavedAttachmentOriginals,
@@ -118,7 +117,7 @@ export function withSavedAttachmentOriginals(
       const original = originals.get(attachment.id);
       if (!original || attachmentOriginal(attachment)) return attachment;
       messageChanged = true;
-      // The upload replaces the in-memory file, as on a chat that was never temporary.
+      // The original replaces the in-memory file, as in persistAttachmentOriginals.
       const kept = { ...attachment, original } as CompleteAttachment & { file?: unknown };
       delete kept.file;
       return kept;

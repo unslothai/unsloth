@@ -134,7 +134,6 @@ test("the open thread gets the originals the save uploaded, so the next autosave
     { id: "doc", name: "r.docx", original: docx },
     { id: "txt", name: "n.txt" },
   ]);
-  // Matched by message too: the same attachment id on another message is left alone.
   assert.equal(patched.messages[2], exported.messages[2]);
   assert.equal(patched.messages[1], exported.messages[1]);
   assert.equal(exported.messages[0]!.message.attachments![0]!.file, file, "the export is not mutated");

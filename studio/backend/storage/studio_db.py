@@ -4637,11 +4637,7 @@ def _reconcile_chat_message_uploads(
 def _keep_stored_attachment_originals(
     message: dict, stored_attachments_json: Optional[str]
 ) -> dict:
-    """Keep a stored original on an incoming attachment with the same id that has none.
-
-    A client that never saw the upload (an open chat saved from temporary) cannot know the original,
-    and writing without it would orphan the stored file for the sweep.
-    """
+    """Keep a stored original on a same-id incoming attachment without one, so the sweep keeps the file."""
     attachments = message.get("attachments")
     if not isinstance(attachments, list) or not stored_attachments_json:
         return message
@@ -5241,7 +5237,6 @@ def sync_chat_messages(
         for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
             prior = current_rows.get(message_id)
-            # Against the latest accepted row, so a later duplicate keeps an original an earlier one sent.
             attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
                 "attachments"
             )

@@ -795,7 +795,6 @@ def _docx_with_original(tmp_path, monkeypatch) -> tuple[dict, dict]:
 
 @pytest.mark.parametrize("write", ["sync", "upsert"])
 def test_a_write_without_the_original_keeps_the_stored_one(tmp_path, monkeypatch, write):
-    # A chat saved from temporary: the save stored the original, the open chat never learned it.
     without, saved = _docx_with_original(tmp_path, monkeypatch)
     studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
     resend = _message("msg-1", attachments = [without, _image_attachment("att-2")])
@@ -832,14 +831,11 @@ def test_a_later_duplicate_in_one_sync_keeps_the_original_an_earlier_one_sent(
 def test_a_resent_original_or_removed_attachment_is_not_restored(tmp_path, monkeypatch):
     without, saved = _docx_with_original(tmp_path, monkeypatch)
     studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
-    # Another message with the same attachment id does not borrow the original.
     studio_db.sync_chat_messages("thread-1", [_message("msg-2", attachments = [without])])
     assert "original" not in json.loads(_raw_attachments_json("msg-2"))[0]
-    # A different original sent by the client wins over the stored one.
     replaced = {**saved, "original": {"sha256": "b" * 64, "sizeBytes": 3}}
     studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [replaced])])
     assert json.loads(_raw_attachments_json("msg-1"))[0]["original"]["sha256"] == "b" * 64
-    # Dropping the attachment drops its original.
     studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [])])
     assert json.loads(_raw_attachments_json("msg-1")) == []
 
