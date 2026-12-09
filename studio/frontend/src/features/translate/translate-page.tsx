@@ -96,6 +96,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -1405,18 +1406,19 @@ export function TranslatePage() {
         : null,
     [result, stale, busy, output],
   );
-  const downloadSubtitles = () => {
+  const downloadSubtitles = async () => {
     if (!result || !subtitleFormat) return;
-    const url = URL.createObjectURL(
-      new Blob([output], {
-        type: subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
-      }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = subtitleFileName(sourceFile, result.target, subtitleFormat);
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    try {
+      await downloadFile(
+        output,
+        subtitleFileName(sourceFile, result.target, subtitleFormat),
+        subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
+      );
+    } catch (error) {
+      if (!isDownloadCancelled(error)) {
+        toast.error(t("linkMenu.saveFailed"));
+      }
+    }
   };
   const modelKey = translateModelKey(prefs.modelId, prefs.customModel);
   const dedicated = dedicatedTranslateModel(prefs.modelId);
