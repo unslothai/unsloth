@@ -31,7 +31,7 @@ _HELP = (
     "  --diffusion-conv-direct   deprecated; use --conv-direct auto,diffusion=on,controlnet=on\n"
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
-GEMM_TAG = "master-982-0518b34-u0c69df2"
+GEMM_TAG = "master-982-0518b34-ub8ee94c"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 _VAE_ON = ["--conv-direct", "off,vae=on"]
@@ -39,8 +39,19 @@ _VAE_ON = ["--conv-direct", "off,vae=on"]
 _MEASURED_VAES = {
     ("black-forest-labs/FLUX.2-dev", "vae/diffusion_pytorch_model.safetensors"),
     ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+    # FLUX.3 Klein / Klein Base ship the FLUX.2 VAE byte for byte (sha256 d64f3a68...) in their own FP8 repos.
+    ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
+    ("unsloth/flux-3-image-klein-base-FP8", "vae/diffusion_pytorch_model.safetensors"),
 }
-_DEFAULT_FAMILIES = {"flux.2-klein", "flux.2-dev", "flux.1", "flux.1-kontext", "z-image"}
+_DEFAULT_FAMILIES = {
+    "flux.2-klein",
+    "flux.2-dev",
+    "flux.1",
+    "flux.1-kontext",
+    "z-image",
+    "flux.3-klein",
+    "flux.3-klein-base",
+}
 
 
 def _binary(
@@ -276,3 +287,31 @@ def test_status_reports_the_family_default(tmp_path, monkeypatch):
     state = SimpleNamespace(offload_flags = (), server = server, native_speed = "off", family = klein)
     got = backend._metal_vae_conv_status(state)["metal_vae_conv_direct"]
     assert got["enabled"] is False and _ENV in got["reason"]
+
+
+@pytest.mark.parametrize(
+    "repo, name",
+    [
+        ("unsloth/flux-3-image-klein-GGUF", "flux.3-klein"),
+        ("unsloth/flux-3-image-klein-base-GGUF", "flux.3-klein-base"),
+    ],
+)
+def test_flux3_klein_takes_the_metal_vae_default(tmp_path, monkeypatch, repo, name):
+    from core.inference.sd_cpp_backend import _family_start_kwargs
+
+    fam = detect_family(repo)
+    assert fam is not None and fam.name == name
+    assert _family_start_kwargs(fam) == {}
+    linux = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "cuda", "off", False)
+    assert "--conv-direct" not in linux
+    _mac(monkeypatch)
+    kwargs = _family_start_kwargs(fam)
+    assert kwargs.get("metal_vae_conv_direct") is True
+    for speed in ("off", "default", "max"):
+        server = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "metal", speed, True)
+        assert _pair(server, "--conv-direct") == "off,vae=on" and server.count("--conv-direct") == 1
+    monkeypatch.setenv(_ENV, "0")
+    assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
+    monkeypatch.delenv(_ENV)
+    _mac(monkeypatch, arm64 = False)
+    assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []

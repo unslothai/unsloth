@@ -41,7 +41,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { BulbIcon } from "@/lib/bulb-icon";
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { MenuTickIcon, Tick02Icon } from "@/lib/tick-icon";
@@ -128,6 +128,7 @@ import {
   reservePreStreamRun,
 } from "./utils/pre-stream-run-reservation";
 import type { ModelLifecycleLease } from "./utils/model-lifecycle-gate";
+import { readIncompleteInfo } from "./utils/continuation";
 import { useAui } from "@assistant-ui/react";
 import {
   ArrowUpIcon,
@@ -142,7 +143,6 @@ import {
   Scroll01Icon,
   MoreHorizontalIcon,
   PlusSignIcon,
-  SlidersHorizontalIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
@@ -314,7 +314,7 @@ export interface CompareHandle {
   cancel: () => void;
   isRunning: () => boolean;
   threadIds: () => string[];
-  waitForRunEnd: () => Promise<void>;
+  waitForRunEnd: () => Promise<string | null>;
 }
 
 // Inlined to avoid a new icon dep. Kept in sync with the main composer.
@@ -540,7 +540,7 @@ export function RegisterCompareHandle({
       isRunning: () => aui.thread().getState().isRunning,
       threadIds: getThreadIds,
       waitForRunEnd: () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<string | null>((resolve, reject) => {
           const runtime =
             aui.threads().__internal_getAssistantRuntime?.();
           const threadIds = getThreadIds();
@@ -560,11 +560,23 @@ export function RegisterCompareHandle({
           let wasRunning = thread.getState().isRunning;
           let unsubscribe = () => {};
           unsubscribe = thread.subscribe(() => {
-            const isRunning = thread.getState().isRunning;
+            const { isRunning, messages } = thread.getState();
             if (isRunning) wasRunning = true;
             if (wasRunning && !isRunning) {
               unsubscribe();
-              resolve();
+              const last = messages.at(-1);
+              if (last?.role !== "assistant") return resolve("gave no reply");
+              // A stalled or remotely cancelled run ends without a matching live status.
+              const stamped = readIncompleteInfo(last.metadata)?.reason;
+              const live =
+                last.status.type === "incomplete" ? last.status.reason : null;
+              if (live === "cancelled" || stamped === "cancelled") {
+                resolve("was stopped");
+              } else if (live === "error" || stamped === "interrupted") {
+                resolve("failed");
+              } else {
+                resolve(null);
+              }
             }
           });
         }),
@@ -2006,7 +2018,9 @@ export function SharedComposer({
           const upgraded = await confirmTransformersUpgradeIfNeeded({
             modelName: sel.id,
             upgrade: validation.transformers_upgrade,
-            trustRemoteCodeFallback: validation.requires_trust_remote_code,
+            trustRemoteCodeFallback:
+              validation.custom_code_fallback ??
+              validation.requires_trust_remote_code,
             forceCancelActive:
               compareStopDecision?.forceCancelActive ?? false,
           });
@@ -2280,6 +2294,7 @@ export function SharedComposer({
       setComparing(true);
       onComparingChange?.(true);
       try {
+        const failedPanes: string[] = [];
         if (handle1 && model1?.id) {
           toast("Loading Model 1…", {
             id: toastId,
@@ -2296,8 +2311,9 @@ export function SharedComposer({
           });
           const done = handle1.waitForRunEnd();
           handle1.startRun();
-          await done;
+          const failure1 = await done;
           throwIfCompareCancelled(compareSignal);
+          if (failure1) failedPanes.push(`Model 1 (${name1}) ${failure1}.`);
         }
 
         if (handle2 && model2?.id) {
@@ -2330,12 +2346,21 @@ export function SharedComposer({
           });
           const done = handle2.waitForRunEnd();
           handle2.startRun();
-          await done;
+          const failure2 = await done;
           throwIfCompareCancelled(compareSignal);
+          if (failure2) failedPanes.push(`Model 2 (${name2}) ${failure2}.`);
         }
 
-        compareStepSucceededRef.current = true;
-        toast.success("Compare complete", { id: toastId, duration: 2000 });
+        compareStepSucceededRef.current = failedPanes.length === 0;
+        if (failedPanes.length > 0) {
+          toast.error("Compare incomplete", {
+            id: toastId,
+            description: failedPanes.join(" "),
+            duration: 4000,
+          });
+        } else {
+          toast.success("Compare complete", { id: toastId, duration: 2000 });
+        }
       } catch (err) {
         compareStepSucceededRef.current = false;
         resetPromptQueue();
@@ -3053,7 +3078,7 @@ export function SharedComposer({
                         scrollTarget: "chat-composer",
                       })}
                     >
-                      <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+                      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
                       {t("composerSettings.settings")}
                     </DropdownMenuItem>
                   </DropdownMenuSubContent>

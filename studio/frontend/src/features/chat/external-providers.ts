@@ -30,9 +30,12 @@ export interface ExternalProviderConfig {
   baseUrl: string;
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
+  requestUsage?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
+  /** Ids typed into the manual box, kept there whether or not the endpoint lists them. */
+  manualModels?: string[];
   /** The type as the backend stores it (may differ from providerType). Absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
@@ -298,6 +301,7 @@ const MIXED_CATALOG_PROVIDER_TYPES = new Set([
 ]);
 // Mirrors _CATALOG_VISION_NAMESPACES: mixed catalogs whose model catalog answers vision per model.
 const CATALOG_VISION_PROVIDER_TYPES = new Set([
+  "openrouter",
   "qwencloud",
   "zai",
   "opencode",
@@ -313,6 +317,7 @@ const CATALOG_VISION_PROVIDER_TYPES = new Set([
 export function providerModelTakesMcpImages(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: Pick<ExternalProviderConfig, "id" | "baseUrl">,
 ): boolean {
   if (providerTypeSupportsVision(providerType) === false) return false;
   hydrateProviderModelCapabilities();
@@ -322,7 +327,7 @@ export function providerModelTakesMcpImages(
   }
   if (providerType && MIXED_CATALOG_PROVIDER_TYPES.has(providerType)) {
     if (!CATALOG_VISION_PROVIDER_TYPES.has(providerType)) return false;
-    return modelCatalogSupportsVision(providerType, modelId) === true;
+    return modelCatalogSupportsVision(providerType, modelId, connection) === true;
   }
   return true;
 }
@@ -779,12 +784,16 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
       raw.apiType !== "responses" && raw.decisionsOnly !== true
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
+    requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
     availableModels: (raw.availableModels ?? [])
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
+    manualModels: Array.isArray(raw.manualModels)
+      ? raw.manualModels.filter((model): model is string => typeof model === "string")
+      : undefined,
     backendProviderType:
       typeof raw.backendProviderType === "string" &&
       raw.backendProviderType.trim().length > 0

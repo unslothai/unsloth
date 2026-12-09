@@ -8,6 +8,9 @@ quantized. Every weight scheme Unsloth ships quantizes along the reduction dim K
 stack is fake quantized in one call on the (E * N, K) view, bit-identical to quantizing each expert alone. The
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
+import contextlib
+import threading
+
 import torch
 
 __all__ = [
@@ -41,8 +44,12 @@ class _STE(torch.autograd.Function):
         return grad, None
 
 
+def nvfp4_nonzero_per_tensor_scale(scale):
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 def _qdq_2d_or_3d(w, quantizer):
-    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
+    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last; contiguous unless NVFP4) with a torchao quantizer."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
 
     if isinstance(quantizer, FakeQuantizerBase):
@@ -54,16 +61,32 @@ def _qdq_2d_or_3d(w, quantizer):
     if name == "NVFP4FakeQuantizeConfig":
         from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
 
+        try:  # also loads standalone (no package), where the kernels may not import
+            from ..kernels.nvfp4_fused_quant import (
+                nvfp4_expert_amax,
+                nvfp4_fake_quantize_fused,
+                to_nvfp4_fused,
+            )
+        except ImportError:
+            nvfp4_expert_amax = nvfp4_fake_quantize_fused = to_nvfp4_fused = None
         scale = None
         if quantizer.use_per_tensor_scale:
-            dims = tuple(range(1, w.dim())) if w.dim() == 3 else None
-            amax = (
-                torch.amax(torch.abs(w), dim = dims, keepdim = True)
-                if dims
-                else torch.max(torch.abs(w))
-            )
-            scale = per_tensor_amax_to_scale(amax)
-        q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
+            if nvfp4_expert_amax is not None:
+                amax = nvfp4_expert_amax(w)
+            elif w.dim() == 3:
+                amax = torch.amax(torch.abs(w), dim = (1, 2), keepdim = True)
+            else:
+                amax = torch.max(torch.abs(w))
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
+        if nvfp4_fake_quantize_fused is not None:
+            # One pass, any strides: no packed codes, scales or float32 dequantize temporaries.
+            out = nvfp4_fake_quantize_fused(w, scale)
+            if out is not None:
+                return out
+        w = w.contiguous()
+        q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
+        if q is None:
+            q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
         from torchao.prototype.mx_formats.mx_tensor import MXTensor
@@ -107,7 +130,8 @@ def fake_quantize_expert_stack(
     assert weight.dim() == 3, f"expected a 3-D expert stack, got {tuple(weight.shape)}"
     _check_batchable(quantizer)
     w = _reduction_last(weight, transposed)
-    if not w.is_contiguous():
+    # NVFP4 reads any strides (its fused kernel, else a copy inside _qdq_2d_or_3d).
+    if not w.is_contiguous() and type(quantizer).__name__ != "NVFP4FakeQuantizeConfig":
         w = w.contiguous()
     if type(quantizer).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         with torch.no_grad():
@@ -149,7 +173,59 @@ def expert_stack_weight_fake_quantizer(base_config):
         return None
     if type(weight_config).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         return weight_config
-    return FakeQuantizerBase.from_config(weight_config)
+    quantizer = FakeQuantizerBase.from_config(weight_config)
+    _int4_export_value(quantizer)
+    return quantizer
+
+
+def _int4_export_values(w, group_size):
+    # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    return out.view(w.shape).to(w.dtype)
+
+
+def _round_to(x, dtype):
+    """fp32 x rounded to dtype, kept fp32. Inductor drops a .to(bf16).to(fp32) pair unless emulate_precision_casts,
+    so bf16 rounds to nearest even on the bits."""
+    if dtype != torch.bfloat16:
+        return x.to(dtype).to(torch.float32)
+    b = x.view(torch.int32)
+    b = (b + (0x7FFF + ((b >> 16) & 1))) & -65536
+    return b.view(torch.float32)
+
+
+def _int4_export_value(quantizer):
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales, the export with bf16 ones
+    (about a third of bf16 weights one rounding step apart): forward the export's values, keep torchao's gradient."""
+    import types
+
+    config = getattr(quantizer, "config", None)
+    if not (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+        and hasattr(quantizer, "_bf16_activations_forward")
+    ):
+        return
+
+    def forward(self, w):
+        if not getattr(self, "enabled", True):
+            return w
+        if not (torch.is_grad_enabled() and w.requires_grad):
+            return _int4_export_values(w, self.config.group_size)
+        # Traceable (no autograd.grad in a backward): torchao's graph carries the gradient.
+        ref = self._bf16_activations_forward(w)
+        with torch.no_grad():
+            value = _int4_export_values(w, self.config.group_size)
+        return _STE.apply(ref, value)
+
+    quantizer.forward = types.MethodType(forward, quantizer)
 
 
 class ExpertStackFakeQuantize(torch.nn.Module):
@@ -232,6 +308,19 @@ def _expert_stacks(model):
                 continue
             fqn = f"{name}.{attr}" if name else attr
             out.append((fqn, owner, attr, proj, p))
+    return out
+
+
+def _swapped_out_stacks(model):
+    from ._qat_lora_merged_experts import swapped_blocks_of
+
+    out = []
+    for name, owner in model.named_modules():
+        for attr, _ in _STACK_NAMES:
+            p = owner._parameters.get(attr)
+            if p is not None and p.dim() != 3 and p.numel() == 0:
+                if swapped_blocks_of([p]):
+                    out.append(f"{name}.{attr}" if name else attr)
     return out
 
 
@@ -572,6 +661,35 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except Exception:
+    _DTensor = None
+
+
+class _BakeOutOfPlace(threading.local):
+    """Writer exports (fsdp2_save, tp_replica) bake into copies; per thread so other threads' bakes stay in place."""
+
+    def __init__(self):
+        self.depth = 0
+
+
+_BAKE_OUT_OF_PLACE = _BakeOutOfPlace()
+
+
+@contextlib.contextmanager
+def bake_out_of_place():
+    _BAKE_OUT_OF_PLACE.depth += 1
+    try:
+        yield
+    finally:
+        _BAKE_OUT_OF_PLACE.depth -= 1
+
+
+def _is_dtensor(t):
+    return _DTensor is not None and isinstance(t, _DTensor)
+
+
 def _install_hooks(owner, attr, quantizer, transposed):
     """Per forward: reads of `owner.<attr>` inside the forward return the fake-quantized stack (straight-through
     gradient to the parameter). The parameter itself stays in `_parameters`, so state dicts, optimizers and
@@ -586,7 +704,8 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            if p is not None:
+            # Shadowing a DTensor stack breaks the local matmul; tp_native._expert_locals quantizes its experts.
+            if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 
     def post(module, args, output):
@@ -667,6 +786,15 @@ def prepare_expert_stacks_for_qat(
     changes. Stacks without an adapter are rounded as above."""
     if not _enabled():
         return 0
+    swapped_out = _swapped_out_stacks(model)
+    if swapped_out:
+        import warnings
+        warnings.warn(
+            f"Unsloth: offload_layers swapped {len(swapped_out)} MoE expert weight stack(s) to host memory before QAT "
+            f"was applied ({swapped_out[0]}, ...), so QAT leaves them unquantized and the quantized export of those "
+            "experts is not what training saw. Pass offload_layers to get_peft_model instead of from_pretrained.",
+            stacklevel = 3,
+        )
     stacks = _expert_stacks(model)
     if not stacks:
         return 0
@@ -688,9 +816,17 @@ def prepare_expert_stacks_for_qat(
                 "qat_lora_mode = 'base' and set "
                 f"{EXPERT_STACKS_ENV}=0 to leave the expert stacks unquantized, or train without it."
             )
-    merged_count = merged_bytes = 0
+    merged_count = merged_bytes = host_bytes = 0
     skipped, covered, cache, to_round = [], 0, {}, []
-    for fqn, owner, attr, proj, p in stacks:
+    auto_host = False
+    if merged_stacks:
+        from ._qat_lora_merged_experts import auto_masters_on_host
+
+        # One decision over every stack, before any is released: per-stack calls would count only their own bytes.
+        auto_host = auto_masters_on_host(
+            [p for _, owner, attr, _, p in stacks if (id(owner), attr) in merged_stacks]
+        )
+    for i, (fqn, owner, attr, proj, p) in enumerate(stacks):
         quantizer, transposed, why = _stack_quantizer(
             torchao_config, fqn, owner, attr, proj, p, cache
         )
@@ -698,12 +834,17 @@ def prepare_expert_stacks_for_qat(
             _skip(why, fqn, skipped)
             continue
         if (id(owner), attr) in merged_stacks:
-            from ._qat_lora_merged_experts import install_merged_expert_stack
+            from ._qat_lora_merged_experts import install_merged_expert_stack, is_master_on_host
+
+            # Release the old stack first, or each stack is held twice on the GPU.
+            stacks[i] = p = None
 
             wrapper, outermost = merged_stacks[(id(owner), attr)]
-            merged_bytes += install_merged_expert_stack(
-                owner, attr, wrapper, outermost, quantizer, transposed
+            nbytes = install_merged_expert_stack(
+                owner, attr, wrapper, outermost, quantizer, transposed, auto_host = auto_host
             )
+            merged_bytes += nbytes
+            host_bytes += nbytes if is_master_on_host(owner, attr) else 0
             merged_count += 1
         elif not p.requires_grad:
             to_round.append((owner, attr, quantizer, transposed, fqn))
@@ -743,7 +884,7 @@ def prepare_expert_stacks_for_qat(
         )
     if merged_count:
         from ._qat_lora_merged_experts import warn_master_memory
-        warn_master_memory(merged_count, merged_bytes)
+        warn_master_memory(merged_count, merged_bytes, host_bytes)
     _attach_wrappers(model)
     return covered
 
@@ -762,7 +903,15 @@ def bake_trainable_expert_stacks(model):
             if p is None:
                 continue
             with torch.no_grad():
-                p.data.copy_(_quantize_stack(p.detach(), q, t))
+                baked_value = _quantize_stack(p.detach(), q, t)
+                if _BAKE_OUT_OF_PLACE.depth:
+                    # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
+                    # put the baked copy in the slot, the caller puts the original back.
+                    owner._parameters[name] = torch.nn.Parameter(
+                        baked_value, requires_grad = p.requires_grad
+                    )
+                else:
+                    p.data.copy_(baked_value)
             baked += 1
         plan.clear()  # the forward hooks read this plan: empty = no-ops
     return baked

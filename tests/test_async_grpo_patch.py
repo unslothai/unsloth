@@ -60,6 +60,7 @@ NAMES = (
     "_async_grpo_tensor_sync_scope",
     "_async_grpo_masked_compute_loss",
     "_async_grpo_topr_compute_loss",
+    "_async_grpo_ga_window_tokens",
     "_import_trl_async_grpo_module",
     "_wrap_grpo_vllm_lora_rounding",
     "patch_trl_async_grpo",
@@ -573,6 +574,54 @@ def test_fast_inference_refusals(fast_inference_trl):
         mod.AsyncGRPOTrainer(
             _fast_inference_peft(CausalLM(FastBackbone())), None, args = mod.AsyncGRPOConfig("o")
         )
+
+
+def _engine(
+    tp = 1,
+    pp = 1,
+    ep = None,
+):
+    parallel = types.SimpleNamespace(tensor_parallel_size = tp, pipeline_parallel_size = pp)
+    llm = types.SimpleNamespace(
+        llm_engine = types.SimpleNamespace(
+            vllm_config = types.SimpleNamespace(parallel_config = parallel)
+        )
+    )
+    if ep is not None:
+        llm._unsloth_expert_parallel = ep
+    return llm
+
+
+@pytest.mark.parametrize(
+    "engine, spans",
+    [
+        (dict(ep = 2), "expert parallel over 2 ranks"),
+        (dict(tp = 2), "tensor parallel over 2 ranks"),
+        (dict(pp = 2), "pipeline parallel over 2 ranks"),
+    ],
+)
+def test_engine_spanning_ranks_is_refused_before_any_server_starts(
+    fast_inference_trl, engine, spans
+):
+    mod, _ = fast_inference_trl
+    peft = _fast_inference_peft(CausalLM(FastBackbone()))
+    peft.vllm_engine = _engine(**engine)
+    with pytest.raises(ValueError, match = spans + ".*would hang"):
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert _FakeServer.started == [] and mod._calls["init"] == []
+
+
+def test_per_rank_engine_still_gets_the_in_process_server(fast_inference_trl):
+    mod, _ = fast_inference_trl
+    for engine in (_engine(), _engine(ep = 1)):
+        peft = _fast_inference_peft(CausalLM(FastBackbone()))
+        peft.vllm_engine = engine
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert len(_FakeServer.started) == 2
 
 
 def _vlm(copy_text_config):
@@ -1378,3 +1427,102 @@ def test_trl_without_eos_token_ids_keeps_the_checkpoint_eos(fake_trl, conversati
     assert not hasattr(trainer, "eos_token_ids")
     assert peft.generation_config.eos_token_id == QWEN_EOS
     assert _FakeServer.started[-1].stop_token_ids == []
+
+
+def _ga_case():
+    # One micro-batch of 1 token at advantage +1 and one of 7 tokens at -1, on policy (ratio 1).
+    advantages = [[1.0], [-1.0] * 7]
+    log_probs = [[-0.5], [-0.25, -1.0, -2.0, -0.75, -3.0, -0.1, -0.7]]
+    return advantages, log_probs
+
+
+def _real_trl_ga_grads(monkeypatch, ga_token_mean):
+    module, AsyncGRPOTrainer = _trl_async_grpo_trainer()
+    ns = _load()
+    compute_loss = AsyncGRPOTrainer.compute_loss
+    if "segment_id" not in inspect.getsource(compute_loss):
+        pytest.skip(reason = "installed TRL predates the inputs this harness builds (1.16)")
+    monkeypatch.setitem(compute_loss.__globals__, "unpad_tree", lambda inputs: {})
+    advantages, log_probs = _ga_case()
+    leaves, batches = [], []
+    for adv, lp in zip(advantages, log_probs):
+        n = len(lp)
+        batches.append(_real_trl_inputs(lp, list(lp), list(range(n)), adv))
+        leaves.append(torch.tensor(lp, dtype = torch.float64, requires_grad = True))
+    if ga_token_mean:
+        ns["_async_grpo_ga_window_tokens"](batches)
+    self = _real_trl_self(module, ga = len(batches))
+    total = 0.0
+    for lp, inputs in zip(leaves, batches):
+        n = lp.numel()
+        model = lambda lp = lp, n = n, **k: types.SimpleNamespace(
+            log_probs = torch.cat([lp, lp.new_zeros(1)]).unsqueeze(0),
+            entropy = torch.zeros(1, n + 1, dtype = lp.dtype),
+        )
+        loss = compute_loss(self, model, inputs)
+        loss.backward()
+        total += loss.item()
+    return total, [g for lp in leaves for g in lp.grad.tolist()], self
+
+
+def test_ga_token_mean_matches_one_batch_on_the_installed_trl_loss(monkeypatch):
+    advantages, _ = _ga_case()
+    flat = [a for adv in advantages for a in adv]
+    n = len(flat)
+    # fp64 oracle: one batch of all 8 tokens, per-token loss -A * ratio, mean over the 8 tokens.
+    want_loss, want_grad = sum(-a for a in flat) / n, [-a / n for a in flat]
+    loss, grad, self = _real_trl_ga_grads(monkeypatch, ga_token_mean = True)
+    assert loss == pytest.approx(want_loss, rel = 1e-12)
+    assert grad == pytest.approx(want_grad, rel = 1e-12)
+    # TRL's per-step trained-token metric still sums to the window total.
+    assert self._step_trained_tokens == pytest.approx(float(n))
+    # TRL's own per micro-batch mean weighs the 1-token batch like the 7-token one.
+    base_loss, base_grad, _ = _real_trl_ga_grads(monkeypatch, ga_token_mean = False)
+    assert base_loss == pytest.approx(0.0, abs = 1e-12)
+    assert base_grad[0] == pytest.approx(-0.5) and base_grad[1] == pytest.approx(0.5 / 7)
+
+
+def test_ga_window_tokens_leaves_single_or_unknown_batches_alone():
+    ns = _load()
+    window = ns["_async_grpo_ga_window_tokens"]
+    one = [{"global_n_tokens": torch.tensor([3.0])}]
+    assert window(one)[0]["global_n_tokens"].tolist() == [3.0]
+    mixed = [{"global_n_tokens": torch.tensor([3.0])}, {"input_ids": torch.zeros(1)}]
+    assert window(mixed)[0]["global_n_tokens"].tolist() == [3.0]
+    # Two ranks: each rank's copy holds the micro-batch's global count; all get the window mean.
+    two = [
+        {"global_n_tokens": torch.tensor([2.0, 2.0])},
+        {"global_n_tokens": torch.tensor([6.0, 6.0])},
+    ]
+    assert [b["global_n_tokens"].tolist() for b in window(two)] == [[4.0, 4.0], [4.0, 4.0]]
+
+
+def test_ga_token_mean_is_installed_and_can_be_turned_off(fake_trl):
+    mod, _ = fake_trl
+    seen = []
+
+    class Trainer:
+        def get_batch_samples(
+            self,
+            epoch_iterator,
+            num_batches,
+            device = None,
+        ):
+            seen.append(num_batches)
+            return [next(epoch_iterator) for _ in range(num_batches)], None
+
+    mod.AsyncGRPOTrainer = type("AsyncGRPOTrainer", (Trainer, mod.AsyncGRPOTrainer), {})
+    ns = _load(fast_backbone_types = (FastBackbone,))
+    # Not lifted by this harness yet; a fake model has no GGUF weights to sync anyway.
+    ns.setdefault("_async_grpo_gguf_merged_sync", lambda *a, **k: None)
+    ns["patch_trl_async_grpo"]()
+    window = lambda: iter(
+        [{"global_n_tokens": torch.tensor([1.0])}, {"global_n_tokens": torch.tensor([7.0])}]
+    )
+    on = mod.AsyncGRPOTrainer(Peft(CausalLM(FastBackbone())), None)
+    batches, _ = on.get_batch_samples(window(), 2)
+    assert [b["global_n_tokens"].item() for b in batches] == [4.0, 4.0]
+    off = mod.AsyncGRPOTrainer(Peft(CausalLM(FastBackbone())), None, unsloth_ga_token_mean = False)
+    batches, _ = off.get_batch_samples(window(), 2)
+    assert [b["global_n_tokens"].item() for b in batches] == [1.0, 7.0]
+    assert seen == [2, 2]

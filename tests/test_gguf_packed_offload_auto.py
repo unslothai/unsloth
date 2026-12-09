@@ -183,6 +183,17 @@ def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
     assert dense > packed
 
 
+@pytest.fixture
+def discrete_gpu(monkeypatch):
+    """Offload at load refuses an APU by design; the swap mechanics are the same, so treat it as discrete."""
+    from unsloth.models._uma_safetensors import is_integrated_unified_memory_gpu
+
+    monkeypatch.setenv("UNSLOTH_FORCE_UMA", "0")
+    is_integrated_unified_memory_gpu.cache_clear()
+    yield
+    is_integrated_unified_memory_gpu.cache_clear()
+
+
 def _budget_for_some_swaps(kwargs):
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
     for budget in range(1 << 20, 64 << 20, 1 << 18):
@@ -203,7 +214,7 @@ def _budget_for_some_swaps(kwargs):
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
-def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
+def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path, discrete_gpu):
     _needs_packed_loading()
     from transformers import AutoConfig
     from unsloth import FastModel
@@ -271,7 +282,7 @@ def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 @pytest.mark.parametrize("offload_layers", [3, "auto"])
-def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers):
+def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers, discrete_gpu):
     _needs_packed_loading()
     from transformers import AutoConfig
     from unsloth import FastLanguageModel
@@ -428,7 +439,7 @@ def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
-def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path):
+def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, discrete_gpu):
     # Compare each route to its own right-padded loss: left padding shifts the loss, and the routes' kernels differ.
     _needs_packed_loading()
     from unsloth import FastLanguageModel
@@ -471,3 +482,46 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path):
     assert offload_loss == pytest.approx(offload_right, rel = 1e-5)
     assert plain_side == "right"
     assert offload_side == plain_side
+
+
+def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
+    """Packed loads have no disk tier, so offload_layers = 'auto' sizes the swapped layers against host RAM at plan
+    time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
+    _needs_packed_loading()
+    block_swap = pytest.importorskip("unsloth_zoo.block_swap")
+    if not hasattr(block_swap, "host_offload_budget_bytes"):
+        pytest.skip(
+            reason = "this unsloth_zoo has no host_offload_budget_bytes (needs unsloth-zoo#3314)"
+        )
+    from transformers import AutoConfig
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+    monkeypatch.setattr(block_swap, "host_offload_budget_bytes", lambda: 12345)
+    kwargs = gp.gguf_packed_block_swap_plan_kwargs(
+        str(tmp_path), "tiny.gguf", config, torch.bfloat16
+    )
+    assert kwargs["max_host_bytes"] == 12345
+    budget = _budget_for_some_swaps({k: v for k, v in kwargs.items() if k != "max_host_bytes"})
+    with pytest.raises(DeviceMapInfeasible, match = "host RAM is available"):
+        plan_block_swap(
+            str(tmp_path),
+            max_memory = {0: budget},
+            seq_len = 64,
+            reserve_bytes = 0,
+            placement = "spread",
+            **kwargs,
+        )
+    kwargs["max_host_bytes"] = 1 << 40
+    assert (
+        plan_block_swap(
+            str(tmp_path),
+            max_memory = {0: budget},
+            seq_len = 64,
+            reserve_bytes = 0,
+            placement = "spread",
+            **kwargs,
+        ).layers
+        > 0
+    )

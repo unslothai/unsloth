@@ -171,6 +171,10 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descartar una página con texto escrito?",
       description:
@@ -877,8 +881,6 @@ export const es419 = {
       "Comando copiado. Ejecútalo en una terminal de la computadora donde se ejecuta Unsloth y luego cambia a Alto.",
     ownerOnly:
       "Solo el propietario puede instalarlo, desde la computadora donde se ejecuta Unsloth.",
-    windowsNote:
-      "Requiere un paso de administrador después de cada reinicio. MXC es una vista previa, no un límite de seguridad.",
     running:
       "Configurando. Aprueba la solicitud de contraseña o de permisos de administrador en la computadora donde se ejecuta Unsloth…",
     succeeded: "El sandbox del sistema está listo. Sandbox Alto está activado.",
@@ -892,6 +894,16 @@ export const es419 = {
     retry: "Reintentar",
     keepsRunning:
       "Cerrar esto no detiene la configuración. El resultado aparece en Configuración > Seguridad.",
+    close: "Cerrar",
+    limitsNote:
+      "Limita el acceso de Python y Terminal a la carpeta del chat cambiando temporalmente los permisos de la carpeta mientras se ejecuta una herramienta.",
+    adminHint:
+      "Requiere la aprobación del administrador. Se necesita de nuevo después de cada reinicio.",
+    manualToggle: "Ejecutar manualmente",
+    stepAdmin: "Abre Terminal con permisos de administrador",
+    stepPaste:
+      "Copia el comando de abajo, pégalo en la ventana de Terminal que acabas de abrir y ejecútalo.",
+    stepReturn: "Regresa aquí y cambia a Alto",
   },
   composerSettings: {
     shareDraft: "Compartir borradores entre chats",
@@ -1019,6 +1031,29 @@ export const es419 = {
     tools: "Herramientas ({count})",
     messages: "Mensajes",
     free: "Libre",
+    systemPrompt: "Instrucciones del sistema",
+    memoryFacts: "Recuerdos guardados",
+    skillCatalog: "Catálogo de habilidades",
+    mcpTools: "Herramientas MCP ({count})",
+    otherTools: "Otras herramientas ({count})",
+    replySpace: "Reservado para la respuesta",
+    availableBeforeCompaction: "Disponible antes de la compactación",
+    deferredMcp: "Herramientas MCP diferidas",
+    connectors: "Conexiones MCP",
+    memoryTitle: "Memoria en este chat",
+    memoryLabel: "Usar memoria",
+    memoryThreadDisabled: "La memoria está desactivada.",
+    memorySettingsDisabled: "La memoria está desactivada en Configuración.",
+    memoryTemporary: "La memoria está desactivada en los chats temporales.",
+    memoryUnsaved: "La memoria estará disponible cuando se guarde este chat.",
+    memoryPersonal: "Personal",
+    memoryProject: "Proyecto",
+    memorySavedHere: "Guardados desde esta conversación ({count})",
+    memoryNoneSavedHere: "Ningún recuerdo actual se guardó por última vez desde esta conversación.",
+    memoryNone: "Todavía no hay recuerdos guardados para esta conversación.",
+    memoryOmitted: "Recuerdos omitidos por el límite de contexto ({count})",
+    memoryLoadFailed: "No se pudo cargar la memoria del chat.",
+    memorySaveFailed: "No se pudo guardar la memoria del chat.",
     compactsAt: "Se compacta automáticamente a los {tokens} tokens",
     waitForResponse: "Espera a que termine la respuesta actual",
     noModel: "Carga un modelo para usar /context",
@@ -1037,8 +1072,10 @@ export const es419 = {
       "La compactación requiere un modelo GGUF o MLX compatible con herramientas",
   },
   chatFiles: {
+    search: "Buscar en nombres de archivo o prompts",
+    otherFiles: "Otros archivos",
+    preview: "Vista previa de {name}",
     title: "Archivos en este chat",
-    code: "Fragmentos de código",
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",
@@ -1578,6 +1615,101 @@ export const es419 = {
       connections: "Conexiones",
       dataAccess: "Datos y acceso",
     },
+    importExport: {
+      title: "Importación y exportación",
+      description:
+        "Importa chats y proyectos de otras apps a Unsloth y exporta los tuyos para usarlos donde quieras.",
+      syncSection: "Sincronización automática",
+      keepInSync: "Mantener las importaciones sincronizadas",
+      syncOn:
+        "Revisa las apps de las que importaste contenido cada {minutes} min y al iniciar Unsloth.",
+      syncPaused: "Sincronización en pausa. Tu selección de contenido está guardada.",
+      syncSaveFailed: "No se pudo cambiar la sincronización automática.",
+      contentToSync: "Contenido para sincronizar",
+      contentAfterFirstImport: "Disponible después de tu primera importación",
+      customize: "Personalizar",
+      customizeTitle: "Contenido para sincronizar",
+      customizeDescription:
+        "Elige qué proyectos quieres seguir sincronizando. Los proyectos nuevos se incluyen hasta que desactives su sincronización.",
+      selectionSaved: "Se guardó el contenido que se sincroniza desde {source}.",
+      fromAppsSection: "Importar desde otra app",
+      fromAppsDescription:
+        "Estas apps se detectaron en esta computadora. Revisa qué quieres incluir antes de importar.",
+      lastImported: "Última importación: {when}",
+      reviewFirst: "Revisar los elementos disponibles antes de importar",
+      recents: "Chats fuera de proyectos",
+      chatCount: "{count} chats",
+      chatCountOne: "1 chat",
+      nothingFound: "No se encontraron conversaciones de {source}.",
+      saveSelection: "Guardar",
+      unslothRow: "Otra instalación de Unsloth",
+      otherApps: "Otras apps",
+      selectTitle: "Selecciona los elementos que quieres importar",
+      selectDescription:
+        "Elige qué quieres traer de {source}. Tus chats y tu configuración actuales no se verán afectados.",
+      toolsSetup: "Herramientas y configuración",
+      mcpServersShort: "Servidores MCP",
+      instructions: "Instrucciones",
+      instructionsDetail: "Agregar {path} a la memoria de Unsloth",
+      instructionsAlready: "Ya está en la memoria de Unsloth",
+      instructionsInfo:
+        "Las instrucciones se agregan a tu memoria en Configuración > Personalización, que Unsloth lee en cada chat. Puedes editarlas o eliminarlas ahí.",
+      mcpServers: "Servidores MCP ({count})",
+      mcpServersInfo:
+        "Se agregan a los servidores MCP de Unsloth desactivados. Cada servidor solo se ejecutará cuando lo actives.",
+      mcpAlready: "Ya se agregó",
+      projects: "Proyectos ({count})",
+      projectsDetail: "Usa las carpetas de tus proyectos actuales",
+      projectsInfo:
+        "Cada carpeta que usaste para chatear se convierte en un proyecto de Unsloth. Los proyectos que no selecciones tampoco se sincronizarán automáticamente.",
+      chatSessions: "Sesiones de chat ({count})",
+      chatSessionsDetail: "Conversaciones de los proyectos que elegiste",
+      chatSessionsRecents: "Los chats recientes se agregan a «Recientes»",
+      chatSessionsInfo:
+        "Incluye mensajes, llamadas a herramientas con sus resultados e imágenes pegadas. Si vuelves a importar, solo se agrega contenido nuevo.",
+      importToUnsloth: "Importar a Unsloth",
+      setupImported: "Se importó la configuración de {source}.",
+      addedInstructions: "Se agregaron las instrucciones a la memoria.",
+      addedMcpServer: "Se agregó 1 servidor MCP desactivado.",
+      addedMcpServers: "Se agregaron {count} servidores MCP desactivados.",
+      notFound: "No se encontraron chats de {source} en esta computadora.",
+      fromFileSection: "Importar desde archivos",
+      importFiles: "Archivos…",
+      importFolder: "Carpeta…",
+      batchProgress: "Importando chats: archivo {file} de {files}, {count} chats hasta ahora…",
+      batchDone: "Se importaron {count} conversaciones de {files} archivos a «Recientes».",
+      batchNone: "No se importó ninguna conversación.",
+      batchNothing: "No hay archivos JSON, JSONL, NDJSON, CSV, Markdown ni ZIP en esa carpeta.",
+      batchFailedChats: "No se pudieron guardar {count} conversaciones.",
+      batchFailedChatsOne: "No se pudo guardar 1 conversación.",
+      batchEmptyFiles: "{count} archivos no tenían conversaciones.",
+      batchEmptyFilesOne: "1 archivo no tenía conversaciones.",
+      batchUnreadable: "No se pudieron leer {count} archivos ({names}).",
+      batchUnreadableOne: "No se pudo leer 1 archivo ({names}).",
+      batchPartial:
+        "Se interrumpió el procesamiento de {count} archivos. Se importaron los chats procesados hasta entonces ({names}).",
+      batchPartialOne:
+        "Se interrumpió el procesamiento de 1 archivo. Se importaron los chats procesados hasta entonces ({names}).",
+      exportSection: "Exportar",
+      exportChoose: "Elige qué quieres exportar",
+      exportChooseDescription:
+        "Selecciona los proyectos, los chats archivados, el período y el formato.",
+      exportTitle: "Selecciona los elementos que quieres exportar",
+      exportDescription:
+        "Elige qué quieres incluir en la descarga. El contenido de Unsloth no cambia.",
+      exportProjectsDetail: "Proyectos y chats fuera de proyectos",
+      exportArchived: "Chats archivados ({count})",
+      exportArchivedDetail: "Incluye los chats que archivaste",
+      exportRange: "Período",
+      exportRange_all: "Desde siempre",
+      exportRange_week: "Últimos 7 días",
+      exportRange_month: "Últimos 30 días",
+      exportRange_year: "Últimos 12 meses",
+      exportFormat: "Formato",
+      exportMerged: "Reunir todos los chats en un solo archivo",
+      exportOne: "Exportar 1 chat",
+      exportCount: "Exportar {count} chats",
+    },
     tabs: {
       sandbox: "Seguridad",
       accounts: "Cuentas",
@@ -1589,7 +1721,7 @@ export const es419 = {
       personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
@@ -1597,6 +1729,7 @@ export const es419 = {
       keyboardShortcuts: "Atajos",
       debugging: "Registros",
       about: "Acerca de",
+      importExport: "Importación y exportación",
     },
     keyboardShortcuts: {
       title: "Atajos de teclado",
@@ -2501,13 +2634,19 @@ export const es419 = {
         timeFormatDescription: "Muestra las horas en formato de 12 o 24 horas.",
         timeFormatSystem: "Predeterminado del sistema",
         timeFormat12: "12 horas",
-        timeFormat24: "24 horas",
+        timeFormat24: "Formato de 24 horas",
+        timeZone: "Zona horaria",
+        timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
+        time: "Hora",
+        timeDescription: "Formato de reloj y zona horaria de todas las horas que muestra Unsloth.",
+        timeZoneSystem: "Predeterminado del sistema",
+        timeZoneSearch: "Buscar zonas horarias",
+        timeZoneNoResults: "No hay zonas horarias que coincidan",
       },
       notifications: {
         sectionTitle: "Notificaciones",
-        showLoadedModels: "Tarjeta de modelos cargados",
-        showLoadedModelsDescription:
-          "Una tarjeta en la esquina con cada modelo cargado, para descargarlo de la memoria con un clic.",
+        showLoadedModels: "Mostrar tarjeta de modelos cargados",
+        showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription:
           "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",
@@ -2540,6 +2679,12 @@ export const es419 = {
         loadError: "No se pudo cargar la opción de ejecutar al iniciar sesión.",
         saveError:
           "No se pudo actualizar la opción de ejecutar al iniciar sesión.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplicación de escritorio",
+      },
+      transfers: {
+        sectionTitle: "Descargas y subidas",
       },
       power: {
         sectionTitle: "Energía",
@@ -3141,6 +3286,14 @@ export const es419 = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso hace más lentos los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se vuelve más lenta.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3869,6 +4022,16 @@ export const es419 = {
       sourceUpToDate: "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      importFromUnsloth: "Importar desde otra instalación de Unsloth",
+      importFromUnslothDescription:
+        "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otra computadora.",
+      importFromUnslothDialogDescription:
+        "Los chats y proyectos se copian junto a los tuyos. Al importar de nuevo la misma carpeta solo se agrega lo nuevo.",
+      importFromUnslothFolder: "Carpeta de Unsloth",
+      importFromUnslothFolderHint:
+        "La carpeta que contiene studio.db, normalmente .unsloth/studio en la carpeta personal de la otra instalación.",
+      importFromUnslothFound: "Encontrado en esta computadora",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Borrar historial de chat",
       clearHistoryDescription:
         "Elimina el historial de chat de este dispositivo.",
@@ -3992,7 +4155,7 @@ export const es419 = {
           "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -4095,6 +4258,10 @@ export const es419 = {
         "Accede a este Unsloth desde tus otros dispositivos, a través de tu red local o de una URL pública temporal.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Informar uso de tokens",
+        description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
       title: "API",
       description:
         "Accede a Unsloth mediante la API compatible con OpenAI y Anthropic.",
@@ -4660,6 +4827,7 @@ export const es419 = {
       advancedSettings: "Configuración avanzada",
       defaultAdvancedSettings: "Valores predeterminados",
       nonDefaultAdvancedSettings: "{count} no predeterminados",
+      ggufQuant: "Cuantización GGUF",
     },
     datasetPicker: {
       noun: "conjuntos de datos",
@@ -5012,6 +5180,8 @@ export const es419 = {
       drafterDraftSteps: "Tokens de borrador",
       maxSteps: "Pasos máximos",
       epochs: "Épocas",
+      modelDefaultsReplacedEdits:
+        "Se aplicó la configuración recomendada para {model}. Se reemplazó: {fields}.",
       useMaxSteps: "Usar pasos máximos",
       useEpochs: "Usar épocas",
       stepGuidancePass: "Unos {steps} pasos son una pasada por tus {rows} filas con un lote efectivo de {batch}.",
@@ -5061,7 +5231,7 @@ export const es419 = {
       memory: "Memoria",
       optimizer: "Optimizador",
       optimizerTooltip:
-        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión.",
+        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión. Lion y AdEMAMix suelen necesitar una tasa de aprendizaje menor que AdamW.",
       optimizerTooltipMlx:
         "Algoritmo de optimización. AdamW es la opción predeterminada. Lion usa menos memoria, pero normalmente requiere una tasa de aprendizaje menor.",
       lrScheduler: "Planificador de LR",
@@ -5070,14 +5240,24 @@ export const es419 = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bits",
         pagedAdamw8bit: "Paged AdamW 8 bits",
-        adamwBnb8bit: "AdamW BNB 8 bits",
+        adamwBnb8bit: "AdamW 8 bits (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bits",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bits (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bits (Unsloth)",
+        lion8bit: "Lion 8 bits",
+        pagedLion8bit: "Paged Lion 8 bits",
+        ademamix8bit: "AdEMAMix 8 bits",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineal",
         cosine: "Coseno",
+        constantWithWarmup: "Constante + calentamiento",
+        constant: "Constante",
       },
       batchSize: "Tamaño de lote",
       batchSizeTooltip:
@@ -5111,6 +5291,20 @@ export const es419 = {
         "Mantiene capas del decodificador en la RAM del sistema y transfiere cada una a la GPU justo antes de ejecutarla, para entrenar con LoRA un modelo más grande que tu VRAM. Auto traslada las mínimas que hagan falta; un número traslada exactamente esa cantidad. Requiere gradient checkpointing.",
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 de GGUF",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. En una sola GPU los pesos GGUF pasan a la RAM del sistema mientras entrena, así que la GPU guarda alrededor de 1 byte por peso en su lugar; con varias GPU, o con poca RAM libre, usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8On: "Activado",
+      loraBasePrecision: "Precisión de la base LoRA",
+      loraBasePrecisionTooltip: "Cuantiza los pesos base congelados mientras se carga el modelo de 16 bits, en lugar de QLoRA de 4 bits. FP8 LoRA mantiene una base de 16 bits y ejecuta sus multiplicaciones de matrices en FP8 (NVIDIA L4 / RTX 40 o posterior). FP8 y FP8 block guardan los pesos en FP8 (H100 o posterior). NVFP4 y MXFP4 los guardan en 4 bits. Solo LoRA; desactiva QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Entrenamiento consciente de la cuantización: simula este formato cuantizado durante el entrenamiento para que el modelo siga siendo preciso al exportarlo en él. Entrena sobre una base de 16 bits, así que usa más VRAM que QLoRA.",
+      fullFinetuningPrecision: "Precisión del ajuste completo",
+      fullFinetuningPrecisionTooltip: "Solo ajuste fino completo. INT8 ejecuta la mayoría de las multiplicaciones de matrices de las capas lineales en INT8 en lugar de 16 bits; los pesos, el optimizador y el modelo guardado siguen en 16 bits y el uso de memoria no cambia. Medido alrededor de 1,3x más rápido por paso en RTX 3090 y RTX 5090, con la pérdida de evaluación a menos de un 0,2 %; otras GPU todavía no se midieron. Más útil en GPU sin FP8, como las RTX 30. Solo NVIDIA; desactiva QAT.",
+      precisionDefault: "Predeterminado",
+      offloadOptimizerState: "Descargar estado del optimizador",
+      offloadOptimizerStateTooltip: "Mantiene el estado del optimizador en la RAM del sistema y lo transfiere a la GPU en cada paso. Libera la mayor parte de la VRAM del optimizador, lo que ayuda sobre todo en el ajuste fino completo. Usa más RAM del sistema y hace cada paso algo más lento.",
+      asyncCheckpoint: "Guardar checkpoints en segundo plano",
+      asyncCheckpointTooltip: "Escribe los checkpoints en segundo plano mientras el entrenamiento continúa, para que cada guardado lo pause solo un momento. Usa RAM del sistema adicional para la copia. Las ejecuciones FSDP2, tensor, pipeline y expert parallel guardan de forma normal y rechazan este ajuste.",
       offloadCount: "Número",
       offloadVramBudget: "Presupuesto de VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5131,10 +5325,12 @@ export const es419 = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "profundidad de precarga",
       offloadPanelPinned: "fijada",
-      offloadPanelSweepNote:
-        "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Tarjeta desconocida",
+      offloadPanelSweepNote:
+        "La ventana móvil muestra el orden en que se traen las capas, ralentizado para que se vea; los números se miden en el último paso.",
+      offloadPanelRunning: "En ejecución",
+      offloadPanelLayer: "Capa {index}",
       gradCheckpoint: "Checkpoint de gradiente",
       gradCheckpointTooltip:
         "Intercambia cómputo por memoria recalculando las activaciones.",
@@ -5167,6 +5363,8 @@ export const es419 = {
         learningRatePositive: "Ingresa una tasa de aprendizaje mayor que cero.",
         embeddingLearningRateRange:
           "Ingresa una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        cptLoraTargetRequired:
+          "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
           "Los modelos de decisión necesitan las columnas state, questions y gold (o answers). Faltan: {columns}.",
         decisionOwnerOnly:
@@ -5404,6 +5602,7 @@ export const es419 = {
       terminalStart: "> el entrenamiento de unsloth comienza...",
       preparingResources: "> Preparando modelo y conjunto de datos...",
       gettingReady: "> Estamos dejando todo listo para tu ejecución...",
+      hide: "Ocultar (el entrenamiento sigue)",
       resumingTraining: "Reanudando entrenamiento...",
       startingTraining: "iniciando entrenamiento...",
       dataset: "Conjunto de datos",
@@ -5499,6 +5698,8 @@ export const es419 = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta skill, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription:
       "Los cambios en {name} que no se hayan guardado se perderán.",
@@ -5727,15 +5928,13 @@ export const es419 = {
       projectNone: "Ninguno",
       model: "Modelo",
       modelLoaded: "El modelo que esté cargado",
-      modelOnDevice: "En este dispositivo",
       modelNote:
         "Si este modelo no está cargado cuando se ejecuta la tarea, Unsloth pregunta primero.",
       modelNoteAllowed:
         "Cambia a este modelo solo mientras no usas Unsloth y luego vuelve al que tenías.",
-      modelEmpty:
-        "Descarga un modelo en Model Hub o agrega una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
       modelIncompatible: "{model} (no admite salida de texto)",
+      modelAdapter: "{model} es un adaptador. Elige el modelo en el que lo fusionaste o al que lo exportaste.",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",
@@ -6007,6 +6206,7 @@ export const es419 = {
       filter: "Filtrar",
       source: "Origen",
       fileType: "Tipo de archivo",
+      unfiledOnly: "Solo elementos sin carpeta",
       clearFilters: "Borrar filtros",
       workflow: "Creado con",
       uploaded: "Subidos",
@@ -6348,11 +6548,20 @@ export const es419 = {
     monitor: {
       dragHandleLabel:
         "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
-      resizeHint: "Arrastra un borde o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un borde o una esquina para cambiar el tamaño. Doble clic lo restablece.",
       reconnecting: "Reconectando...",
     },
   },
   projectsPage: {
+    newFolder: "Nueva carpeta",
+    newSubfolder: "Nueva subcarpeta",
+    renameFolder: "Cambiar nombre de la carpeta",
+    deleteFolder: "Eliminar carpeta",
+    folderName: "Nombre de la carpeta",
+    folderOptions: "Opciones de la carpeta",
+    moveToFolder: "Mover a carpeta",
+    removeFromFolder: "Quitar de la carpeta",
     title: "Proyectos",
     search: "Buscar proyectos",
     importExport: "Importar / exportar proyectos",
@@ -6614,6 +6823,7 @@ export const es419 = {
   },
   desktopUpdate: {
     updatingBackend: "Actualizando el backend...",
+    updatingUnslothAndBackend: "Actualizando Unsloth y el backend...",
     downloadingApp: "Descargando la actualización de la app...",
     installing: "Instalando la actualización...",
     failed: "Error en la actualización",

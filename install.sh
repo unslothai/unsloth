@@ -1098,6 +1098,8 @@ _UV_MARKER_EXISTED=false
 _UV_MARKER_PREVIOUS=""
 # One flag for both rollbacks so a signal cannot restore half a committed install.
 _STUDIO_INSTALL_COMMITTED=false
+# An earlier UNSLOTH_FORCE_ROCM_TORCH=1 remembered in the venv being replaced; read before it moves aside.
+_ROCM_TORCH_RECORDED=false
 
 _start_studio_venv_replacement() {
     _existing_dir="$1"
@@ -3690,6 +3692,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3817,14 +3820,14 @@ _uv_probe_terminate() {
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_upe_secs" "$1" --version >/dev/null 2>&1 </dev/null
+        timeout -k 5 "$_upe_secs" "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null
         return $?
     fi
     # Monitor mode gives the probe its own process group so signals reach its children.
     _upe_monitor=off
     case "$-" in *m*) _upe_monitor=on ;; esac
     [ "$_upe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >/dev/null 2>&1 </dev/null &
+    "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null &
     _upe_pid=$!
     [ "$_upe_monitor" = on ] || set +m 2>/dev/null || :
     _upe_target="$_upe_pid"
@@ -3860,6 +3863,28 @@ _uv_probe_exec() {
     _UV_PROBE_PID=""
     unset _upe_pid _upe_waited _upe_target _upe_pgid _upe_self
     return $_upe_rc
+}
+
+# Asks --help, not --version: another program named uv (#21474) answers --version too.
+# Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
+_uv_is_astral() {
+    # No temp file to ask with: refuse the uv, and say it went unchecked.
+    _UV_ASTRAL_UNCHECKED=false
+    if ! _uia_file=$(mktemp 2>/dev/null); then
+        _UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
+    _uia_rc=1
+    # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
+    _uia_esc=$(printf '\033')
+    if _uv_probe_exec "$1" --help "$_uia_file" \
+       && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_uia_file" 2>/dev/null; then
+        _uia_rc=0
+    fi
+    rm -f "$_uia_file" 2>/dev/null || :
+    unset _uia_file _uia_esc
+    return $_uia_rc
 }
 
 _uv_install_pinned() {
@@ -3965,7 +3990,13 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A non-astral uv on PATH (#21474) is the user's: the pinned uv goes to Studio's own dir, not ~/.local/bin, and a copy left there stays fresh, as Studio puts it first at runtime.
+_UV_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_PATH_FOREIGN=$(command -v uv)
+fi
+if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
@@ -4026,8 +4057,15 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_PATH_FOREIGN" ]; then
+            _uv_foreign_why="is a different program"
+            [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -4044,6 +4082,25 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     # And put the pinned destination back in front. UV_INSTALL_DIR and friends can put uv somewhere other than ~/.local/bin, and both the line above and astral's env file prepend ~/.local/bin, so a stale uv there would shadow the pinned one we just verified.
     if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] && [ "$_UNSLOTH_UV_BIN_DIR" != "$HOME/.local/bin" ]; then
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
+    fi
+fi
+# The uv that runs next must be astral's (#21474); astral's installer may put it in a dir off PATH, behind the other program.
+if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
+    for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
+        "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
+        if [ -n "$_uv_final_dir" ] && [ -x "$_uv_final_dir/uv" ] && _uv_is_astral "$_uv_final_dir/uv"; then
+            export PATH="$_uv_final_dir:$PATH"
+            break
+        fi
+    done
+    unset _uv_final_dir
+    if ! _uv_is_astral uv; then
+        tauri_log "ERROR" "Could not install uv"
+        _uv_foreign_why="is a different program"
+        [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+        step "error" "the uv at $_UV_PATH_FOREIGN $_uv_foreign_why, and astral's uv is not on PATH" "$C_ERR"
+        substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
+        exit 1
     fi
 fi
 
@@ -4082,6 +4139,8 @@ if [ -x "$VENV_DIR/bin/python" ] || _dir_has_entries "$VENV_DIR"; then
     # _run_bounded the fallback: without version.py it hits `import torch`, which can wedge.
     [ -n "$_PREV_TORCH_VER" ] || _PREV_TORCH_VER=$(_run_bounded "$VENV_DIR/bin/python" -I -c \
         "import torch; print(torch.__version__)" 2>/dev/null | tail -n 1 || true)
+    # Mirrors install_manifest.ROCM_TORCH_MARKER.
+    if [ -f "$VENV_DIR/.unsloth-rocm-torch-requested" ]; then _ROCM_TORCH_RECORDED=true; fi
     _PREV_PACKAGE_VERSION=$(_dist_version_from_disk "$VENV_DIR" "$PACKAGE_NAME")
     [ -z "$_PREV_PACKAGE_VERSION" ] || substep "found $PACKAGE_NAME $_PREV_PACKAGE_VERSION"
     # New layout already exists — replace only after preserving rollback copy, unless the caller asked for no copy at all, in which case this line would be contradicted by the "discarded" one _start_studio_venv_replacement prints a moment later. install.ps1 varies its twin the same way.
@@ -4403,12 +4462,15 @@ _ensure_rocm_probe_env() {
     fi
 }
 
-# True when the run was told to install ROCm torch even with CUDA usable (#10450).
+# True when the run (unset: an earlier =1, remembered) asks for ROCm torch even with CUDA usable (#10450).
 # Mirrors install_python_stack._rocm_torch_explicitly_requested; keep the two in step.
 _rocm_torch_explicitly_requested() {
     case "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" \
             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
+        '') [ "${_ROCM_TORCH_RECORDED:-false}" = true ] && \
+            case "$(printf '%s' "${UNSLOTH_TORCH_BACKEND:-}" | tr '[:upper:]' '[:lower:]')" in
+                ''|rocm) true ;; *) false ;; esac ;;
         *) return 1 ;;
     esac
 }
@@ -5587,8 +5649,8 @@ get_torch_index_url() {
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
        _amd_request_has_a_wheel_route; then
-        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
-        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." >&2
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
+        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
@@ -6668,7 +6730,7 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
         _cuda_fallback_index=$(UNSLOTH_FORCE_ROCM_TORCH=0 get_torch_index_url)
         if [ -n "$_cuda_fallback_index" ] && \
            [ "$_cuda_fallback_index" != "$TORCH_INDEX_URL" ]; then
-            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." >&2
+            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host." >&2
             echo "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." >&2
             TORCH_INDEX_URL="$_cuda_fallback_index"
         fi
@@ -7763,8 +7825,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.13}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.13"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.5}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.4"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -7964,7 +8026,13 @@ if [ "$_MIGRATED" = true ]; then
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
-        substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+        if [ "$_NO_TORCH_FLAG" != true ]; then
+            substep "skipping PyTorch (Intel Mac x86_64)." "$C_WARN"
+        elif [ "$TAURI_MODE" = true ]; then
+            substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "$C_WARN"
+        else
+            substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "$C_WARN"
+        fi
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then
@@ -8473,6 +8541,10 @@ if [ -n "$_WITH_LLAMA_CPP_DIR" ]; then
     fi
     _WITH_LLAMA_CPP_DIR="$(CDPATH= cd -P -- "$_WITH_LLAMA_CPP_DIR" && pwd -P)"
 fi
+# Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; the pass then syncs it from the variable.
+if [ "$_ROCM_TORCH_RECORDED" = true ] && [ -d "$VENV_DIR" ]; then
+    : > "$VENV_DIR/.unsloth-rocm-torch-requested" 2>/dev/null || true
+fi
 if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     _run_setup_with_studio_home env \
     SKIP_STUDIO_BASE="$_SKIP_BASE" \
@@ -8702,10 +8774,11 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Also persist uv's destination, as astral's installer does, but never Studio's own: in a shell it would shadow the user's uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.

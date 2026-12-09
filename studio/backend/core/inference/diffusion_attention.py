@@ -16,6 +16,7 @@ import re
 import threading
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
@@ -2630,8 +2631,7 @@ def _sage_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any) -> Op
 def _note_reroute(label: str, reason: str, counts: dict, logged: set) -> None:
     """Count and log once per reason. Eager only: under torch.compile it would be a traced side effect."""
     try:
-        import torch
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
     except Exception:  # noqa: BLE001
         pass
@@ -2868,8 +2868,7 @@ def _with_rocm_flash_replicas(dits: list) -> list:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -4879,6 +4878,33 @@ def _hunyuan_trim_post_hook(module, _args, output):
     """Clears the null-mask flag after every forward, including ones that raise, so it cannot latch on."""
     _set_hunyuan_null_mask(module, False)
     return output
+
+
+def hunyuan_branch_null_mask(kwargs: dict) -> bool:
+    """The null-mask flag ``_hunyuan_trim_pre_hook`` sets for a call whose kwargs it already trimmed: no padded slot
+    left in any stream. False (the stock masked path) when unsure."""
+    import torch
+    try:
+        primary = kwargs.get("encoder_hidden_states")
+        if not torch.is_tensor(primary) or (primary.dim() == 3 and primary.shape[1] == 0):
+            return False
+        for skey, mkey in (
+            ("encoder_hidden_states", "encoder_attention_mask"),
+            ("encoder_hidden_states_2", "encoder_attention_mask_2"),
+        ):
+            mask = kwargs.get(mkey)
+            if (
+                skey in kwargs
+                and torch.is_tensor(mask)
+                and mask.dim() == 2
+                and not bool(mask.bool().all())
+            ):
+                return False
+        image = kwargs.get("image_embeds")
+        # an untrimmed t2v image stream is all padding (the forward masks it out)
+        return not (torch.is_tensor(image) and image.numel() > 0 and bool(torch.all(image == 0)))
+    except Exception:  # noqa: BLE001 - unreadable inputs: keep the mask
+        return False
 
 
 def _install_null_processors(dit: Any, logger: Any) -> bool:

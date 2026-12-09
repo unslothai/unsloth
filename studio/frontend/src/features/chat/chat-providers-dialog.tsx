@@ -253,6 +253,30 @@ export function withSavedModelIds(catalog: string[], saved: string[]): string[] 
   return [...catalog, ...saved.filter((id) => !catalog.includes(id))];
 }
 
+/** Listed ids stay ticked; typed ids also stay in the manual box, so an endpoint that lists only loaded models cannot drop them. */
+export function splitSavedModelIds(
+  models: string[],
+  catalog: string[],
+  typed: string[],
+): { selected: string[]; manual: string[] } {
+  const listed = new Set(catalog);
+  const manual = new Set(typed);
+  return {
+    selected: models.filter((id) => listed.has(id)),
+    manual: models.filter((id) => !listed.has(id) || manual.has(id)),
+  };
+}
+
+/** A ticked id first, then a typed id the endpoint lists (loaded), then any typed id. */
+export function probeModelId(
+  selected: string[],
+  manualText: string,
+  catalog: string[],
+): string | null {
+  const typed = parseManualModelIds(manualText);
+  return selected[0] ?? typed.find((id) => catalog.includes(id)) ?? typed[0] ?? null;
+}
+
 function parseManualModelIds(text: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -263,6 +287,21 @@ function parseManualModelIds(text: string): string[] {
     out.push(id);
   }
   return out;
+}
+
+/** Unticking a listed id that was typed removes it from the manual box too, or it would stay enabled. */
+export function uncheckModelIds(
+  selected: string[],
+  manualText: string,
+  drop: ReadonlySet<string>,
+): { selected: string[]; manualText: string } {
+  const typed = parseManualModelIds(manualText);
+  return {
+    selected: selected.filter((id) => !drop.has(id)),
+    manualText: typed.some((id) => drop.has(id))
+      ? typed.filter((id) => !drop.has(id)).join("\n")
+      : manualText,
+  };
 }
 
 const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }> =
@@ -471,6 +510,7 @@ export function ChatProvidersSettings({
   const [reasoningConfig, setReasoningConfig] = useState<CustomReasoningConfig | null>(null);
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
+  const [requestUsage, setRequestUsage] = useState(false);
   const isAccountOwner = useIsAccountOwner();
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
@@ -614,6 +654,14 @@ export function ChatProvidersSettings({
       ? "curated"
       : "remote";
   const remoteAllowsManual = allowsManualModelIdsWithCatalog(providerType);
+  const typedModelIds = useMemo(
+    () => (remoteAllowsManual ? parseManualModelIds(manualModelIds) : []),
+    [remoteAllowsManual, manualModelIds],
+  );
+  const checkedModelIds = useMemo(
+    () => [...new Set([...selectedModelIds, ...typedModelIds])],
+    [selectedModelIds, typedModelIds],
+  );
   const formModelCount =
     isManualModelList || remoteAllowsManual
       ? new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])
@@ -706,17 +754,17 @@ export function ChatProvidersSettings({
       );
     }
     if (showOlderModels) return availableModels;
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => selected.has(model) || !isOlderModel(providerType, model),
     );
-  }, [availableModels, modelSearchQuery, providerType, showOlderModels, selectedModelIds, catalogVersion]);
+  }, [availableModels, modelSearchQuery, providerType, showOlderModels, checkedModelIds, catalogVersion]);
   const olderModelCount = useMemo(() => {
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => !selected.has(model) && isOlderModel(providerType, model),
     ).length;
-  }, [availableModels, providerType, selectedModelIds, catalogVersion]);
+  }, [availableModels, providerType, checkedModelIds, catalogVersion]);
   const keyOptional = isCustomProvider && !isCloudPresetProviderType(providerType);
   const apiKeyUrl =
     customProviderApiKeyUrl(providerType) ?? selectedProviderContract?.api_key_url ?? null;
@@ -820,6 +868,7 @@ export function ChatProvidersSettings({
     setExtraHeadersDraft("");
     setApiType("chat_completions");
     setReasoningConfig(null);
+    setRequestUsage(false);
     setEditingBackendProviderType(null);
     const entry = registryByType.get(providerType);
     if (!entry) {
@@ -943,6 +992,7 @@ export function ChatProvidersSettings({
     setAutoReloadModels(false);
     setNewModelCheckDraft("daily");
     setSharedDraft(false);
+    setRequestUsage(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -981,12 +1031,22 @@ export function ChatProvidersSettings({
     setPage("list");
   }
 
-  function toggleModel(modelId: string) {
-    setSelectedModelIds((prev) =>
-      prev.includes(modelId)
-        ? prev.filter((id) => id !== modelId)
-        : [...prev, modelId],
+  function uncheckModels(drop: ReadonlySet<string>) {
+    const next = uncheckModelIds(
+      selectedModelIds,
+      remoteAllowsManual ? manualModelIds : "",
+      drop,
     );
+    setSelectedModelIds(next.selected);
+    if (remoteAllowsManual) setManualModelIds(next.manualText);
+  }
+
+  function toggleModel(modelId: string) {
+    if (checkedModelIds.includes(modelId)) {
+      uncheckModels(new Set([modelId]));
+    } else {
+      setSelectedModelIds((prev) => [...prev, modelId]);
+    }
   }
 
   function selectAllModels() {
@@ -996,8 +1056,7 @@ export function ChatProvidersSettings({
   }
 
   function clearModelSelection() {
-    const visible = new Set(filteredAvailableModels);
-    setSelectedModelIds((prev) => prev.filter((id) => !visible.has(id)));
+    uncheckModels(new Set(filteredAvailableModels));
   }
 
   function parseBaseUrlForProvider(
@@ -1298,7 +1357,7 @@ export function ChatProvidersSettings({
             providerType,
             parseBaseUrlForProvider(baseUrlDraft, isCustomProvider, providerType),
           )
-            ? (selectedModelIds[0] ?? parseManualModelIds(manualModelIds)[0] ?? null)
+            ? probeModelId(selectedModelIds, manualModelIds, availableModels)
             : null,
       });
       if (request !== formCheckRequestRef.current) return;
@@ -1405,6 +1464,9 @@ export function ChatProvidersSettings({
         ]
       : [...selectedModelIds],
     );
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     if (manualOnly) {
       if (modelsToSave.length === 0) {
         toast.error("Add at least one model ID.");
@@ -1446,6 +1508,7 @@ export function ChatProvidersSettings({
         baseUrl,
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
@@ -1462,6 +1525,7 @@ export function ChatProvidersSettings({
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
+        ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
         apiKey: apiKey.trim(),
 
       });
@@ -1482,6 +1546,7 @@ export function ChatProvidersSettings({
         baseUrl: created.base_url ?? "",
         ...connectionApiFields(created.api_type),
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
@@ -1495,6 +1560,9 @@ export function ChatProvidersSettings({
         extraHeaders: created.extra_headers ?? extraHeaders,
         reasoningConfig: created.provider_type === "custom"
           ? normalizeCustomReasoningConfig(created.reasoning_config)
+          : undefined,
+        requestUsage: created.provider_type === "custom"
+          ? created.request_usage === true
           : undefined,
 
         hasApiKey: created.has_api_key,
@@ -1623,6 +1691,9 @@ export function ChatProvidersSettings({
     const availableModelsToSave = manualOnly
       ? []
       : pruneProviderModelIds(existing.providerType, availableModels);
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     setMutatingProvider(true);
     providerSavesInFlight.add(editingProviderId);
     try {
@@ -1653,6 +1724,7 @@ export function ChatProvidersSettings({
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: keepSavedModels ? undefined : modelsToSave,
         availableModels: keepSavedModels ? undefined : availableModelsToSave,
+        manualModels: keepSavedModels ? undefined : manualModelsToSave,
         maxOutputTokens,
         autoCompactPercent,
         autoCompactPercentByModel,
@@ -1667,6 +1739,9 @@ export function ChatProvidersSettings({
         extraHeaders,
         ...(showShareToggle && sharedDraft !== (existing.shared === true)
           ? { shared: sharedDraft }
+          : {}),
+        ...(showCustomReasoning && requestUsage !== (existing.requestUsage === true)
+          ? { requestUsage }
           : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
@@ -1696,6 +1771,7 @@ export function ChatProvidersSettings({
         availableModels: keepSavedModels
           ? (updated.available_models?.length ? updated.available_models : existing.availableModels)
           : availableModelsToSave,
+        manualModels: updated.manual_models ?? manualModelsToSave,
         maxOutputTokens: updated.max_output_tokens ?? undefined,
         autoCompactTokens: updated.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
@@ -1706,6 +1782,9 @@ export function ChatProvidersSettings({
         extraHeaders: updated.extra_headers ?? extraHeaders,
         reasoningConfig: updated.provider_type === "custom"
           ? normalizeCustomReasoningConfig(updated.reasoning_config)
+          : undefined,
+        requestUsage: updated.provider_type === "custom"
+          ? updated.request_usage === true
           : undefined,
 
         hasApiKey: updated.has_api_key,
@@ -1852,6 +1931,7 @@ export function ChatProvidersSettings({
     setAutoReloadModels(provider.autoReloadModels === true);
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
+    setRequestUsage(provider.requestUsage === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
@@ -1863,6 +1943,7 @@ export function ChatProvidersSettings({
         Object.keys(provider.extraHeaders ?? {}).length > 0 ||
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
+        provider.requestUsage === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
@@ -1933,9 +2014,11 @@ export function ChatProvidersSettings({
         ),
       ]);
       setAvailableModels(catalogModels);
-      const catalogSet = new Set(catalogModels);
-      const selected = provider.models.filter((model) => catalogSet.has(model));
-      const manual = provider.models.filter((model) => !catalogSet.has(model));
+      const { selected, manual } = splitSavedModelIds(
+        provider.models,
+        catalogModels,
+        provider.manualModels ?? [],
+      );
       setSelectedModelIds(selected);
       setManualModelIds(manual.join("\n"));
       modelFieldsAtOpenRef.current = JSON.stringify([selected, manual, catalogModels]);
@@ -2145,7 +2228,7 @@ export function ChatProvidersSettings({
       panelKey={modelsPanelKey}
       models={filteredAvailableModels}
       totalCount={availableModels.length}
-      selectedIds={selectedModelIds}
+      selectedIds={checkedModelIds}
       query={modelSearchQuery}
       onQueryChange={setModelSearchQuery}
       olderCount={olderModelCount}
@@ -2870,6 +2953,31 @@ export function ChatProvidersSettings({
                     </div>
                   ) : null}
                 </>
+              ) : null}
+              {showCustomReasoning ? (
+                <div className="flex items-start justify-between gap-4 py-3">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <Label
+                      htmlFor="provider-request-usage"
+                      className="text-sm font-medium"
+                    >
+                      {t("settings.apiKeys.requestUsage.label")}
+                    </Label>
+                    <p
+                      id="provider-request-usage-help"
+                      className="text-xs leading-snug text-muted-foreground"
+                    >
+                      {t("settings.apiKeys.requestUsage.description")}
+                    </p>
+                  </div>
+                  <Switch
+                    className="mt-[var(--ui-title-cap-inset)]"
+                    id="provider-request-usage"
+                    checked={requestUsage}
+                    onCheckedChange={setRequestUsage}
+                    aria-describedby="provider-request-usage-help"
+                  />
+                </div>
               ) : null}
               {showReasoningToggle ? (
                 <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 py-3 @max-[520px]:grid-cols-1">

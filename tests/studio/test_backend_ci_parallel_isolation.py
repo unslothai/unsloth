@@ -148,6 +148,18 @@ BACKEND_ISOLATED = [
         ":101 requires len(chunks) > 2, which one 100ms stall falsifies",
     ),
     ("tests/test_scan_loras_off_event_loop.py", "counts heartbeats during a 0.3s sleep"),
+    (
+        "tests/test_diffusion_int8_cutlass_quick_race.py",
+        "asserts a render starts within 0.08s while the deferred CUTLASS race runs (#21598)",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_batch_huge_idle.py",
+        "asserts renders start within 0.1s while the 16384-row CUTLASS race runs in idle spells or is paced",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_priced_race.py",
+        "asserts renders wait under 0.05-0.1s while priced CUTLASS race points wait for credit",
+    ),
     ("tests/test_anthropic_messages.py", "counts SSE keepalives emitted during a 0.24s stall"),
     # Tight at :400: `assert elapsed < 0.2` around a 0.03s join.
     ("tests/test_profile_stats.py", ":400 asserts elapsed < 0.2 around a 0.03s join"),
@@ -207,6 +219,9 @@ BENIGN_TIMING = {
     # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
     ("test_video_batch.py", "_wait_idle"),
     ("test_video_batch_ltx25.py", "_wait_idle"),
+    # 60 s poll deadlines for the idle-time compile to finish: descheduling only delays the poll.
+    ("test_video_batch_resident_compile.py", "_wait"),
+    ("test_video_batch_resident_compile.py", "_wait_ready"),
 }
 
 
@@ -358,15 +373,17 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     """Pin the parser: a scan that matched nothing would pass both tests above."""
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
-    assert len(parallel) == 41, (
-        f"expected forty-one parallel pytest runs, five shards of the backend matrix, thirty-five "
-        f"of repo-cpu-tests and cp-floor-pins' one, got {parallel}. If a job stopped running in parallel, or a "
-        f"shard was added or removed, say so here rather than letting this scan quietly "
-        f"cover fewer runs."
+    # From the matrices, so a shard split needs no edit here; the scan must still find every one.
+    shards = len(_entries("repo-cpu-tests")) + len(_entries("distributed-cpu-tests"))
+    assert shards > 2, shards
+    assert len(parallel) == shards + 5 + 1, (
+        f"expected {shards + 6} parallel pytest runs, five shards of the backend matrix, {shards} "
+        f"repo-root shards and cp-floor-pins' one, got {parallel}. If a job stopped running in "
+        f"parallel, say so here rather than letting this scan quietly cover fewer runs."
     )
     root = [command for command in parallel if _over_the_repo_tests(command)]
-    assert len(root) == 35, (
-        f"expected the thirty-five repo-root shards, got {root}. The isolation checks above apply "
+    assert len(root) == shards, (
+        f"expected the {shards} repo-root shards, got {root}. The isolation checks above apply "
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]

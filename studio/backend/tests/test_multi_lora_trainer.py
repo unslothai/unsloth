@@ -195,6 +195,7 @@ def _run(
         save_on_stop = True,
         load_in_4bit = False,
         is_cpt = False,
+        gguf_file = None,
         **(trainer_attrs or {}),
     )
     data = {
@@ -217,7 +218,9 @@ def _run(
 
     monkeypatch.setattr(mlt, "_new_trainer", lambda: trainer)
     monkeypatch.setattr(mlt, "_detect_model", lambda trainer, config, hf_token: None)
-    monkeypatch.setattr(mlt, "_format_dataset", lambda t, cfg, tok: data[cfg["local_datasets"][0]])
+    monkeypatch.setattr(
+        mlt, "_format_dataset", lambda t, cfg, tok, *a: data[cfg["local_datasets"][0]]
+    )
     monkeypatch.setattr(mlt, "_load_base", load_base)
     monkeypatch.setattr(mlt, "_start_stop_reader", stop_reader)
     configs = [_member_config(m) for m in members]
@@ -942,6 +945,75 @@ def test_an_fp16_overflow_skips_only_that_members_step(monkeypatch, tmp_path):
     assert any(not torch.equal(hit_a[k], clean_a[k]) for k in clean_a)
 
 
+def _hidden_state_base():
+    base = _base()
+    real = base.forward
+
+    def forward(*args, **kwargs):
+        if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") != "1":
+            return real(*args, **kwargs)
+        kwargs.pop("use_cache", None)
+        return types.SimpleNamespace(logits = base.model(*args, **kwargs).last_hidden_state)
+
+    base.forward = forward
+    return base
+
+
+def _count_hidden_losses(monkeypatch):
+    calls = []
+    real = ml._hidden_token_cross_entropy
+
+    def spy(hidden, head, shift_labels, ignore_index):
+        calls.append(hidden.shape)
+        return real(hidden, head, shift_labels, ignore_index)
+
+    monkeypatch.setattr(ml, "_hidden_token_cross_entropy", spy)
+    return calls
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("loss_scale", [False, True])
+def test_the_loss_from_hidden_states_trains_as_the_logits_loss(
+    batched_run, monkeypatch, tmp_path, packed, loss_scale
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    if loss_scale:
+        _force_member_loss_scale(monkeypatch)
+    members, extra = (PACKED, dict(max_seq_length = 24)) if packed else (MEMBERS, {})
+    if packed or loss_scale:
+        reference, _, _ = _run(monkeypatch, members, **extra)
+    else:
+        reference = batched_run[0]
+    assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
+    calls = _count_hidden_losses(monkeypatch)
+    hidden, _, _ = _run(monkeypatch, members, base = _hidden_state_base(), **extra)
+    assert calls and all(shape[-1] == 32 for shape in calls)
+    assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
+    for m in members:
+        losses, state = _final(reference, m["run_id"])
+        hidden_losses, hidden_state = _final(hidden, m["run_id"])
+        assert hidden_losses == pytest.approx(losses, rel = 1e-5)
+        # fp32 rounding of the two loss routes, carried through Adam's normalized steps.
+        for key in state:
+            torch.testing.assert_close(hidden_state[key], state[key], atol = 1e-4, rtol = 1e-3)
+
+
+def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
+    batched_run, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    calls = _count_hidden_losses(monkeypatch)
+    seen = []
+    real = mlt._hidden_state_head
+    monkeypatch.setattr(
+        mlt, "_hidden_state_head", lambda model: seen.append(real(model)) or seen[-1]
+    )
+    events, _, _ = _run(monkeypatch, MEMBERS[:1])
+    assert seen and seen[0] is not None and calls == []
+    losses = _final(events, "job_a")[0]
+    assert len(losses) == EXPECTED_STEPS["job_a"] and all(math.isfinite(x) for x in losses)
+
+
 def test_member_loss_scale_follows_grad_scaler_rules():
     scale = mlt._MemberLossScale(2, init_scale = 8.0, growth_interval = 2)
     p = torch.nn.Parameter(torch.zeros(3))
@@ -1088,3 +1160,76 @@ def test_routing_check_runs_on_a_kernel_without_expert_support(monkeypatch):
     monkeypatch.setattr(unsloth.kernels, "multi_lora", old)
     monkeypatch.setitem(sys.modules, "unsloth.kernels.multi_lora", old)
     assert [name for name, _ in multi_lora_trainer._routed_modules(model)] == ["0"]
+
+
+@pytest.mark.parametrize(
+    "optim, cls",
+    [
+        ("adamw_torch_fused", "torch.optim.AdamW"),
+        ("adamw_4bit_unsloth", "unsloth.optimizers.adamw_4bit.AdamW4bit"),
+        ("adamw_bnb_8bit", "bitsandbytes.optim.AdamW8bit"),
+    ],
+)
+def test_a_batchable_optimizer_member_trains_as_it_would_alone(monkeypatch, tmp_path, optim, cls):
+    module, _, name = cls.rpartition(".")
+    klass = getattr(pytest.importorskip(module), name)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    built = []
+    original = klass.__init__
+
+    def tracked(self, *args, **kwargs):
+        built.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(klass, "__init__", tracked)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], optim = optim)
+    # The batched trainer built the requested optimizer with one group per member.
+    assert len(built) == 1 and len(built[0].param_groups) == 2
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], optim = optim)
+    out = {}
+    for label, events in (("batched", batched), ("alone", alone)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[label] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
+
+
+@pytest.mark.parametrize("kind", ["dense", "moe"])
+def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
+    from unsloth.optimizers import muon
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    steps = []
+    original = muon.UnslothMuon._muon_group
+
+    def counted(self, group):
+        steps.append(len(self.param_groups))
+        return original(self, group)
+
+    monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
+    targets = _kind_targets(kind)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
+    # One Muon group per member, so each member's schedule still writes only its own rate.
+    assert steps and set(steps) == {2}
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
+    adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
+    out = {}
+    for name, events in (("batched", batched), ("alone", alone), ("adamw", adamw)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[name] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
+    # Muon really stepped: the adapter differs from the AdamW run of the same member.
+    assert any(
+        not torch.allclose(out["adamw"][1][k], v, atol = 1e-4) for k, v in out["alone"][1].items()
+    )

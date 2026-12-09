@@ -1661,7 +1661,12 @@ function scheduleGenerationRecovery(
       }
 
       for (const view of views) {
-        if (view.threadListItem().getState().remoteId !== threadId) continue;
+        const listItem = view.threadListItem().getState();
+        if (
+          listItem.remoteId !== threadId ||
+          listItem.id !== view.threads().getState().mainThreadId
+        )
+          continue;
         try {
           const exported = view.thread().export();
           const messages = exported.messages.map((item) =>
@@ -2563,9 +2568,20 @@ function useStudioRuntimeAdapters(
   useEffect(() => registerLiveThreadView(aui), [aui]);
 
   useEffect(() => {
+    // aui.thread() is the visible chat, even in a hidden thread's hook.
+    const ownsVisibleThread = (): boolean => {
+      try {
+        return (
+          aui.threads().getState().mainThreadId ===
+          aui.threadListItem().getState().id
+        );
+      } catch {
+        return false;
+      }
+    };
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
-      if (!remoteId) return;
+      if (!remoteId || !ownsVisibleThread()) return;
       let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
       const confirmedAtRead = confirmedChatMessageIds(remoteId);
@@ -2589,6 +2605,7 @@ function useStudioRuntimeAdapters(
           if (aui.threadListItem().getState().remoteId !== remoteId) {
             return true;
           }
+          if (!ownsVisibleThread()) return false;
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
             if (backendMessages && parentsAtRead) {
@@ -2667,6 +2684,7 @@ function useStudioRuntimeAdapters(
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
       isIdle: () => {
+        if (!ownsVisibleThread()) return false;
         if (useChatRuntimeStore.getState().editingMessageId != null) {
           return false;
         }
@@ -3982,7 +4000,6 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// The header meter sits outside AssistantRuntimeProvider, so the count is published upward.
 // Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,

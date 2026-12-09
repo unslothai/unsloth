@@ -131,6 +131,28 @@ def test_inventory_marks_supported_gguf_rows_trainable(tmp_path):
     assert _capabilities_for_format("safetensors", "models_dir").can_train
 
 
+def test_inventory_reads_a_split_gguf_kept_in_a_quant_subfolder(tmp_path):
+    # Regression: the root holds only the mmproj; the split quant is in a subfolder.
+    from hub.services.models.common import _capabilities_for_format
+
+    snapshot = tmp_path / "snapshot"
+    for index in (1, 2):
+        _write_gguf(
+            snapshot / "UD-IQ1_S" / f"Qwen4-35B-A3B-UD-IQ1_S-0000{index}-of-00002.gguf", "qwen4exp"
+        )
+    _write_gguf(snapshot / "mmproj-F16.gguf", "clip")
+    caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = snapshot)
+    assert caps.can_train and caps.train_block_reason is None, caps.train_block_reason
+    other = tmp_path / "other"
+    _write_gguf(other / "Q8_0" / "bert-Q8_0.gguf", "bert")
+    caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = other)
+    assert not caps.can_train and "bert" in caps.train_block_reason
+    lone = tmp_path / "lone"
+    _write_gguf(lone / "sub" / "mmproj-F16.gguf", "clip")
+    caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = lone)
+    assert caps.train_block_reason == "This GGUF could not be read."
+
+
 def test_worker_gate_admits_only_a_checked_gguf():
     from core.training.worker import _untrainable_model_format_error
     assert "inference-only" in _untrainable_model_format_error({"model_format": "gguf"})
@@ -155,15 +177,118 @@ def test_gguf_training_uses_its_own_transformers_sidecar(monkeypatch, tmp_path):
 
     sidecar = tmp_path / ".venv_t5_gguf"
     monkeypatch.setattr(tv, "_VENV_T5_GGUF_DIR", str(sidecar))
-    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda: False)
+    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda *a: False)
     with pytest.raises(RuntimeError, match = "5.18.0"):
         tv.activate_transformers_for_gguf_training()
-    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda: True)
+    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda *a: True)
     monkeypatch.setattr(tv.sys, "path", list(tv.sys.path))
     monkeypatch.setenv("PYTHONPATH", "")
     tv.activate_transformers_for_gguf_training()
     assert tv.sys.path[0] == str(sidecar)
     assert tv.os.environ["PYTHONPATH"].split(tv.os.pathsep)[0] == str(sidecar)
+
+
+@pytest.mark.parametrize("architecture", ["inkling2", "inkling2_loop"])
+def test_inkling2_ggufs_train_in_a_sidecar_that_ships_their_model_types(
+    monkeypatch, tmp_path, architecture
+):
+    from utils import transformers_version as tv
+
+    # 5.24 is the first transformers with every Inkling 2 model type; the 5.18 GGUF pin cannot build the model.
+    assert architecture in GGUF_TRAINABLE_ARCHITECTURES
+    inkling = _write_gguf(tmp_path / "Inkling-2-Mini-UD-IQ1_S.gguf", architecture)
+    qwen = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    assert tv.gguf_training_transformers_version(inkling) == "5.24.0"
+    assert tv.gguf_training_transformers_version(qwen) == "5.18.0"
+    assert tv.gguf_training_transformers_version(None) == "5.18.0"
+    assert tv._VENV_T5_GGUF_524_PACKAGES[0] == "transformers==5.24.0"
+    assert tv._VENV_T5_GGUF_524_PACKAGES[1:] == tv._VENV_T5_GGUF_PACKAGES[1:]
+
+    checked = []
+    monkeypatch.setattr(
+        tv, "_venv_dir_is_valid_and_undamaged", lambda d, p: checked.append((d, p)) or False
+    )
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: True)
+    ready, why = tv.gguf_training_transformers_ready(inkling)
+    assert not ready and "transformers 5.24.0" in why and "offline" in why
+    assert checked[-1] == (tv._VENV_T5_GGUF_524_DIR, tv._VENV_T5_GGUF_524_PACKAGES)
+    ready, why = tv.gguf_training_transformers_ready(qwen)
+    assert not ready and "transformers 5.18.0" in why
+    assert checked[-1] == (tv._VENV_T5_GGUF_DIR, tv._VENV_T5_GGUF_PACKAGES)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
+    assert tv.gguf_training_transformers_ready(inkling) == (True, "5.24.0")
+    # 5.24 requires Python 3.11; a 3.10 install is refused at start, the 5.18 sidecar still trains there.
+    real_version = tv.sys.version_info
+    monkeypatch.setattr(tv.sys, "version_info", (3, 10, 14, "final", 0))
+    ready, why = tv.gguf_training_transformers_ready(inkling)
+    assert not ready and "Python 3.11" in why and "Python 3.10" in why
+    assert tv.gguf_training_transformers_ready(qwen) == (True, "5.18.0")
+    monkeypatch.setattr(tv.sys, "version_info", real_version)
+
+    built = []
+    monkeypatch.setattr(tv, "_ensure_venv_dir", lambda d, p, label: built.append((d, p)) or True)
+    monkeypatch.setattr(tv.sys, "path", list(tv.sys.path))
+    monkeypatch.setenv("PYTHONPATH", "")
+    monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+    tv.activate_transformers_for_gguf_training(qwen)
+    assert built[-1] == (tv._VENV_T5_GGUF_DIR, tv._VENV_T5_GGUF_PACKAGES)
+    assert tv.sys.path[0] == tv._VENV_T5_GGUF_DIR
+    assert "USE_HUB_KERNELS" not in tv.os.environ
+    tv.activate_transformers_for_gguf_training(inkling)
+    assert built[-1] == (tv._VENV_T5_GGUF_524_DIR, tv._VENV_T5_GGUF_524_PACKAGES)
+    assert tv.sys.path[0] == tv._VENV_T5_GGUF_524_DIR
+    assert tv.os.environ["PYTHONPATH"].split(tv.os.pathsep)[0] == tv._VENV_T5_GGUF_524_DIR
+    # Its loads run local_files_only, where an uncached Hub kernel would fail the load.
+    assert tv.os.environ["USE_HUB_KERNELS"] == "NO"
+
+
+def test_start_and_worker_pick_the_sidecar_from_the_gguf(tmp_path, monkeypatch):
+    from routes import training as route
+    from utils import transformers_version as tv
+
+    path = _write_gguf(tmp_path / "Inkling-2-Mini-UD-IQ1_S.gguf", "inkling2_loop")
+    asked = []
+    monkeypatch.setattr(
+        tv, "gguf_training_transformers_ready", lambda *a: asked.append(a) or (True, "5.24.0")
+    )
+    route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
+    assert [Path(a[0]) for a in asked] == [path.absolute()]
+    worker = (_REPO / "studio" / "backend" / "core" / "training" / "worker.py").read_text(
+        encoding = "utf-8"
+    )
+    assert 'activate_transformers_for_gguf_training(config["gguf_file"])' in worker
+
+
+def test_gguf_training_pin_runs_the_packed_load():
+    from packaging.version import Version
+    from utils import transformers_version as tv
+
+    tree = ast.parse((_REPO / "unsloth" / "models" / "gguf_packed.py").read_text(encoding = "utf-8"))
+    minimum = next(
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "GGUF_PACKED_MIN_TRANSFORMERS" for t in node.targets)
+    )
+    assert Version(tv.TRANSFORMERS_GGUF_VERSION) >= Version(minimum)
+    trainer = ast.parse(
+        (_REPO / "studio" / "backend" / "core" / "training" / "trainer.py").read_text(
+            encoding = "utf-8"
+        )
+    )
+    load = next(
+        node
+        for node in ast.walk(trainer)
+        if isinstance(node, ast.FunctionDef) and node.name == "_load_gguf_model"
+    )
+    packed = [
+        kw.value.value
+        for call in ast.walk(load)
+        if isinstance(call, ast.Call)
+        for kw in call.keywords
+        if kw.arg == "gguf_packed"
+    ]
+    assert packed == [True]
 
 
 def _request(**overrides):
@@ -192,7 +317,7 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
     from utils import transformers_version as tv
 
     path = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
-    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (True, "5.18.0"))
+    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda *a: (True, "5.18.0"))
     result = route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
     assert Path(result.gguf_file) == path.absolute()
 
@@ -217,7 +342,7 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
         route._gguf_training_preflight(_request(), str(tmp_path / "nope"), None)
     assert caught.value.detail["code"] == "training_gguf_not_downloaded"
 
-    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (False, "offline"))
+    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda *a: (False, "offline"))
     with pytest.raises(HTTPException) as caught:
         route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
     assert caught.value.status_code == 409
@@ -269,12 +394,13 @@ def test_reloading_a_gguf_run_activates_the_gguf_sidecar(tmp_path, monkeypatch):
     run.mkdir()
     (run / "adapter_config.json").write_text(json.dumps({"unsloth_gguf_file": str(base)}))
     called = []
-    monkeypatch.setattr(tv, "activate_transformers_for_gguf_training", lambda: called.append(1))
+    monkeypatch.setattr(tv, "activate_transformers_for_gguf_training", called.append)
     monkeypatch.setattr(
         tv, "get_transformers_activation_tier", lambda *a, **k: pytest.fail("tier probed")
     )
     tv.activate_transformers_for_subprocess(str(run))
-    assert called == [1]
+    # The base names the sidecar: an Inkling 2 run reloads on the newer one.
+    assert called == [str(base.absolute())]
 
 
 def test_an_exported_lora_gguf_is_named_after_its_base_and_recorded(tmp_path):

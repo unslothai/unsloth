@@ -289,7 +289,7 @@ def _write(path, kv, tensors):
         elif kind == "astr":
             w.add_array(key, list(value))
         else:
-            sub = {"ai32": T.INT32, "abool": T.BOOL}[kind]
+            sub = {"ai32": T.INT32, "abool": T.BOOL, "af32": T.FLOAT32}[kind]
             w.add_key_value(key, list(value), T.ARRAY, sub)
     for name, (kind, data) in tensors.items():
         raw = data.view(torch.uint8) if kind == "BF16" else data
@@ -339,7 +339,7 @@ def _dense_experts(model):
 def _dense_state(model):
     got = {}
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in model.state_dict().items():
         if name not in got:
@@ -743,3 +743,62 @@ def test_real_file_names_all_map(name):
     assert set(unplaced) <= {"rope_freqs.weight"} | leftovers, unplaced[:5]
     assert not [n for n in params if n not in fed], [n for n in params if n not in fed][:5]
     assert all(len(v) == 1 for v in fed.values())
+
+
+def test_tokenizer_reads_without_the_packed_load(tmp_path):
+    """Studio reads the tokenizer before the model, outside the packed scope. transformers' own GGUF reader maps
+    E2B's per-layer feed forward widths to a list, which Gemma4TextConfig refuses (main: intermediate_size
+    expected int, got list)."""
+    _skip_unless_supported()
+    from transformers import AutoTokenizer
+
+    from unsloth._gguf_load import _drop_tokens_outside_the_gguf, load_gguf_tokenizer_if_missing
+
+    config, state, tensors = _build("e2b")
+    # A Gemma tokenizer reads per-token scores, as llama.cpp's Gemma 4 conversion writes them.
+    kv = _metadata(config, "e2b") | {"tokenizer.ggml.scores": ("af32", [0.0] * _VOCAB)}
+    path = _write(tmp_path / "tiny-E2B-UD-IQ2_M.gguf", kv, tensors)
+    name = os.path.basename(path)
+    tokenizer = load_gguf_tokenizer_if_missing(str(tmp_path), name, local_files_only = True)
+    with gp._extra_gguf_config_archs():
+        packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+    packed = _drop_tokens_outside_the_gguf(packed)
+    assert tokenizer.get_vocab() == packed.get_vocab()
+
+
+def test_tokenizer_retry_fetches_no_other_shards(tmp_path, monkeypatch):
+    """The tokenizer sits in a split GGUF's first shard: the packed scope retry must not download the rest."""
+    _skip_unless_supported()
+    import huggingface_hub
+
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    config, state, tensors = _build("e2b")
+    kv = _metadata(config, "e2b") | {"tokenizer.ggml.scores": ("af32", [0.0] * _VOCAB)}
+    snapshot = tmp_path / "models--owner--repo" / "snapshots" / "abc"
+    snapshot.mkdir(parents = True)
+    name = os.path.basename(_write(snapshot / "tiny-E2B-00001-of-00002.gguf", kv, tensors))
+    # Online, so only the scan guard stops a fetch.
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    hub_options = gp._HUB_OPTIONS.set((False, None))
+    fetched = []
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: fetched.append(a))
+    try:
+        tokenizer = load_gguf_tokenizer_if_missing(str(snapshot), name)
+        assert tokenizer is not None and len(tokenizer.get_vocab()) > 1
+        # Another thread's plain read while a load holds the shared reader patch: no model load, no shard scan.
+        import sys
+
+        read = lambda: sys.modules["transformers.integrations.gguf"].read_gguf_metadata(
+            str(snapshot / name)
+        )
+        with gp._extra_gguf_config_archs():
+            read()
+        assert fetched == []
+        # Control: a model load does fetch the missing shard.
+        with gp.gguf_packed_load(), gp._extra_gguf_config_archs():
+            read()
+        assert [a[1] for a in fetched] == ["tiny-E2B-00002-of-00002.gguf"]
+    finally:
+        gp._HUB_OPTIONS.reset(hub_options)

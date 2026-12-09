@@ -39,6 +39,8 @@ export interface GpuDevice {
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
+  /** Separate inference inventory only: proven one of /api/system's displayed GPUs (true), proven not (false); absent or null: unknown. */
+  is_displayed_gpu?: boolean | null;
 }
 
 export interface SystemGpuInfo {
@@ -73,6 +75,12 @@ export interface SystemInfoResponse {
   checkpoint_quant_formats?: string[];
   /** Checkpoint kinds that load but run dequantized to 16-bit here ("fp8_rowwise"). Absent on older backends. */
   checkpoint_quant_dequant_only?: string[];
+  /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
+  int8_full_finetuning?: boolean;
+  /** Core's verdict per LoRA precision choice on this host; null while pending, {} when nothing is gated. */
+  lora_precision_support?: Partial<
+    Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
+  > | null;
   /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */
@@ -99,6 +107,8 @@ export interface SystemInfoResponse {
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;
+    swap_total_gb?: number;
+    swap_used_gb?: number;
   };
   disk: {
     total_gb: number;
