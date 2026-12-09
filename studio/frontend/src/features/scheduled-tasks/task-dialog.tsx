@@ -5,7 +5,17 @@ import { useTimeFormat } from "@/lib/time-format";
 import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ComponentProps, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -371,6 +381,24 @@ export function TaskDialog({
       : null;
   const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ top: true, bottom: true });
+  const measureEdges = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const top = body.scrollTop <= 1;
+    const bottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
+    setEdges((now) => (now.top === top && now.bottom === bottom ? now : { top, bottom }));
+  }, []);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    measureEdges();
+    const observer = new ResizeObserver(measureEdges);
+    observer.observe(body);
+    for (const child of Array.from(body.children)) observer.observe(child);
+    return () => observer.disconnect();
+  });
   const [advanced, setAdvanced] = useState(() =>
     task === null
       ? initialProjectId !== null
@@ -478,7 +506,7 @@ export function TaskDialog({
       }}
     >
       <DialogContent
-        className="corner-squircle dialog-soft-surface gap-4 sm:max-w-xl"
+        className="corner-squircle dialog-soft-surface flex flex-col gap-0 overflow-hidden px-0 pb-6 sm:max-w-xl"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           const field = promptRef.current;
@@ -492,7 +520,9 @@ export function TaskDialog({
           }
         }}
       >
-        <DialogHeader>
+        <DialogHeader
+          className={cn("border-b px-7 pb-4 transition-colors", edges.top ? "border-transparent" : "border-border")}
+        >
           <DialogTitle className="text-ui-21">
             {task ? t("scheduledTasks.form.editTitle") : t("scheduledTasks.form.createTitle")}
           </DialogTitle>
@@ -503,6 +533,7 @@ export function TaskDialog({
             </p>
           ) : null}
         </DialogHeader>
+        <div ref={bodyRef} onScroll={measureEdges} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-7 pt-1 *:shrink-0">
         <div className="flex flex-col gap-2">
           <div className={cn(CARD, "rounded-full")}>
             <Input
@@ -775,7 +806,10 @@ export function TaskDialog({
             type="button"
             aria-expanded={advanced}
             aria-controls={advanced ? `${ids}-advanced` : undefined}
-            onClick={() => setAdvanced((open) => !open)}
+            onClick={() => {
+              setAdvanced((open) => !open);
+              if (!advanced) requestAnimationFrame(() => document.getElementById(`${ids}-advanced`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+            }}
             className="flex cursor-pointer items-center gap-1 rounded-md px-1 text-ui-14 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("scheduledTasks.form.advanced")}
@@ -786,7 +820,8 @@ export function TaskDialog({
             />
           </button>
           {advanced && (
-            <div id={`${ids}-advanced`} className={cn(CARD, "mt-3")}>
+            <div id={`${ids}-advanced`} className="mt-3 flex flex-col gap-3">
+            <div className={CARD}>
               {form.repeat === "hourly" && (
                 <Row id={`${ids}-between`} label={t("scheduledTasks.form.between")}>
                   <span className="flex items-center gap-2">
@@ -877,6 +912,8 @@ export function TaskDialog({
                   </span>
                 </Row>
               )}
+            </div>
+            <div className={CARD}>
               <Row id={`${ids}-notify`} label={t("scheduledTasks.form.notifications")}>
                 <Select
                   value={notify}
@@ -939,7 +976,7 @@ export function TaskDialog({
                 role="group"
                 aria-labelledby={`${ids}-mcp-heading`}
                 aria-describedby={mcpOptions.length ? `${ids}-mcp-hint` : undefined}
-                className="space-y-2 border-t border-border px-5 py-3 dark:border-border/60"
+                className="space-y-2 px-5 py-3 dark:border-t dark:border-border/60"
               >
                 <p id={`${ids}-mcp-heading`} className="text-ui-15 font-medium text-foreground">
                   {t("scheduledTasks.form.mcpServers")}
@@ -972,9 +1009,13 @@ export function TaskDialog({
                 )}
               </div>
             </div>
+            </div>
           )}
         </div>
-        <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+        </div>
+        <DialogFooter
+          className={cn("flex-wrap gap-2 border-t px-7 pt-4 transition-colors sm:justify-between", edges.bottom ? "border-transparent" : "border-border")}
+        >
           {task && onDelete ? (
             <Button
               type="button"
