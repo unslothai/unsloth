@@ -247,7 +247,7 @@ test("a local image preset outside the image endpoint's bounds is reported befor
     built.errors.filter((error: string) => error.includes("image")),
     [
       "Model image_model: image size must be 256 to 2048 on each side, in steps of 16.",
-      "Model image_model: image steps must be 1 to 100.",
+      "Model image_model: image steps must be a whole number from 1 to 100.",
       "Model image_model: image guidance must be 0 to 20.",
     ],
   );
@@ -292,4 +292,35 @@ test("an image preset accepts the endpoint's auto size, in any case", () => {
       size,
     );
   }
+});
+
+test("fractional steps in a local image preset's extra_body are reported", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  recipe.recipe.model_configs[0].inference_parameters.extra_body = {
+    steps: 1.5,
+  };
+
+  const imported = importRecipePayload(JSON.stringify(recipe));
+  assert.ok(imported.snapshot);
+  const { configs, nodes, edges, processors, layoutDirection } =
+    imported.snapshot;
+  const preset = Object.values(configs).find(
+    (config) => config.kind === "model_config",
+  );
+  assert.ok(preset?.kind === "model_config");
+  const built = buildRecipePayload(
+    {
+      ...configs,
+      [preset.id]: { ...preset, inference_extra_body: '{"steps": 1.5}' },
+    },
+    nodes,
+    edges,
+    processors,
+    layoutDirection,
+  );
+  assert.ok(
+    built.errors.includes(
+      "Model image_model: image steps must be a whole number from 1 to 100.",
+    ),
+  );
 });

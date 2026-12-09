@@ -127,9 +127,16 @@ function validateLocalImageOptions(
   }
   if (
     steps !== undefined &&
-    !(typeof steps === "number" && steps >= 1 && steps <= 100)
+    !(
+      typeof steps === "number" &&
+      Number.isInteger(steps) &&
+      steps >= 1 &&
+      steps <= 100
+    )
   ) {
-    errors.push(`Model ${name}: image steps must be 1 to 100.`);
+    errors.push(
+      `Model ${name}: image steps must be a whole number from 1 to 100.`,
+    );
   }
   if (
     guidance !== undefined &&
