@@ -5,6 +5,10 @@ import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
   GradientCheckpointing,
   ModelType,
   GrpoRewardSelection,
@@ -130,6 +134,7 @@ export interface TrainingConfigState {
   warmupSteps: number;
   maxSteps: number;
   saveSteps: number;
+  saveTotalLimit: number;
   evalSteps: number;
   /** Evaluations without a lower eval loss before the run stops; 0 = off. */
   earlyStoppingPatience: number;
@@ -149,6 +154,12 @@ export interface TrainingConfigState {
   /** Explicit user/YAML choices, separate from automatic model and dataset defaults. */
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
+  ggufInt8Base: GgufInt8Base;
+  loraBasePrecision: LoraBasePrecision;
+  qatScheme: QatScheme;
+  fullFinetuningPrecision: FullFinetuningPrecision;
+  offloadOptimizerState: boolean;
+  asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
@@ -173,6 +184,8 @@ export interface TrainingConfigState {
   trainOnCompletionsDefaultPendingFor: string | null;
   isCheckingDataset: boolean;
   isDatasetImage: boolean | null;
+  /** Train split row count from the dataset check; null until checked or when unknown. */
+  datasetTotalRows: number | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
   trustRemoteCode: boolean;
@@ -183,6 +196,7 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
+  trainingGguf: { model: string; file: string; quant: string | null } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
   trainingObjective: TrainingObjective;
@@ -210,6 +224,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "weightDecay"
     | "warmupSteps"
     | "saveSteps"
+    | "saveTotalLimit"
     | "evalSteps"
     | "randomSeed"
     | "packing"
@@ -301,6 +316,7 @@ export interface TrainingConfigActions {
   setWarmupSteps: (value: number) => void;
   setMaxSteps: (value: number) => void;
   setSaveSteps: (value: number) => void;
+  setSaveTotalLimit: (value: number) => void;
   setEvalSteps: (value: number) => void;
   setEarlyStoppingPatience: (value: number) => void;
   setDrafterEnabled: (value: boolean) => void;
@@ -314,6 +330,12 @@ export interface TrainingConfigActions {
   setPacking: (value: boolean) => void;
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
+  setGgufInt8Base: (value: GgufInt8Base) => void;
+  setLoraBasePrecision: (value: LoraBasePrecision) => void;
+  setQatScheme: (value: QatScheme) => void;
+  setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;

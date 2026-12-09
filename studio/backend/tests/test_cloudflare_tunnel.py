@@ -710,6 +710,36 @@ def test_edge_probe_selects_the_tunnel_by_sni(monkeypatch):
     assert b"Host: words.trycloudflare.com\r\n" in seen["request"]
 
 
+def _long_health_body() -> bytes:
+    # ModelScope hub source: /api/health carries a ~20 KB page map after the leading fields.
+    return (
+        b'{"status":"healthy","service":"Unsloth UI Backend","modelscope_pages":{"aliases":"'
+        + b"x" * 20000
+        + b'"}}'
+    )
+
+
+def test_edge_probe_accepts_a_health_body_longer_than_the_read_limit(monkeypatch):
+    _fake_edge(monkeypatch, _edge_response(b"200 OK", _long_health_body()))
+    assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is True
+
+
+def test_the_marker_in_a_cut_off_body_is_not_taken_from_another_service():
+    assert ct._is_studio_health(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT]) is True
+    assert ct._is_studio_health(b'{"service":"something else","x":"' + b"y" * 5000) is False
+    assert ct._is_studio_health(b"<html>error 1033</html>") is False
+    assert ct._is_studio_health(b'{"service":"something else"}') is False
+
+
+def test_verify_public_url_accepts_a_long_health_body(monkeypatch):
+    _patch_urlopen(
+        monkeypatch, lambda req: _FakeResponse(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT])
+    )
+    monkeypatch.setattr(ct, "_verify_through_edge", lambda *_a: False)
+    monkeypatch.setattr(ct, "_wait_for_dns", lambda *_a: None)
+    assert ct.verify_public_url("https://words.trycloudflare.com") is True
+
+
 def test_edge_probe_rejects_the_cloudflare_error_page(monkeypatch):
     _fake_edge(monkeypatch, _edge_response(b"530 ", b"<html>error 1033</html>"))
     assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is False
@@ -1168,6 +1198,47 @@ def _no_url_stub(
             pass
 
     return _Stub
+
+
+def _rate_limited_stub(attempts):
+    class _Stub:
+        def __init__(
+            self,
+            port,
+            binary,
+            protocol = None,
+            origin_host = "localhost",
+        ):
+            self.url = None
+            attempts.append(protocol)
+
+        def start(self):
+            pass
+
+        def wait_for_ready(self, timeout):
+            return None
+
+        def stop(self):
+            pass
+
+        def output_tail(self):
+            return "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed"
+
+    return _Stub
+
+
+def test_a_rate_limited_start_is_reported_as_such_and_not_retried(monkeypatch):
+    attempts, slept = [], []
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _rate_limited_stub(attempts))
+    monkeypatch.setattr(ct, "_wait_before_retry", lambda d: slept.append(d) or False)
+    try:
+        assert ct.start_studio_tunnel(8080) is None
+        assert attempts == [None]
+        assert slept == []
+        assert ct.get_studio_tunnel_status()["error"] == ct.RATE_LIMITED_ERROR
+    finally:
+        ct.stop_studio_tunnel()
 
 
 def test_start_studio_tunnel_retries_when_no_url(monkeypatch):
@@ -1646,8 +1717,7 @@ def test_download_does_not_retry_a_timeout(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_a_permanent_4xx(monkeypatch, tmp_path):
-    """A 404 for this platform's asset is the same 404 on the next attempt. Retrying
-    it three times with pauses only delays the launch banner for nothing."""
+    """A 404 for this platform's asset repeats on retry, so retrying only delays the launch."""
     import urllib.error
     import urllib.request
 
@@ -1753,8 +1823,7 @@ def test_download_retries_a_temporary_resolver_failure(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_a_chain_it_cannot_verify(monkeypatch, tmp_path):
-    """A stale CA bundle, a wrong clock and a TLS-intercepting proxy are configuration, not
-    a transfer that can go better."""
+    """A stale CA bundle, wrong clock or TLS proxy is configuration that retrying cannot fix."""
     import urllib.error
     import urllib.request
 
@@ -1777,8 +1846,7 @@ def test_download_does_not_retry_a_chain_it_cannot_verify(monkeypatch, tmp_path)
 
 
 def test_download_retries_a_tls_stream_that_broke_mid_body(monkeypatch, tmp_path):
-    """A bad record after some bytes is a transfer that died partway, so the half already
-    written must not be published."""
+    """A TLS stream broken mid-body is a dead transfer; its partial file must not be published."""
     import io
     import urllib.request
 
@@ -1892,8 +1960,7 @@ def test_download_retries_an_empty_body(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypatch, tmp_path):
-    """The caller sees the full disk the reset unwound into, and it is just as full next
-    time. Identity picks the error that replaced the transfer's."""
+    """The disk is still full on retry, so the full-disk error must not be retried."""
     import pathlib
     import tempfile
     import urllib.request

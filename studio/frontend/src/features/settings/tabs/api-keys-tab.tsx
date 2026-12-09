@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useNavigate } from "@tanstack/react-router";
+import { ApiIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRightIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Dialog,
   DialogContent,
@@ -10,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth";
 import { cn } from "@/lib/utils";
 import { translate, useT } from "@/i18n";
@@ -18,15 +22,13 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import {
   type ApiKey,
+  type ApiKeyAccess,
   createApiKey,
   fetchApiKeys,
+  renameApiKey,
   revokeApiKey,
+  updateApiKeyAccess,
 } from "../api/api-keys";
-import {
-  type KeylessApiAccessExposure,
-  type KeylessApiAccessScope,
-  loadKeylessApiAccess,
-} from "../api/keyless-api-access";
 import { apiKeyActionMessage } from "../components/api-key-action-message";
 import {
   ApiKeyRow,
@@ -35,15 +37,19 @@ import {
 } from "../components/api-key-row";
 import { CreateKeyForm } from "../components/create-key-form";
 import { KeyRevealCard } from "../components/key-reveal-card";
+import { CorsOriginsLink } from "../components/cors-origins-link";
 import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
-import { McpAccessSection } from "../components/mcp-access-section";
 import { ModelAliasesSection } from "../components/model-aliases-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { RemoteAccessSection } from "../components/remote-access-section";
 import { MonitorLink } from "../components/monitor-link";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsSection } from "../components/settings-section";
+import { UnslothStudioMcpRow } from "../components/unsloth-studio-mcp-row";
 import { ApiExamplesPanel } from "../components/api-example-tabs";
 import { useApiTunnelPref } from "../components/usage-examples";
+import { useKeylessExampleAccess } from "../hooks/use-keyless-example-access";
 import { usePublishAccessUrls } from "../hooks/use-publish-access-urls";
 import { useFreshApiKeyStore } from "../stores/fresh-api-key-store";
 
@@ -56,6 +62,7 @@ function expiryDays(key: ApiKey): number | null {
 
 export function ApiKeysTab() {
   const t = useT();
+  const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
@@ -64,44 +71,23 @@ export function ApiKeysTab() {
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [regenerate, setRegenerate] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<ApiKey | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
+  const [revealedKey, setRevealedKey] = useState<ApiKey | null>(null);
   // The examples read the store, not `revealed`: that dies with this tab and on Done.
   const freshKey = useFreshApiKeyStore((s) => s.key);
-  const reveal = (raw: string) => {
+  const reveal = (raw: string, apiKey: ApiKey) => {
     setRevealed(raw);
+    setRevealedKey(apiKey);
     useFreshApiKeyStore.getState().setKey(raw);
   };
   const [useTunnel, setUseTunnel] = useApiTunnelPref();
   // Owner-only routes, as the Remote & LAN tab is.
   usePublishAccessUrls(isOwner);
-  const [keyless, setKeyless] = useState<{
-    scope: KeylessApiAccessScope;
-    tools: boolean;
-    exposure: KeylessApiAccessExposure | null;
-  }>({ scope: "off", tools: false, exposure: null });
-  // Read for the examples' placeholder key; a tunnel coming or going changes exposure.
-  const cloudflareUrl = usePlatformStore((state) => state.cloudflareUrl);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cloudflareUrl is a trigger, not an input
-  useEffect(() => {
-    if (!isOwner) {
-      return;
-    }
-    let cancelled = false;
-    loadKeylessApiAccess()
-      .then((next) => {
-        if (!cancelled) {
-          setKeyless({
-            scope: next.suspendedByAccounts ? "off" : next.scope,
-            tools: next.tools,
-            exposure: next.exposure,
-          });
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [isOwner, cloudflareUrl]);
+  const keyless = useKeylessExampleAccess(isOwner);
   const reduced = useReducedMotion();
   const transition = reduced
     ? { duration: 0 }
@@ -119,6 +105,19 @@ export function ApiKeysTab() {
       setLoading(false);
     }
   }, []);
+
+  const changeRevealedAccess = async (access: ApiKeyAccess) => {
+    if (!revealedKey) return;
+    setActionError(null);
+    try {
+      setRevealedKey(await updateApiKeyAccess(revealedKey.id, access));
+      await load();
+    } catch (cause) {
+      setActionError(
+        apiKeyActionMessage(translate("settings.apiKeys.accessError"), cause),
+      );
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -153,8 +152,9 @@ export function ApiKeysTab() {
         const created = await createApiKey(
           revokeTarget.name,
           expiryDays(revokeTarget),
+          revokeTarget.access,
         );
-        reveal(created.key);
+        reveal(created.key, created.api_key);
       }
       await revokeApiKey(revokeTarget.id);
       useFreshApiKeyStore.getState().forgetIfRevoked(revokeTarget.key_prefix);
@@ -180,22 +180,41 @@ export function ApiKeysTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.apiKeys.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.apiKeys.description")}{" "}
-          <a
-            href="https://unsloth.ai/docs/basics/api"
-            target="_blank"
-            rel="noreferrer"
-            className="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
-          >
-            {t("settings.apiKeys.readDocs")}
-          </a>
-          .
-        </p>
+      <header className="flex min-w-0 items-center justify-between gap-4 pr-8">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h1 className="text-xl font-semibold font-heading">
+              {t("settings.apiKeys.title")}
+            </h1>
+            <a
+              href="https://unsloth.ai/docs/basics/api"
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t("settings.apiKeys.readDocs")}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-ui-11 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {t("settings.agents.docs")}
+              <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
+            </a>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.apiKeys.description")}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          onClick={() => {
+            useSettingsDialogStore.getState().closeDialog();
+            void navigate({ to: "/api-monitor" });
+          }}
+        >
+          <HugeiconsIcon icon={ApiIcon} data-icon="inline-start" strokeWidth={1.75} />
+          {t("shell.navigation.apiMonitor")}
+          <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
+        </Button>
       </header>
 
       <section className="flex min-w-0 flex-col gap-4">
@@ -213,6 +232,8 @@ export function ApiKeysTab() {
             >
               <KeyRevealCard
                 rawKey={revealed}
+                access={revealedKey?.access ?? "full"}
+                onAccessChange={changeRevealedAccess}
                 onDone={() => setRevealed(null)}
               />
             </motion.div>
@@ -225,8 +246,8 @@ export function ApiKeysTab() {
               transition={transition}
             >
               <CreateKeyForm
-                onCreated={(raw) => {
-                  reveal(raw);
+                onCreated={(raw, apiKey) => {
+                  reveal(raw, apiKey);
                   void load();
                 }}
                 onError={setActionError}
@@ -267,6 +288,11 @@ export function ApiKeysTab() {
                   <ApiKeyRow
                     key={k.id}
                     apiKey={k}
+                    onRename={(key) => {
+                      setRenameName(key.name);
+                      setRenameError(null);
+                      setRenameTarget(key);
+                    }}
                     onRevoke={(key) => {
                       setRegenerate(false);
                       setRevokeTarget(key);
@@ -294,13 +320,16 @@ export function ApiKeysTab() {
 
       {/* Installation-wide, so owner-only routes. */}
       <SettingsSection title="Access & monitoring">
-        {isOwner ? <McpAccessSection apiKey={freshKey} /> : null}
+        {isOwner ? <UnslothStudioMcpRow /> : null}
         {isOwner ? <KeylessApiAccessLink /> : null}
+        {isOwner ? <CorsOriginsLink /> : null}
         <MonitorLink hideHeading={true} />
       </SettingsSection>
 
       {isOwner ? (
         <>
+          <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
+
           <ModelMemorySection variant="api" />
 
           <ModelAutoSwitchSection />
@@ -308,6 +337,76 @@ export function ApiKeysTab() {
           <ModelAliasesSection />
         </>
       ) : null}
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => !open && !renaming && setRenameTarget(null)}
+      >
+        <DialogContent
+          className="max-w-md"
+          showCloseButton={!renaming}
+          aria-describedby={undefined}
+        >
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const name = renameName.trim();
+              if (!renameTarget || renaming || !name || name === renameTarget.name) return;
+              setRenaming(true);
+              setRenameError(null);
+              try {
+                const updated = await renameApiKey(renameTarget.id, name);
+                setKeys((current) =>
+                  current.map((key) => key.id === updated.id ? updated : key),
+                );
+                setRevealedKey((key) => key?.id === updated.id ? updated : key);
+                setRenameTarget(null);
+              } catch (cause) {
+                setRenameError(apiKeyActionMessage(t("common.error"), cause));
+              } finally {
+                setRenaming(false);
+              }
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{t("common.rename")}</DialogTitle>
+            </DialogHeader>
+            <Input
+              className="my-4"
+              value={renameName}
+              onChange={(event) => setRenameName(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+              }}
+              aria-label={t("settings.apiKeys.columnName")}
+              maxLength={128}
+              disabled={renaming}
+              autoFocus
+            />
+            {renameError ? (
+              <p className="mb-4 text-sm text-destructive" role="alert">{renameError}</p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renaming}
+                onClick={() => setRenameTarget(null)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                variant="dark"
+                disabled={renaming || !renameName.trim() || renameName.trim() === renameTarget?.name}
+              >
+                {t(renaming ? "common.saving" : "common.save")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={revokeTarget !== null}

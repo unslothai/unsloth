@@ -2,10 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import type {
-  GrpoPythonRewardIsolation,
-  GrpoRewardSelection,
-} from "@/types/training";
+import type { GrpoPythonRewardIsolation } from "@/types/training";
 
 export interface RewardRecord {
   name: string;
@@ -20,17 +17,46 @@ export interface RewardRecord {
   code?: string | null;
 }
 
+/** The values the backend evaluator used for one score (score_rule in rewards.py). */
+export interface RewardExplanation {
+  reason: string;
+  response?: string | null;
+  reference?: string;
+  comparison_column?: string;
+  reference_fallback?: boolean;
+  normalizers?: string[];
+  normalized_response?: string;
+  normalized_reference?: string;
+  pattern?: string;
+  mode?: "fullmatch" | "search";
+  json_type?: string;
+  required_keys?: string[];
+  missing_keys?: string[];
+  characters?: number;
+  limit?: number;
+  error?: string;
+  error_kind?: "relative" | "absolute";
+  tolerance?: number;
+}
+
+export interface RewardPreviewScore {
+  name: string;
+  score: number | null;
+  weighted: number | null;
+  explanation?: RewardExplanation;
+  /** Why this reward did not score; the others still did. */
+  error?: string | null;
+}
+
 export interface RewardPreviewResponse {
-  scores: {
-    name: string;
-    score: number | null;
-    weighted: number | null;
-    /** Why this reward did not score; the others still did. */
-    error?: string | null;
-  }[];
+  scores: RewardPreviewScore[];
   total: number;
   isolation: { backend: string; os_isolation: boolean } | null;
 }
+
+export type RewardPreviewItem =
+  | { name: string; weight: number }
+  | { markdown: string; weight: number };
 
 async function readJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -41,7 +67,6 @@ async function readJson<T>(res: Response): Promise<T> {
         detail = body.detail;
       }
     } catch {
-      // Retain the HTTP status when an error response has no JSON detail.
     }
     throw new Error(detail);
   }
@@ -65,6 +90,20 @@ export async function importReward(
   );
 }
 
+/** Imports every REWARD.md in the ZIP or none; a name clash fails unless overwrite is set. */
+export async function importRewardZip(
+  file: Blob,
+  overwrite = false,
+): Promise<RewardRecord[]> {
+  return readJson(
+    await authFetch(`/api/rewards/import-zip?overwrite=${overwrite}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    }),
+  );
+}
+
 export async function exportReward(name: string): Promise<string> {
   const body = await readJson<{ markdown: string }>(
     await authFetch(`/api/rewards/${encodeURIComponent(name)}/export`),
@@ -82,11 +121,12 @@ export async function deleteReward(name: string): Promise<void> {
 }
 
 export async function previewRewards(
-  rewards: GrpoRewardSelection[],
+  rewards: RewardPreviewItem[],
   completion: string,
   reference: string | null,
   row: Record<string, unknown> | null = null,
   mapping: Record<string, string> | null = null,
+  explain = false,
   systemPrompt: string | null = null,
   pythonRewardIsolation: GrpoPythonRewardIsolation = "required",
 ): Promise<RewardPreviewResponse> {
@@ -100,6 +140,7 @@ export async function previewRewards(
         reference,
         row,
         mapping,
+        explain,
         system_prompt: systemPrompt,
         python_reward_isolation: pythonRewardIsolation,
       }),

@@ -82,9 +82,8 @@ def test_frozen_embeddings_stay_out_of_the_optimizer():
 
 
 def test_a_checkpoint_from_before_resumes_with_its_own_moments():
-    # The previous layout put the embeddings in the ordinary decay groups, so the new
-    # groups differ; every parameter must get its own moments back, and the embeddings
-    # their own learning rate at the saved point of the schedule.
+    # Checkpoints from the old layout put embeddings in the ordinary decay groups, so resume must
+    # restore each parameter's moments and the embeddings' own LR at the saved schedule point.
     torch = pytest.importorskip("torch")
     from torch.optim.lr_scheduler import LambdaLR
     from unsloth.trainer import _install_legacy_scheduler_resume
@@ -246,3 +245,14 @@ def test_lm_head_without_an_output_getter_still_gets_embedding_learning_rate():
 
     assert lrs["lm_head.weight"] == EMBEDDING_LR, lrs
     assert lrs["model.proj.weight"] == LR, lrs
+
+
+def test_other_embedding_modules_keep_the_base_learning_rate():
+    torch = pytest.importorskip("torch")
+    model = _model(torch.nn, tied = False)
+    model.model.position_embedding = torch.nn.Embedding(6, 4)
+    lrs = _lr_by_name(torch, model)
+
+    assert lrs["model.embed_tokens.weight"] == EMBEDDING_LR, lrs
+    assert lrs["lm_head.weight"] == EMBEDDING_LR, lrs
+    assert lrs["model.position_embedding.weight"] == LR, lrs

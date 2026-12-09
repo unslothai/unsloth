@@ -7,6 +7,7 @@ files return None so the caller falls back to dense quantise"""
 from __future__ import annotations
 
 import contextvars
+import os
 import functools
 import re as _re
 import threading as _threading
@@ -19,8 +20,7 @@ from .diffusion_nvfp4_flag import nvfp4_blocked
 # torch.save dict layout tag; bump on an on-disk change so old/foreign artifacts are rejected
 PREQUANT_FORMAT = "unsloth_prequant_transformer_state_dict_v1"
 
-# v2 = rotated weights; old builds must refuse it (they would render wrong pixels).
-# v2 MUST declare a rotation and v1 must NOT.
+# v2 = rotated; old builds must refuse (wrong pixels); v2 MUST declare rotation, v1 must NOT.
 PREQUANT_FORMAT_ROTATED = "unsloth_prequant_transformer_state_dict_v2"
 
 # Own tag, else an older build reads it as whole-model nvfp4. v3 MUST declare a policy, v1/v2 must NOT.
@@ -81,12 +81,10 @@ _PREQUANT_SAFE_GLOBALS: tuple[tuple[str, str], ...] = (
     ("torchao.quantization.granularity", "PerRow"),
     ("torchao.quantization.granularity", "PerTensor"),
     ("torchao.float8.inference", "Float8MMConfig"),
-    # mxfp8 / nvfp4: local bakes only; torchao registers them only on prototype import.
+    # mxfp8: local bakes only; torchao registers it only on prototype import. nvfp4 is never unpickled.
     ("torchao.prototype.mx_formats.mx_tensor", "MXTensor"),
     ("torchao.prototype.mx_formats.mx_tensor", "QuantizeTensorToMXKwargs"),
     ("torchao.prototype.mx_formats.config", "ScaleCalculationMode"),
-    ("torchao.prototype.mx_formats.nvfp4_tensor", "NVFP4Tensor"),
-    ("torchao.prototype.mx_formats.nvfp4_tensor", "QuantizeTensorToNVFP4Kwargs"),
     # torch.save stamps TorchVersion; without it every torchao checkpoint is refused.
     ("torch.torch_version", "TorchVersion"),
 )
@@ -108,7 +106,6 @@ def _prequant_safe_globals() -> list:
 
 _SAFE_GLOBALS_LOCK = _threading.Lock()
 _SAFE_GLOBALS_REGISTERED: Optional[bool] = None
-# Filled in by the registration: which of the names above this install actually resolved.
 _RESOLVED_SAFE_GLOBALS: set = set()
 
 # Globals each scheme's checkpoints name, read via pickletools; unused names are not required.
@@ -146,14 +143,27 @@ _SCHEME_REQUIRED_GLOBALS: dict = {
             "torchao.quantization.quantize_.common.kernel_preference.KernelPreference",
         }
     ),
-    "nvfp4": frozenset(
-        {
-            "torchao.prototype.mx_formats.nvfp4_tensor.NVFP4Tensor",
-            "torchao.prototype.mx_formats.nvfp4_tensor.QuantizeTensorToNVFP4Kwargs",
-        }
-    )
-    | _FP8_REQUIRED_GLOBALS,
 }
+
+# nvfp4 checkpoints are read from .safetensors only; a .pt / .pth one is never resolved, cached or unpickled.
+NVFP4_SAFETENSORS_ONLY_MESSAGE = (
+    "NVFP4 diffusion checkpoints are loaded from .safetensors only; {what} is a pickle "
+    "(.pt / .pth) and is refused. Use the .safetensors NVFP4 checkpoint instead."
+)
+
+
+def _is_nvfp4_scheme(scheme: Any) -> bool:
+    return str(scheme or "").strip().lower() == "nvfp4"
+
+
+def nvfp4_pickle_name(scheme: Any, name: Optional[str]) -> bool:
+    """True when ``name`` is a pickle container (.pt / .pth) for the nvfp4 scheme, which is never used."""
+    return _is_nvfp4_scheme(scheme) and str(name or "").strip().lower().endswith(_PICKLE_SUFFIXES)
+
+
+def without_nvfp4_pickles(scheme: Any, names: Sequence[str]) -> list:
+    """``names`` minus the pickle containers when ``scheme`` is nvfp4; every other scheme is unchanged."""
+    return [n for n in names if n and not nvfp4_pickle_name(scheme, n)]
 
 
 def _tuple_safe_globals_supported() -> bool:
@@ -204,15 +214,69 @@ def _register_prequant_safe_globals() -> bool:
         return ok
 
 
+# "0" restores the torchao answer for the native ROCm ConvRot read (Windows ROCm then quantises the dense shards at load).
+NATIVE_CONVROT_READ_ENV = "UNSLOTH_ROCM_HOSTED_INT8_NO_TORCHAO"
+_NATIVE_CONVROT_READ = contextvars.ContextVar("unsloth_prequant_native_convrot_read", default = False)
+
+
+class native_convrot_read:
+    """Scope in which the consumer of a hosted int8 file is the native ROCm reader (``load_native_from_hosted``), which
+    opens a ConvRot safetensors build with plain ``safetensors``: see ``_native_convrot_readable``."""
+
+    def __init__(self, active: bool = True):
+        self._active = bool(active)
+        self._token = None
+
+    def __enter__(self) -> "native_convrot_read":
+        self._token = _NATIVE_CONVROT_READ.set(self._active)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _NATIVE_CONVROT_READ.reset(self._token)
+
+
+def _native_convrot_readable(scheme: Optional[str], filename: Optional[str]) -> bool:
+    """A hosted int8 ConvRot safetensors file, inside ``native_convrot_read``, while torchao is the Windows ROCm stub:
+    readable. The stub refuses every torchao subclass, yet the native reader needs none. Everywhere else (a real
+    torchao, any other scheme or file, any other consumer) the torchao answer stands. Never raises."""
+    try:
+        if not _NATIVE_CONVROT_READ.get():
+            return False
+        if (os.environ.get(NATIVE_CONVROT_READ_ENV) or "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        if (scheme or "int8").strip().lower() != "int8":
+            return False
+        if not str(filename or "").lower().endswith("-convrot.safetensors"):
+            return False
+        from core._torchao_stub import is_stubbed
+
+        if not is_stubbed("torchao"):
+            return False
+        from .prequant_safetensors import plain_safetensors_supported
+
+        return bool(plain_safetensors_supported())
+    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao answer
+        return False
+
+
 def restricted_prequant_load_supported(
     scheme: Optional[str] = None, filename: Optional[str] = None
 ) -> bool:
     """Per scheme (torchao retires int8 constructors before fp8); with a safetensors filename, answer for that file, which needs no allowlist
-    but does need a torchao that can rebuild the scheme's subclass (0.16 cannot rebuild nvfp4 / mxfp8)."""
+    but does need a torchao that can rebuild the scheme's subclass (0.16 cannot rebuild nvfp4 / mxfp8), or the native
+    ROCm reader for a ConvRot int8 build (``native_convrot_read``)."""
     from .prequant_safetensors import is_safetensors_checkpoint, safetensors_scheme_supported
 
     if is_safetensors_checkpoint(filename):
-        return safetensors_scheme_supported(scheme)
+        return safetensors_scheme_supported(scheme) or _native_convrot_readable(scheme, filename)
+    if _is_nvfp4_scheme(scheme):
+        # Safetensors only: a pickle is never readable; the scheme-only question is the safetensors one.
+        return filename is None and safetensors_scheme_supported(scheme)
     if not _register_prequant_safe_globals():
         return False
     key = (scheme or "").strip().lower()
@@ -253,14 +317,24 @@ def _torch_load_prequant(path: str, **kwargs: Any) -> Any:
     return rebuild_stray_standins(ckpt)
 
 
-def _load_prequant_checkpoint(path: str, **kwargs: Any) -> Any:
-    """Dispatches on file extension, not content, so a repo hosting both containers is never misparsed."""
+def _load_prequant_checkpoint(
+    path: str,
+    *,
+    scheme: Optional[str] = None,
+    **kwargs: Any,
+) -> Any:
+    """Dispatches on extension, not content; nvfp4 (asked for or recorded) is refused unless safetensors."""
     from .prequant_safetensors import is_safetensors_checkpoint, load_prequant_safetensors
 
     if is_safetensors_checkpoint(path):
         ckpt = load_prequant_safetensors(path, mmap = bool(kwargs.get("mmap")))
     else:
+        if _is_nvfp4_scheme(scheme):
+            raise ValueError(NVFP4_SAFETENSORS_ONLY_MESSAGE.format(what = repr(str(path))))
         ckpt = _torch_load_prequant(path, **kwargs)
+        meta = ckpt.get("metadata") if isinstance(ckpt, dict) else None
+        if isinstance(meta, dict) and _is_nvfp4_scheme(meta.get("scheme")):
+            raise ValueError(NVFP4_SAFETENSORS_ONLY_MESSAGE.format(what = repr(str(path))))
     _install_fp8_unit_scale_for(ckpt)
     return ckpt
 
@@ -323,11 +397,12 @@ def _read_prequant_for(
     logger: Any = None,
     *,
     host_copy_follows: bool = False,
+    scheme: Optional[str] = None,
 ) -> Any:
     """``_load_prequant_checkpoint`` mapped when enabled; anything the mapping cannot open is re-read in full."""
     if prequant_mmap_enabled(destination, host_copy_follows = host_copy_follows):
         try:
-            return _load_prequant_checkpoint(path, map_location = "cpu", mmap = True)
+            return _load_prequant_checkpoint(path, scheme = scheme, map_location = "cpu", mmap = True)
         except Exception as exc:  # noqa: BLE001 - retried unmapped; the real error resurfaces there
             if logger is not None:
                 logger.info(
@@ -335,7 +410,7 @@ def _read_prequant_for(
                     type(exc).__name__,
                     str(exc).splitlines()[0][:200] if str(exc) else "",
                 )
-    return _load_prequant_checkpoint(path, map_location = "cpu")
+    return _load_prequant_checkpoint(path, scheme = scheme, map_location = "cpu")
 
 
 _PREQUANT_TOGGLE_TOKENS = {"1", "true", "yes", "on", "0", "false", "no", "off"}
@@ -367,7 +442,6 @@ def _local_prequant_path_allowed(path: str) -> bool:
     symlink cannot point an allowlisted name at a file outside the allowed roots."""
     import os
 
-    # Studio's own pre-quant cache root only.
     try:
         from .diffusion_prequant_cache import path_in_cache
         if path_in_cache(path):
@@ -385,8 +459,7 @@ def _local_prequant_path_allowed(path: str) -> bool:
 
 
 def local_prequant_path_ready(path: str) -> bool:
-    """True only if the path is allowlisted and present, so planning never drops dense for a refused
-    file."""
+    """True only if allowlisted and present; planning never drops dense for a refused file."""
     import os
 
     if not _local_prequant_path_allowed(path):
@@ -506,8 +579,7 @@ COMFY_TWIN_LEADS = frozenset({"int8"})
 
 
 def with_comfy_twins(names: Sequence[str], *, lead: bool = True) -> list:
-    """Adds each name's ComfyUI-format twin; with lead the twin comes first, older names stay as
-    fallback."""
+    """Adds each name's ComfyUI-format twin, first when lead; older names stay as fallback."""
     names = [n for n in names if n]
     out: list = []
     for index, name in enumerate(names):
@@ -567,8 +639,7 @@ def explain_container_choice(
     readable: Any = None,
     logger: Any = None,
 ) -> Optional[str]:
-    """Log once per file why a ``.pt`` was resolved although the chain names its safetensors twin
-    (cached twin, twin not hosted yet, or safetensors unreadable here). Returns the reason. Never raises."""
+    """Logs once per file and returns why a .pt beat its safetensors twin; never raises."""
     try:
         if not repo_id or not chosen or not chosen.lower().endswith(_PICKLE_SUFFIXES):
             return None
@@ -615,7 +686,8 @@ def prefer_cached_pickle_twins(
     log: bool = True,
     roots: Optional[Sequence[Optional[str]]] = None,
 ) -> list:
-    """Same-stem cached .pt/.pth moves ahead of its uncached safetensors twin; the twin stays behind it as 404 fallback; PREFER_SAFETENSORS_ENV disables."""
+    """Safetensors first, except a sha256-verified cached .pt/.pth precedes its uncached twin (twin
+    stays 404 fallback); unverified pickles stay behind; PREFER_SAFETENSORS_ENV disables."""
     import os
 
     out = [n for n in names if n]
@@ -634,13 +706,39 @@ def prefer_cached_pickle_twins(
             except Exception:  # noqa: BLE001 - an unanswerable question is a no
                 return False
 
+        def _verified(name: str) -> bool:
+            from .cached_weight_sha import cached_copy_matches_hub
+
+            if _LOCAL_FILES_ONLY.get():
+                return False  # a load that may not reach the Hub cannot ask it for the hash
+            token = _LOAD_HF_TOKEN.get()
+            for root in roots:
+                hit = _hub_name_cached(repo_id, name, root)
+                if hit is not None and cached_copy_matches_hub(repo_id, name, hit, token = token):
+                    return True
+            return False
+
+        prefer_safetensors = (os.environ.get(PREFER_SAFETENSORS_ENV) or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+
+        def _reusable(name: str) -> bool:
+            if not _ok(name) or not _cached(name):
+                return False
+            if name.lower().endswith(_PICKLE_SUFFIXES):
+                return not prefer_safetensors and _verified(name)
+            return True
+
         # A cached container of an artifact beats an uncached one of the SAME artifact: never download a second copy.
         for comfy in [n for n in out if is_comfy_prequant_filename(n)]:
             stem = _artifact_stem(comfy)
             twins = [n for n in out if n != comfy and _artifact_stem(n) == stem]
             if not twins:
                 continue
-            hit = next((t for t in twins if _ok(t) and _cached(t)), None)
+            hit = next((t for t in twins if _reusable(t)), None)
             if _cached(comfy):
                 if hit is None and _ok(comfy) and out.index(comfy) > out.index(twins[0]):
                     out.remove(comfy)
@@ -664,12 +762,7 @@ def prefer_cached_pickle_twins(
                     hit,
                     comfy,
                 )
-        if (os.environ.get(PREFER_SAFETENSORS_ENV) or "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
+        if prefer_safetensors:
             return out
 
         for st in [
@@ -686,7 +779,8 @@ def prefer_cached_pickle_twins(
                 ),
                 None,
             )
-            if twin is None or _cached(st):
+            # Only a cached pickle the Hub's sha256 vouches for is reused; unverified, safetensors stays first.
+            if twin is None or _cached(st) or not _verified(twin):
                 continue
             out.remove(twin)
             out.insert(out.index(st), twin)
@@ -698,8 +792,8 @@ def prefer_cached_pickle_twins(
                     import logging
                     sink = logging.getLogger(__name__)
                 sink.info(
-                    "diffusion.prequant_cached_pickle: %s: using the cached %s; the %s twin is not "
-                    "downloaded (set %s=1 to fetch it instead)",
+                    "diffusion.prequant_cached_pickle: %s: using the cached %s (sha256 matches the Hub); the "
+                    "%s twin is not downloaded (set %s=1 to fetch it instead)",
                     repo_id,
                     twin,
                     st,
@@ -714,12 +808,24 @@ def prefer_cached_pickle_twins(
 SAFETENSORS_TWINS_ENV = "UNSLOTH_PREQUANT_SAFETENSORS_TWINS"
 
 
-def with_declared_safetensors_twins(names: Sequence[str], declared: Sequence[str]) -> list:
-    """Put ``<stem>.safetensors`` right before each declared root ``<stem>.pt`` / ``.pth``; the .pt stays as 404 fallback."""
+def with_declared_safetensors_twins(
+    names: Sequence[str],
+    declared: Sequence[str],
+    *,
+    scheme: Optional[str] = None,
+) -> list:
+    """Put ``<stem>.safetensors`` before each declared root .pt / .pth (kept as 404 fallback); nvfp4 ignores the env."""
     import os
 
     out = [n for n in names if n]
-    if (os.environ.get(SAFETENSORS_TWINS_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+    if not _is_nvfp4_scheme(scheme) and (
+        os.environ.get(SAFETENSORS_TWINS_ENV) or ""
+    ).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
         return out
     wanted = {n for n in declared if n}
     ordered: list = []
@@ -842,8 +948,7 @@ class PrequantSource:
 
     @property
     def candidate_filenames(self) -> tuple[str, ...]:
-        """Every name this source may resolve, best first. The single place that ordering lives, so
-        the downloader, the cache probe and the planner cannot disagree about which file wins."""
+        """Names this source may resolve, best first; shared by downloader, probe and planner."""
         return tuple(n for n in (self.filename, *self.fallback_filenames) if n)
 
 
@@ -888,7 +993,9 @@ def derived_prequant_filenames(
     *,
     component: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Safetensors name first: needs no pickle allowlist and validates from its header; .pt stays behind."""
+    """Safetensors name first, .pt behind; nvfp4 derives the safetensors name only."""
+    if _is_nvfp4_scheme(scheme):
+        return (prequant_repo_filename(repo_id, scheme, ".safetensors", component = component),)
     names = (
         prequant_repo_filename(repo_id, scheme, ".safetensors", component = component),
         prequant_repo_filename(repo_id, scheme, ".pt", component = component),
@@ -907,26 +1014,15 @@ def resolve_prequant_source(
     base_repo: Optional[str] = None,
     task: Optional[str] = None,
 ) -> Optional[PrequantSource]:
-    """Resolve where the checkpoint for ``(fam, scheme)`` comes from.
-
-    Priority: an explicit local ``path_override``; then the family's hosted repo for ``scheme``
-    (variant-specific when ``base_repo`` names a base with its own baked checkpoint); then None,
-    meaning no pre-quant and the caller quantises dense. No torch; the only IO is the memoised local cache lookup
-    (safetensors headers), reached only when nothing is hosted.
-
-    ``task`` names the workflow / denoiser PARTITION the load is bringing up, for the families that
-    host more than one under a single repo and scheme (MiniMax-H3's keyframe and reference
-    denoisers). It only ever selects a more specific filename: unset, or set to a task the family
-    declares nothing for, resolves exactly what it resolved before.
-
-    Both names are repo-ROOT names. Every hosted prequant repo, image and video alike, keeps its
-    checkpoints at the root, so there is no directory to prepend; a repo that nested them would 404
-    on the primary AND on the fallback and the load would silently fall back to dense.
-    """
+    """Path override, else hosted repo (variant per base_repo), else None to quantise dense; task
+    only selects a more specific filename; a nested name would 404 and silently go dense."""
     if nvfp4_blocked(scheme):
         return None
     override = (path_override or "").strip()
     if override:
+        if nvfp4_pickle_name(scheme, override):
+            # A local nvfp4 override is read from safetensors only; a pickle is never a source.
+            return None
         return PrequantSource(kind = "path", location = override, filename = None)
     preferred = None
     agnostic = None
@@ -946,13 +1042,17 @@ def resolve_prequant_source(
         task_specific = preferred is not None and preferred != agnostic
         if task_specific:
             # Only the same artifact's safetensors twin goes ahead of it: same partition, same weights.
-            names = with_declared_safetensors_twins((preferred,), (preferred,))
+            names = without_nvfp4_pickles(
+                scheme, with_declared_safetensors_twins((preferred,), (preferred,), scheme = scheme)
+            )
+            if not names:
+                return None
             return PrequantSource(
                 kind = "repo",
                 location = repo_id,
                 filename = names[0],
                 fallback_filenames = tuple(names[1:]),
-                declared_filenames = (preferred,),
+                declared_filenames = (names[0],) if _is_nvfp4_scheme(scheme) else (preferred,),
             )
         # Declared name first, then derived chain (safetensors ahead); dedup in order. Declared names are default-repo files; variant repos derive their own.
         variant_repo = _is_variant_prequant_repo(fam, repo_id)
@@ -960,6 +1060,9 @@ def resolve_prequant_source(
             declared = (prequant_repo_filename(repo_id, scheme, ".safetensors"),)
         else:
             declared = (preferred,) if preferred else ()
+        if _is_nvfp4_scheme(scheme):
+            # Every hosted nvfp4 repo stores exactly ``<Model>-NVFP4.safetensors``: a real name, not a guess.
+            declared = tuple(without_nvfp4_pickles(scheme, declared)) or derived[:1]
         # rotated artifact (hosted) first, only in its own repo; the plain chain stays behind it (offline, older caches)
         from .diffusion_transformer_quant import (
             convrot_prequant_filename,
@@ -989,16 +1092,29 @@ def resolve_prequant_source(
         for name in declared + derived:
             if name and name not in names:
                 names.append(name)
-        names = with_declared_safetensors_twins(names, declared)
+        from .diffusion_transformer_quant import convrot_drops_plain_hosted
+
+        if rotated and convrot_drops_plain_hosted(scheme, fam_name):
+            # Hosted plain int8 files are unrotated: rotated file or rotate at load.
+            names = (
+                [rotated] if str(repo_id).strip().lower() == str(rotated_repo or "").lower() else []
+            )
+            declared = tuple(names)
+        names = with_declared_safetensors_twins(names, declared, scheme = scheme)
         if comfy_prequant_enabled() and _comfy_prequant_family(fam):
             names = with_comfy_twins(names, lead = scheme in COMFY_TWIN_LEADS)
-        return PrequantSource(
-            kind = "repo",
-            location = repo_id,
-            filename = names[0],
-            fallback_filenames = tuple(names[1:]),
-            declared_filenames = declared,
-        )
+        names = without_nvfp4_pickles(scheme, names)
+        if names:
+            hosted = PrequantSource(
+                kind = "repo",
+                location = repo_id,
+                filename = names[0],
+                fallback_filenames = tuple(names[1:]),
+                declared_filenames = declared,
+            )
+            return _offline_local_build(fam, scheme, base_repo, task, hosted) or hosted
+        if not (rotated and convrot_drops_plain_hosted(scheme, fam_name)):
+            return None
     # Nothing hosted: try this machine's cache of an earlier build; task names the component (MoE transformer_2).
     try:
         from .diffusion_prequant_cache import lookup
@@ -1010,9 +1126,48 @@ def resolve_prequant_source(
         )
     except Exception:  # noqa: BLE001 - a cache problem is a miss, never a failed load
         cached = None
-    if cached:
+    if cached and not nvfp4_pickle_name(scheme, cached):
         return PrequantSource(kind = "path", location = cached, filename = None)
     return None
+
+
+# "0": an offline load whose hosted checkpoint is not on disk quantises the dense shards again, as before.
+OFFLINE_LOCAL_BUILD_ENV = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_OFFLINE"
+
+
+def _offline_local_build(
+    fam: Any, scheme: str, base_repo: Optional[str], task: Optional[str], hosted: PrequantSource
+) -> Optional[PrequantSource]:
+    """Returns this machine's cached build when offline and hosted is not on disk, else None, and
+    never raises; an uncached hosted name cannot be fetched offline, so the load would quantise
+    dense shards at runtime; the cache holds that same build from an earlier load."""
+    if (os.environ.get(OFFLINE_LOCAL_BUILD_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None
+    try:
+        if not (_LOCAL_FILES_ONLY.get() or hub_offline()):
+            return None
+        from .diffusion_prequant_cache import CACHEABLE_SCHEMES, lookup
+
+        if scheme not in CACHEABLE_SCHEMES:
+            return None
+        if cached_checkpoint_path(hosted, online = False) is not None:
+            return None
+        cached = lookup(
+            fam,
+            scheme,
+            base_repo = base_repo,
+            component = task if task in ("transformer_2",) else "transformer",
+        )
+        if not cached or nvfp4_pickle_name(scheme, cached):
+            return None
+        return PrequantSource(kind = "path", location = cached, filename = None)
+    except Exception:  # noqa: BLE001 - a cache problem keeps the hosted source, today's behaviour
+        return None
 
 
 def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
@@ -1046,7 +1201,7 @@ _LOCAL_PREQUANT_SCHEME: dict[tuple[str, int, int], Optional[str]] = {}
 
 
 def local_prequant_scheme(path: str) -> Optional[str]:
-    """Reads the recorded scheme under the allowlisted weights_only load, so auto never accepts an override baked for another scheme."""
+    """Recorded scheme via the allowlisted load; a pickle recording nvfp4 reads as unknown."""
     import os
 
     try:
@@ -1069,6 +1224,8 @@ def local_prequant_scheme(path: str) -> Optional[str]:
         if isinstance(obj, dict) and obj.get("format") in PREQUANT_FORMATS:
             recorded = (obj.get("metadata") or {}).get("scheme")
             scheme = str(recorded) if recorded else None
+        if nvfp4_pickle_name(scheme, real):
+            scheme = None
     except Exception:  # noqa: BLE001 -- a checkpoint we cannot parse is "unknown", never a match
         scheme = None
     if scheme is None and is_safetensors_checkpoint(real):
@@ -1112,6 +1269,8 @@ def hosted_nvfp4_repo_ids() -> frozenset:
 
 # Root only: a diffusers pipeline keeps its weights in component folders.
 _PREQUANT_PROBE_SUFFIXES = (".safetensors", ".pt", ".pth")
+# nvfp4 is recorded only in safetensors headers; a pickle is never opened to ask.
+_NVFP4_PROBE_SUFFIXES = (".safetensors",)
 _PREQUANT_PROBE_LIMIT = 16
 
 
@@ -1160,7 +1319,7 @@ def _artifacts_declare_nvfp4(folder: str) -> bool:
         return False
     probed = 0
     for name in names:
-        if not name.lower().endswith(_PREQUANT_PROBE_SUFFIXES):
+        if not name.lower().endswith(_NVFP4_PROBE_SUFFIXES):
             continue
         path = os.path.join(folder, name)
         if not os.path.isfile(path):
@@ -1185,7 +1344,12 @@ def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
         if os.path.isfile(local):
             if not local.lower().endswith(_PREQUANT_PROBE_SUFFIXES):
                 return False
+            if local.lower().endswith(_PICKLE_SUFFIXES):
+                # Never unpickled to ask: the name decides (an nvfp4 pickle is refused at load anyway).
+                stem = os.path.splitext(os.path.basename(local))[0].lower()
+                return stem.endswith(("-nvfp4", "_nvfp4"))
             from .diffusion_nvfp4_flag import is_nvfp4
+
             return is_nvfp4(local_prequant_scheme(local))
         if os.path.isdir(local):
             if _artifacts_declare_nvfp4(local):
@@ -1226,14 +1390,19 @@ _FINGERPRINT_PAYLOAD: dict = {
 }
 
 
-def _packed_bytes(tensor: Any, torch: Any) -> bytes:
-    """``tensor``'s raw bytes via ``view(torch.uint8)``, exact for dtypes numpy cannot represent."""
+def _packed_view(tensor: Any, torch: Any) -> Any:
+    """``tensor``'s raw bytes as a zero-copy buffer (``view(torch.uint8)``), exact for dtypes numpy cannot represent."""
     t = tensor.detach().contiguous()
     if t.dim() == 0:
         t = t.reshape(1)
     if t.dtype is not torch.uint8:
         t = t.view(torch.uint8)
-    return t.cpu().numpy().tobytes()
+    return memoryview(t.cpu().numpy().reshape(-1))
+
+
+def _packed_bytes(tensor: Any, torch: Any) -> bytes:
+    """``tensor``'s raw bytes via ``view(torch.uint8)``, exact for dtypes numpy cannot represent."""
+    return _packed_view(tensor, torch).tobytes()
 
 
 def _hash_packed_payload(tensor: Any, digest: Any, torch: Any) -> bool:
@@ -1252,7 +1421,7 @@ def _hash_packed_payload(tensor: Any, digest: Any, torch: Any) -> bool:
                 return False
             hashed = True
             continue
-        digest.update(_packed_bytes(value, torch))
+        digest.update(_packed_view(value, torch))
         hashed = True
     return hashed
 
@@ -1263,23 +1432,13 @@ def packed_weight_fingerprint(state_dict: Any, *, select: Any = None) -> dict:
 
     import torch
 
-    modules: dict = {}
-    skipped: list = []
-    items = state_dict.items() if hasattr(state_dict, "items") else ()
-    for key, tensor in items:
-        if key != "weight" and not str(key).endswith(".weight"):
-            continue
-        if select is not None and not select(str(key)):
-            continue
+    def _digest(tensor: Any) -> Optional[str]:
         digest = hashlib.md5()
-        try:
-            covered = _hash_packed_payload(tensor, digest, torch)
-        except Exception:  # noqa: BLE001 -- an unreadable payload is uncovered, never a raise
-            covered = False
-        if covered:
-            modules[key] = digest.hexdigest()
-        else:
-            skipped.append(key)
+        if not _hash_packed_payload(tensor, digest, torch):
+            return None
+        return digest.hexdigest()
+
+    modules, skipped = _digest_weights(state_dict, select, _digest)
     return {
         "algo": FINGERPRINT_ALGO,
         "count": len(modules),
@@ -1304,7 +1463,26 @@ _CANONICAL_PARTS: dict = {
     "Float8Tensor": (("q", "qdata"), ("scale", "scale")),
     "NVFP4Tensor": (("q", "qdata"), ("scale", "scale"), ("per_tensor_scale", "per_tensor_scale")),
     "MXTensor": (("q", "qdata"), ("scale", "scale")),
+    "HostedInt8Parts": (("q", "qdata"), ("scale", "scale"), ("zero_point", "zero_point")),
 }
+
+
+class HostedInt8Parts:
+    """An Int8Tensor's stored payload read as plain tensors (no torchao), fingerprinted like the Int8Tensor."""
+
+    __slots__ = ("qdata", "scale", "zero_point")
+
+    def __init__(
+        self,
+        qdata: Any,
+        scale: Any,
+        zero_point: Any = None,
+    ):
+        self.qdata = qdata
+        self.scale = scale
+        self.zero_point = zero_point
+
+
 _CANONICAL_ROLE_ORDER = (
     "q",
     "scale",
@@ -1343,19 +1521,25 @@ def _all_zero(value: Any, torch: Any) -> bool:
         return False
 
 
-def _canonical_bytes(role: str, value: Any, torch: Any) -> bytes:
-    """Version-stable bytes: ``q`` as stored; others flattened to float32 (exact for stored scales) / int64 zero point."""
+def _canonical_parts_of(role: str, value: Any, torch: Any) -> tuple:
+    """(head, zero-copy payload) of ``_canonical_bytes``: hashing them in turn gives the same digest without the copies."""
     t = value.detach()
     if role == "q":
         head = f"q:{str(t.dtype).replace('torch.', '')}:{tuple(t.shape)}".encode("utf-8")
-        return head + _packed_bytes(t, torch)
+        return head, _packed_view(t, torch)
     t = t.reshape(-1)
     if role in _ZERO_POINT_ROLES:
         t = t.to(torch.int64)
     elif t.is_floating_point() and t.dtype is not torch.float64:
         t = t.to(torch.float32)
     head = f"{role}:{str(t.dtype).replace('torch.', '')}:{t.numel()}".encode("utf-8")
-    return head + _packed_bytes(t, torch)
+    return head, _packed_view(t, torch)
+
+
+def _canonical_bytes(role: str, value: Any, torch: Any) -> bytes:
+    """Version-stable bytes: ``q`` as stored; others flattened to float32 (exact for stored scales) / int64 zero point."""
+    head, payload = _canonical_parts_of(role, value, torch)
+    return head + payload.tobytes()
 
 
 def canonical_weight_digest(tensor: Any) -> Optional[str]:
@@ -1372,27 +1556,65 @@ def canonical_weight_digest(tensor: Any) -> Optional[str]:
         value = parts.get(role)
         if value is None or (role in _ZERO_POINT_ROLES and _all_zero(value, torch)):
             continue
-        digest.update(_canonical_bytes(role, value, torch))
+        head, payload = _canonical_parts_of(role, value, torch)
+        digest.update(head)
+        digest.update(payload)
     return digest.hexdigest()
 
 
-def canonical_weight_fingerprint(state_dict: Any, *, select: Any = None) -> dict:
+# Weights hashed at once by the fingerprint check: md5 (over 2 KiB) and the torch casts release the GIL, so threads
+# scale until memory bandwidth does. ``UNSLOTH_PREQUANT_FINGERPRINT_THREADS`` overrides (1 = serial).
+FINGERPRINT_THREADS_ENV = "UNSLOTH_PREQUANT_FINGERPRINT_THREADS"
+_FINGERPRINT_THREADS_DEFAULT = 8
+
+
+def _fingerprint_threads() -> int:
+    import os
+
+    raw = str(os.environ.get(FINGERPRINT_THREADS_ENV, "")).strip()
+    try:
+        wanted = int(raw) if raw else _FINGERPRINT_THREADS_DEFAULT
+    except ValueError:
+        wanted = _FINGERPRINT_THREADS_DEFAULT
+    return max(1, min(wanted, os.cpu_count() or 1))
+
+
+def _digest_weights(state_dict: Any, select: Any, digest_of: Any) -> tuple:
+    """Digests selected .weight entries; a None or raised digest marks one uncovered. Uses a thread pool."""
+    items = state_dict.items() if hasattr(state_dict, "items") else ()
+    picked = [
+        (key, tensor)
+        for key, tensor in items
+        if (key == "weight" or str(key).endswith(".weight"))
+        and (select is None or select(str(key)))
+    ]
+
+    def _one(tensor: Any) -> Optional[str]:
+        try:
+            return digest_of(tensor)
+        except Exception:  # noqa: BLE001 -- an unreadable payload is uncovered, never a raise
+            return None
+
+    tensors = [tensor for _key, tensor in picked]
+    threads = min(_fingerprint_threads(), len(picked))
+    if threads > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers = threads, thread_name_prefix = "prequant-fp") as pool:
+            values = list(pool.map(_one, tensors))
+    else:
+        values = [_one(tensor) for tensor in tensors]
     modules: dict = {}
     skipped: list = []
-    items = state_dict.items() if hasattr(state_dict, "items") else ()
-    for key, tensor in items:
-        if key != "weight" and not str(key).endswith(".weight"):
-            continue
-        if select is not None and not select(str(key)):
-            continue
-        try:
-            value = canonical_weight_digest(tensor)
-        except Exception:  # noqa: BLE001 -- an unreadable payload is uncovered, never a raise
-            value = None
+    for (key, _tensor), value in zip(picked, values):
         if value is None:
             skipped.append(key)
         else:
             modules[key] = value
+    return modules, skipped
+
+
+def canonical_weight_fingerprint(state_dict: Any, *, select: Any = None) -> dict:
+    modules, skipped = _digest_weights(state_dict, select, canonical_weight_digest)
     return {
         "algo": CANONICAL_FINGERPRINT_ALGO,
         "count": len(modules),
@@ -1579,6 +1801,10 @@ def _verify_packed_fingerprint(
         else:
             actual = packed_weight_fingerprint(state_dict, select = select).get("modules") or {}
     except Exception as exc:  # noqa: BLE001 -- an uncomputable fingerprint checks nothing
+        from .diffusion_native_hosted import raise_if_allocation_failure
+
+        # Out of memory is not an uncomputable fingerprint: the load cannot proceed either.
+        raise_if_allocation_failure(exc)
         _warn(logger, "fingerprint", exc)
         return True
     if not actual:
@@ -1754,15 +1980,8 @@ def hosted_prequant_refusal(
     local_files_only: bool = False,
     logger: Any = None,
 ) -> Optional[str]:
-    """Why hosted ``source`` would be refused, from its header alone (no weight download).
-
-    Only a ``.safetensors`` checkpoint has a header this reads. The candidate names are walked in the
-    resolver's order (safetensors ahead of the pickle), and when the first one that exists is a
-    ``.pt`` the answer is None: a pickle is never opened here, so it is judged by the loader after its
-    download, as before. A parsed header whose typed fields cannot be validated IS a refusal, since
-    the loader would refuse it too.
-
-    None when usable or unreadable: unknown is never a refusal. Never raises."""
+    """Refusal reason for a hosted safetensors source from its header alone; None when usable or
+    unknown, or when the first existing candidate is a .pt (never opened here); never raises."""
     import os
     import time
 
@@ -1911,31 +2130,13 @@ def usable_prequant_source(
     cache_dir: Optional[str] = None,
     min_features: Optional[int] = None,
 ) -> Optional[PrequantSource]:
-    """``resolve_prequant_source``, but a local path counts only when the loader would accept it:
-    inside the allowlist AND present on disk AND baked for THIS scheme. Otherwise resolves to None
-    so memory planning falls back to dense-fit checks up front, instead of the loader refusing the
-    path only after the resident pipeline was evicted and dense bf16 materialises under a plan that
-    never budgeted for it (evict-then-OOM). Hosted-repo sources are unaffected.
+    """``resolve_prequant_source``, but a local path counts only if the loader would accept it
+    (allowlisted, on disk, baked for THIS scheme); else None, so planning budgets dense up front
+    instead of evict-then-OOM. An unreadable scheme is unusable (``auto`` must not pick it).
 
-    The scheme check matters most under ``auto``, which picks a scheme the user never named: an int8
-    override must not read as an available fp8 pre-quant just because the file exists. A checkpoint
-    whose scheme cannot be read is treated as not usable, matching every other unknown here, since
-    the loader would reject it too.
-
-    An install that cannot restrict the load has no usable source AT ALL, hosted included: the
-    loader refuses every checkpoint there, and a plan that had already dropped the dense shards for
-    one would find that out after the eviction. That question is asked of the RESOLVED names rather
-    than of the scheme alone, because it has different answers for the two containers: a repo whose
-    primary artifact is safetensors is usable on an install that could not open a pickle at all, and
-    resolving first is what lets the source say so. Any one loadable name is enough, since the
-    resolver tries them in order and the first that exists wins.
-
-    ``local_files_only`` / ``hf_token`` / ``cache_dir`` are the load's own, handed to the hosted header
-    probe so planning asks exactly what the loader will: an offline load makes no Hub request here
-    either, and a gated repo is read with the caller's token. ``base_repo`` doubles as the base the
-    probe checks ``base_model_id`` against, as ``load_prequantized_transformer`` does. ``min_features``
-    defaults to ``DEFAULT_MIN_LINEAR_FEATURES``, the Linear filter every loader of these checkpoints
-    enforces, so a header baked under another filter is refused here rather than after its download.
+    An install that cannot restrict the load has no usable source at all; checked on the RESOLVED
+    names, since a safetensors primary is loadable where a pickle is not. Any loadable name suffices.
+    Load kwargs are passed to the header probe so planning asks exactly what the loader will.
     """
     src = resolve_prequant_source(fam, scheme, path_override = path_override, base_repo = base_repo)
     if src is None:
@@ -1949,12 +2150,7 @@ def usable_prequant_source(
     readable = [n for n in candidates if restricted_prequant_load_supported(scheme, n)]
     if not readable:
         return None
-    # A DERIVED safetensors name is a guess: most repos do not host one yet, and a guess must not be
-    # what planning bets the dense shards on. So when the only readable candidates are safetensors
-    # names, require evidence that one is really there -- the family declared it, or it is already
-    # in the cache. Without that, an install that cannot open a pickle would plan a 6 GB artifact
-    # for a .pt-only repo, get a 404 then a refusal, and fall back to dense under a plan that never
-    # budgeted for it, which is the evict-then-OOM this function exists to prevent.
+    # Guessed safetensors names need a declaration or a cache hit, else a .pt-only repo wastes 6 GB.
     from .prequant_safetensors import is_safetensors_checkpoint
 
     if src.kind == "repo" and all(is_safetensors_checkpoint(n) for n in readable):
@@ -2109,8 +2305,7 @@ def _pin_kernel_preference(state_dict: Any, logger: Any = None) -> int:
 
 
 def _reports_rejected_cache_entry(fn: Any) -> Any:
-    """Report an unusable cache entry so the dense fallback build replaces it; a forced fp8 accumulate mismatch is
-    the request's choice, not a fault, and leaves the entry alone."""
+    """Flags a bad cache entry for rebuild; a forced fp8 accumulate mismatch leaves it alone."""
 
     @functools.wraps(fn)
     def wrapper(transformer_cls: Any, base: str, source: Any, *args: Any, **kwargs: Any) -> Any:
@@ -2138,13 +2333,14 @@ def _engage_nvfp4_backend(
     base: Optional[str] = None,
     logger: Any = None,
 ) -> int:
-    """Move a loaded NVFP4 transformer onto the backend ``device`` selects; returns the layers moved to flashinfer.
-
-    The flashinfer coverage warning fires here, once layers really run flashinfer's kernels: scheme selection also
-    runs for planning and validation, which load nothing and must not use up the once-only warning."""
-    from .diffusion_nvfp4_linear import convert_nvfp4_backend
+    """Moves the NVFP4 transformer to its backend; the flashinfer warning fires here, not in planning."""
+    from .diffusion_nvfp4_linear import _baked_activation_scales, convert_nvfp4_backend
     from .diffusion_nvfp4_ops import select_nvfp4_backend
 
+    if _baked_activation_scales(metadata) is None:
+        # Nothing to move: only baked activation scales run on flashinfer (a runtime build, as the local prequant cache
+        # holds it, has none), so skip the backend preflight the fresh build never runs.
+        return 0
     converted = convert_nvfp4_backend(
         transformer, metadata, select_nvfp4_backend(device), logger = logger
     )
@@ -2188,26 +2384,13 @@ def load_prequantized_transformer(
 ) -> Optional[Any]:
     """Load the pre-quantized transformer described by ``source`` onto ``device``.
 
-    ``into``: an already-built DENSE transformer to load the checkpoint into instead of a fresh ``from_config``
-    skeleton (the pipeline-quant path, whose denoiser came with the pipeline). Its key set must equal the
-    checkpoint's; it stays where its weights already are, and on a refusal before assignment it is left dense.
+    ``into``: a built DENSE transformer whose key set equals the checkpoint's; left dense on refusal.
+    ``family`` picks layers for ComfyUI-format artifacts. ``placement_device`` (default ``device``)
+    is where weights land; ``device`` selects kernels. ``cache_dir`` must be the live Hub cache root.
+    ``prepare_model`` runs between ``from_config`` and ``load_state_dict``. A declared rotation is
+    always installed: a miss renders wrong pixels silently.
 
-    ``family`` (the Studio family name) is what a ComfyUI-format artifact needs to pick the layers Studio's
-    own ``scheme`` quantizes; Studio's own checkpoints record it themselves.
-
-    ``placement_device`` (default ``device``) is where the module is materialised; ``device`` selects kernels.
-
-    ``cache_dir`` is the live Hub cache root, as every other loader call pins it: unset, a fetch
-    lands under huggingface_hub's import-time constant, so a mid-session cache change re-downloads
-    into a root Unsloth no longer reads.
-
-    ``component`` must match the checkpoint's (MoE experts share every other field); ``prepare_model``
-    runs between ``from_config`` and ``load_state_dict``, the one window to reshape the skeleton. A
-    declared activation rotation is installed unconditionally: a miss renders wrong pixels silently.
-
-    Returns the placed transformer, or None on any problem (missing / mismatched / unreadable
-    checkpoint, unsupported meta-init, or a rotation this build cannot apply exactly) so the caller
-    falls back to dense-quantise. Best-effort: never raises for an unavailable artifact.
+    Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
     """
     _LAST_FAILURE.text = None
     try:
@@ -2290,10 +2473,6 @@ def load_prequantized_transformer(
                 config_subfolder = config_subfolder,
                 logger = logger,
             )
-            # ComfyUI files never pass through _load_prequant_checkpoint, which installs this for Studio's own.
-            from .diffusion_transformer_quant import _resolve_fast_accum
-
-            _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
             from .diffusion_convrot import declares_rotation, is_rotated_linear, warm_rotation_cache
 
             comfy_rotated = any(is_rotated_linear(m) for m in transformer.modules())
@@ -2303,10 +2482,13 @@ def load_prequantized_transformer(
                 "comfy_format": True,
             }
         else:
-            # Pickles load only under the ALLOWLIST, never free-running: a mutated file must fail,
-            # not run.
+            # Pickles load only under ALLOWLIST, never free-running; a mutated file must fail.
             ckpt = _read_prequant_for(
-                path, placement_device or device, logger, host_copy_follows = host_copy_follows
+                path,
+                placement_device or device,
+                logger,
+                host_copy_follows = host_copy_follows,
+                scheme = scheme,
             )
             if not _validate_checkpoint(
                 ckpt,
@@ -2327,9 +2509,7 @@ def load_prequantized_transformer(
             _repair_legacy_checkpoint(ckpt, scheme, logger)
             _pin_kernel_preference(state_dict, logger)
 
-            # Read from the root that actually supplied the checkpoint: after a mid-session cache change the pinned root
-            # may be gone or read-only, and load_config's raise is swallowed below into a None return, silently dropping a
-            # prequant whose checkpoint is cached and already loaded.
+            # Read from the supplying root; a pinned root may be gone after a cache change.
             config = (
                 None
                 if into is not None
@@ -2360,8 +2540,7 @@ def load_prequantized_transformer(
                 # Non-persistent buffers (built in __init__, absent from the state dict) stay on meta. Rebuild on CPU so
                 # they hold real values, then re-assign the quantized weights; dense bf16 never reaches the GPU.
                 transformer = transformer_cls.from_config(config)
-                # The retry builds a new module, so prepare_model must run again or the state dict
-                # mismatches.
+                # Retry builds a new module: re-run prepare_model or the state dict mismatches.
                 if prepare_model is not None:
                     prepare_model(transformer, metadata)
                 _prepare_outlier_buffers(transformer, state_dict)
@@ -2440,6 +2619,7 @@ def load_prequantized_transformer(
             scheme,
             metadata.get("family") or family,
             min_features = int(metadata.get("min_features") or min_features or 512),
+            device = device,
             logger = logger,
         )
 
@@ -2555,15 +2735,25 @@ def _resolve_checkpoint_path(
     if source.kind == "path":
         import os
 
+        if nvfp4_pickle_name(scheme, source.location):
+            raise ValueError(
+                NVFP4_SAFETENSORS_ONLY_MESSAGE.format(what = "the local pre-quant override")
+            )
         # Expand ~ (the allowlist gate already did), else os.path.isfile sees a literal "~".
         expanded = os.path.expanduser(source.location)
         return expanded if os.path.isfile(expanded) else None
     if source.kind == "repo":
         EntryNotFoundError, LocalEntryNotFoundError = _entry_not_found_errors()
-        names = list(candidate_filenames_of(source))
+        # nvfp4 never falls back to a pickle name, whatever the source carries.
+        names = without_nvfp4_pickles(scheme, candidate_filenames_of(source))
         all_names = list(names)
         if scheme is not None:
             readable = [n for n in names if restricted_prequant_load_supported(scheme, n)]
+            if not readable and _is_nvfp4_scheme(scheme) and names:
+                raise ValueError(
+                    f"the hosted nvfp4 checkpoint ({source.location}) cannot be read here: "
+                    f"{_unreadable_why(scheme)}"
+                )
             # Empty filter means it should never have been offered; returning None would hide the refusal.
             names = readable or names
         if not names:
@@ -2604,8 +2794,7 @@ def _resolve_checkpoint_path(
                 )
                 return path
             except LocalEntryNotFoundError:
-                # Before its base class: online, this means the Hub is unreachable, not that the name
-                # is absent. Offline, treat it as a 404.
+                # Before its base class: online this means an unreachable Hub; offline it is a 404.
                 if not local_files_only or last:
                     cached = (
                         None
@@ -2737,8 +2926,7 @@ def _fp8_activation_floor_restorable(state_dict: Any) -> bool:
 
 
 def _restore_fp8_activation_floor(state_dict: Any, logger: Any = None) -> int:
-    """Write the runtime activation floor into every unfloored Float8Tensor; returns how many.
-    Fresh kwargs per tensor: a pickle may share one instance between tensors."""
+    """Floor each unfloored Float8Tensor; a pickle may share kwargs, so copy them per tensor."""
     import copy
     import dataclasses
 
@@ -2977,8 +3165,7 @@ def _validate_checkpoint(
                 ValueError(f"checkpoint min_features {ckpt_min!r} != runtime {min_features!r}"),
             )
             return False
-    # Reject quantised layers the runtime now excludes; a stale baked set would crash the first
-    # denoise.
+    # Reject quantised layers the runtime now excludes; a stale baked set crashes denoising.
     ckpt_excludes = meta.get("exclude_name_tokens")
     if ckpt_excludes is not None:
         from .diffusion_transformer_quant import exclude_tokens_for_scheme
@@ -3073,16 +3260,28 @@ def _validate_checkpoint(
     return True
 
 
+_HUB_REPO_ID = _re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+
+
 def _same_base_model(a: str, b: str) -> bool:
-    """Both sides normalise via canonical_base, so a mirror id cannot force the multi-GB dense download."""
-    from .diffusion_families import canonical_base
+    """Both sides normalise via canonical_base, so a mirror id cannot force the multi-GB dense download.
+    Two Hub ids must be the same repo: ``someone/Qwen-Image-2.1`` is a fine-tune, not the official base.
+    A local path keeps the name compare (a downloaded copy of the base)."""
+    from .diffusion_families import _is_local_path, canonical_base, retired_full_copy_base
 
-    a, b = canonical_base(a), canonical_base(b)
+    def _canon(x: str) -> str:
+        x = canonical_base(x)
+        return (retired_full_copy_base(x) or x).replace("\\", "/").rstrip("/")
 
-    def _tail(x: str) -> str:
-        return x.replace("\\", "/").rstrip("/").split("/")[-1].lower()
+    def _hub(x: str) -> bool:
+        return bool(_HUB_REPO_ID.fullmatch(x)) and not _is_local_path(x)
 
-    return a == b or _tail(a) == _tail(b)
+    a, b = _canon(a), _canon(b)
+    if a.lower() == b.lower():
+        return True
+    if _hub(a) and _hub(b):
+        return False
+    return a.split("/")[-1].lower() == b.split("/")[-1].lower()
 
 
 def _unhook_from_manager(
@@ -3119,8 +3318,7 @@ def pin_prequantized_module(
     logger: Any = None,
     label: str = "pre-quantized denoiser",
 ) -> bool:
-    """Keeps a torchao module resident, since auto-offload's mid-forward move breaks its storage
-    aliasing."""
+    """Keep a torchao module resident; auto-offload's mid-forward move breaks storage aliasing."""
     pinned = _unhook_from_manager(manager, module, logger = logger, what = "pin:hook")
     module.to(device)
     if logger is not None:
@@ -3151,9 +3349,10 @@ def torchao_group_offload_supported() -> bool:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 -- no group offloading at all
         return False
-    return callable(getattr(go, "_is_torchao_tensor", None)) and callable(
-        getattr(go, "_swap_torchao_tensor", None)
-    )
+    from . import diffusion_go_compat as go_compat
+
+    # torchao helpers on diffusers 0.40-0.42; any traceable wrapper subclass after huggingface/diffusers#15383
+    return go_compat.wrapper_swap_supported(go)
 
 
 def _weights_pinnable(module: Any) -> bool:
@@ -3234,8 +3433,10 @@ def stream_prequantized_module(
     *,
     logger: Any = None,
     label: str = "pre-quantized denoiser",
+    defer_pin: bool = False,
 ) -> Optional[str]:
-    """Streams via group offloading; raises once unhooked, as a resident fallback would OOM each render."""
+    """Streams via group offloading; raises once unhooked, as a resident fallback would OOM each render.
+    ``defer_pin``: lazy host copies, no up-front pin (the caller pins what does not end up resident)."""
     if not torchao_group_offload_supported():
         return None
     import inspect
@@ -3287,7 +3488,9 @@ def stream_prequantized_module(
                 kwargs["non_blocking"] = True
             if "record_stream" in params:
                 kwargs["record_stream"] = True
-            if "low_cpu_mem_usage" in params:
+            if "low_cpu_mem_usage" in params and defer_pin:
+                kwargs["low_cpu_mem_usage"] = True
+            elif "low_cpu_mem_usage" in params:
                 from itertools import chain
                 payload_mib = sum(
                     tensor_payload_bytes(t) for t in chain(module.parameters(), module.buffers())
@@ -3414,6 +3617,12 @@ def _unreadable_why(scheme: str) -> str:
         ao = getattr(torchao, "__version__", "unknown")
     except Exception:  # noqa: BLE001
         return "torch or torchao is unavailable"
+    if _is_nvfp4_scheme(scheme):
+        return (
+            f"torchao {ao} cannot rebuild an NVFP4 safetensors checkpoint (needs torchao >= 0.17 and the "
+            "safetensors package); "
+            "NVFP4 is never read from a .pt pickle"
+        )
     if not _tuple_safe_globals_supported():
         return f"torch {torch.__version__} is older than 2.6"
     try:

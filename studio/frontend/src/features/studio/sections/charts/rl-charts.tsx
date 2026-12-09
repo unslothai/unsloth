@@ -17,16 +17,19 @@ import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useMemo } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { useShallow } from "zustand/react/shallow";
+import { useChartPreferencesStore } from "./chart-preferences-store";
 import {
   CHART_CONTAINER_CLASS,
   CHART_SYNC_ID,
   DEFAULT_CHART_MARGIN,
   DEFAULT_Y_AXIS_WIDTH,
+  REWARD_LOG_KEY,
   formatAxisMetric,
   formatMetric,
   formatStepTick,
-  REWARD_LOG_KEY,
   rewardLogLabel,
+  smoothSeries,
 } from "./utils";
 
 const PALETTE = [
@@ -38,7 +41,6 @@ const PALETTE = [
   "#eab308",
 ];
 
-const PER_REWARD_KEY = REWARD_LOG_KEY;
 const PREFERENCE_REWARD_KEYS = new Set([
   "rewards/chosen",
   "rewards/rejected",
@@ -58,8 +60,7 @@ interface CardSpec {
   series: SeriesSpec[];
 }
 
-// TRL log keys: GRPO logs reward, reward_std, rewards/<fn>/mean, kl, completions/mean_length;
-// DPO/ORPO log rewards/chosen, rewards/rejected, rewards/margins, rewards/accuracies.
+// TRL log keys (GRPO reward/kl/completions, DPO/ORPO rewards/chosen|rejected|margins|accuracies).
 function buildCards(
   keys: Set<string>,
   t: (k: TranslationKey) => string,
@@ -68,7 +69,7 @@ function buildCards(
   const perReward = [...keys]
     .filter(
       (k) =>
-        PER_REWARD_KEY.test(k) &&
+        REWARD_LOG_KEY.test(k) &&
         !k.endsWith("/std") &&
         !PREFERENCE_REWARD_KEYS.has(k),
     )
@@ -150,27 +151,50 @@ function RlChartCard({
   data,
 }: {
   spec: CardSpec;
-  data: Record<string, number>[];
+  data: Record<string, number | null>[];
 }): ReactElement {
   const t = useT();
-  const config = Object.fromEntries(
-    spec.series.map((s, i) => [
-      `s${i}`,
-      { label: s.label, color: PALETTE[i % PALETTE.length] },
-    ]),
-  ) satisfies ChartConfig;
-  const rows = data.map((row) => {
-    const out: Record<string, number> = { step: row.step };
+  const { smoothing, showSmoothed } = useChartPreferencesStore(
+    useShallow((s) => ({
+      smoothing: s.smoothing,
+      showSmoothed: s.showSmoothed,
+    })),
+  );
+  // One step of a GRPO reward is mostly noise: the EMA is the trend, as on Training Loss.
+  const smoothed = useMemo(
+    () =>
+      showSmoothed ? smoothSeries(data, spec.series[0].key, smoothing) : null,
+    [data, spec.series, smoothing, showSmoothed],
+  );
+  const config = {
+    ...Object.fromEntries(
+      spec.series.map((s, i) => [
+        `s${i}`,
+        { label: s.label, color: PALETTE[i % PALETTE.length] },
+      ]),
+    ),
+    smoothed: { label: t("studio.charts.smoothed"), color: "#f59e0b" },
+  } satisfies ChartConfig;
+  const rows = data.map((row, index) => {
+    const out: Record<string, number | null> = { step: row.step };
     spec.series.forEach((s, i) => {
       if (row[s.key] !== undefined) {
         out[`s${i}`] = row[s.key];
       }
     });
+    const trend = smoothed?.[index];
+    if (trend !== undefined) {
+      out.smoothed = trend;
+    }
     return out;
   });
+  const lastKey = smoothed ? "smoothed" : "s0";
+  // The latest scored value: an unscored step (null) has none to show.
+  const latest = [...rows]
+    .reverse()
+    .map((row) => row[lastKey])
+    .find((value) => typeof value === "number");
   const showPoint = rows.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
-  const latest =
-    data.length > 0 ? data[data.length - 1][spec.series[0].key] : undefined;
 
   return (
     <Card size="sm" className="h-full">
@@ -237,19 +261,36 @@ function RlChartCard({
               <Line
                 key={s.key}
                 type="linear"
+                // Only the steps this metric was logged at, so a step it skipped is bridged while
+                // an unscored step (null) stays a gap.
+                data={rows.filter((row) => row[`s${i}`] !== undefined)}
                 dataKey={`s${i}`}
                 stroke={`var(--color-s${i})`}
                 strokeWidth={i === 0 ? 2 : 1.5}
+                strokeOpacity={i === 0 && smoothed ? 0.35 : 1}
                 strokeDasharray={i === 0 ? undefined : "4 3"}
                 dot={showPoint}
                 activeDot={{ r: 3, strokeWidth: 0 }}
-                connectNulls={true}
+                connectNulls={false}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 isAnimationActive={false}
               />
             ))}
-            <ChartLegend content={<ChartLegendContent />} />
+            {smoothed && (
+              <Line
+                type="monotone"
+                dataKey="smoothed"
+                stroke="var(--color-smoothed)"
+                strokeWidth={2.2}
+                dot={false}
+                connectNulls={true}
+                isAnimationActive={false}
+              />
+            )}
+            {(spec.series.length > 1 || smoothed) && (
+              <ChartLegend content={<ChartLegendContent />} />
+            )}
           </LineChart>
         </ChartContainer>
       </CardContent>
@@ -259,9 +300,7 @@ function RlChartCard({
 
 export function RlChartsGrid({
   history,
-}: {
-  history: RlMetricPoint[];
-}): ReactElement | null {
+}: { history: RlMetricPoint[] }): ReactElement | null {
   const t = useT();
   const data = useMemo(
     () => history.map((point) => ({ step: point.step, ...point.values })),

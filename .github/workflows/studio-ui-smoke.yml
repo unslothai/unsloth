@@ -10,6 +10,8 @@ on:
     paths:
       # Not studio/** or unsloth/**: the install is --no-torch and src-tauri is never built.
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
@@ -19,8 +21,7 @@ on:
       - 'unsloth_cli/**'
       - 'install.sh'
       - 'pyproject.toml'
-      # Directory glob asserted by test_stt_model_search_locator_contract.py.
-      # Only the tests/ files the jobs execute.
+      # Glob asserted by test_stt_model_search_locator_contract.py; only tests the jobs run.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - 'tests/studio/test_stt_model_search_locator_contract.py'
@@ -46,6 +47,8 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
@@ -78,19 +81,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Per workflow, ref and event: a merge burst runs the executing commit plus the tip.
-  # See studio-backend-ci.yml for the trade, and the note below.
+  # Group per workflow, ref and event; see studio-backend-ci.yml for the trade-off.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # On a PR branch: latest-only, which is what cancel-in-progress buys.
-  #
-  # On main it buys less than it looks like. GitHub cancels any PENDING run in a
-  # concurrency group as soon as a newer one is queued, and cancel-in-progress
-  # governs only runs that are already EXECUTING ("any existing pending job or
-  # workflow in the same concurrency group will be canceled", workflow-syntax docs).
-  # So a burst of merges leaves only the tip's run alive: on 2026-08-17 four merges
-  # in 37 minutes cancelled three consecutive main runs of this workflow and none
-  # completed. Detection survives on the tip, since the tree is cumulative;
-  # per-commit attribution does not.
+  # Main cancels pending runs, so detection survives but per-commit attribution does not.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -103,14 +96,12 @@ jobs:
     # Do not tighten: a timeout is for hangs, and runner stalls would turn into red builds.
     timeout-minutes: 30
     strategy:
-      # Shard boundaries are the Unsloth instances: a boot, its password and its scripts stay
-      # on one runner. One Unsloth at a time per runner.
+      # One shard is one Unsloth: boot, password and scripts stay on one runner, one at a time.
       fail-fast: false
       matrix:
         # Must stay a list: test_chat_ui_shards_cover_everything reads it.
         shard: [chat, extra]
-        # include: entries add engines to existing shards. `extra` is chromium-only, so it skips
-        # webkit's ~100 MB of apt (test_ui_shard_engines.py).
+        # extra is chromium-only, so it skips ~100 MB of webkit apt (test_ui_shard_engines.py).
         include:
           - shard: chat      # permission controls + banner "other engines" drive all three
             engines: chromium firefox webkit
@@ -124,11 +115,9 @@ jobs:
       GGUF_FILE: gemma-3-270m-it-UD-Q4_K_XL.gguf
       STUDIO_PORT: '18892'
       HF_HOME: ${{ github.workspace }}/hf-cache
-      # A llama.cpp, whisper.cpp or audio.cpp release published while this job runs leaves the prebuilt it
-      # just installed one behind, and Studio then puts an update card in the bottom-right overlay rail, over
-      # the composer the scripts click. Seen on main eb0617b6: audio.cpp v0.9.2 was published six minutes
-      # after the job installed v0.9.1, and the IME script timed out on a click the card intercepted. These
-      # scripts test chat, not live update checks; the update banner scripts stub the update routes.
+      # A llama.cpp, whisper.cpp or audio.cpp release published mid-run leaves the installed
+      # prebuilt behind and puts an update card over the composer the scripts click, so
+      # UNSLOTH_DISABLE_UPDATE_CHECK is set; update banner scripts stub the update routes.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -136,8 +125,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps
-        # Bounded and retried: an apt stall is silent and the run reports `cancelled`.
-        # The job's 30 stays the backstop.
+        # Apt stalls are silent (reported cancelled); the job's 30 min timeout is the backstop.
         timeout-minutes: 20
         env:
           RETRY_ATTEMPTS: '2'
@@ -184,8 +172,7 @@ jobs:
           bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
 
       - name: Save HF_HOME for ${{ env.GGUF_REPO }}
-        # Save on main only: PR-scoped caches only serve that PR and evict main's shared copies
-        # from the near-full repo cache budget.
+        # Main only: PR-scoped caches serve one PR, evict main's copies from a near-full cache.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -198,15 +185,17 @@ jobs:
         run: |
           pip install 'playwright>=1.45,<2'
           echo "version=$(python -c 'import playwright; from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
+          # Browser builds differ per OS release; one restored onto another release exits at launch.
+          echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
 
-      # Keyed on the resolved Playwright version, which decides the browser builds.
+      # Keyed on the OS release and the resolved Playwright version, which decide the browser builds.
       - name: Restore the Playwright browser cache
         id: pw-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
-          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.engine_key }}-v2
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-${{ matrix.engine_key }}-v2
 
       - name: Restore the apt archive cache (webkit's .deb set)
         id: apt-cache
@@ -215,7 +204,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ github.workspace }}/.apt-archives
-          key: apt-archives-${{ runner.os }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-${{ matrix.engine_key }}-v1
+          key: apt-archives-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ matrix.engine_key }}-v1
 
       - name: Install Playwright browsers
         id: pw-install
@@ -224,38 +213,9 @@ jobs:
         # for the dpkg lock. Its outcome, which the cache saves read, is settled by the
         # `wait: pw-install` step after the install.
         background: true
-        # --with-deps stays unconditional: the apt side installs system libraries OUTSIDE
-        # the cached directory, so a restored cache without it gives browsers that cannot
-        # start. Only the download is skipped, which is the part that costs.
-        #
-        # Bounded and retried, because this step stalls. Three times in one day it sat in
-        # apt's download loop until the job's 30-minute timeout killed it: the shards that
-        # hit it took 30 minutes to report nothing, while their siblings finished the whole
-        # job in 4 to 9. GitHub scores that as "cancelled" rather than a failure, prints no
-        # reason, and skips every step after it, so an infrastructure hiccup costs a shard's
-        # entire surface and reads like a mystery.
-        #
-        # A per-attempt `timeout` makes the stall a failure instead of a silent wait, and
-        # the retry is what actually recovers -- both observed stalls cleared on a plain
-        # re-run of the same commit. The healthy time is about 2 minutes, so 8 is 4x
-        # headroom and a merely slow mirror will not trip it. timeout-minutes bounds the
-        # pair in case `timeout` itself is outlived by an unkillable child.
-        # Bounded and retried through the shared helper, which is where the dpkg
-        # lock wait and the exit-code reporting live. This was eight lines of
-        # inline loop and it shipped a bug that made the retry dead: GitHub runs
-        # `run:` as `bash -e`, so `timeout ...; rc=$?` aborted the step on the
-        # first stall and the second attempt never ran. The step exited 124 having
-        # printed nothing at all, which looked exactly like the unbounded stall it
-        # was supposed to replace. One definition, tested, instead of copies.
-        #
-        # Two attempts at 7 minutes, against a healthy ~2: worst case 14 plus the
-        # lock wait, which still leaves the job's 30 room for the work it exists to
-        # do. Three attempts here would not.
-        # Two helper calls now, not one: the CDN download and the apt transaction
-        # are separated, and each carries its own retry budget. 2 x 300s plus a lock
-        # wait, twice over, is 24m of worst case against the job's 30 -- which is
-        # why the per-attempt cap comes down from 420. Healthy is ~2 minutes for the
-        # download and seconds for the probe, so 300 is still 2.5x headroom.
+        # --with-deps stays unconditional: apt installs libraries outside the cache, so a restored
+        # cache without it leaves browsers unable to start; retries use the shared helper (bash -e
+        # killed the inline retry); 2 x 300 s attempts; apt stalled past the 30-minute timeout.
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
@@ -355,7 +315,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
-          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.engine_key }}-v2
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-${{ matrix.engine_key }}-v2
 
       - name: Drive MTP companion download visibility
         if: matrix.shard == 'extra'
@@ -549,6 +509,22 @@ jobs:
           mkdir -p logs/playwright_image_footprint
           python tests/studio/playwright_image_model_footprint.py
 
+      - name: Image VRAM budget regression (Playwright)
+        if: matrix.shard == 'extra'
+        env:
+          BASE_URL: http://127.0.0.1:18894
+        run: python tests/studio/playwright_image_vram_budget.py
+
+      - name: Image generation time and Images/Video model unload regressions (Playwright)
+        if: matrix.shard == 'extra'
+        env:
+          BASE_URL: http://127.0.0.1:18894
+          STUDIO_PW: ${{ env.STUDIO_EXTRA_NEW_PW }}
+        run: |
+          python tests/studio/playwright_images_generation_time.py
+          python tests/studio/playwright_image_unload.py
+          python tests/studio/playwright_video_unload.py
+
       - name: Image staged-download cancel/retry regression (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -594,9 +570,8 @@ jobs:
           mkdir -p logs/playwright_staged_download_rows
           python tests/studio/playwright_staged_download_rows.py
 
-      # The Text encoder precision control: what the select sends to the plan and to the load, that
-      # Default omits the field entirely, that a refresh race cannot leave a stale reading, and that
-      # the select follows the build the backend reports back, downgrade or decline included.
+      # The select sends its value to plan and load (Default omits it), a refresh race cannot leave
+      # it stale, it follows the backend's reported build, downgrades and declines included.
       - name: Image text encoder precision regression (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -625,8 +600,7 @@ jobs:
           fi
           python tests/studio/playwright_tool_activity.py --json
 
-      # The backend log budget cannot see new frontend polling; only a browser can.
-      # Last in the shard: it idles two minutes and rotates the bootstrap password.
+      # Log budget misses frontend polling; last in shard, it rotates the bootstrap password.
       - name: Every polled path is declared in the log budget (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -644,7 +618,6 @@ jobs:
           kill "${STUDIO_EXTRA_PID}" 2>/dev/null || true
           sleep 2
 
-      # Model-picker per-model-config regression on its own port.
       - name: Reset auth + boot Unsloth for model-config tests (port 18898)
         if: matrix.shard == 'extra'
         run: |
@@ -679,7 +652,7 @@ jobs:
           python tests/studio/playwright_model_config.py
 
       # Reuses the fourth instance and its GGUF; estimate-memory is intercepted in the browser.
-      - name: Estimated Memory Usage row (Playwright)
+      - name: Max Memory Usage row (Playwright)
         if: matrix.shard == 'extra'
         env:
           BASE_URL: http://127.0.0.1:18898
@@ -784,8 +757,7 @@ jobs:
     env:
       # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    # Own job: three engines would push later ui-smoke steps past its limit. Stubs the
-    # /status reads, so no model or GPU is needed, but a real browser layout is.
+    # Own job: 3 engines would overrun the limit; /status stubbed, but browser layout is real.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -793,8 +765,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps
-        # Bounded and retried: an apt stall is silent and the run reports `cancelled`.
-        # The job's 30 stays the backstop.
+        # Apt stalls are silent (reported cancelled); the job's 30 min timeout is the backstop.
         timeout-minutes: 20
         env:
           RETRY_ATTEMPTS: '2'
@@ -823,15 +794,17 @@ jobs:
         run: |
           pip install 'playwright>=1.45,<2'
           echo "version=$(python -c 'import playwright; from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
+          # Browser builds differ per OS release; one restored onto another release exits at launch.
+          echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
 
-      # Keyed on the resolved Playwright version, which decides the browser builds.
+      # Keyed on the OS release and the resolved Playwright version, which decide the browser builds.
       - name: Restore the Playwright browser cache
         id: pw-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
-          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-cfw-v2
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-cfw-v2
 
       - name: Restore the apt archive cache (webkit's .deb set)
         id: apt-cache
@@ -840,12 +813,11 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ github.workspace }}/.apt-archives
-          key: apt-archives-${{ runner.os }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-cfw-v1
+          key: apt-archives-${{ runner.os }}-${{ steps.pw.outputs.os }}-cfw-v1
 
       - name: Install Playwright browsers
         id: pw-install
-        # CDN download and apt are separate helper calls, each with its own retry budget:
-        # 2 x 300s plus lock wait, twice, fits the job's 30.
+        # CDN and apt retry separately: 2 x 300s plus lock wait, twice, fits the job's 30.
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
@@ -899,8 +871,7 @@ jobs:
             probe chromium firefox webkit
           fi
 
-      # Main only, and only after the install succeeded: the key is immutable, so a partial
-      # download saved once would break every later run.
+      # Main only, after install: the key is immutable; a partial save breaks all later runs.
       - name: Save the apt archive cache
         if: >-
           (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/upstream-main' && github.repository != 'unslothai/unsloth'))
@@ -920,7 +891,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
-          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-cfw-v2
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-cfw-v2
 
       - name: Cross-browser loaded-models indicator
         # Engines run in parallel, each with its own port and UNSLOTH_STUDIO_HOME, since the

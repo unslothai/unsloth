@@ -1,0 +1,140 @@
+{
+ "bytes": 628720,
+ "classes": [
+  "permissive"
+ ],
+ "config_bytes": "fetched at run time from the pinned public Hub revisions (manifest.json), sha256-checked",
+ "families": {
+  "chroma": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "cosmos3-nano": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "flux.1": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "flux.1-kontext": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "flux.2-klein": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "flux.3-klein": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "flux.3-klein-base": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "hidream-i1": {
+   "class": "notice",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "hunyuanimage-2.1": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "hunyuanvideo-1.5": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "ideogram-4": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "krea-2": {
+   "class": "gated",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "ltx-2": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "ltx-2.5": {
+   "class": "gated",
+   "tier": "gpu",
+   "vendored": false
+  },
+  "lumina-2": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "minimax-h3": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "minimax-h3-image": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "moss-image": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "qwen-image": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "qwen-image-2.1": {
+   "class": "restricted",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "qwen-image-edit": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "sdxl": {
+   "class": "notice",
+   "tier": "cpu",
+   "vendored": false
+  },
+  "wan2.1-t2v-1.3b": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "wan2.2-t2v-a14b": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "wan2.2-ti2v-5b": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  },
+  "z-image": {
+   "class": "permissive",
+   "tier": "cpu",
+   "vendored": true
+  }
+ },
+ "source_rev": "9ba4a55d0944a784e2d6cc6883f4ca55e2cd0fe5"
+}

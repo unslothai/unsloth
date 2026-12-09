@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { matchesSearch as matchesTerms, searchTerms } from "../../../lib/search-match.ts";
+import { displayDay } from "../../../lib/time-format.ts";
+
+export { matchesTerms, searchTerms };
+
 export const CHATS_SECTIONS = ["all", "chats", "projects", "sections", "archived"] as const;
 export type ChatsSection = (typeof CHATS_SECTIONS)[number];
 
@@ -64,19 +69,6 @@ export function chatFiltersActive(filters: ChatFilters): boolean {
   );
 }
 
-function searchable(value: string): string {
-  return value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
-export function searchTerms(query: string): string[] {
-  return searchable(query).trim().split(/\s+/).filter(Boolean);
-}
-
-export function matchesTerms(terms: string[], ...fields: (string | undefined | null)[]): boolean {
-  if (terms.length === 0) return true;
-  const haystack = searchable(fields.filter(Boolean).join(" "));
-  return terms.every((term) => haystack.includes(term));
-}
 
 export interface ChatContext {
   pinned: ReadonlySet<string>;
@@ -344,7 +336,7 @@ export type DateBucket =
 const DAY_MS = 86_400_000;
 
 function startOfDay(ms: number): number {
-  const date = new Date(ms);
+  const date = displayDay(ms);
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
@@ -355,7 +347,7 @@ export function dateBucket(ts: number, now: number = Date.now()): DateBucket {
   if (days === 1) return { kind: "yesterday" };
   if (days < 7) return { kind: "week" };
   if (days < 30) return { kind: "month" };
-  const date = new Date(ts);
+  const date = displayDay(ts);
   return { kind: "older", year: date.getFullYear(), month: date.getMonth() };
 }
 

@@ -3,8 +3,11 @@
 
 import codecs
 import json
+import contextlib
 import os
 import re
+import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -14,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import skills
+from core.inference import skills, tools
 from routes.skills import router
 
 
@@ -242,6 +245,332 @@ def test_read_resource_is_contained_utf8_and_paginated(isolated_skills):
     skills.set_skill_enabled("reader", False, home = home)
     with pytest.raises(skills.SkillError, match = "disabled"):
         skills.read_skill_resource("reader", home = home)
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [" fixture.json", "\u00a0fixture.json", "fixture.json\u00a0", " references/fixture.json"],
+)
+def test_read_skill_preserves_resource_filename(isolated_skills, monkeypatch, resource):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "reader")
+    expected = {
+        resource: {"marker": "SPACED_RESOURCE", "answer": 42},
+        resource.strip(): {"marker": "UNSPACED_RESOURCE", "answer": 7},
+    }
+    for name, content in expected.items():
+        path = root / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(content), encoding = "utf-8")
+
+    results = {
+        name: tools.execute_tool("read_skill", {"name": "reader", "resource": name})
+        for name in expected
+    }
+
+    for name, content in expected.items():
+        assert f"Resource: {name}\n" in results[name]
+        assert json.dumps(content) in results[name]
+
+
+def test_missing_spaced_resource_does_not_read_the_unspaced_file(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "not found"):
+        skills.read_skill_resource("reader", " fixture.json", home = home)
+
+
+@pytest.mark.parametrize("resource", ["fixture.json ", "\tfixture.json", "fixture.json\n", " \t"])
+def test_read_resource_rejects_invalid_whitespace_instead_of_trimming(isolated_skills, resource):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "inside the skill directory"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_empty_resource_still_reads_the_manifest(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    assert skills.read_skill_resource("reader", "", home = home) == skills.read_skill_resource(
+        "reader", home = home
+    )
+
+
+@pytest.mark.parametrize(
+    "resource", ["data.jsonl", f"{tools._ATTACHMENTS_DIR}/85563b7dcbb0/data.jsonl"]
+)
+def test_missing_resource_says_attachments_are_not_skill_resources(isolated_skills, resource):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    with pytest.raises(skills.SkillError, match = "Chat attachments are not skill resources"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_missing_resource_lists_the_skill_files(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "lint")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").write_text("print(1)", encoding = "utf-8")
+    (root / ".cache").mkdir()
+    (root / ".cache" / "x.json").write_text("{}", encoding = "utf-8")
+    (root / ".hidden").write_text("", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("lint", "dataset-lint.py", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_preserves_spaced_filenames(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / " fixture.json").touch()
+    (root / "fixture.json").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill:  fixture.json, SKILL.md, fixture.json.")
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows hidden file attribute")
+def test_missing_resource_listing_skips_windows_hidden_entries(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    hidden_file = root / "desktop.ini"
+    hidden_file.touch()
+    hidden_dir = root / "cache"
+    hidden_dir.mkdir()
+    (hidden_dir / "notes.txt").touch()
+    for path in (hidden_file, hidden_dir):
+        subprocess.run(["attrib", "+H", str(path)], check = True)
+        if not path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN:
+            pytest.skip("filesystem does not persist the Windows hidden attribute")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_applies_reader_path_limit(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "docs").mkdir()
+    (root / "docs" / "yes.txt").touch()
+    (root / "docs" / "long.txt").touch()
+    monkeypatch.setattr(skills, "MAX_SKILL_RESOURCE_PATH_BYTES", len("docs/yes.txt"))
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, docs/yes.txt.")
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX names rejected by the portable reader")
+def test_missing_resource_listing_skips_unusable_names(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "aux.txt").touch()
+    (root / "old\\notes.txt").touch()
+    (root / "con").mkdir()
+    (root / "con" / "notes.txt").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_marks_exhausted_entry_budget(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").touch()
+
+    assert skills._list_skill_files(root, root.stat(), max_entries = 2) == ["SKILL.md", "..."]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX byte filenames")
+def test_missing_resource_listing_skips_undecodable_names(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "bytes")
+    try:
+        open(os.fsencode(root) + b"/bad-\xff.txt", "w").close()
+    except OSError:
+        pytest.skip("filesystem refuses non-UTF-8 names")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("bytes", "missing.txt", home = home)
+
+    str(error.value).encode("utf-8")
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason = "symlinks unavailable")
+def test_missing_resource_listing_refuses_a_swapped_directory(isolated_skills, tmp_path):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "swap")
+    identity = os.stat(root, follow_symlinks = False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("", encoding = "utf-8")
+    root.rename(root.with_name("swap-old"))
+    try:
+        os.symlink(outside, root, target_is_directory = True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+
+    assert skills._list_skill_files(root, identity) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason = "symlinks unavailable")
+def test_missing_resource_listing_refuses_a_subfolder_swapped_after_queueing(
+    isolated_skills, tmp_path, monkeypatch
+):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "queued")
+    (root / "scripts").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private-filename.txt").write_text("", encoding = "utf-8")
+    replacement = tmp_path / "replacement"
+    try:
+        replacement.symlink_to(outside, target_is_directory = True)
+    except OSError as exc:
+        if os.name != "nt" or exc.winerror != 1314:
+            pytest.skip(f"cannot create a directory symlink on this filesystem: {exc}")
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(replacement))
+    real_scandir = os.scandir
+    queued = []
+    swapped = []
+
+    def swapping_scandir(target):
+        # Swap between queueing scripts/ as a real directory and scanning it.
+        if queued and not swapped:
+            (root / "scripts").rename(root / "scripts-old")
+            replacement.rename(root / "scripts")
+            swapped.append(True)
+        with real_scandir(target) as scan:
+            entries = list(scan)
+        if any(entry.name == "scripts" for entry in entries):
+            queued.append(True)
+        return contextlib.nullcontext(entries)
+
+    monkeypatch.setattr(skills.os, "scandir", swapping_scandir)
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("queued", "missing.txt", home = home)
+
+    assert swapped
+    assert "private-filename" not in str(error.value)
+
+
+@pytest.mark.skipif(not skills._SCANDIR_FD, reason = "descriptor scans only")
+def test_missing_resource_listing_types_entries_while_the_folder_is_open(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "lazy")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").write_text("", encoding = "utf-8")
+    real_scandir = os.scandir
+
+    class LazyEntry:
+        # DT_UNKNOWN: the type comes from an fstatat on the scanned descriptor.
+        def __init__(self, entry, descriptor):
+            self._entry, self._descriptor, self.name = entry, descriptor, entry.name
+
+        def _typed(self, method, *args, **kwargs):
+            os.fstat(self._descriptor)
+            return getattr(self._entry, method)(*args, **kwargs)
+
+        def is_symlink(self):
+            return self._typed("is_symlink")
+
+        def is_dir(self, **kwargs):
+            return self._typed("is_dir", **kwargs)
+
+        def is_file(self, **kwargs):
+            return self._typed("is_file", **kwargs)
+
+    def lazy_scandir(target):
+        if not isinstance(target, int):
+            return real_scandir(target)
+        with real_scandir(target) as scan:
+            return contextlib.nullcontext([LazyEntry(entry, target) for entry in scan])
+
+    monkeypatch.setattr(skills.os, "scandir", lazy_scandir)
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("lazy", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_stops_reading_a_large_folder(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "flat")
+    for index in range(300):
+        (root / f"{index:03d}.txt").write_text("", encoding = "utf-8")
+    real_scandir = os.scandir
+    read = []
+
+    class Counted:
+        def __init__(self, scan):
+            self._scan = scan
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+        def __iter__(self):
+            for entry in self._scan:
+                read.append(entry.name)
+                yield entry
+
+    monkeypatch.setattr(skills.os, "scandir", lambda target: Counted(real_scandir(target)))
+    listed = skills._list_skill_files(root, os.stat(root, follow_symlinks = False), max_entries = 50)
+
+    assert len(read) == 50 and len(listed) == 21 and listed[-1] == "..."
+
+
+def test_missing_resource_listing_survives_deep_empty_trees(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "deep")
+    try:
+        current = root
+        for _ in range(1100):
+            current = current / "d"
+            current.mkdir()
+    except OSError:
+        pytest.skip("filesystem refuses deep paths")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("deep", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_is_capped(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "many")
+    for index in range(30):
+        (root / f"f{index:02d}.txt").write_text("", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("many", "missing.txt", home = home)
+
+    listed = str(error.value).split("Files in this skill: ", 1)[1].removesuffix(".").split(", ")
+    assert len(listed) == 21 and listed[-1] == "..."
 
 
 @pytest.mark.skipif(
@@ -825,6 +1154,28 @@ def test_read_skill_page_floor_reports_no_room_instead_of_slivers(isolated_skill
     assert result.startswith("Error: Not enough context room")
 
 
+def test_read_skill_not_found_hint_fits_the_priced_room(isolated_skills, monkeypatch):
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "wide")
+    for index in range(20):
+        (root / f"{index:02d}-{'n' * 200}.txt").write_text("", encoding = "utf-8")
+    unpriced = tools_module.execute_tool("read_skill", {"name": "wide", "resource": "x.py"})
+    priced = tools_module.execute_tool(
+        "read_skill", {"name": "wide", "resource": "x.py"}, result_budget_tokens = 150
+    )
+
+    assert "Files in this skill: " in unpriced and len(unpriced) < 1400
+    assert priced == unpriced.split(" Files in this skill: ", 1)[0]
+    assert priced.endswith("Chat attachments are not skill resources.")
+    exhausted = tools_module.execute_tool(
+        "read_skill", {"name": "wide", "resource": "x.py"}, result_budget_tokens = 0
+    )
+    assert exhausted == priced
+
+
 def test_read_resource_rejects_ancestor_swapped_after_selection(isolated_skills, monkeypatch):
     home, _ = isolated_skills
     root = _write_skill(home, "agents", "reader")
@@ -1050,6 +1401,43 @@ def test_oversized_scalar_fields_are_rejected(isolated_skills, field):
     record = next(r for r in skills.list_skills(home = home) if r["name"] == "wide")
 
     assert record["valid"] is False and "1024" in record["error"]
+
+
+def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = "user-invocable: false")
+    _write_skill(home, "agents", "plain")
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    response = client.get("/api/skills")
+    assert response.status_code == 200
+    records = {r["name"]: r for r in response.json()}
+    assert records["helper"]["valid"] is True and records["helper"]["user_invocable"] is False
+    assert records["plain"]["user_invocable"] is None
+    assert client.get("/api/skills/helper").json()["user_invocable"] is False
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills())
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [('"false"', False), ("' True '", True), ("0", None), ("[]", None), ('"maybe"', None)],
+)
+def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"user-invocable: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+
+    assert record["valid"] is True and record.get("user_invocable") is expected
 
 
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
@@ -1360,3 +1748,60 @@ def test_bulk_enabled_route(isolated_skills, monkeypatch):
     assert client.put("/api/skills", json = {}).status_code == 422
     assert client.put("/api/skills", json = {"enabled": "false"}).status_code == 422
     assert client.put("/api/skills/api-skill/enabled", json = {"enabled": False}).status_code == 200
+
+
+def test_parse_memo_matches_uncached_copies_and_bounds(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_PARSE_CACHE_MAX", 2)
+    raw = b"---\nname: memo\ndescription: Memo test.\nmetadata:\n  a: b\n---\nBody\n"
+    first = skills._parse_skill_markdown_cached(raw, "memo")
+    assert first == skills._parse_skill_markdown(raw, "memo")
+    first["metadata"]["a"] = "leaked"
+    first["description"] = "leaked"
+    assert skills._parse_skill_markdown_cached(raw, "memo") == skills._parse_skill_markdown(
+        raw, "memo"
+    )
+    with pytest.raises(skills.SkillError, match = "must match its parent directory"):
+        skills._parse_skill_markdown_cached(raw, "other")
+    for index in range(3):
+        skills._parse_skill_markdown_cached(raw.replace(b"Body", b"Body %d" % index), "memo")
+    assert len(skills._PARSE_CACHE) == 2
+
+
+def test_parse_memo_never_caches_failures(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    broken = b"---\nname: memo\ndescription: [unclosed\n---\nBody\n"
+    errors = []
+    for _ in range(2):
+        with pytest.raises(skills.SkillError) as caught:
+            skills._parse_skill_markdown_cached(broken, "memo")
+        errors.append(str(caught.value))
+    assert errors[0] == errors[1]
+    assert len(skills._PARSE_CACHE) == 0
+
+
+def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: (("agents", home_root),))
+    home_root = home / ".agents" / "skills"
+    root = _write_skill(home, "agents", "memo", description = "First.")
+    assert skills.read_skill_instructions("memo").endswith("Instructions")
+    assert skills.list_skills()[0]["description"] == "First."
+    assert len(skills._PARSE_CACHE) == 1
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.list_skills()[0]["description"] == "Second."
+    assert skills.read_skill_instructions("memo").endswith("New")
+    (root / "SKILL.md").write_text("---\nname: memo\n---\nNew", encoding = "utf-8")
+    assert skills.list_skills()[0]["valid"] is False
+    with pytest.raises(skills.SkillNotFoundError):
+        skills.read_skill_instructions("memo")
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.read_skill_instructions("memo").endswith("New")
+    skills.set_skill_enabled("memo", False)
+    with pytest.raises(skills.SkillError, match = "disabled"):
+        skills.read_skill_instructions("memo")

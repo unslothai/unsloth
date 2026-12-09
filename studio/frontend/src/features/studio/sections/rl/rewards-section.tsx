@@ -30,28 +30,36 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  type RewardPreviewResponse,
+  type RewardPreviewScore,
   type RewardRecord,
   type RuleType,
+  canEditReward,
   deleteReward,
   exportReward,
+  formatScore,
   importReward,
+  importRewardZip,
+  parseRewardWeight,
   previewCell,
-  previewRewards,
   readRewardHead,
   summarizeRule,
+  useRewardPreview,
   useRlWorkspaceStore,
   useTrainingConfigStore,
 } from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { GrpoPythonRewardIsolation } from "@/types/training";
 import {
+  Add01Icon,
   Calculator01Icon,
   Cancel01Icon,
   CodeIcon,
   Copy01Icon,
   Delete02Icon,
+  Download01Icon,
+  Edit02Icon,
   EqualSignIcon,
   FileImportIcon,
   MoreVerticalIcon,
@@ -67,7 +75,8 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ReactElement,
-  useCallback,
+  Suspense,
+  lazy,
   useEffect,
   useRef,
   useState,
@@ -77,6 +86,14 @@ import { RL_LIST_CLASS, RL_PANEL_CLASS } from "./rl-panel";
 
 // Same footprint as NewBadge, without the uppercase.
 const REWARD_TAG_CLASS = "h-4 px-1.5 text-ui-10 font-medium";
+import { RewardExplanationHint } from "./reward-explanation";
+
+// The editor (and js-yaml with it) loads on first open, not with the Train page.
+const RewardEditorDialog = lazy(() =>
+  import("./reward-editor-dialog").then((m) => ({
+    default: m.RewardEditorDialog,
+  })),
+);
 
 const SAMPLE_COMPLETION =
   "<reasoning>\n48 + 24 = 72\n</reasoning>\n<answer>\n72\n</answer>";
@@ -178,6 +195,7 @@ function ScoreChip({
   }
   return (
     <span
+      dir="ltr"
       className={cn(
         SCORE_CHIP_CLASS,
         "font-mono",
@@ -201,24 +219,30 @@ function ImportRewardDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onImported: (record: RewardRecord) => void;
+  onImported: (records: RewardRecord[]) => void;
 }): ReactElement {
   const t = useT();
   const [markdown, setMarkdown] = useState("");
+  const [zip, setZip] = useState<File | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const head = readRewardHead(markdown);
+  const head = zip ? null : readRewardHead(markdown);
   const isPython = head?.kind === "python";
 
   const submit = async () => {
-    if (!markdown.trim()) {
+    if (!zip && !markdown.trim()) {
       setError(t("rl.rewards.importEmpty"));
       return;
     }
     try {
-      onImported(await importReward(markdown, overwrite));
+      onImported(
+        zip
+          ? await importRewardZip(zip, overwrite)
+          : [await importReward(markdown, overwrite)],
+      );
       setMarkdown("");
+      setZip(null);
       setOverwrite(false);
       setError(null);
       onOpenChange(false);
@@ -252,12 +276,14 @@ function ImportRewardDialog({
           <input
             ref={fileInput}
             type="file"
-            accept=".md,text/markdown,text/plain"
+            accept=".md,.zip,text/markdown,text/plain,application/zip"
             className="hidden"
             onChange={async (e) => {
               const file = e.target.files?.[0];
               if (file) {
-                setMarkdown(await file.text());
+                const isZip = file.name.toLowerCase().endsWith(".zip");
+                setZip(isZip ? file : null);
+                setMarkdown(isZip ? "" : await file.text());
                 setError(null);
               }
               e.target.value = "";
@@ -267,7 +293,8 @@ function ImportRewardDialog({
         <Textarea
           rows={9}
           className="max-h-[40vh] font-mono text-xs"
-          value={markdown}
+          value={zip ? zip.name : markdown}
+          readOnly={zip !== null}
           placeholder={
             "---\nname: my-reward\nkind: rule\ndescription: ...\n---\ntype: regex\n..."
           }
@@ -393,21 +420,12 @@ export function RewardsSection(): ReactElement {
     );
   const [actionError, setActionError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  // null: closed; undefined record: a new reward.
+  const [editor, setEditor] = useState<{ record?: RewardRecord } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [completion, setCompletion] = useState(SAMPLE_COMPLETION);
   const [referenceEdit, setReferenceEdit] = useState<string | null>(null);
-  const [preview, setPreview] = useState<Record<string, number | null> | null>(
-    null,
-  );
-  // A Python reward that could not score; the others keep theirs.
-  const [previewErrors, setPreviewErrors] = useState<Record<string, string>>(
-    {},
-  );
-  const [isolation, setIsolation] =
-    useState<RewardPreviewResponse["isolation"]>(null);
   const [codeFor, setCodeFor] = useState<RewardRecord | null>(null);
-  const [previewTotal, setPreviewTotal] = useState<number | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
 
   useEffect(() => {
     refreshLibrary();
@@ -431,75 +449,67 @@ export function RewardsSection(): ReactElement {
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
-  // An overwrite keeps the selection but changes the rule or code, so the scores must rerun.
-  const selectedRules = JSON.stringify(
-    rewards.map((r) => {
-      const entry = active.find((a) => a.name === r.name);
-      return entry
-        ? [entry.rule ?? null, entry.entry ?? null, entry.code ?? null]
-        : null;
-    }),
+  // Each reward compares against its own compare_to column, as in training.
+  const referenceFor = (column: string) =>
+    column === "answer" ? reference : previewCell(previewRow?.[column]);
+  // The raw row, the run's role mapping and system prompt: the backend builds each reward's
+  // inputs with training's own row conversion. An edited answer replaces the row's answer
+  // cell; with no row, the reference shown is what every reward compares against.
+  // An edit or overwrite keeps the selection but changes the rule or code, so the scores rerun.
+  const preview = useRewardPreview(
+    {
+      rewards,
+      reference: previewRow ? referenceEdit : reference || null,
+      row: previewRow,
+      mapping,
+      systemPrompt: grpoSystemPrompt,
+      pythonRewardIsolation: isolationMode,
+    },
+    completion,
+    JSON.stringify(
+      rewards.map((r) => {
+        const entry = byName.get(r.name);
+        return entry
+          ? [entry.rule ?? null, entry.entry ?? null, entry.code ?? null]
+          : null;
+      }),
+    ),
   );
-  const previewRequest = useRef(0);
-  const runPreview = useCallback(async () => {
-    const request = ++previewRequest.current;
-    if (rewards.length === 0) {
-      setPreview(null);
-      setPreviewErrors({});
-      setPreviewTotal(null);
-      return;
-    }
+  const scoreOf = new Map<string, RewardPreviewScore>(
+    preview.result?.scores.map((score) => [score.name, score]),
+  );
+
+  const addToRun = (names: string[]) => {
+    // Read now, not when the request started: edits made meanwhile must survive.
+    const current = useTrainingConfigStore.getState().grpoRewards;
+    const added = names
+      .filter((name) => !current.some((r) => r.name === name))
+      .map((name) => ({ name, weight: 1 }));
+    setRewards([...current, ...added].slice(0, 16));
+  };
+
+  const exportSelected = async () => {
     try {
-      // The raw row, the run's role mapping and system prompt: the backend builds each
-      // reward's inputs with training's own row conversion. An edited answer replaces the
-      // row's answer cell.
-      const res = await previewRewards(
-        rewards,
-        completion,
-        referenceEdit,
-        previewRow,
-        mapping,
-        grpoSystemPrompt,
-        isolationMode,
+      const files = await Promise.all(
+        rewards.map(async (r) => [r.name, await exportReward(r.name)] as const),
       );
-      if (request !== previewRequest.current) return;
-      setPreview(
-        Object.fromEntries(res.scores.map((s) => [s.name, s.weighted])),
-      );
-      setPreviewErrors(
+      if (files.length === 1) {
+        await downloadFile(files[0][1], "REWARD.md", "text/markdown");
+        return;
+      }
+      const { strToU8, zipSync } = await import("fflate");
+      const zip = zipSync(
         Object.fromEntries(
-          res.scores.flatMap((s) => (s.error ? [[s.name, s.error]] : [])),
+          files.map(([name, md]) => [`${name}/REWARD.md`, strToU8(md)]),
         ),
       );
-      setPreviewTotal(res.total);
-      setIsolation(res.isolation);
-      setPreviewError(null);
+      await downloadFile(zip, "rewards.zip", "application/zip");
     } catch (err) {
-      if (request !== previewRequest.current) return;
-      // Stale scores next to an error read as if the failing reward had scored.
-      setPreview(null);
-      setPreviewErrors({});
-      setPreviewTotal(null);
-      setIsolation(null);
-      setPreviewError(err instanceof Error ? err.message : String(err));
+      if (!isDownloadCancelled(err)) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
     }
-    // selectedRules stands in for the library entries, which change without the selection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    rewards,
-    completion,
-    referenceEdit,
-    previewRow,
-    mapping,
-    grpoSystemPrompt,
-    isolationMode,
-    selectedRules,
-  ]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(runPreview, 350);
-    return () => window.clearTimeout(timer);
-  }, [runPreview]);
+  };
 
   const copyReward = async (name: string) => {
     try {
@@ -529,6 +539,13 @@ export function RewardsSection(): ReactElement {
   const loadError = actionError ?? libraryError;
   const usesPython = rewards.some((r) => byName.get(r.name)?.kind === "python");
   // The sandbox refusal is the same for every Python reward: say it once.
+  const isolation = preview.result?.isolation ?? null;
+  // A Python reward that could not score; the others keep theirs.
+  const previewErrors: Record<string, string> = Object.fromEntries(
+    (preview.result?.scores ?? []).flatMap((s) =>
+      s.error ? [[s.name, s.error]] : [],
+    ),
+  );
   const errorTexts = Object.entries(previewErrors).reduce<string[]>(
     (out, [name, text]) => {
       const shared = Object.values(previewErrors).filter((e) => e === text);
@@ -555,6 +572,7 @@ export function RewardsSection(): ReactElement {
         {rewards.map((selection) => {
           const record = byName.get(selection.name);
           const type = summarizeRule(record?.rule).type;
+          const scored = scoreOf.get(selection.name);
           const isPython = record?.kind === "python";
           return (
             <div
@@ -601,17 +619,22 @@ export function RewardsSection(): ReactElement {
                   className="h-8 w-16 px-2 text-center font-mono text-xs"
                   value={selection.weight}
                   onChange={(e) => {
-                    const n = Number(e.target.value);
-                    if (Number.isFinite(n)) {
-                      setWeight(selection.name, Math.max(-10, Math.min(10, n)));
+                    // A cleared field keeps the weight: Number("") would switch the reward off.
+                    const n = parseRewardWeight(e.target.value);
+                    if (n !== null) {
+                      setWeight(selection.name, n);
                     }
                   }}
                 />
               </div>
-              <ScoreChip
-                value={preview?.[selection.name]}
-                error={previewErrors[selection.name]}
-              />
+              <span className="flex items-center gap-1">
+                <ScoreChip value={scored?.weighted} error={scored?.error} />
+                {scored?.explanation ? (
+                  <RewardExplanationHint explanation={scored.explanation} />
+                ) : (
+                  <span className="w-3.5" />
+                )}
+              </span>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild={true}>
                   <Button
@@ -627,6 +650,14 @@ export function RewardsSection(): ReactElement {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  {canEditReward(record) && (
+                    <DropdownMenuItem onSelect={() => setEditor({ record })}>
+                      <HugeiconsIcon icon={Edit02Icon} className="size-3.5" />
+                      {record?.source === "user"
+                        ? t("rl.rewards.edit")
+                        : t("rl.rewardEditor.copyTitle")}
+                    </DropdownMenuItem>
+                  )}
                   {isPython && record && (
                     <DropdownMenuItem onSelect={() => setCodeFor(record)}>
                       <HugeiconsIcon
@@ -705,10 +736,29 @@ export function RewardsSection(): ReactElement {
           type="button"
           size="sm"
           variant="outline"
+          onClick={() => setEditor({})}
+        >
+          <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
+          {t("rl.rewardEditor.newTitle")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
           onClick={() => setImportOpen(true)}
         >
           <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />
           {t("rl.rewards.import")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={rewards.length === 0}
+          onClick={exportSelected}
+        >
+          <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
+          {t("rl.rewards.exportSelected")}
         </Button>
       </div>
 
@@ -767,10 +817,10 @@ export function RewardsSection(): ReactElement {
           <span className="text-ui-11p5 text-muted-foreground">
             {t("rl.rewards.tryHint")}
           </span>
-          {previewTotal !== null && (
+          {preview.result && (
             <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
               {t("rl.rewards.tryTotalLabel")}
-              <ScoreChip value={previewTotal} />
+              <ScoreChip value={preview.result.total} />
             </span>
           )}
         </div>
@@ -797,7 +847,37 @@ export function RewardsSection(): ReactElement {
             />
           </div>
         </div>
-        {isolation && !previewError && (
+        {preview.result && preview.result.scores.length > 1 && (
+          <table className="text-ui-11p5 text-muted-foreground">
+            <caption className="sr-only">{t("rl.rewards.breakdown")}</caption>
+            <tbody className="font-mono">
+              {[...preview.result.scores]
+                .sort(
+                  (a, b) =>
+                    (b.weighted ?? Number.NEGATIVE_INFINITY) -
+                    (a.weighted ?? Number.NEGATIVE_INFINITY),
+                )
+                .map((s) => (
+                  <tr key={s.name}>
+                    <th
+                      scope="row"
+                      className="py-0.5 pe-3 text-start font-sans font-normal text-foreground/80"
+                    >
+                      {s.name}
+                    </th>
+                    <td dir="ltr" className="pe-3 text-end">
+                      {formatScore(s.score)} ×{" "}
+                      {rewards.find((r) => r.name === s.name)?.weight ?? 1}
+                    </td>
+                    <td dir="ltr" className="text-end text-foreground">
+                      {formatScore(s.weighted)}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        )}
+        {isolation && !preview.error && (
           <p
             className={cn(
               "flex items-center gap-1.5 text-ui-11p5",
@@ -814,7 +894,7 @@ export function RewardsSection(): ReactElement {
               : t("rl.rewards.isolationSoftware")}
           </p>
         )}
-        {(previewError ? [previewError] : errorTexts).map((text) => (
+        {(preview.error ? [preview.error] : errorTexts).map((text) => (
           <p
             key={text}
             className="whitespace-pre-wrap break-words text-ui-11p5 text-destructive"
@@ -831,17 +911,26 @@ export function RewardsSection(): ReactElement {
       <ImportRewardDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        onImported={(record) => {
+        onImported={(records) => {
           refreshLibrary();
-          // Read now, not at submit: edits made while the import was pending must survive.
-          const current = useTrainingConfigStore.getState().grpoRewards;
-          if (!current.some((r) => r.name === record.name)) {
-            setRewards(
-              [...current, { name: record.name, weight: 1 }].slice(0, 16),
-            );
-          }
+          addToRun(records.map((r) => r.name));
         }}
       />
+      {editor && (
+        <Suspense fallback={null}>
+          <RewardEditorDialog
+            record={editor.record}
+            library={library}
+            completion={completion}
+            referenceFor={referenceFor}
+            onClose={() => setEditor(null)}
+            onSaved={(record) => {
+              refreshLibrary();
+              addToRun([record.name]);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

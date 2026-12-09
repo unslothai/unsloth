@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 
 export const TIME_FORMAT_STORAGE_KEY = "unsloth_time_format";
+export const TIME_ZONE_STORAGE_KEY = "unsloth_time_zone";
 
 export type TimeFormat = "system" | "12h" | "24h";
 
@@ -35,24 +36,76 @@ export function setTimeFormat(next: TimeFormat): void {
   notify();
 }
 
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || !value) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let checkedZone:
+  | { stored: string | null; zone: string | undefined }
+  | undefined;
+
+export function getTimeZone(): string | undefined {
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(TIME_ZONE_STORAGE_KEY);
+  } catch {
+    // storage unavailable
+  }
+  if (checkedZone?.stored !== stored) {
+    checkedZone = { stored, zone: isTimeZone(stored) ? stored : undefined };
+  }
+  return checkedZone.zone;
+}
+
+export function setTimeZone(next: string | undefined): void {
+  try {
+    if (isTimeZone(next)) {
+      localStorage.setItem(TIME_ZONE_STORAGE_KEY, next);
+    } else {
+      localStorage.removeItem(TIME_ZONE_STORAGE_KEY);
+    }
+  } catch {
+    // storage unavailable
+  }
+  notify();
+}
+
 function notify(): void {
   for (const listener of listeners) {
     listener();
   }
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeTimeFormat(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
+export function useTimeZone(): string | undefined {
+  return useSyncExternalStore(subscribeTimeFormat, getTimeZone, getTimeZone);
+}
+
 export function useTimeFormat(): TimeFormat {
-  return useSyncExternalStore(subscribe, getTimeFormat, getTimeFormat);
+  // A zone change redraws every clock too.
+  useTimeZone();
+  return useSyncExternalStore(subscribeTimeFormat, getTimeFormat, getTimeFormat);
 }
 
 export function watchTimeFormat(win: Window): void {
   win.addEventListener("storage", (event) => {
-    if (event.key === TIME_FORMAT_STORAGE_KEY || event.key === null) {
+    if (
+      event.key === TIME_FORMAT_STORAGE_KEY ||
+      event.key === TIME_ZONE_STORAGE_KEY ||
+      event.key === null
+    ) {
       notify();
     }
   });
@@ -62,24 +115,39 @@ type HourCycle = "h12" | "h23";
 
 const language = (tag: string) => tag.split("-")[0].toLowerCase();
 
+// Resolved once: the runtime default locale is fixed for the page's lifetime.
+let browserClock: { language: string; hourCycle: HourCycle } | null | undefined;
+
+function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
+  if (browserClock === undefined) {
+    try {
+      const browser = new Intl.DateTimeFormat(undefined, {
+        hour: "numeric",
+      }).resolvedOptions();
+      browserClock = {
+        language: language(browser.locale),
+        hourCycle:
+          browser.hourCycle === "h11" || browser.hourCycle === "h12"
+            ? "h12"
+            : "h23",
+      };
+    } catch {
+      browserClock = null;
+    }
+  }
+  return browserClock;
+}
+
 // The UI locale has no region (en-GB is "en"), so a shared language takes the browser's clock.
 function systemHourCycle(locale: string | undefined): HourCycle | undefined {
   if (!locale) {
     return undefined;
   }
-  try {
-    const browser = new Intl.DateTimeFormat(undefined, {
-      hour: "numeric",
-    }).resolvedOptions();
-    if (language(browser.locale) !== language(locale)) {
-      return undefined;
-    }
-    return browser.hourCycle === "h11" || browser.hourCycle === "h12"
-      ? "h12"
-      : "h23";
-  } catch {
+  const browser = getBrowserClock();
+  if (!browser || browser.language !== language(locale)) {
     return undefined;
   }
+  return browser.hourCycle;
 }
 
 export function withTimeFormat(
@@ -93,10 +161,81 @@ export function withTimeFormat(
       : format === "24h"
         ? "h23"
         : systemHourCycle(locale);
+  // A caller's own zone (a task's, or UTC for a bare clock time) is kept.
+  const zone = options.timeZone === undefined ? getTimeZone() : undefined;
+  const zoned = zone ? { ...options, timeZone: zone } : options;
   if (!hourCycle) {
-    return options;
+    return zoned;
   }
   // hour12 would outrank hourCycle.
-  const { hour12: _hour12, ...rest } = options;
+  const { hour12: _hour12, ...rest } = zoned;
   return { ...rest, hourCycle };
+}
+
+export function browserTimeZone(): string {
+  try {
+    return new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+export interface TimeZoneChoice {
+  id: string;
+  label: string;
+  offset: string;
+}
+
+export function timeZoneChoices(
+  extra: (string | undefined)[] = [],
+  now: number = Date.now(),
+): TimeZoneChoice[] {
+  let ids: string[] = [];
+  try {
+    ids = Intl.supportedValuesOf("timeZone");
+  } catch {
+    // older webview: only the zones below
+  }
+  const all = new Set([...ids, "UTC", ...extra.filter(isTimeZone)]);
+  return [...all].sort().map((id) => {
+    let offset = "";
+    try {
+      offset =
+        new Intl.DateTimeFormat("en", {
+          timeZone: id,
+          timeZoneName: "shortOffset",
+        })
+          .formatToParts(now)
+          .find((part) => part.type === "timeZoneName")?.value ?? "";
+    } catch {
+      // no shortOffset support
+    }
+    return { id, label: id.replaceAll("_", " "), offset };
+  });
+}
+
+const dayParts = new Map<string, Intl.DateTimeFormat>();
+
+/** Local noon on `ms`'s calendar day in the chosen zone; day math only. */
+export function displayDay(ms: number): Date {
+  const zone = getTimeZone();
+  if (!(zone && Number.isFinite(ms))) {
+    return new Date(ms);
+  }
+  let format = dayParts.get(zone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      calendar: "gregory",
+      numberingSystem: "latn",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    });
+    dayParts.set(zone, format);
+  }
+  const part = Object.fromEntries(
+    format.formatToParts(ms).map(({ type, value }) => [type, Number(value)]),
+  );
+  return new Date(part.year, part.month - 1, part.day, 12);
 }

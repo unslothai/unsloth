@@ -74,12 +74,10 @@ export function SectionBox({
 export function SectionField({
   label,
   hint,
-  badge,
   children,
 }: {
   label: string;
   hint?: ReactNode;
-  badge?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -87,7 +85,6 @@ export function SectionField({
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         {label}
         {hint}
-        {badge}
       </span>
       <div className="min-w-0">{children}</div>
     </div>

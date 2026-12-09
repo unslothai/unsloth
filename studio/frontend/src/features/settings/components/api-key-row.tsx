@@ -16,6 +16,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -98,10 +99,12 @@ export function ApiKeyRow({
   apiKey,
   onRevoke,
   onRegenerate,
+  onRename,
 }: {
   apiKey: ApiKey;
   onRevoke: (key: ApiKey) => void;
   onRegenerate: (key: ApiKey) => void;
+  onRename: (key: ApiKey) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -128,6 +131,14 @@ export function ApiKeyRow({
         >
           {apiKey.name}
         </span>
+        {apiKey.access === "inference" && (
+          <span
+            className="shrink-0 rounded-full border px-1.5 text-ui-11 text-muted-foreground"
+            title={t("settings.apiKeys.accessInferenceHint")}
+          >
+            {t("settings.apiKeys.accessInferenceBadge")}
+          </span>
+        )}
       </div>
       <code className="font-mono text-ui-11 text-muted-foreground max-sm:hidden">
         {prefix}…
@@ -155,6 +166,10 @@ export function ApiKeyRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => onRename(apiKey)}>
+            <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5 mr-2" />
+            {t("common.rename")}
+          </DropdownMenuItem>
           <DropdownMenuItem
             onClick={async () => {
               if (await copyToClipboard(prefix)) {

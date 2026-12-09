@@ -50,6 +50,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { formatLoss } from "./sections/charts/utils";
 import { formatDuration } from "./sections/progress-section-lib";
 
 type StudioT = ReturnType<typeof useT>;
@@ -329,8 +330,10 @@ export function HistoryCardGrid({
   const visibleCount = runs.length;
   useEffect(() => {
     if (!hasRunningRun) return;
-    const timer = setInterval(async () => {
+    let lastPollAt = 0;
+    const poll = async () => {
       if (manualFetchInFlight) return;
+      lastPollAt = Date.now();
       pollControllerRef.current?.abort();
       const controller = new AbortController();
       pollControllerRef.current = controller;
@@ -344,9 +347,22 @@ export function HistoryCardGrid({
       } catch {
         // ignore; poll will retry
       }
+    };
+    const timer = setInterval(() => {
+      if (!document.hidden) void poll();
     }, RUNNING_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (
+        !document.hidden &&
+        Date.now() - lastPollAt >= RUNNING_POLL_INTERVAL_MS
+      ) {
+        void poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       pollControllerRef.current?.abort();
     };
   }, [hasRunningRun, visibleCount, manualFetchInFlight]);
@@ -568,7 +584,7 @@ export function HistoryCardGrid({
                 >
                   <span>
                     {t("studio.history.loss")}:{" "}
-                    {run.final_loss != null ? run.final_loss.toFixed(4) : "--"}
+                    {run.final_loss != null ? formatLoss(run.final_loss) : "--"}
                   </span>
                   <span>
                     {t("studio.history.steps")}: {run.final_step ?? 0}/

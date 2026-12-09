@@ -17,15 +17,27 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Union
 
-from storage.studio_db import get_connection, on_wal_keeper_closed
+from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
 ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
-_EVENTS_CHANGED = threading.Condition()
-_EVENTS_COMMITS = 0
+_EVENTS_LOCK = threading.RLock()
+
+
+class _RunWaiters:
+    __slots__ = ("changed", "commits", "parked")
+
+    def __init__(self) -> None:
+        self.changed = threading.Condition(_EVENTS_LOCK)
+        self.commits = 0
+        self.parked = 0
+
+
+# Per run, so a commit wakes only that run's followers.
+_RUN_WAITERS: dict[str, _RunWaiters] = {}
 _RUN_TOMBSTONE_PREFIX = "chat-generation-run-tombstone:"
 ChatGenerationEventInput = Union[tuple[str, dict[str, Any]], tuple[str, dict[str, Any], int]]
 
@@ -386,6 +398,45 @@ def _run_json_from_row(row: sqlite3.Row) -> str:
     return f'{head[:-1]},"requestPayload":{row["request_json"]},{tail[1:]}'
 
 
+def _apply_anthropic_workspace_event(
+    conn: sqlite3.Connection, run_id: str, event: dict[str, Any]
+) -> None:
+    kind = event.get("type")
+    container = event.get("container_id")
+    if kind == "container_invalidated":
+        container = None
+    elif kind != "container_ready" or not isinstance(container, str) or not container:
+        return
+
+    run = conn.execute(
+        "SELECT thread_id, request_json, anthropic_workspace_applied FROM chat_generation_runs WHERE id=?",
+        (run_id,),
+    ).fetchone()
+    request = _loads(run["request_json"], {})
+    # Saved connections can omit provider_type. The server tags the event after routing.
+    if not isinstance(request, dict) or not (
+        request.get("provider_id") or request.get("provider_type") == "anthropic"
+    ):
+        return
+    applied = run["anthropic_workspace_applied"]
+    # SQL NULL means no write from this run. The JSON value null records a cleared workspace.
+    expected = (
+        request.get("anthropic_code_exec_container_id")
+        if applied is None
+        else _loads(applied, None)
+    )
+    changed = conn.execute(
+        """UPDATE chat_threads SET anthropic_code_exec_container_id = ?
+           WHERE id = ? AND anthropic_code_exec_container_id IS ?""",
+        (container, run["thread_id"], expected),
+    )
+    if changed.rowcount:
+        conn.execute(
+            "UPDATE chat_generation_runs SET anthropic_workspace_applied=? WHERE id=?",
+            (json.dumps(container), run_id),
+        )
+
+
 def _append_events_locked(
     conn: sqlite3.Connection, run_id: str, events: Iterable[ChatGenerationEventInput]
 ) -> list[int]:
@@ -416,6 +467,9 @@ def _append_events_locked(
             ),
         )
         sequences.append(seq)
+        tool_event = payload.get("_toolEvent") if event_type == "chunk" else None
+        if isinstance(tool_event, dict) and tool_event.get("provider_type") == "anthropic":
+            _apply_anthropic_workspace_event(conn, run_id, tool_event)
     if sequences:
         conn.execute(
             "UPDATE chat_generation_runs SET last_event_seq=?, updated_at=? WHERE id=?",
@@ -450,13 +504,24 @@ def _touch_progress_locked(conn: sqlite3.Connection, run_id: str, tokens: int) -
             raise
 
 
-def _commit(conn: sqlite3.Connection, *, notify: bool = False) -> None:
-    global _EVENTS_COMMITS
+def _commit(
+    conn: sqlite3.Connection,
+    *,
+    notify: bool = False,
+    run_id: str | None = None,
+) -> None:
+    """notify wakes run_id's waiters, or every waiter when run_id is None."""
     conn.commit()
     if notify:
-        with _EVENTS_CHANGED:
-            _EVENTS_COMMITS += 1
-            _EVENTS_CHANGED.notify_all()
+        with _EVENTS_LOCK:
+            if run_id is None:
+                slots = list(_RUN_WAITERS.values())
+            else:
+                slot = _RUN_WAITERS.get(run_id)
+                slots = [slot] if slot is not None else []
+            for slot in slots:
+                slot.commits += 1
+                slot.changed.notify_all()
 
 
 def _sync_assistant_status_locked(
@@ -572,28 +637,15 @@ def create_run(
             (assistant_message_id,),
         ).fetchone()
         if assistant is None:
-            # An empty placeholder adds no attachment entries. Preserve an already
-            # clean inventory without clearing older dirtiness or advancing its version.
-            inventory_was_clean = (
-                conn.execute(
-                    "SELECT 1 FROM chat_attachment_inventory_state WHERE singleton=1 AND dirty=0"
-                ).fetchone()
-                is not None
+            insert_server_chat_message(
+                conn,
+                assistant_message_id,
+                thread_id,
+                user_message_id,
+                "[]",
+                json.dumps(metadata, ensure_ascii = False),
+                created,
             )
-            conn.execute(
-                """INSERT INTO chat_messages
-                   (id, thread_id, parent_id, role, content_json, metadata_json, created_at)
-                   VALUES (?, ?, ?, 'assistant', '[]', ?, ?)""",
-                (
-                    assistant_message_id,
-                    thread_id,
-                    user_message_id,
-                    json.dumps(metadata, ensure_ascii = False),
-                    created,
-                ),
-            )
-            if inventory_was_clean:
-                conn.execute("UPDATE chat_attachment_inventory_state SET dirty=0 WHERE singleton=1")
         else:
             assistant_metadata = _loads(assistant["metadata_json"], {})
             existing_run_id = (
@@ -663,7 +715,7 @@ def create_run(
             raise
         _append_events_locked(conn, run_id, [("run.created", {"status": "queued"})])
         row = conn.execute("SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)).fetchone()
-        _commit(conn, notify = True)
+        _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(row), True
     except Exception:
         conn.rollback()
@@ -710,10 +762,9 @@ def get_run_state(run_id: str) -> dict[str, Any] | None:
 
 
 def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
-    """get_run_state's fields plus get_run's row as its compact JSON text, without parsing request_json.
-
-    A request_json SQLite does not see as one line of valid JSON (corrupt, hand edited) takes the old
-    parse and re-encode, so the route never splices text the client cannot parse or that splits the frame."""
+    """get_run_state fields plus get_run row as compact JSON text, without parsing request_json; an
+    invalid request_json is re-encoded so the route never splices unparseable or frame-splitting
+    text."""
     conn = _connect()
     try:
         row = _execute_splice(
@@ -845,7 +896,7 @@ def append_events(
         sequences = _append_events_locked(conn, run_id, batch)
         # Also the lease renewal: output reaching the db is what this sweep counts as progress.
         _touch_progress_locked(conn, run_id, sum(1 for event in batch if event[0] == "chunk"))
-        _commit(conn, notify = True)
+        _commit(conn, notify = True, run_id = run_id)
         return sequences
     except Exception:
         conn.rollback()
@@ -881,7 +932,7 @@ def mark_running(run_id: str, worker_token: str) -> bool:
         _sync_assistant_status_locked(conn, run_id, "running")
         _append_events_locked(conn, run_id, [("run.started", {"status": "running"})])
         _touch_progress_locked(conn, run_id, 0)
-        _commit(conn, notify = True)
+        _commit(conn, notify = True, run_id = run_id)
         return True
     except Exception:
         conn.rollback()
@@ -933,7 +984,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             "SELECT * FROM chat_generation_runs WHERE id=?",
             (run_id,),
         ).fetchone()
-        _commit(conn, notify = True)
+        _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(updated_row)
     except Exception:
         conn.rollback()
@@ -991,7 +1042,7 @@ def finish_run(
             "SELECT * FROM chat_generation_runs WHERE id=?",
             (run_id,),
         ).fetchone()
-        _commit(conn, notify = True)
+        _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(updated)
     except Exception:
         conn.rollback()
@@ -1054,18 +1105,29 @@ def wait_for_events(
     raw: bool = False,
 ) -> list[dict[str, Any]]:
     read = partial(list_events, raw = True) if raw else list_events
-    # Bumped under the lock after each notifying commit: unchanged means the unlocked read saw them all.
-    seen = _EVENTS_COMMITS
-    events = read(run_id, after)
-    if events:
-        return events
-    with _EVENTS_CHANGED:
-        if _EVENTS_COMMITS != seen:
-            events = read(run_id, after)
-            if events:
-                return events
-        _EVENTS_CHANGED.wait(timeout)
-    return read(run_id, after)
+    with _EVENTS_LOCK:
+        slot = _RUN_WAITERS.get(run_id)
+        if slot is None:
+            slot = _RUN_WAITERS[run_id] = _RunWaiters()
+        slot.parked += 1
+        # Unchanged under the lock after the unlocked read = no missed wakeup.
+        seen = slot.commits
+    try:
+        events = read(run_id, after)
+        if events:
+            return events
+        with _EVENTS_LOCK:
+            if slot.commits != seen:
+                events = read(run_id, after)
+                if events:
+                    return events
+            slot.changed.wait(timeout)
+        return read(run_id, after)
+    finally:
+        with _EVENTS_LOCK:
+            slot.parked -= 1
+            if slot.parked == 0 and _RUN_WAITERS.get(run_id) is slot:
+                del _RUN_WAITERS[run_id]
 
 
 def reconcile_runs(
