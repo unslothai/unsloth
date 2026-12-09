@@ -281,6 +281,10 @@ def test_gate_resolved_at_import():
 
 @pytest.mark.parametrize("force", [False, True])
 def test_compiled_lora_backward_has_no_graph_break(ktail, force):
+    if not fast_lora.TRACE_LORA_FUNCTIONS:
+        # Before torch 2.11 fast_lora._apply is torch._dynamo.disable'd on purpose (and Dynamo skips
+        # torch.autograd.grad), so the fused backward is never traced and a K-tail break cannot show here.
+        pytest.skip(reason = "the fused LoRA Functions are traced only on torch >= 2.11")
     ktail(force)
     torch._dynamo.reset()
     g = torch.Generator().manual_seed(2)
