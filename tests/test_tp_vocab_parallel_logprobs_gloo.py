@@ -59,16 +59,6 @@ def _inputs(
     return h, t, w_logp, w_ent
 
 
-def _ref_logits(
-    head,
-    h,
-    temperature = TEMPERATURE,
-    scale = SCALE,
-    softcap = SOFTCAP,
-):
-    return _transform(head(h).double(), temperature, scale, softcap)
-
-
 def _transform(
     z,
     temperature = TEMPERATURE,
@@ -609,10 +599,22 @@ def _close(
         )
         return
     # per element: the usual tolerance plus the float32 rounding the element's vocab reduction may carry.
-    assert actual.shape == expected.shape, (name, actual.shape, expected.shape)
+    assert actual.shape == expected.shape == slack.shape, (
+        name,
+        actual.shape,
+        expected.shape,
+        slack.shape,
+    )
+    slack = slack.double()
     diff = (actual - expected).abs()
-    allowed = atol + rtol * expected.abs() + slack.double()
-    bad = diff > allowed
+    allowed = atol + rtol * expected.abs() + slack
+    # NaN compares False against every bound: reject non-finite values explicitly.
+    bad = (
+        ~(diff <= allowed)
+        | ~torch.isfinite(actual)
+        | ~torch.isfinite(expected)
+        | ~torch.isfinite(slack)
+    )
     assert not bad.any(), (
         f"{name}: {int(bad.sum())} / {diff.numel()} elements off; greatest difference "
         f"{float(diff.max()):.3g}, greatest difference / allowed {float((diff / allowed).max()):.3g}, "
