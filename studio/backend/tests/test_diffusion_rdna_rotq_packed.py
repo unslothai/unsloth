@@ -372,6 +372,18 @@ def test_probe_cache_stores_only_a_checked_packed_verdict(monkeypatch, why, stor
     assert rdna._ROTQ_FAST_OFF.get(0) == (why if stored else None)
 
 
+def test_kill_switch_probe_verdict_is_not_read_with_the_packed_kernel_on(monkeypatch):
+    store: dict = {}
+    monkeypatch.setenv(rdna.ROTQ_FAST_ENV, "0")
+    assert _prepare_card(monkeypatch, store, lambda key: None) is True
+    assert list(store) == [("cuda:0", "parity:gfx1151:rotq_rows")]
+    monkeypatch.delenv(rdna.ROTQ_FAST_ENV)
+    monkeypatch.setitem(rdna._STATE, "devices", {})
+    probed = []
+    assert _prepare_card(monkeypatch, store, lambda key: probed.append(key) or None) is True
+    assert probed
+
+
 def test_probe_does_not_blame_packed_when_rotq_rows_fails(monkeypatch):
     def launch(
         x2,

@@ -924,7 +924,10 @@ def prepare(device: Any = None) -> bool:
         elif _ops() is None:
             why = "no torch.library.custom_op"
         else:
-            slot = f"parity:{arch}"
+            # a probe with the packed kernel off by env never checks it: keep its verdict apart
+            slot = f"parity:{arch}" + (
+                ":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else ""
+            )
             stored = _stored_parity(key, slot)
             if stored is not None:
                 why = stored[0]
