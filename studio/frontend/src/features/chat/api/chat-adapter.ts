@@ -2373,6 +2373,7 @@ export function buildLocalTokenCountReasoning(
     reasoningEnabled,
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
     supportsPreserveThinking,
     preserveThinking,
   } = state;
@@ -2380,6 +2381,7 @@ export function buildLocalTokenCountReasoning(
   const localReasoningEffort = clampReasoningEffortToLevels(
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   );
   return {
     ...(supportsReasoning
@@ -2809,6 +2811,9 @@ type QueuedResolvedModelRuntime = {
   reasoningEffortLevels: ReturnType<
     typeof reasoningCapsFromLoad
   >["reasoningEffortLevels"];
+  reasoningEffortDefault: ReturnType<
+    typeof reasoningCapsFromLoad
+  >["reasoningEffortDefault"];
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   loadedContextLength: number | null;
@@ -2846,6 +2851,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
   "preserveThinking",
   "supportsTools",
@@ -2991,6 +2997,7 @@ function queuedResolvedModelFromStore(
     reasoningStyle: state.reasoningStyle,
     supportsReasoningOff: state.supportsReasoningOff,
     reasoningEffortLevels: state.reasoningEffortLevels,
+    reasoningEffortDefault: state.reasoningEffortDefault,
     supportsPreserveThinking: state.supportsPreserveThinking,
     preserveThinking: state.preserveThinking,
     loadedContextLength: state.loadedContextLength,
@@ -4983,6 +4990,7 @@ export function createOpenAIStreamAdapter(
                 reasoningStyle: queuedEmptyModelRuntime.reasoningStyle,
                 supportsReasoningOff: queuedEmptyModelRuntime.supportsReasoningOff,
                 reasoningEffortLevels: queuedEmptyModelRuntime.reasoningEffortLevels,
+                reasoningEffortDefault: queuedEmptyModelRuntime.reasoningEffortDefault,
                 supportsPreserveThinking:
                   queuedEmptyModelRuntime.supportsPreserveThinking,
                 preserveThinking: queuedEmptyModelRuntime.preserveThinking,
@@ -5086,7 +5094,8 @@ export function createOpenAIStreamAdapter(
           reasoningStyle: runtime.reasoningStyle,
           reasoningEffort: runtime.reasoningEffort,
           reasoningEffortLevels: runtime.reasoningEffortLevels,
-          clampReasoningEffort: clampReasoningEffortToLevels,
+          clampReasoningEffort: (effort, levels) =>
+            clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
         });
         const researchProjectId = await resolveProjectId(
           resolvedThreadId,
@@ -5386,6 +5395,9 @@ export function createOpenAIStreamAdapter(
               reasoningEffortLevels:
                 queuedEmptyModelRuntime?.reasoningEffortLevels ??
                 liveRuntime.reasoningEffortLevels,
+              reasoningEffortDefault:
+                queuedEmptyModelRuntime?.reasoningEffortDefault ??
+                liveRuntime.reasoningEffortDefault,
               supportsPreserveThinking:
                 queuedEmptyModelRuntime?.supportsPreserveThinking ??
                 liveRuntime.supportsPreserveThinking,
@@ -6723,6 +6735,7 @@ export function createOpenAIStreamAdapter(
         reasoningStyle,
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       } = runtime;
       const externalReasoningCaps: ReturnType<
         typeof getExternalReasoningCapabilities
@@ -6766,6 +6779,7 @@ export function createOpenAIStreamAdapter(
       const localReasoningEffort = clampReasoningEffortToLevels(
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
         externalProvider?.providerType === "custom" &&
