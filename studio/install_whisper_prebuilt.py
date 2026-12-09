@@ -560,12 +560,9 @@ def _llama_build(tag: Any) -> int | None:
 
 
 def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
-    """Whether every slim bundle this host can run needs an older llama.cpp than the installed one.
-
-    Older means an older build, or the same build from a release the fork published earlier: it
-    re-publishes a build with a different PR mix (b13075-mix-e7321a7, then b13075-mix-55ce265),
-    and until whisper.cpp catches up the newest whisper release pairs with the earlier one. A
-    same-build pair whose order cannot be read from both manifests is not counted as older."""
+    """Whether every slim bundle this host can run needs an older llama.cpp than the installed one:
+    an older build, or an earlier-published re-mix of the same build (b13075-mix-e7321a7 before
+    b13075-mix-55ce265); a same-build pair without both manifest timestamps is not older."""
     os_token, arch_token = host_platform_tokens(host)
     required = [
         artifact.get("requires_llama_tag")

@@ -3092,9 +3092,7 @@ def _serve_llama_manifests(monkeypatch, generated_at: dict[str, str | None]) -> 
 
 
 def test_macos_does_not_walk_back_when_llama_is_a_newer_remix_of_the_same_build(monkeypatch):
-    """The fork re-published b10069 with another PR mix after the newest whisper.cpp release paired
-    with the first one. No older release can pair with the newer mix; seen in CI as a no-op macOS
-    update listing 100 releases and fetching ~75 whisper.cpp manifests (~160 GitHub requests)."""
+    """No older whisper.cpp release can pair with a newer re-mix of the build the newest one needs."""
     listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
     fetched = _serve_llama_manifests(
         monkeypatch,
