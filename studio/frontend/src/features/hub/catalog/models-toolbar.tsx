@@ -284,15 +284,13 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   const sortOptions = useMemo<HubOption<HfSortKey>[]>(
     () =>
       SORT_OPTIONS.filter(
-        (option) =>
-          // Latest ranks Hugging Face models; datasets and ModelScope have no such ranking.
-          !(option.value === "fresh" && (isDataset || hubSource === "modelscope")) &&
-          (hubSource !== "modelscope" || option.value !== "createdAt"),
+        // Datasets have no Latest ranking.
+        (option) => !(option.value === "fresh" && isDataset),
       ).map((option) => ({
         value: option.value,
         label: option.label,
       })),
-    [hubSource, isDataset],
+    [isDataset],
   );
   // pl-4 / pr-3.5: the model picker's dropdown insets, so the two read alike.
   const triggerBase = cn(
