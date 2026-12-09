@@ -457,7 +457,10 @@ def quantize_frozen_embeddings_nf4(
     for module in model.modules():
         w = module._parameters.get("weight", None) if isinstance(module, nn.Embedding) else None
         if w is not None:
-            key = (w.device, w.untyped_storage().data_ptr())  # from_pretrained aliases share storage
+            key = (
+                w.device,
+                w.untyped_storage().data_ptr(),
+            )  # from_pretrained aliases share storage
             owners[key] = owners.get(key, 0) + 1
     saved = 0
     converted = []
