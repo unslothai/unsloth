@@ -699,6 +699,8 @@ export const ja = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata を使うには Unsloth Studio のフルインストールが必要です。",
+    useLlamaCpp: "llama.cpp を使用",
     gpu: "GPU",
     gpuHelp: "使用する GPU を選択します。",
     parallelism: "マルチ GPU モード",
@@ -4123,7 +4125,7 @@ export const ja = {
       description: "ドキュメント、リリースノート、フィードバック、およびビルド情報。",
       studioVersion: "Unsloth バージョン",
       packageVersion: "パッケージバージョン",
-      desktopAppVersion: "デスクトップアプリのバージョン",
+      backendVersion: "バックエンドのバージョン",
       desktopAppVersionUnavailable: "利用できません",
       llamaCppVersion: "llama.cpp バージョン",
       audioCppVersion: "audio.cpp バージョン",
@@ -4194,6 +4196,11 @@ export const ja = {
           "ソースまたは VCS パッケージからのインストールが検出されました。元のローカルパスまたは Git URL から再インストールしてください。",
         repoCheckoutFallback: "リポジトリが手元に残っている場合は、そこからローカルインストーラーを実行してください:",
         restartAfterUpdate: "アップデート後に Unsloth を再起動してください。",
+        dockerInstallDetected: "Docker でのインストールが検出されました。これらのコマンドはコンテナ内ではなくホストで実行してください。",
+        dockerUpdateInPlace: "その場でアップデートします。<container> はコンテナの名前または ID に置き換えてください。Unsloth は自動で再起動し、アップデートはコンテナを削除するまで保持されます:",
+        dockerUpdateCommand: "Docker アップデートコマンド",
+        dockerPullThenRecreate: "最新のイメージに移行するには、イメージを pull してからコンテナを削除し、同じ docker run コマンドと同じボリュームで起動し直してください。Unsloth のデータはボリュームに残ります:",
+        dockerPullCommand: "docker pull コマンド",
         desktopReady: "デスクトップアプリのアップデート",
         desktopReadyDescription:
           "新しいバージョンのデスクトップアプリが利用可能か確認します。",
@@ -4203,7 +4210,7 @@ export const ja = {
         desktopAvailableDescription:
           "今すぐアップデートします。完了するとデスクトップアプリが再起動します。",
         desktopExternalServer:
-          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。起動した場所で停止してから、アプリを終了して再度開き、更新してください。",
+          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。アップデートすると、先にこのサーバーを停止します。",
         desktopManualInstall:
           "リリースページを開き、最新の Linux パッケージをインストールしてください。",
         desktopCheckFailed: "アップデートを確認できませんでした",
@@ -4217,6 +4224,7 @@ export const ja = {
         retryCheck: "再試行",
         checking: "確認中...",
         updateNow: "今すぐアップデート",
+        stopServerAndUpdate: "サーバーを停止してアップデート",
         openReleasePage: "リリースページを開く",
         unknownInstall: "Unsloth がどのようにインストールされたか検出できませんでした。インストーラーまたは PyPI インストールの場合は、上記のコマンドを使用してください。",
         localCheckout:

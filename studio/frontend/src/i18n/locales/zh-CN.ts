@@ -698,6 +698,8 @@ export const zhCN = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata 需要完整版的 Unsloth Studio。",
+    useLlamaCpp: "使用 llama.cpp",
     gpu: "GPU",
     gpuHelp: "选择要使用的 GPU。",
     parallelism: "多 GPU 模式",
@@ -4094,7 +4096,7 @@ export const zhCN = {
       description: "文档、发布说明、反馈和 Unsloth 构建信息。",
       studioVersion: "Unsloth 版本",
       packageVersion: "包版本",
-      desktopAppVersion: "桌面应用版本",
+      backendVersion: "后端版本",
       desktopAppVersionUnavailable: "不可用",
       llamaCppVersion: "llama.cpp 版本",
       audioCppVersion: "audio.cpp 版本",
@@ -4167,6 +4169,11 @@ export const zhCN = {
         repoCheckoutFallback:
           "如果仍保留仓库的代码检出目录，请在该目录中运行本地安装器：",
         restartAfterUpdate: "更新后请重启 Unsloth。",
+        dockerInstallDetected: "检测到 Docker 安装。请在主机上运行这些命令，而不是在容器内。",
+        dockerUpdateInPlace: "原地更新，将 <container> 替换为容器的名称或 ID。Unsloth 会自动重启，更新会保留到容器被删除为止：",
+        dockerUpdateCommand: "Docker 更新命令",
+        dockerPullThenRecreate: "要换到最新镜像，请先拉取它，然后删除容器，并用相同的 docker run 命令和相同的卷重新启动。卷会保留 Unsloth 的数据：",
+        dockerPullCommand: "docker pull 命令",
         desktopReady: "桌面应用更新",
         desktopReadyDescription: "检查是否有更新的桌面应用版本。",
         desktopChecking: "正在检查更新",
@@ -4174,7 +4181,7 @@ export const zhCN = {
         desktopAvailable: "桌面应用 {version} 已可用",
         desktopAvailableDescription: "立即更新，完成后桌面应用将自动重启。",
         desktopExternalServer:
-          "已连接到端口 {port} 上并非由此应用启动的 Unsloth 服务器，例如在终端中运行的 `unsloth studio`。请在启动它的地方停止它，然后退出并重新打开应用以进行更新。",
+          "已连接到端口 {port} 上并非由此应用启动的 Unsloth 服务器，例如在终端中运行的 `unsloth studio`。更新会先停止该服务器。",
         desktopManualInstall: "打开发布页面，安装最新的 Linux 软件包。",
         desktopCheckFailed: "无法检查更新",
         desktopCheckFailedDescription: "请检查网络连接后重试。",
@@ -4185,6 +4192,7 @@ export const zhCN = {
         retryCheck: "重试",
         checking: "正在检查...",
         updateNow: "立即更新",
+        stopServerAndUpdate: "停止服务器并更新",
         openReleasePage: "打开发布页面",
         unknownInstall:
           "Unsloth 无法检测安装方式。如果你使用一键安装器或 PyPI 安装，请使用上面的命令。",

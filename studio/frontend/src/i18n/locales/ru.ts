@@ -698,6 +698,8 @@ export const ru = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Для Strata требуется полная установка Unsloth Studio.",
+    useLlamaCpp: "Использовать llama.cpp",
     gpu: "GPU",
     gpuHelp: "Выберите, какие GPU использовать.",
     parallelism: "Режим нескольких GPU",
@@ -4180,7 +4182,7 @@ export const ru = {
         "Документация, заметки о выпусках, обратная связь и сведения о сборке.",
       studioVersion: "Версия Unsloth",
       packageVersion: "Версия пакета",
-      desktopAppVersion: "Версия настольного приложения",
+      backendVersion: "Версия серверной части",
       desktopAppVersionUnavailable: "Недоступно",
       llamaCppVersion: "Версия llama.cpp",
       audioCppVersion: "Версия audio.cpp",
@@ -4256,6 +4258,11 @@ export const ru = {
         repoCheckoutFallback:
           "Если рабочая копия репозитория сохранилась, запустите из неё локальный установщик:",
         restartAfterUpdate: "После обновления перезапустите Unsloth.",
+        dockerInstallDetected: "Обнаружена установка в Docker. Выполняйте эти команды на хосте, а не внутри контейнера.",
+        dockerUpdateInPlace: "Обновление на месте, где <container> заменяется именем или ID контейнера. Unsloth перезапустится сам, а обновление сохранится до удаления контейнера:",
+        dockerUpdateCommand: "Команда обновления в Docker",
+        dockerPullThenRecreate: "Чтобы перейти на новейший образ, скачайте его, затем удалите контейнер и запустите его снова той же командой docker run с теми же томами. Тома сохраняют данные Unsloth:",
+        dockerPullCommand: "Команда docker pull",
         desktopReady: "Обновления настольного приложения",
         desktopReadyDescription:
           "Проверьте, доступна ли более новая версия настольного приложения.",
@@ -4266,7 +4273,7 @@ export const ru = {
         desktopAvailableDescription:
           "Установите обновление сейчас. После установки настольное приложение перезапустится.",
         desktopExternalServer:
-          "Подключено к серверу Unsloth на порту {port}, который это приложение не запускало, например к `unsloth studio` в терминале. Остановите его там, где он был запущен, затем закройте и снова откройте приложение для обновления.",
+          "Подключено к серверу Unsloth на порту {port}, который это приложение не запускало, например к `unsloth studio` в терминале. Обновление сначала остановит этот сервер.",
         desktopManualInstall:
           "Откройте страницу выпуска, чтобы установить последнюю версию пакета для Linux.",
         desktopCheckFailed: "Не удалось проверить наличие обновлений",
@@ -4281,6 +4288,7 @@ export const ru = {
         retryCheck: "Повторить попытку",
         checking: "Проверка…",
         updateNow: "Обновить сейчас",
+        stopServerAndUpdate: "Остановить сервер и обновить",
         openReleasePage: "Открыть страницу выпуска",
         unknownInstall:
           "Не удалось определить способ установки Unsloth. Для установки через установщик или PyPI используйте команды выше.",

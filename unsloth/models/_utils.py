@@ -14049,6 +14049,10 @@ def install_block_swap(
     if existing is None and (
         not offload_layers or (offload_layers != "auto" and offload_layers <= 0)
     ):
+        if not use_gradient_checkpointing:
+            # A zero-layer "auto" load must not let the trainer swap layers without checkpointing.
+            for m in _wrapper_chain(model):
+                m.__dict__.pop("_unsloth_offload_layers_auto", None)
         return None
     if not use_gradient_checkpointing:
         raise ValueError(

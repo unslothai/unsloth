@@ -57,8 +57,19 @@ class _Fake:
 
     def int8_lora_dgrad(self, dy, wq, ws, wqt, delta):
         self.calls.append("dgrad" if delta is None else "dgrad+delta")
+        dy.data_ptr()  # as the raw-pointer kernels read it
         y = dy @ wq
         return y if delta is None else y + delta
+
+    def dequantize_weight(
+        self,
+        wq,
+        ws,
+        dtype,
+        torch_only = False,
+    ):
+        self.calls.append("dequantize_torch" if torch_only else "dequantize")
+        return wq.to(dtype)
 
 
 @pytest.fixture
@@ -69,7 +80,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
     monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8", raising = False)
-    # The stand-in models have no fused LoRA modules: every LoRA base counts as a fused-kernel caller.
+    # The stand-in models have no fused LoRA modules: auto counts every LoRA base as a fused-kernel caller.
     monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
@@ -397,6 +408,20 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
 
 
+@pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
+@pytest.mark.parametrize("free_gib, prepared", [(16, 1), (7, 0)])
+def test_auto_on_consumer_blackwell_keeps_the_memory_margin(
+    monkeypatch, fake, capability, free_gib, prepared
+):
+    # 32 GB: int8 when a quarter of the card stays free beyond the codes, packed on a near-full card.
+    _auto(monkeypatch, capability, free_gib << 30, total = 32 << 30)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == prepared
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+
+
 @pytest.mark.parametrize(
     "capability, name, ok",
     [
@@ -408,8 +433,12 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
         ((8, 0), "NVIDIA A100 80GB PCIe", True),
         ((8, 0), "NVIDIA A30", False),
         ((9, 0), "NVIDIA H100 80GB HBM3", False),
-        ((12, 0), "NVIDIA GeForce RTX 5090", False),
-        ((7, 5), "NVIDIA GeForce RTX 2080 Ti", False),
+        ((12, 0), "NVIDIA GeForce RTX 5090", True),
+        ((12, 0), "NVIDIA RTX PRO 6000 Blackwell", True),
+        ((12, 1), "NVIDIA GB10", True),
+        ((10, 0), "NVIDIA B200", False),
+        ((7, 5), "NVIDIA GeForce RTX 2080 Ti", True),
+        ((7, 5), "Tesla T4", True),
     ],
 )
 def test_auto_classes(monkeypatch, capability, name, ok):
@@ -446,13 +475,14 @@ def test_auto_on_a100_reads_the_config_through_wrappers(monkeypatch):
     assert gp._gguf_int8_auto_class_ok("cuda:0", wrapper) is True
 
 
-def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
+def test_lora_bases_outside_the_fused_kernels_are_prepared(monkeypatch, fake):
+    # FastModel's PEFT forward, bias = "all" or dropout call the base layer itself: it runs int8 there too.
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
     monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
-    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
-    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
-    assert fake.calls == ["quantize"]
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 2
+    assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
+    assert fake.calls == ["quantize", "quantize"]
 
 
 def test_fused_bases_follow_the_patched_modules():
@@ -473,6 +503,232 @@ def test_fused_bases_follow_the_patched_modules():
         id(attn.k_proj.base_layer),
         id(attn.v_proj.base_layer),
     }
+
+
+def test_auto_keeps_bases_outside_the_fused_kernels_packed(monkeypatch, fake):
+    # Auto: only the fused-kernel bases; =1 also runs the others through forward.
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    assert gp.prepare_gguf_int8(model) == 1
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    assert bases[1].__dict__.get("_unsloth_gguf_int8_auto_refused") is True
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    assert gp.prepare_gguf_int8(model) == 1
+    assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
+    assert fake.calls == ["quantize", "quantize"]
+
+
+def test_switch_to_auto_drops_bases_outside_the_fused_kernels(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 2  # =1
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    gp.prepare_gguf_int8(model)
+    assert bases[0].__dict__["_unsloth_gguf_int8_ok"] is True
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in bases[1].__dict__
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    # Back to =1: prepared again.
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+def test_fsdp2_gate_frees_codes_without_fused_layers(fake):
+    from unsloth.models import fsdp2
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    assert fsdp2._gate_fused_lora(None, model, {}, nn.Module) == 0
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
+def test_switch_to_auto_frees_every_code_before_restoring_blocks(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False) for _ in range(3)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 3
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    seen = []
+    restore = gp._restore_gguf_packed
+    monkeypatch.setattr(
+        gp,
+        "_restore_gguf_packed",
+        lambda b: seen.append([("_unsloth_gguf_int8_codes" in x.__dict__) for x in bases[1:]])
+        or restore(b),
+    )
+    gp.prepare_gguf_int8(model)
+    assert seen and all(not any(row) for row in seen)
+
+
+def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 2
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+
+    def oom(base):
+        raise torch.cuda.OutOfMemoryError("restore")
+
+    # Blocks in host RAM are refused, as a CPU weight is.
+    monkeypatch.setattr(
+        gp,
+        "_gguf_int8_refusal",
+        lambda m: "weight not on a CUDA device"
+        if "_unsloth_gguf_packed_home" in m.__dict__
+        else None,
+    )
+    for b in bases:
+        b.__dict__["_unsloth_gguf_packed_home"] = b.weight_packed.device
+    with monkeypatch.context() as mp:
+        mp.setattr(gp, "_restore_gguf_packed", oom)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    # Memory back: the next prepare (Auto or =1) restores the blocks first.
+    gp.prepare_gguf_int8(model)
+    assert "_unsloth_gguf_packed_home" not in bases[1].__dict__
+    bases[1].__dict__["_unsloth_gguf_packed_home"] = bases[1].weight_packed.device
+    with monkeypatch.context() as mp:
+        mp.setattr(gp, "_restore_gguf_packed", oom)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            gp.prepare_gguf_int8(model)
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    gp.prepare_gguf_int8(model)
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+@pytest.mark.parametrize("path", ["fsdp1", "fsdp2"])
+def test_fsdp_stays_off_for_bases_outside_the_fused_kernels(monkeypatch, fake, path):
+    # The next for_training (after a rollout too) must not rebuild full codes on every rank.
+    from unsloth.models import llama
+
+    bases = [_packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 1
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: set())
+    if path == "fsdp1":
+        llama._decline_fused_lora_for_fsdp(model, reason = "test")
+    else:
+        gp.drop_gguf_int8_outside_fused(model)
+    assert gp.prepare_gguf_int8(model) == 0
+    assert "_unsloth_gguf_int8_codes" not in bases[0].__dict__
+
+
+def test_fsdp_keeps_codes_only_under_the_fused_kernels(monkeypatch, fake):
+    bases = [_packed_linear(), _packed_linear()]
+    for b in bases:
+        b.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    gp.drop_gguf_int8_outside_fused(model)
+    assert "_unsloth_gguf_int8_codes" in bases[0].__dict__
+    assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in bases[1].__dict__
+
+
+def test_batched_input_gradients_skip_the_raw_pointer_kernels(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(8, 256, requires_grad = True)
+    y = m(X)
+    G = torch.randn(3, 8, 256)
+    (dX,) = torch.autograd.grad(y, X, G, is_grads_batched = True)
+    torch.testing.assert_close(dX, G @ w)
+    assert "dgrad" not in fake.calls and "dequantize_torch" in fake.calls
+
+
+def test_forward_runs_int8_with_an_int8_input_gradient(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.bias = nn.Parameter(torch.randn(256))
+    X = torch.randn(2, 4, 256, requires_grad = True)
+    y = m(X)
+    torch.testing.assert_close(y, X @ w.t() + m.bias)
+    dY = torch.randn_like(y)
+    y.backward(dY)
+    torch.testing.assert_close(X.grad, dY @ w)
+    torch.testing.assert_close(m.bias.grad, dY.sum((0, 1)))
+    assert fake.calls == ["quantize", "fwd", "dgrad"]
+    # no grad: one int8 forward, no autograd node
+    fake.calls.clear()
+    with torch.no_grad():
+        torch.testing.assert_close(m(X), X @ w.t() + m.bias)
+    assert fake.calls == ["fwd"]
+
+
+def test_forward_output_takes_an_in_place_update(fake):
+    # PEFT's mixed adapter batches add the LoRA term into the base output in place.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(2, 4, 256, requires_grad = True)
+    y = m(X)
+    y.add_(1.0)
+    y.backward(torch.ones_like(y))
+    torch.testing.assert_close(X.grad, torch.ones(2, 4, 256) @ w)
+    assert fake.calls == ["quantize", "fwd", "dgrad"]
+
+
+def test_eager_eval_with_resident_blocks_stays_packed(fake):
+    # A rollout keeps the codes but restores the blocks: eval reads them, as compiled code does.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.mxfp4_quant_state()._codes()
+    m.eval()
+    X = torch.randn(8, 256)
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert "fwd" not in fake.calls
+
+
+def test_traced_forward_runs_int8_only_in_training(monkeypatch, fake):
+    # Traced code has no row floor: a compiled eval / rollout decode keeps the packed path.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.mxfp4_quant_state()._codes()  # traced code reads only codes quantized eagerly
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    X = torch.randn(8, 256)  # over the stand-in's row floor, which traced code would not apply
+    m.eval()
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert "fwd" not in fake.calls
+    m.train()
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls[-1] == "fwd"
+    # Blocks in host RAM: the codes, not a traced copy of the blocks.
+    m.eval()
+    fake.calls.clear()
+    _offloaded(m)
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls == ["fwd"]
+
+
+def test_forward_of_a_wrong_width_never_reaches_the_kernels(fake):
+    m = _packed_linear()
+    with pytest.raises(RuntimeError):
+        m(torch.randn(8, 128))
+    assert "fwd" not in fake.calls
+
+
+def test_forward_under_the_row_floor_or_unprepared_stays_packed(fake):
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    X = torch.randn(2, 256)  # 2 rows < the stand-in floor of 4
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert fake.calls == []
+    m.__dict__["_unsloth_gguf_int8_ok"] = False
+    torch.testing.assert_close(m(torch.randn(8, 256)).shape, torch.Size([8, 256]))
+    assert fake.calls == []
 
 
 def test_the_budget_honours_the_process_memory_cap(monkeypatch, fake, capsys):
@@ -739,8 +995,10 @@ def test_offloaded_fallbacks_decode_the_blocks(fake):
     d = torch.randn(8, 256, dtype = torch.float64)
     torch.testing.assert_close(st.dgrad_accum(dY, W, d.clone()), dY @ w + d)
     torch.testing.assert_close(st.dequantize(W.t(), torch.float64), w.t())
-    torch.testing.assert_close(m(X.float()), (X.float() @ m.dequantize_weight(torch.float32).t()))
     assert fake.calls == ["quantize"]
+    # the stub's int8 dtype: the forward runs on the codes, never on the blocks in host RAM
+    torch.testing.assert_close(m(X.float()), (X.float() @ m.dequantize_weight(torch.float32).t()))
+    assert fake.calls == ["quantize", "fwd"]
 
 
 def test_offloaded_layers_run_int8_at_any_row_count(monkeypatch):
@@ -819,6 +1077,20 @@ def test_declining_fused_lora_for_fsdp_frees_the_codes(fake):
     model = nn.ModuleList([attn])
     model.__dict__[gp._GGUF_INT8_MARKED] = True  # as prepare_gguf_int8 marks the model
     assert llama._decline_fused_lora_for_fsdp(model, reason = "test") == 1
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
+def test_fsdp_decline_frees_codes_on_a_model_without_fused_layers(fake):
+    # FastModel under UNSLOTH_GGUF_LORA_INT8=1: its bases run int8 through forward, none fused.
+    from unsloth.models import llama
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    assert llama._decline_fused_lora_for_fsdp(model, reason = "test") == 0
     assert (
         "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
     )
@@ -938,8 +1210,10 @@ def test_reloaded_layer_is_offloaded_again(monkeypatch, fake):
     assert "_unsloth_gguf_packed_home" in m.__dict__
 
 
-def test_offloaded_forward_keeps_blocks_not_a_dense_weight_for_backward(fake):
+def test_offloaded_forward_keeps_blocks_not_a_dense_weight_for_backward(monkeypatch, fake):
     m = _offloaded(_packed_linear())
+    # A call the int8 kernels decline (make_fx, an unsupported dtype) runs the packed forward on a device copy.
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_int8", lambda self, X: False)
     x = torch.randn(4, 256, requires_grad = True)
     saved = []
     with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):

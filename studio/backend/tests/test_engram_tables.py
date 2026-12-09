@@ -157,6 +157,16 @@ class TestDiscovery:
         )
         assert [(t.precision, t.size_bytes) for t in tables] == [("Q8_0", 3)]
 
+    def test_estimate_table_bytes_prefers_the_listing_then_checks_cached_tables(self, monkeypatch):
+        from core.inference import engram_tables as et
+
+        listing = engram_tables([(_table_name("BF16"), 100)])
+        cached = {_table_name("BF16"): 90, _table_name("IQ4_NL"): 20}
+        monkeypatch.setattr(et, "remembered_listing", lambda _: (listing, {}))
+        monkeypatch.setattr(et, "cached_sizes", lambda *_: cached)
+        for precision, size in (("bf16", 100), ("IQ4_NL", 20), ("Q8_0", None)):
+            assert et.estimate_table_bytes(REPO, precision) == size
+
     @pytest.mark.parametrize(
         "quant, shard, precision",
         [

@@ -709,6 +709,8 @@ export const en = {
     title: "More engines",
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
+    strataFullInstall: "Strata requires the full install of Unsloth Studio.",
+    useLlamaCpp: "Use llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
     precisionHelp: "Model default preserves stored precision. Other options convert unquantized weights when loading.",
@@ -4187,7 +4189,7 @@ export const en = {
       description: "Docs, release notes, feedback, and build info.",
       studioVersion: "Unsloth Version",
       packageVersion: "Package Version",
-      desktopAppVersion: "Desktop App Version",
+      backendVersion: "Backend Version",
       desktopAppVersionUnavailable: "Unavailable",
       llamaCppVersion: "llama.cpp Version",
       audioCppVersion: "audio.cpp Version",
@@ -4262,6 +4264,14 @@ export const en = {
         repoCheckoutFallback:
           "If you still have the repo checkout, run the local installer from it:",
         restartAfterUpdate: "Restart Unsloth after updating.",
+        dockerInstallDetected:
+          "Docker install detected. Run these commands on the host, not inside the container.",
+        dockerUpdateInPlace:
+          "Update in place, with <container> replaced by the container's name or ID. Unsloth restarts by itself, and the update lasts until the container is removed:",
+        dockerUpdateCommand: "Docker update command",
+        dockerPullThenRecreate:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
+        dockerPullCommand: "docker pull command",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",
@@ -4271,7 +4281,7 @@ export const en = {
         desktopAvailableDescription:
           "Update now and the desktop app will restart when it finishes.",
         desktopExternalServer:
-          "Connected to an Unsloth server on port {port} that this app did not start, such as `unsloth studio` in a terminal. Stop it where it was started, then quit and reopen the app to update.",
+          "Connected to an Unsloth server on port {port} that this app did not start, such as `unsloth studio` in a terminal. Updating stops that server first.",
         desktopManualInstall:
           "Open the release page to install the latest Linux package.",
         desktopCheckFailed: "Could not check for updates",
@@ -4284,6 +4294,7 @@ export const en = {
         retryCheck: "Try again",
         checking: "Checking...",
         updateNow: "Update now",
+        stopServerAndUpdate: "Stop server and update",
         openReleasePage: "Open release page",
         unknownInstall:
           "Could not detect how Unsloth was installed. For installer or PyPI installs, use the commands above.",

@@ -244,6 +244,7 @@ import {
   type SidebarOrganizeBy,
   type SidebarProjectSort,
 } from "@/features/chat/stores/sidebar-organization-store";
+import { useSidebarCollapseStore } from "@/features/chat/stores/sidebar-collapse-store";
 import type { ProjectRecord } from "@/features/chat/types";
 import {
   type ChatNavigationState,
@@ -1533,7 +1534,10 @@ export function AppSidebar() {
 
   const isChatRoute = pathname.startsWith("/chat");
   const isStudioRoute = pathname === "/studio" || pathname.startsWith("/studio/");
-  const [chatOpen, setChatOpen] = useState(true);
+  const collapsedKeys = useSidebarCollapseStore((state) => state.collapsedKeys);
+  const setSidebarOpen = useSidebarCollapseStore((state) => state.setOpen);
+  const chatOpen = !collapsedKeys.includes("recents");
+  const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1562,16 +1566,8 @@ export function AppSidebar() {
   const handleMoreTooltipOpenChange = useCallback((next: boolean) => {
     if (!(next && moreFocusReturning.current)) setMoreTooltipOpen(next);
   }, []);
-  const [runsOpen, setRunsOpen] = useState(true);
-
-  useEffect(() => {
-    if (!isChatRoute) return;
-    queueMicrotask(() => setChatOpen(true));
-  }, [isChatRoute]);
-  useEffect(() => {
-    if (!isStudioRoute) return;
-    queueMicrotask(() => setRunsOpen(true));
-  }, [isStudioRoute]);
+  const runsOpen = !collapsedKeys.includes("runs");
+  const setRunsOpen = (open: boolean) => setSidebarOpen("runs", open);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -1956,9 +1952,11 @@ export function AppSidebar() {
       ),
     [listedChatItems, pinnedIdSet, sectionByChatId, organizeBy],
   );
-  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const pinnedOpen = !collapsedKeys.includes("pinned");
+  const setPinnedOpen = (open: boolean) => setSidebarOpen("pinned", open);
   const pinnedPages = usePinnedPages();
-  const [projectsOpen, setProjectsOpen] = useState(true);
+  const projectsOpen = !collapsedKeys.includes("projects");
+  const setProjectsOpen = (open: boolean) => setSidebarOpen("projects", open);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
   const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
@@ -2068,19 +2066,19 @@ export function AppSidebar() {
     setProjectPageLimit((count) => count + SIDEBAR_PAGE_SIZE);
   }, []);
   // Default expanded; the row toggles this. Show-more reveals chats past the limit.
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const collapsedProjectIds = useMemo(() => {
+    const prefix = projectOrderScope("");
+    return new Set(
+      collapsedKeys
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
+  }, [collapsedKeys]);
   const [expandedChatProjectIds, setExpandedChatProjectIds] = useState<
     Set<string>
   >(() => new Set());
   const toggleProjectCollapsed = (id: string) =>
-    setCollapsedProjectIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSidebarOpen(projectOrderScope(id), collapsedProjectIds.has(id));
   const toggleProjectShowAll = (id: string) =>
     setExpandedChatProjectIds((prev) => {
       const next = new Set(prev);
@@ -2410,18 +2408,13 @@ export function AppSidebar() {
     }
     return map;
   }, [customSectionRows]);
-  const [collapsedSectionIds, setCollapsedSectionIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const collapsedSectionIds = useMemo(
+    () => new Set(collapsedKeys.map(customSectionIdOf).filter((id) => id !== null)),
+    [collapsedKeys],
   );
   const setCustomSectionOpen = useCallback((sectionId: string, open: boolean) => {
-    setCollapsedSectionIds((prev) => {
-      if (prev.has(sectionId) !== open) return prev;
-      const next = new Set(prev);
-      if (open) next.delete(sectionId);
-      else next.add(sectionId);
-      return next;
-    });
-  }, []);
+    setSidebarOpen(customSectionScope(sectionId), open);
+  }, [setSidebarOpen]);
   const customSectionProjectRecords = useMemo(
     () =>
       visibleCustomSections.flatMap((section) =>

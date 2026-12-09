@@ -59,6 +59,7 @@ from core.inference.external_provider import (
 
 from core.inference import openai_codex_auth, openai_codex_client
 from routes import github_copilot_auth
+from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
 from core.inference.provider_model_capabilities import (
     catalog_lookup_ids,
     MODEL_CAPABILITY_PROVIDERS,
@@ -1407,6 +1408,83 @@ def cached_catalog_model_context(namespace: str, model: str) -> int | None:
         v for v in (entry.get("input_tokens"), entry.get("context")) if isinstance(v, int) and v > 0
     ]
     return min(limits, default = None)
+
+
+_NAME_INDEX_NAMESPACES = (
+    "openrouter",
+    "huggingface",
+    "lmstudio",
+    "ollama",
+    "openai",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "mistral",
+    "gemini",
+    "anthropic",
+)
+
+
+def _chat_catalog_contexts(namespace: str) -> dict[str, int | None]:
+    # Mirrors snapshotNamespace in model-catalog.ts.
+    bundled = MODEL_CATALOG_CONTEXTS.get(namespace) or {}
+    served = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace)
+    if not isinstance(served, dict):
+        return bundled
+    merged = dict(bundled)
+    for model_id, entry in served.items():
+        context = entry.get("context") if isinstance(entry, dict) else None
+        valid = isinstance(context, int) and not isinstance(context, bool) and context > 0
+        merged[model_id] = context if valid else bundled.get(model_id)
+    return merged
+
+
+def _bare_model_name(model: str) -> str:
+    name = model.strip().lower().split("/")[-1].removesuffix(".gguf")
+    if name.find(":") > 0:
+        name = name.split(":", 1)[0]
+    return re.sub(r"-(?:ud-)?(?:i?q\d[a-z0-9_]*|f16|bf16|fp16|fp8)$", "", name)
+
+
+def _model_family(name: str) -> str:
+    return "-".join(
+        part for part in name.split("-") if not re.fullmatch(r"\d+(?:\.\d+)?[bm]|a\d+b", part)
+    )
+
+
+def _context_by_name(model: str) -> int | None:
+    names: dict[str, int | None] = {}
+    families: dict[str, int | None] = {}
+    for namespace in _NAME_INDEX_NAMESPACES:
+        for model_id, context in _chat_catalog_contexts(namespace).items():
+            name = _bare_model_name(model_id)
+            names.setdefault(name, context)
+            if (family := _model_family(name)) != name:
+                families.setdefault(family, context)
+    name = _bare_model_name(model)
+    return names[name] if name in names else families.get(_model_family(name))
+
+
+def cached_catalog_chat_context(provider_type: str, model: str) -> int | None:
+    # Mirrors resolveModelCatalogEntry in model-catalog.ts.
+    global _model_catalog_cache
+    if _model_catalog_cache is None:
+        _model_catalog_cache = _read_model_catalog_file()
+    namespace = {"openai_codex": "openai", "qwencloud": "qwen"}.get(provider_type, provider_type)
+    contexts = _chat_catalog_contexts(namespace)
+    candidates = catalog_lookup_ids(provider_type, model)
+    if provider_type == "ollama" and candidates and candidates[0].find(":") > 0:
+        candidates.append(candidates[0].split(":", 1)[0])
+    for candidate in candidates:
+        if candidate in contexts:
+            return contexts[candidate]
+    if provider_type != "ollama" or not candidates or "instruct" in model.lower():
+        return None
+    base = candidates[-1]
+    for model_id, context in contexts.items():
+        if (model_id.split(":", 1)[0] if model_id.find(":") > 0 else model_id) == base:
+            return context
+    return _context_by_name(model)
 
 
 def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:

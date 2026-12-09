@@ -759,6 +759,8 @@ export const fa = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata به نصب کامل Unsloth Studio نیاز دارد.",
+    useLlamaCpp: "استفاده از llama.cpp",
     gpu: "GPUها",
     gpuHelp: "GPUهای مورد استفاده را انتخاب کنید.",
     parallelism: "حالت چند GPU",
@@ -4446,7 +4448,7 @@ export const fa = {
       description: "مستندات، یادداشت‌های انتشار، بازخورد و اطلاعات ساخت.",
       studioVersion: "نسخهٔ Unsloth",
       packageVersion: "نسخهٔ بسته",
-      desktopAppVersion: "نسخهٔ برنامهٔ دسکتاپ",
+      backendVersion: "نسخهٔ بک‌اند",
       desktopAppVersionUnavailable: "در دسترس نیست",
       llamaCppVersion: "نسخهٔ llama.cpp",
       audioCppVersion: "نسخهٔ audio.cpp",
@@ -4523,6 +4525,11 @@ export const fa = {
           "اگر هنوز checkout مخزن را دارید، نصب‌کنندهٔ محلی را از همان‌جا اجرا کنید:",
         restartAfterUpdate:
           "پس از به‌روزرسانی، Unsloth را دوباره راه‌اندازی کنید.",
+        dockerInstallDetected: "نصب Docker شناسایی شد. این دستورها را روی میزبان اجرا کنید، نه داخل کانتینر.",
+        dockerUpdateInPlace: "به‌روزرسانی درجا، با جایگزین کردن <container> با نام یا شناسهٔ کانتینر. Unsloth خودش دوباره راه‌اندازی می‌شود و به‌روزرسانی تا حذف کانتینر باقی می‌ماند:",
+        dockerUpdateCommand: "دستور به‌روزرسانی Docker",
+        dockerPullThenRecreate: "برای رفتن به جدیدترین ایمیج، آن را دریافت کنید، سپس کانتینر را حذف کنید و با همان دستور docker run و همان volumeها دوباره اجرا کنید. volumeها داده‌های Unsloth را نگه می‌دارند:",
+        dockerPullCommand: "دستور docker pull",
         desktopReady: "به‌روزرسانی‌های برنامهٔ دسکتاپ",
         desktopReadyDescription:
           "بررسی کنید که آیا نسخهٔ جدیدتری از برنامهٔ دسکتاپ در دسترس است.",
@@ -4532,7 +4539,7 @@ export const fa = {
         desktopAvailableDescription:
           "اکنون به‌روزرسانی کنید؛ برنامهٔ دسکتاپ پس از پایان کار دوباره راه‌اندازی می‌شود.",
         desktopExternalServer:
-          "به سرور Unsloth روی پورت {port} متصل است که این برنامه آن را اجرا نکرده است، مانند `unsloth studio` در ترمینال. آن را از همان جایی که اجرا شده متوقف کنید، سپس برای به‌روزرسانی، برنامه را ببندید و دوباره باز کنید.",
+          "به سرور Unsloth روی پورت {port} متصل است که این برنامه آن را اجرا نکرده است، مانند `unsloth studio` در ترمینال. به‌روزرسانی ابتدا این سرور را متوقف می‌کند.",
         desktopManualInstall:
           "برای نصب آخرین بستهٔ Linux، صفحهٔ انتشار را باز کنید.",
         desktopCheckFailed: "بررسی به‌روزرسانی‌ها ممکن نشد",
@@ -4545,6 +4552,7 @@ export const fa = {
         retryCheck: "تلاش دوباره",
         checking: "در حال بررسی...",
         updateNow: "اکنون به‌روزرسانی شود",
+        stopServerAndUpdate: "توقف سرور و به‌روزرسانی",
         openReleasePage: "باز کردن صفحهٔ انتشار",
         unknownInstall:
           "نحوهٔ نصب Unsloth شناسایی نشد. برای نصب‌های انجام‌شده با نصب‌کننده یا PyPI، از دستورهای بالا استفاده کنید.",

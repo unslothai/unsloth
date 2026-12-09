@@ -23,6 +23,7 @@ from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._frozen_prefix import install_frozen_prefix_skip
+from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
@@ -4005,15 +4006,17 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
                     else previous
                 )
             n += 1
+    # FSDP shards the packed GGUF bases, which their full int8 codes (fused kernels or forward) would outlive: free
+    # them, also on models with no fused layer (FastModel under UNSLOTH_GGUF_LORA_INT8=1). A no-op when unprepared.
+    try:
+        from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
+        mark_gguf_int8_fsdp(model)
+        drop_gguf_int8_codes(model)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception:
+        pass
     if n:
-        # The int8 codes of packed GGUF bases only serve the fused kernels just removed: free them.
-        try:
-            from .gguf_packed import drop_gguf_int8_codes
-            drop_gguf_int8_codes(model)
-        except torch.cuda.OutOfMemoryError:
-            raise
-        except Exception:
-            pass
         if reason is None:
             reason = "the Trainer enabled FSDP"
         logger.warning_once(
@@ -5896,6 +5899,8 @@ class FastLlamaModel:
         model = FastLlamaModel.patch_peft_model(
             model, use_gradient_checkpointing, _defer_fp8_lora = True
         )
+        # UNSLOTH_NF4_EMBEDDING=1: frozen untied token tables in NF4 (before the auto offload looks at them).
+        quantize_frozen_embeddings_nf4(model)
         offload_embedding_if_tight(model)
         install_block_swap(
             model,

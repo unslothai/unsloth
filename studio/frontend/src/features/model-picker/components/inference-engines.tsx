@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -12,6 +14,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useIsAccountOwner } from "@/features/auth";
+import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
+import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { useLocale, useT } from "@/i18n";
@@ -284,6 +288,66 @@ export function EngineInstall({
   );
 }
 
+function StrataFullInstallNotice({
+  inPicker = false,
+  onUseDefault,
+}: {
+  inPicker?: boolean;
+  onUseDefault?: () => void;
+}) {
+  const t = useT();
+  const controller = useFullInstallUpgrade();
+  const isOwner = useIsAccountOwner();
+  const [open, setOpen] = useState(false);
+  const canUpgrade = isOwner && controller;
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 items-start gap-2 text-ui-12 text-muted-foreground",
+        inPicker && "rounded-lg bg-muted/60 px-3 py-2.5",
+      )}
+    >
+      {inPicker && (
+        <HugeiconsIcon
+          icon={InformationCircleIcon}
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0"
+        />
+      )}
+      <span className="flex min-w-0 flex-col items-start gap-2 leading-snug">
+        <span>{t("managedEngines.strataFullInstall")}</span>
+        {(canUpgrade || onUseDefault) && (
+          <span className="flex max-w-full flex-wrap gap-2">
+            {onUseDefault && (
+              <Button size="sm" variant="dark" type="button" onClick={onUseDefault}>
+                {t("managedEngines.useLlamaCpp")}
+              </Button>
+            )}
+            {canUpgrade && (
+              <Button
+                size="sm"
+                variant={onUseDefault ? "ghost" : "outline"}
+                type="button"
+                className="h-auto max-w-full whitespace-normal text-start text-foreground"
+                onClick={() => setOpen(true)}
+              >
+                {t("settings.general.fullInstall.action")}
+              </Button>
+            )}
+          </span>
+        )}
+      </span>
+      {canUpgrade && (
+        <FullInstallDialog
+          open={open}
+          onOpenChange={setOpen}
+          onConfirm={() => void controller.repairInstall()}
+        />
+      )}
+    </span>
+  );
+}
+
 export function InferenceEnginesSection({
   ref,
 }: { ref?: Ref<HTMLElement> } = {}) {
@@ -297,7 +361,7 @@ export function InferenceEnginesSection({
         })
       : undefined;
     const blocked =
-      engine.unsupported_reason ||
+      (engine.requires_full_install ? <StrataFullInstallNotice /> : engine.unsupported_reason) ||
       (isOwner || engine.installed
         ? undefined
         : t("managedEngines.ownerRequired"));
@@ -400,60 +464,74 @@ export function InferenceEnginePicker({
     const kept = precisionAfterEngineSwitch(precision, selected);
     if (kept !== precision) onPrecisionChange(kept);
   }, [selected, precision, onPrecisionChange]);
+  const blockedStrata = engines.find(
+    (engine) => engine.engine === "strata" && engine.requires_full_install,
+  );
+  const needsFallback = !!selected?.requires_full_install;
+  const showInstallNotice = needsFallback || (value === "auto" && blockedStrata?.installed);
+  const allBlocked = engines.every((engine) => engine.unsupported_reason);
   if (
     value === "auto" &&
-    (isGguf || allEngines.length > 0) &&
-    engines.every((engine) => engine.unsupported_reason)
+    (!engines.some((engine) => engine.installed) || (allBlocked && !showInstallNotice))
   ) {
     return null;
   }
-  if (value === "auto" && !engines.some((engine) => engine.installed)) {
-    return null;
-  }
   return (
-    <div hidden={!expanded} className="space-y-2">
-      <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">
+    <div hidden={!expanded && !needsFallback} className="space-y-2">
+      <div className="config-row flex min-h-8 flex-wrap items-center justify-between gap-2 text-ui-13">
         <span>{t("managedEngines.picker")}</span>
-        <Select
-          value={value}
-          onValueChange={(next) => {
-            const kept = precisionAfterEngineSwitch(
-              precision,
-              engines.find((engine) => engine.engine === next),
-            );
-            if (kept !== precision) onPrecisionChange(kept);
-            onChange(next as InferenceEngine);
-          }}
-        >
-          <SelectTrigger
-            className="w-44"
-            aria-label={t("managedEngines.picker")}
+        {showInstallNotice && allBlocked ? (
+          <span className="pe-2 text-ui-13 text-muted-foreground">
+            {needsFallback && selected ? nameOf(selected) : "llama.cpp"}
+          </span>
+        ) : (
+          <Select
+            value={value}
+            onValueChange={(next) => {
+              const kept = precisionAfterEngineSwitch(
+                precision,
+                engines.find((engine) => engine.engine === next),
+              );
+              if (kept !== precision) onPrecisionChange(kept);
+              onChange(next as InferenceEngine);
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">{t("managedEngines.default")}</SelectItem>
-            {engines.map((engine) => (
-              <SelectItem
-                key={engine.engine}
-                value={engine.engine}
-                disabled={!!engine.unsupported_reason}
-              >
-                {nameOf(engine)}
-                {engine.installed
-                  ? ""
-                  : ` (${t("managedEngines.installRequired")})`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              className="w-44"
+              aria-label={t("managedEngines.picker")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t("managedEngines.default")}</SelectItem>
+              {engines.map((engine) => (
+                <SelectItem
+                  key={engine.engine}
+                  value={engine.engine}
+                  disabled={!!engine.unsupported_reason}
+                >
+                  {nameOf(engine)}
+                  {engine.installed
+                    ? ""
+                    : ` (${t("managedEngines.installRequired")})`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
+      {showInstallNotice && (
+        <StrataFullInstallNotice
+          inPicker
+          onUseDefault={needsFallback && allBlocked ? () => onChange("auto") : undefined}
+        />
+      )}
       {error && (
         <p role="alert" className="text-ui-12">
           {error}
         </p>
       )}
-      {selected && (
+      {selected && !needsFallback && (
         <>
           {stackOptions && selected.platform !== "rocm" && (
             <p className="text-ui-12 text-muted-foreground">

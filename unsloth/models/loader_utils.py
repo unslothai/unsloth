@@ -5009,9 +5009,12 @@ def check_and_disable_bitsandbytes_loading(
         inkling2_owns_modelopt_quantization,
         drop_inkling2_quantization_config,
         register_inkling2_expert_dequantization,
+        raise_if_inkling2_unsupported,
     )
 
     if inkling2_owns_modelopt_quantization(model_config):
+        # Without the dequantizing expert mapping the load would fail later on a shape mismatch.
+        raise_if_inkling2_unsupported()
         drop_inkling2_quantization_config(model_config, verbose = verbose, load_in_4bit = load_in_4bit)
         register_inkling2_expert_dequantization()
         from .inkling2_packed import (

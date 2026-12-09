@@ -120,18 +120,39 @@ def _parsed_optim_args(module, args):
         return {}  # the Trainer raises on it when it builds the optimizer
 
 
-def _adamw_4bit_options(args, model, options):
-    """(min_4bit_numel, embedding numels kept in float32): optim_args, then explicit optimizer kwargs."""
-    settings = {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})}
+def _adamw_4bit_options(
+    args,
+    model,
+    options,
+    kwargs_built = False,
+):
+    """(min_4bit_numel, embedding numels, their state bits): optim_args, then explicit optimizer kwargs.
+    kwargs_built (a class from optimizer_cls_and_kwargs): only the Trainer's optim name path matches embeddings,
+    so they keep 4-bit state unless the kwargs ask otherwise."""
+    module = _sibling("adamw_4bit")
+    settings = {**_parsed_optim_args(module, args), **(options or {})}
+    explicit = (
+        settings.get("embedding_32bit", False) or settings.get("embedding_bits", None) is not None
+    )
+    try:
+        bits = module.resolve_embedding_bits(
+            settings.get("embedding_32bit", False), settings.get("embedding_bits", None)
+        )
+    except ValueError:
+        bits = 32  # the optimizer raises on it when it is built
+    if kwargs_built and not explicit and settings.get("embedding_numels") is None:
+        bits = 4
     embeddings = set()
-    if settings.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
+    if bits != 4 and settings.get("embedding_numels") is not None:
+        embeddings = set(settings["embedding_numels"])
+    elif bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
-        found = [
-            model.get_input_embeddings(),
-            getattr(model, "get_output_embeddings", lambda: None)(),
-        ]
-        embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
-    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings
+        embeddings = set(module.embedding_numels(model))
+    if bits == 8 and not explicit and embeddings and not torch.cuda.is_available():
+        params = [p for p in model.parameters() if p.numel() in embeddings]
+        if params and module.cpu_keeps_4bit(params):
+            bits, embeddings = 4, set()
+    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings, bits
 
 
 def _muon_adamw_ids(model, options):
@@ -192,9 +213,14 @@ def state_bytes_fn(
             return 2 * n * p.element_size()
 
     elif name == "adamw_4bit_unsloth":
-        min_numel, embeddings = _adamw_4bit_options(args, model, options)
+        min_numel, embeddings, embedding_bits = _adamw_4bit_options(
+            args, model, options, kwargs_built
+        )
 
         def per_shard(p, shape, n):
+            if p.numel() in embeddings and embedding_bits == 8:
+                # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
+                return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
             if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4

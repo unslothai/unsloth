@@ -734,6 +734,8 @@ export const th = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata ต้องใช้ Unsloth Studio แบบติดตั้งเต็มรูปแบบ",
+    useLlamaCpp: "ใช้ llama.cpp",
     gpu: "GPU",
     gpuHelp: "เลือก GPU ที่จะใช้",
     parallelism: "โหมดหลาย GPU",
@@ -4291,7 +4293,7 @@ export const th = {
       description: "เอกสาร บันทึกประจำรุ่น ความคิดเห็น และข้อมูลบิลด์",
       studioVersion: "เวอร์ชัน Unsloth",
       packageVersion: "เวอร์ชันแพ็กเกจ",
-      desktopAppVersion: "เวอร์ชันแอปเดสก์ท็อป",
+      backendVersion: "เวอร์ชันแบ็กเอนด์",
       desktopAppVersionUnavailable: "ไม่พร้อมใช้งาน",
       llamaCppVersion: "เวอร์ชัน llama.cpp",
       audioCppVersion: "เวอร์ชัน audio.cpp",
@@ -4365,6 +4367,11 @@ export const th = {
         repoCheckoutFallback:
           "หากคุณยังมีโฟลเดอร์ checkout ของ repo อยู่ ให้เรียกใช้ตัวติดตั้งภายในเครื่องจากโฟลเดอร์นั้น:",
         restartAfterUpdate: "รีสตาร์ท Unsloth หลังอัปเดต",
+        dockerInstallDetected: "ตรวจพบการติดตั้งด้วย Docker ให้รันคำสั่งเหล่านี้บนโฮสต์ ไม่ใช่ภายในคอนเทนเนอร์",
+        dockerUpdateInPlace: "อัปเดตในที่เดิม โดยแทน <container> ด้วยชื่อหรือ ID ของคอนเทนเนอร์ Unsloth จะรีสตาร์ตเอง และการอัปเดตจะอยู่จนกว่าจะลบคอนเทนเนอร์:",
+        dockerUpdateCommand: "คำสั่งอัปเดต Docker",
+        dockerPullThenRecreate: "หากต้องการเปลี่ยนไปใช้อิมเมจล่าสุด ให้ pull อิมเมจ จากนั้นลบคอนเทนเนอร์แล้วเริ่มใหม่ด้วยคำสั่ง docker run และ volume เดิม volume จะเก็บข้อมูลของ Unsloth ไว้:",
+        dockerPullCommand: "คำสั่ง docker pull",
         desktopReady: "การอัปเดตแอปเดสก์ท็อป",
         desktopReadyDescription: "ตรวจสอบว่ามีแอปเดสก์ท็อปเวอร์ชันใหม่กว่าหรือไม่",
         desktopChecking: "กำลังตรวจหาการอัปเดต",
@@ -4373,7 +4380,7 @@ export const th = {
         desktopAvailableDescription:
           "อัปเดตตอนนี้ แล้วแอปเดสก์ท็อปจะรีสตาร์ทเมื่ออัปเดตเสร็จ",
         desktopExternalServer:
-          "เชื่อมต่อกับเซิร์ฟเวอร์ Unsloth บนพอร์ต {port} ที่แอปนี้ไม่ได้เริ่ม เช่น `unsloth studio` ในเทอร์มินัล ให้หยุดเซิร์ฟเวอร์จากที่ที่เริ่มไว้ แล้วออกและเปิดแอปอีกครั้งเพื่ออัปเดต",
+          "เชื่อมต่อกับเซิร์ฟเวอร์ Unsloth บนพอร์ต {port} ที่แอปนี้ไม่ได้เริ่ม เช่น `unsloth studio` ในเทอร์มินัล การอัปเดตจะหยุดเซิร์ฟเวอร์นั้นก่อน",
         desktopManualInstall: "เปิดหน้ารุ่นเผยแพร่เพื่อติดตั้งแพ็กเกจ Linux ล่าสุด",
         desktopCheckFailed: "ไม่สามารถตรวจหาการอัปเดตได้",
         desktopCheckFailedDescription: "ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
@@ -4384,6 +4391,7 @@ export const th = {
         retryCheck: "ลองอีกครั้ง",
         checking: "กำลังตรวจสอบ...",
         updateNow: "อัปเดตตอนนี้",
+        stopServerAndUpdate: "หยุดเซิร์ฟเวอร์และอัปเดต",
         openReleasePage: "เปิดหน้ารุ่นเผยแพร่",
         unknownInstall:
           "ไม่สามารถตรวจหาวิธีติดตั้ง Unsloth ได้ สำหรับการติดตั้งด้วยตัวติดตั้งหรือ PyPI ให้ใช้คำสั่งด้านบน",

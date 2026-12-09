@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The expert cache on a memory-mapped (pageable) load, and the load-mode log that matches the argv."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import test_llama_cpp_placement as placement  # noqa: E402, I001
+from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
+    _discrete_linux_host,
+    _moe_cache_host,
+    _pinned_host_ram,
+)
+from test_spilled_moe_auto_context import (  # noqa: E402
+    _flag,
+    _rocm_without_torch,
+    _spilled_qwen4,
+)
+
+import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+GIB = 1024**3
+
+
+def _refuse_pin(monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+
+
+def _reuse_build(monkeypatch, reuse):
+    monkeypatch.setattr(lc, "_llama_lib_reuses_pageable_moe_cache", lambda *a, **k: reuse)
+
+
+def _info_lines(monkeypatch):
+    """structlog, so caplog cannot see it."""
+    lines = []
+    monkeypatch.setattr(
+        lc.logger, "info", lambda msg, *a, **kw: lines.append(msg % a if a else msg)
+    )
+    return lines
+
+
+@pytest.mark.parametrize("keeps", [True, False], ids = ["pinned", "growth_refuses"])
+def test_the_load_mode_none_line_is_logged_only_when_the_argv_carries_it(
+    tmp_path, _moe_cache_host, monkeypatch, keeps
+):
+    # The fit's verdict used to be logged before the growth check, so a refused pin printed
+    # "using --load-mode none" and then "keeping mmap" for a launch without --load-mode.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: keeps)
+    monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
+    lines = _info_lines(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    announced = [l for l in lines if "fits without paging, using --load-mode" in l]
+    assert (_flag(cmd, "--load-mode") == "none") is keeps, cmd
+    assert bool(announced) is keeps, lines
+
+
+@pytest.mark.parametrize(
+    "reuse, switch, cached",
+    [
+        (True, None, True),
+        (False, None, False),
+        (False, "on", True),
+        (True, "off", False),
+    ],
+    ids = ["reuse_build", "older_build", "forced_on", "forced_off"],
+)
+@pytest.mark.parametrize("signal", ["hip_lib", "rocm_marker"])
+def test_rocm_takes_the_mapped_expert_cache_only_on_a_prompt_reuse_build(
+    tmp_path, _moe_cache_host, monkeypatch, signal, reuse, switch, cached
+):
+    # HIP never maps the experts for the batched copy: an older libllama re-uploads every
+    # routed expert of every prompt micro-batch (R9700: 16K prompt 12.7 s vs 10.2 s without).
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, signal)
+    _reuse_build(monkeypatch, reuse)
+    if switch is not None:
+        monkeypatch.setenv(lc._MOE_CACHE_PAGEABLE_ENV, switch)
+    lines = _info_lines(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert placement._has_moe_cache(cmd) is cached, cmd
+    if not cached and switch is None:
+        assert any("re-uploads every expert" in l for l in lines), lines
+
+
+def test_rocm_keeps_the_mapped_cache_off_switch(tmp_path, _moe_cache_host, monkeypatch):
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, "hip_lib")
+    _reuse_build(monkeypatch, True)
+    monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("reuse", [True, False], ids = ["reuse_build", "older_build"])
+@pytest.mark.parametrize(
+    "cause", ["mapped", "toolkit_12_4", "device_lookup_off", "materialize_off"]
+)
+def test_cuda_pageable_mapped_experts_need_the_prompt_reuse_build(
+    tmp_path, _moe_cache_host, monkeypatch, cause, reuse
+):
+    _refuse_pin(monkeypatch)
+    _reuse_build(monkeypatch, reuse)
+    toolkit = (12, 4) if cause == "toolkit_12_4" else (13, 1)
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: toolkit)
+    if cause == "device_lookup_off":
+        monkeypatch.setenv("LLAMA_MOE_CACHE_DEVICE", "0")
+    if cause == "materialize_off":
+        monkeypatch.setenv("LLAMA_MOE_CACHE_MATERIALIZE", "0")
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    # Mapped experts llama.cpp can map keep the cache on any build, as measured.
+    assert placement._has_moe_cache(cmd) is (cause == "mapped" or reuse), cmd
+
+
+def test_the_cuda_pageable_truth_table(monkeypatch):
+    pageable = LlamaCppBackend._cuda_mapped_experts_stay_pageable
+    for name in lc._MOE_CACHE_MAPPING_ENVS:
+        monkeypatch.delenv(name, raising = False)
+    toolkit = [None]
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: toolkit[0])
+    # llama.cpp copies the mapped experts into host memory when they plus max(2 GiB, 1/16) fit.
+    assert not pageable("/x", 14 * GIB, 17 * GIB)
+    assert pageable("/x", 14 * GIB, 15 * GIB)
+    assert pageable("/x", 48 * GIB, 50 * GIB)  # 1/16 of 48 GiB is 3 GiB
+    assert not pageable("/x", 48 * GIB, 52 * GIB)
+    assert not pageable("/x", 14 * GIB, None)
+    assert not pageable("/x", 0, 1 * GIB)
+    for found, expected in (((12, 4), True), ((12, 8), False), ((13, 3), False), (None, False)):
+        toolkit[0] = found
+        assert pageable("/x", 14 * GIB, 64 * GIB) is expected, found
+    toolkit[0] = None
+    assert pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_DEVICE": "0"})
+    assert pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_MATERIALIZE": "0"})
+    assert not pageable("/x", 14 * GIB, 64 * GIB, {"LLAMA_MOE_CACHE_DEVICE": "1"})
+
+
+def test_vulkan_keeps_its_mapped_cache_plan(monkeypatch):
+    # Vulkan has no batched device copy, so the reuse change never runs there: the gate leaves it.
+    monkeypatch.setenv(lc._MOE_CACHE_PAGEABLE_ENV, "off")
+    backend = LlamaCppBackend()
+    assert backend._moe_cache_pageable_admits(
+        "/x", rocm = False, is_vulkan_backend = True, host_expert_bytes = 20 * GIB, growth_bytes = 0
+    )
+    # A known non-CUDA build (SYCL here) keeps its plan too.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"sycl"}))
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 1024))
+    assert backend._moe_cache_pageable_admits(
+        "/x", rocm = False, is_vulkan_backend = False, host_expert_bytes = 20 * GIB, growth_bytes = 0
+    )
+    # The same RAM on a CUDA build leaves the experts pageable: off by the switch.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
+    )
+    assert not backend._moe_cache_pageable_admits(
+        "/x", rocm = False, is_vulkan_backend = False, host_expert_bytes = 20 * GIB, growth_bytes = 0
+    )
+
+
+def _lib_dir(tmp_path, payload):
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\x7fELF server")
+    (tmp_path / "libllama.so.1.1.1").write_bytes(b"\x00junk" + payload + b"junk")
+    return str(server)
+
+
+def test_the_prompt_reuse_probe_reads_libllama(tmp_path, monkeypatch):
+    monkeypatch.delenv(lc._MOE_CACHE_PROMPT_REUSE_ENV, raising = False)
+    (tmp_path / "new").mkdir()
+    (tmp_path / "old").mkdir()
+    new = _lib_dir(tmp_path / "new", b"LLAMA_MOE_CACHE_PROMPT_REUSE\x00")
+    # A longer name that only starts the same is not the variable.
+    old = _lib_dir(tmp_path / "old", b"LLAMA_MOE_CACHE_PROMPT_REUSE_X\x00")
+    probe = lc._llama_lib_reuses_pageable_moe_cache
+    assert probe(new) and not probe(old)
+    assert not probe(None)
+    assert not probe(str(tmp_path / "missing" / "llama-server"))
+    # The user's own LLAMA_MOE_CACHE_PROMPT_REUSE=0 turns the change off, so the cache is not added.
+    assert not probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: "0"})
+    assert probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: "1"})
+    assert probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: ""})
+
+
+def test_an_explicit_moe_cache_on_rocm_is_kept_on_an_older_build(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, "hip_lib")
+    _reuse_build(monkeypatch, False)
+    _backend, cmd = _spilled_qwen4(tmp_path, extra_args = ["--moe-cache-mib", "4096"])
+    assert _flag(cmd, "--moe-cache-mib") == "4096", cmd
+
+
+def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
+    # Prebuilt markers record only the runtime line (cuda12 / cuda13), not the toolkit minor.
+    for name, payload, expected in (
+        ("libggml-cuda.so", b"Cuda compilation tools, release 12.4, V12.4.131", (12, 4)),
+        ("ggml-cuda.dll", b"Cuda compilation tools, release 13.3, V.33", (13, 3)),
+        ("libggml-cuda.so", b"no stamp here", None),
+    ):
+        lib_dir = tmp_path / f"{name}-{expected}"
+        lib_dir.mkdir()
+        (lib_dir / name).write_bytes(b"\x00junk" + payload + b"\x00junk")
+        assert lc._ggml_cuda_toolkit(lib_dir) == expected, name
+    assert lc._ggml_cuda_toolkit(tmp_path / "missing") is None

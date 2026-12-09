@@ -21385,7 +21385,12 @@ def _checkpoint_base_of(
 def _remember_companion_base(repo_id: str, base: str) -> None:
     """Records the repo-to-base link where it is decided, since an offline scan cannot rebuild the card tag; best-effort, must never fail a load."""
     try:
+        from .diffusion_families import retired_full_copy_base
         from hub.utils.companion_assets import record_companion_link
+
+        if retired_full_copy_base(repo_id) is not None:
+            repo_id = hf_cache_repo_id(repo_id) or repo_id
+            base = hf_cache_repo_id(base) or base
         record_companion_link(repo_id, base)
     except Exception as exc:  # noqa: BLE001 -- bookkeeping only
         logger.debug("diffusion.companion_link_record_failed: %s", exc)

@@ -34,6 +34,7 @@ from core.inference.openai_responses_shared import (
     response_event_type,
 )
 from core.inference.sse_control_frames import (
+    is_sse_error,
     sanitize_provider_sse_line,
     PEER_UI_FRAME_TYPES,
     UI_EVENTS_HEADER,
@@ -2269,13 +2270,15 @@ class ExternalProviderClient:
                         }
                     )
 
-                def _build_web_search_tool_end() -> str:
+                def _build_web_search_tool_end(*, interrupted: bool = False) -> str:
                     blocks: list[str] = []
                     for cit in web_search_citations:
                         line = f"Title: {cit['title']}\nURL: {cit['url']}"
                         if cit.get("snippet"):
                             line += f"\nSnippet: {cit['snippet']}"
                         blocks.append(line)
+                    if interrupted:
+                        blocks.append("(search interrupted by provider error)")
                     return _emit_synthetic_tool_event(
                         {
                             "type": "tool_end",
@@ -2322,13 +2325,17 @@ class ExternalProviderClient:
                                     parsed = None
                                 if isinstance(parsed, dict):
                                     # Mid-stream error event: OpenRouter returns 200 then surfaces the failure as an SSE error event.
-                                    if "error" in parsed:
+                                    error = parsed.get("error")
+                                    if is_sse_error(error):
                                         event_counts["error"] = event_counts.get("error", 0) + 1
                                         logger.warning(
                                             "%s SSE error event: %s",
                                             self.provider_type,
-                                            parsed.get("error"),
+                                            error,
                                         )
+                                        if web_search_tool_started and not web_search_tool_ended:
+                                            web_search_tool_ended = True
+                                            yield _build_web_search_tool_end(interrupted = True)
                                     else:
                                         event_counts["delta"] = event_counts.get("delta", 0) + 1
                                     # Latch the first non-empty chunk `model` (the router-picked model) so logs and proxy callers see it.
@@ -6670,14 +6677,14 @@ class ExternalProviderClient:
                                 return _extract_reasoning_text(payload.get("text"))
                         return ""
 
-                    def _chunk_with_text(text: str) -> str:
+                    def _chunk_with_text(text: str, field: str = "content") -> str:
                         chunk = {
                             "id": completion_id,
                             "object": "chat.completion.chunk",
                             "choices": [
                                 {
                                     "index": 0,
-                                    "delta": {"content": text},
+                                    "delta": {field: text},
                                     "finish_reason": None,
                                 }
                             ],
@@ -6790,7 +6797,7 @@ class ExternalProviderClient:
                                     if reasoning_open:
                                         yield _chunk_with_text("</think>")
                                         reasoning_open = False
-                                    yield _chunk_with_text(refusal_delta)
+                                    yield _chunk_with_text(refusal_delta, "refusal")
 
                             elif event_type == "response.output_text.annotation.added":
                                 ann = event.get("annotation")
