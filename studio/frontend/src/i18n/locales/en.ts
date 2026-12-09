@@ -2639,6 +2639,8 @@ export const en = {
           "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
         recommendedDriver:
           "PyTorch {torch} is older than the managed {managedTorch} that RTX 50-series GPUs are supported on, but this GPU driver does not support CUDA 13. Update the GPU driver first, then repair the installation.",
+        recommendedMpsTorch:
+          "Repair recommended: this Mac has PyTorch {torch}, which has no fused Apple GPU attention kernel. Repair upgrades it to {managedTorch}, which makes image and video attention much faster.",
       },
       resetPreferences: {
         sectionTitle: "Danger zone",

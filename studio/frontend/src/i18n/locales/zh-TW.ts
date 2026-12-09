@@ -2681,6 +2681,8 @@ export const zhTW = {
           "建議修復：此安裝的 PyTorch {torch} 早於受管理的 {managedTorch}，而 RTX 50 系列 GPU 需要該版本才受支援。",
         recommendedDriver:
           "PyTorch {torch} 早於受管理的 {managedTorch}（RTX 50 系列 GPU 需要該版本才受支援），但此 GPU 驅動程式不支援 CUDA 13。請先更新 GPU 驅動程式，再修復安裝。",
+        recommendedMpsTorch:
+          "建議修復：此 Mac 上的 PyTorch {torch} 沒有適用於 Apple GPU 的融合注意力核心。修復會將其升級到 {managedTorch}，使影像和影片的注意力運算快上許多。",
       },
       resetPreferences: {
         sectionTitle: "危險區域",

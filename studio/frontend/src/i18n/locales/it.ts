@@ -2500,6 +2500,8 @@ export const it = {
           "Riparazione consigliata: questa installazione ha PyTorch {torch}, precedente al {managedTorch} gestito su cui sono supportate le GPU serie RTX 50.",
         recommendedDriver:
           "PyTorch {torch} è precedente al {managedTorch} gestito su cui sono supportate le GPU serie RTX 50, ma questo driver GPU non supporta CUDA 13. Aggiorna prima il driver GPU, poi ripara l'installazione.",
+        recommendedMpsTorch:
+          "Riparazione consigliata: questo Mac ha PyTorch {torch}, privo di un kernel di attention fuso per la GPU Apple. La riparazione lo aggiorna a {managedTorch}, rendendo molto più veloce l'attention per immagini e video.",
       },
       resetPreferences: {
         sectionTitle: "Zona pericolosa",

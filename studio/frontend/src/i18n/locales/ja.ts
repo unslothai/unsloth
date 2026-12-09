@@ -2576,6 +2576,8 @@ export const ja = {
           "修復を推奨: このインストールの PyTorch {torch} は、RTX 50 シリーズ GPU がサポートされる管理対象の {managedTorch} より古いバージョンです。",
         recommendedDriver:
           "PyTorch {torch} は RTX 50 シリーズ GPU がサポートされる管理対象の {managedTorch} より古いですが、この GPU ドライバーは CUDA 13 に対応していません。先に GPU ドライバーを更新してから、インストールを修復してください。",
+        recommendedMpsTorch:
+          "修復を推奨: この Mac の PyTorch {torch} には Apple GPU 向けの融合アテンションカーネルがありません。修復すると {managedTorch} にアップグレードされ、画像と動画のアテンションが大幅に高速になります。",
       },
       resetPreferences: {
         sectionTitle: "危険ゾーン",

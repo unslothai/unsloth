@@ -570,6 +570,35 @@ SDPA_MATH_ONLY_MESSAGE = (
     "resolution or the frame count, or install a backend with a working kernel for this GPU."
 )
 
+# MPS has no attention backend to install: the fused kernel comes with torch 2.13+ (mps_prefill_supported).
+SDPA_MATH_ONLY_MPS_OLD_TORCH_MESSAGE = (
+    "PyTorch {torch} has no fused MPS attention kernel, so attention runs on the MPSGraph math path, which "
+    "materialises the full attention score matrix: several times slower, and peak memory grows with the "
+    "SQUARE of the token count -- resolution x frames for video. Upgrade to PyTorch 2.13 or newer: in the "
+    "desktop app, Settings > Repair install upgrades it; otherwise rerun the installer with "
+    "UNSLOTH_TORCH_UPGRADE=1. Until then, lower the resolution or the frame count."
+)
+SDPA_MATH_ONLY_MPS_MESSAGE = (
+    "attention here runs on the MPSGraph math path ({why}), which materialises the full attention score "
+    "matrix, so peak memory grows with the SQUARE of the token count -- resolution x frames for video. "
+    "Lower the resolution or the frame count."
+)
+
+
+def sdpa_math_only_message(target: Any = None) -> str:
+    """The math-only advice for ``target``'s device: on MPS the fix is a newer torch, not another backend."""
+    if _target_device(target).split(":")[0] != "mps":
+        return SDPA_MATH_ONLY_MESSAGE
+    import torch
+
+    if _version_tuple(torch.__version__)[:2] < (2, 13):
+        return SDPA_MATH_ONLY_MPS_OLD_TORCH_MESSAGE.format(torch = torch.__version__)
+    if os.environ.get(MPS_PREFILL_ATTENTION_OFF_ENV, "0") != "0":
+        why = f"{MPS_PREFILL_ATTENTION_OFF_ENV} turns the fused kernel off"
+    else:
+        why = "the fused MPS kernel does not cover this model's attention head size"
+    return SDPA_MATH_ONLY_MPS_MESSAGE.format(why = why)
+
 
 def warn_if_sdpa_math_only(
     target: Any,
@@ -585,7 +614,7 @@ def warn_if_sdpa_math_only(
             getattr(target, "device", None),
             getattr(target, "dtype", None),
             ",".join(_family_sdpa_kernels(target, head_dims)) or "none",
-            SDPA_MATH_ONLY_MESSAGE,
+            sdpa_math_only_message(target),
         )
     return True
 

@@ -2850,6 +2850,8 @@ export const nl = {
           "Reparatie aanbevolen: deze installatie heeft PyTorch {torch}, ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund.",
         recommendedDriver:
           "PyTorch {torch} is ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund, maar dit GPU-stuurprogramma ondersteunt CUDA 13 niet. Werk eerst het GPU-stuurprogramma bij en repareer daarna de installatie.",
+        recommendedMpsTorch:
+          "Reparatie aanbevolen: deze Mac heeft PyTorch {torch}, dat geen gefuseerde attention-kernel voor de Apple-GPU heeft. Repareren werkt het bij naar {managedTorch}, waardoor attention voor afbeeldingen en video veel sneller wordt.",
       },
       resetPreferences: {
         sectionTitle: "Gevarenzone",

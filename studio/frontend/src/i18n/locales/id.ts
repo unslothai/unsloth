@@ -2812,6 +2812,8 @@ export const id = {
           "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
         recommendedDriver:
           "PyTorch {torch} lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50, tetapi driver GPU ini tidak mendukung CUDA 13. Perbarui driver GPU terlebih dahulu, lalu perbaiki instalasi.",
+        recommendedMpsTorch:
+          "Perbaikan disarankan: Mac ini memakai PyTorch {torch}, yang tidak memiliki kernel atensi terfusi untuk GPU Apple. Perbaikan meningkatkannya ke {managedTorch}, sehingga atensi gambar dan video jauh lebih cepat.",
       },
       resetPreferences: {
         sectionTitle: "Zona berbahaya",
