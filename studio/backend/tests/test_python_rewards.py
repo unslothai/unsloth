@@ -1430,4 +1430,3 @@ def test_start_sweeps_folders_left_by_a_host_that_died(tmp_path, monkeypatch):
     python_rewards._sweep_orphan_workdirs()
     assert not dead.exists()
     assert live.exists() and other.exists()
-
