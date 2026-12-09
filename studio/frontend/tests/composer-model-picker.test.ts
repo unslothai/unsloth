@@ -2083,7 +2083,6 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  // The pressable tag and every menu route through this gate.
   assert.match(
     picker,
     /variant && canUpdateGgufVariant\(row, variant, isGguf\)/,

@@ -1224,7 +1224,6 @@ function QuantStatus({
 }) {
   const tags: ReactNode[] = [];
   const update = (loaded || variant.downloaded) && variant.update_available;
-  // A phone fits Update and the menu, or the state tag, beside the name; Update implies on disk.
   const wideOnly = (tag: ReactNode) =>
     update ? (
       <span key="state" className="contents max-md:hidden">
@@ -5531,7 +5530,6 @@ export function ComposerModelPicker({
     const offerAnswer = answers.get(
       (row.kind === "gguf" ? row.key : `gguf:${row.id}`).toLowerCase(),
     );
-    // An invalidated answer must also clear the flags the open list was fetched with.
     const tracksUpdates =
       row.kind === "gguf" ||
       (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf === true);
@@ -5543,7 +5541,6 @@ export function ComposerModelPicker({
       quantBudget,
     );
     const loadedQuants = loadedQuantsOf(row);
-    // Rows without a menu keep its slot, so the sizes line up.
     const reserveMenu = ordered.some((variant) =>
       quantMenuShown(row, variant, variant.downloaded === true, !offer.mlx),
     );

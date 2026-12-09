@@ -684,7 +684,6 @@ export function canUpdateGgufVariant(
   return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
 }
 
-/** The installed copy an update writes to: the quant's own cache, else the repo row's. */
 export function quantUpdateCachePath(
   variant: { cache_ref?: string | null; cache_path?: string | null },
   repo: { cache_path?: string | null } | undefined,
