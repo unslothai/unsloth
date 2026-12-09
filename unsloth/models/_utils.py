@@ -6775,8 +6775,9 @@ def patch_fla_autotuner_fast_path():
                 return original_run(self, *args, **kwargs)
             if cfg.pre_hook is not None:
                 return original_run(self, *args, **kwargs)
-            self._unsloth_fixed_config = cfg
+            # kwargs first: a thread that sees the config set must also see its kwargs.
             self._unsloth_fixed_kwargs = cfg.all_kwargs()
+            self._unsloth_fixed_config = cfg
         self.best_config = cfg
         return self.fn.run(*args, **kwargs, **self._unsloth_fixed_kwargs)
 
@@ -7099,6 +7100,9 @@ def patch_gradient_accumulation_fix(Trainer):
                 try:
                     from .float8_training import settle_int8_lora_auto
                     settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                except torch.cuda.OutOfMemoryError:
+                    # Not swallowed: training must not continue on a half-switched base.
+                    raise
                 except Exception:
                     pass
             return _training_step_before_int8_auto(self, *args, **kwargs)
@@ -7366,6 +7370,8 @@ def patch_gradient_accumulation_fix(Trainer):
             # model_init rebuilds the model when training starts: the new instance needs the same
             # DDP exclusions as the one __init__ marked.
             model = _original_call_model_init(self, *args, **kwargs)
+            # A new model (hyperparameter_search trial) gets its own automatic int8 decision at its first step.
+            self.__dict__.pop("_unsloth_int8_lora_auto_settled", None)
             _refuse_tensor_parallel_for_trainer(model)
             if _is_unsloth_expert_parallel(model):
                 from .ep_native import _MODEL_INIT_REFUSAL
@@ -14049,6 +14055,10 @@ def install_block_swap(
     if existing is None and (
         not offload_layers or (offload_layers != "auto" and offload_layers <= 0)
     ):
+        if not use_gradient_checkpointing:
+            # A zero-layer "auto" load must not let the trainer swap layers without checkpointing.
+            for m in _wrapper_chain(model):
+                m.__dict__.pop("_unsloth_offload_layers_auto", None)
         return None
     if not use_gradient_checkpointing:
         raise ValueError(

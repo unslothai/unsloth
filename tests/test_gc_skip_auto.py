@@ -36,13 +36,21 @@ NAMES = (
 
 @functools.cache
 def _vllm_engine_loaded():
-    """dequant_cache.vllm_engine_loaded, loaded from its file (no unsloth import)."""
-    import importlib.util
+    """dequant_cache.vllm_engine_loaded alone, from its file's source (no unsloth import). Executing the whole
+    file under a name absent from sys.modules registered a second, orphaned optimizer step post hook for the
+    rest of the worker: a later fullgraph torch.compile of an optimizer step inlined it and failed with
+    ModuleNotFoundError: No module named '_test_gc_skip_dequant_cache'."""
+    import sys
 
-    spec = importlib.util.spec_from_file_location("_test_gc_skip_dequant_cache", DEQUANT_CACHE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.vllm_engine_loaded
+    src = open(DEQUANT_CACHE, encoding = "utf-8").read()
+    (node,) = [
+        n
+        for n in ast.parse(src).body
+        if isinstance(n, ast.FunctionDef) and n.name == "vllm_engine_loaded"
+    ]
+    ns = {"os": os, "sys": sys}
+    exec(ast.get_source_segment(src, node), ns)
+    return ns["vllm_engine_loaded"]
 
 
 def _vllm_case(monkeypatch, case):

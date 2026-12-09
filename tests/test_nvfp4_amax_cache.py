@@ -16,6 +16,8 @@ import pytest
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from real_accelerator import has_real_cuda
+
 pytest.importorskip("torchao")
 try:
     from torchao.prototype.mx_formats import NVFP4DynamicActivationNVFP4WeightConfig
@@ -239,7 +241,7 @@ class _swap_future:
         torch.__future__.set_swap_module_params_on_conversion(self.old)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph capture needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph capture needs a GPU")
 @torch.no_grad()
 def test_not_cached_during_cuda_graph_capture():
     p = torch.nn.Parameter(torch.randn(E, 16, 32, device = "cuda"))
@@ -307,6 +309,12 @@ def test_not_cached_inside_optimizer_step():
 
 def test_fake_cuda_weight_needs_no_gpu():
     from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    # A CPU-only torch aborts the whole worker (std::terminate, not an exception) on abs / amax of a fake CUDA
+    # tensor: probe with an op that raises instead, and skip there.
+    require_fake_cuda_ops(FakeTensorMode())
     with FakeTensorMode():
         p = torch.nn.Parameter(torch.empty(E, 16, 32, device = "cuda"))
         out = cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
@@ -363,7 +371,7 @@ def test_not_cached_after_a_nested_step_returns():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph replay needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
     reason = "torch without CUDA graph replay hooks",
@@ -447,14 +455,29 @@ def test_not_cached_with_a_process_group(monkeypatch):
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
 
 
-def test_fullgraph_compiled_optimizer_step_still_invalidates():
+def test_fullgraph_compiled_optimizer_step_still_invalidates(monkeypatch):
+    import collections
+
     import torch._dynamo.utils as dynamo_utils
+    import torch.optim.optimizer as optim_mod
 
     torch._dynamo.reset()
     amax = fused.nvfp4_expert_amax
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
     with torch.no_grad():
         cache.cached_weight_amax(p, amax)  # installs the global step hooks
+    # Only this cache's global step hooks: other step counters installed on import (DoRA norm cache,
+    # LoRA cast cache) bump an int each step, which torch < 2.11 guards on, recompiling every step.
+    own = {
+        "_global_optimizer_pre_hooks": cache._on_optimizer_step_pre,
+        "_global_optimizer_post_hooks": cache._on_optimizer_step,
+    }
+    for name, hook in own.items():
+        kept = collections.OrderedDict(
+            (k, h) for k, h in getattr(optim_mod, name).items() if h is hook
+        )
+        assert len(kept) == 1, (name, kept)
+        monkeypatch.setattr(optim_mod, name, kept)
 
     class Plain(torch.optim.Optimizer):
         def __init__(self, params):

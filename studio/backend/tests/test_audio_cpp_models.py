@@ -697,6 +697,7 @@ _CLONE_TABLE = {
     "moss_tts_nano": ("tts", True, "unused"),
     "irodori_tts": ("tts", True, "unused"),
     "pocket_tts": ("tts", True, "unused"),
+    "vibevoice": ("tts", True, "unused"),
 }
 
 

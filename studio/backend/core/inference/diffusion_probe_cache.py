@@ -334,7 +334,11 @@ def _env_switches(rocm: bool = False) -> dict[str, str]:
 
 
 # Each picks the attention kernel an MPS race measured.
-_MPS_ENV = ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "UNSLOTH_MPS_ATTENTION_GUARD")
+_MPS_ENV = (
+    "PYTORCH_MPS_DISABLE_PREFILL_ATTENTION",
+    "UNSLOTH_MPS_ATTENTION_GUARD",
+    "UNSLOTH_MPS_MATMUL_ATTENTION",
+)
 
 
 def _mps_fingerprint() -> Optional[dict[str, Any]]:

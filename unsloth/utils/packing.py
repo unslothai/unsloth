@@ -20,6 +20,7 @@ import types
 import logging
 import os
 import sys
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from functools import lru_cache, wraps
@@ -240,6 +241,8 @@ def _packed_row_tokens(model, trainer) -> Optional[int]:
 
 def _enable_hf_packed_attention(model = None, trainer = None) -> None:
     # packed rows on the transformers modeling path run varlen instead of SDPA over a dense mask.
+    if model is not None:
+        _install_packed_mask_position_ids(model)
     try:
         from .hf_packed_attention import enable_hf_packed_attention
 
@@ -359,6 +362,7 @@ def enable_sample_packing(
     _enable_hf_packed_attention(model, trainer)
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
     _install_packed_router_aux_mask(model)
+    _install_packed_mask_position_ids(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -402,6 +406,7 @@ def enable_padding_free_metadata(model, trainer):
     # Before the already-wrapped return: a reused collator's new trainer still needs scoping.
     _scope_flash_attention_impl(model, trainer)
     _install_packed_router_aux_mask(model)
+    _install_packed_mask_position_ids(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -705,6 +710,10 @@ def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
                     per_document = packs_rows_per_document(model)
                 if not per_document:
                     return name
+    if instance:
+        legacy = legacy_causal_mask_blocker(model)
+        if legacy is not None:
+            return legacy
     for model_type in model_types or ():
         if model_type in _PACKING_BOUNDARY_BLIND_MODEL_TYPES:
             return model_type
@@ -1382,6 +1391,293 @@ def _install_packed_mask_positions(namespace, varlen_getter) -> None:
 
         build._unsloth_packed_positions = True
         namespace[name] = build
+
+
+_LEGACY_CAUSAL_MASK_BUILDERS = (
+    "_prepare_4d_causal_attention_mask(",
+    "_prepare_4d_causal_attention_mask_for_sdpa(",
+)
+# Per thread: nn.DataParallel replicas run their forwards concurrently.
+_MASK_POSITION_IDS = threading.local()
+
+
+def _mask_position_stack() -> list:
+    # Via sys.modules: a builder wrapped by a re-executed copy of this file must still see the live hooks.
+    local = getattr(sys.modules.get(__name__), "_MASK_POSITION_IDS", _MASK_POSITION_IDS)
+    stack = getattr(local, "stack", None)
+    if stack is None:
+        stack = local.stack = []
+    return stack
+
+
+_BLIND_MASK_CALLS: dict = {}
+_LEGACY_MASK_FORWARDS: dict = {}
+
+
+def _forward_function(cls):
+    forward = getattr(cls, "forward", None)
+    try:
+        return inspect.unwrap(forward) if callable(forward) else None
+    except ValueError:
+        return forward
+
+
+def _forward_tree(fn):
+    import ast
+    import textwrap
+    try:
+        return ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    except (OSError, TypeError, SyntaxError, IndentationError):
+        return None
+
+
+def _calls_without_position_ids(tree) -> set:
+    import ast
+
+    def names_position_ids(node) -> bool:
+        if isinstance(node, ast.Dict):
+            return any(isinstance(k, ast.Constant) and k.value == "position_ids" for k in node.keys)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "dict"
+        ):
+            return any(k.arg == "position_ids" for k in node.keywords)
+        return False
+
+    def carries(node) -> bool:
+        if names_position_ids(node):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in with_positions
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "copy":
+                return carries(node.func.value)
+            if isinstance(node.func, ast.Name) and node.func.id == "dict":
+                return any(carries(a) for a in node.args)
+        if isinstance(node, ast.Dict):
+            return any(k is None and carries(v) for k, v in zip(node.keys, node.values))
+        return False
+
+    with_positions = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "position_ids"
+                ):
+                    with_positions.add(target.value.id)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "update"
+            and isinstance(node.func.value, ast.Name)
+            and (
+                any(k.arg == "position_ids" for k in node.keywords)
+                or any(names_position_ids(a) for a in node.args)
+            )
+        ):
+            with_positions.add(node.func.value.id)
+    assigns = [n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))]
+    for _ in range(3):
+        for node in assigns:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and node.value is not None and carries(node.value):
+                    with_positions.add(target.id)
+    blind = set()
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _MASK_BUILDERS
+        ):
+            continue
+        if any(k.arg == "position_ids" for k in node.keywords):
+            continue
+        # Every builder takes config, embeddings, mask and cache first: more positionals may hold position_ids.
+        if len(node.args) > 4 or any(isinstance(a, ast.Starred) for a in node.args):
+            continue
+        spread = [k.value for k in node.keywords if k.arg is None]
+        if any(
+            not isinstance(s, ast.Name)
+            and not isinstance(s, ast.Dict)
+            and not isinstance(s, ast.Call)
+            for s in spread
+        ):
+            continue
+        if any(carries(s) for s in spread):
+            continue
+        blind.add(node.func.id)
+    return blind
+
+
+def _blind_mask_builder_calls(cls) -> tuple:
+    fn = _forward_function(cls)
+    if fn is None:
+        return ()
+    cached = _BLIND_MASK_CALLS.get(fn)
+    if cached is not None:
+        return cached
+    found = ()
+    namespace = getattr(fn, "__globals__", None)
+    if isinstance(namespace, dict) and any(callable(namespace.get(n)) for n in _MASK_BUILDERS):
+        tree = _forward_tree(fn)
+        if tree is not None:
+            found = tuple(
+                sorted(n for n in _calls_without_position_ids(tree) if callable(namespace.get(n)))
+            )
+    _BLIND_MASK_CALLS[fn] = found
+    return found
+
+
+def legacy_causal_mask_blocker(model) -> Optional[str]:
+    """Name of a class whose forward builds its causal mask without position_ids (packed rows leak under SDPA/eager)."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return None
+    config = getattr(model, "config", None)
+    impl = str(getattr(config, "_attn_implementation", None) or "")
+    if "flash" in impl:
+        return None
+    seen = set()
+    for module in modules():
+        cls = type(module)
+        if cls in seen:
+            continue
+        seen.add(cls)
+        if _legacy_causal_mask_forward(cls):
+            return cls.__name__
+    return None
+
+
+def _legacy_causal_mask_forward(cls) -> bool:
+    fn = _forward_function(cls)
+    # Unsloth's own fast forwards build per-document masks themselves.
+    if fn is None or str(getattr(fn, "__module__", "")).startswith("unsloth."):
+        return False
+    key = (cls, fn)
+    cached = _LEGACY_MASK_FORWARDS.get(key)
+    if cached is not None:
+        return cached
+    try:
+        source = inspect.getsource(fn)
+    except (OSError, TypeError):
+        source = ""
+    legacy = any(name in source for name in _LEGACY_CAUSAL_MASK_BUILDERS)
+    builder = getattr(cls, "_update_causal_mask", None)
+    if not legacy and callable(builder) and "_update_causal_mask(" in source:
+        try:
+            legacy = "position_ids" not in inspect.signature(builder).parameters
+        except (TypeError, ValueError):
+            legacy = True
+    _LEGACY_MASK_FORWARDS[key] = legacy
+    return legacy
+
+
+def _push_mask_position_ids(module, args, kwargs):
+    position_ids = kwargs.get("position_ids")
+    if position_ids is None:
+        index = getattr(module, "_unsloth_position_ids_index", None)
+        if index is not None and len(args) > index:
+            position_ids = args[index]
+    mask_index = getattr(module, "_unsloth_attention_mask_index", None)
+    unmasked = kwargs.get("attention_mask") is None and (
+        mask_index is None or len(args) <= mask_index
+    )
+    _mask_position_stack().append((position_ids, unmasked))
+
+
+def _pop_mask_position_ids(module, args, kwargs, output):
+    stack = _mask_position_stack()
+    if stack:
+        stack.pop()
+
+
+def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
+    fn = namespace.get(name)
+    if not callable(fn) or getattr(fn, "_unsloth_forward_position_ids", False):
+        return
+    try:
+        params = list(inspect.signature(fn).parameters)
+        position_index = params.index("position_ids")
+    except (TypeError, ValueError):
+        return
+
+    @wraps(fn)
+    def build(
+        *args,
+        _fn = fn,
+        **kwargs,
+    ):
+        stack = _mask_position_stack()
+        position_ids, unmasked = stack[-1] if stack else (None, False)
+        if (
+            position_ids is not None
+            and kwargs.get("position_ids") is None
+            and len(args) <= position_index
+        ):
+            kwargs["position_ids"] = position_ids
+            # BioGPT makes a missing mask all-ones, hiding packed documents: keep it None.
+            mask = kwargs.get("attention_mask")
+            if (
+                unmasked
+                and isinstance(mask, torch.Tensor)
+                and mask.dim() == 2
+                and kwargs.get("past_key_values") is None
+                and bool(mask.all())
+            ):
+                kwargs["attention_mask"] = None
+        return _fn(*args, **kwargs)
+
+    build._unsloth_forward_position_ids = True
+    namespace[name] = build
+
+
+def install_packed_mask_position_ids(model) -> int:
+    """Pass a forward's position_ids to the mask builders it calls without them; idempotent, returns hooked count."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return 0
+    hooked = 0
+    for module in modules():
+        if getattr(module, "_unsloth_mask_position_ids_hooked", False):
+            hooked += 1
+            continue
+        names = _blind_mask_builder_calls(type(module))
+        if not names:
+            continue
+        fn = _forward_function(type(module))
+        try:
+            params = list(inspect.signature(fn).parameters)
+            index = params.index("position_ids") - 1 if params and params[0] == "self" else None
+        except (TypeError, ValueError):
+            index = None
+        if index is None or index < 0:
+            continue
+        for name in names:
+            _wrap_mask_builder_with_forward_positions(fn.__globals__, name)
+        module._unsloth_position_ids_index = index
+        offset = 1 if params and params[0] == "self" else 0
+        module._unsloth_attention_mask_index = (
+            params.index("attention_mask") - offset if "attention_mask" in params else None
+        )
+        module.register_forward_pre_hook(_push_mask_position_ids, with_kwargs = True)
+        module.register_forward_hook(_pop_mask_position_ids, with_kwargs = True, always_call = True)
+        module._unsloth_mask_position_ids_hooked = True
+        hooked += 1
+    return hooked
+
+
+def _install_packed_mask_position_ids(model) -> None:
+    try:
+        install_packed_mask_position_ids(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed mask position_ids not installed ({exc})")
 
 
 def _wrap_qkv_conv_forward(conv, owner) -> None:

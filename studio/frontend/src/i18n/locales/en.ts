@@ -709,7 +709,7 @@ export const en = {
     title: "More engines",
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
-    strataFullInstall: "Strata requires the full install of Unsloth Studio.",
+    strataFullInstall: "Strata requires the full install of Unsloth.",
     useLlamaCpp: "Use llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
@@ -1208,6 +1208,33 @@ export const en = {
       title: "Page not found",
       description: "{path} does not exist.",
       backToChat: "Back to chat",
+    },
+    sleep: {
+      sleep: "Sleep",
+      inHour: "In 1 hour",
+      inThreeHours: "In 3 hours",
+      thisEvening: "This evening",
+      tomorrow: "Tomorrow",
+      nextWeek: "Next week",
+      whenFinished: "When this chat finishes",
+      custom: "Custom…",
+      sleeping: "Sleeping",
+      sleepingCount: "Sleeping, {count}",
+      wake: "Wake",
+      wakeChat: "Wake {title}",
+      untilFinished: "Until it finishes",
+      toastUntil: "Sleeping until {time}",
+      toastUntilFinished: "Sleeping until this chat finishes",
+      undo: "Undo",
+      failedToSleep: "Could not put the chat to sleep",
+      failedToWake: "Could not wake the chat",
+      dialogTitle: "Sleep until",
+      // {date} is like "Tue, Dec 8" and {time} like "9:00 AM".
+      dialogTitleAt: "Sleep until {date} at {time}",
+      dialogNoTimeLeft: "No time left today. Pick a later day.",
+      dialogTime: "Time",
+      confirm: "Sleep",
+      cancel: "Cancel",
     },
     selection: {
       pinProjects: "Pin projects",
@@ -2639,6 +2666,8 @@ export const en = {
           "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
         recommendedDriver:
           "PyTorch {torch} is older than the managed {managedTorch} that RTX 50-series GPUs are supported on, but this GPU driver does not support CUDA 13. Update the GPU driver first, then repair the installation.",
+        recommendedMpsTorch:
+          "Repair recommended: this Mac has PyTorch {torch}, which has no fused Apple GPU attention kernel. Repair upgrades it to {managedTorch}, which makes image and video attention much faster.",
       },
       resetPreferences: {
         sectionTitle: "Danger zone",
@@ -4371,6 +4400,14 @@ export const en = {
         repoCheckoutFallback:
           "If you still have the repo checkout, run the local installer from it:",
         restartAfterUpdate: "Restart Unsloth after updating.",
+        dockerInstallDetected:
+          "Docker install detected. Run these commands on the host, not inside the container.",
+        dockerUpdateInPlace:
+          "Update in place, with <container> replaced by the container's name or ID. Unsloth restarts by itself, and the update lasts until the container is removed:",
+        dockerUpdateCommand: "Docker update command",
+        dockerPullThenRecreate:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
+        dockerPullCommand: "docker pull command",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",
