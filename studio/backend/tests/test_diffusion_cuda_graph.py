@@ -3143,3 +3143,16 @@ def test_a_size_one_warmup_oom_that_poisons_keeps_its_traceback(stub_torch, monk
     handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
     assert handle.poisoned is True
     assert "statics_oom" in handle.capture_error["traceback"]
+
+
+def test_a_size_one_oom_never_reclaims_another_cards_batched_graphs(stub_torch):
+    """Graph pools are per card: a wrapper on another card keeps its batched graphs, nothing is reclaimed here."""
+    a, b = _armed(), _armed()
+    for h in (a, b):
+        h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        b(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    a._unsloth_capture_device, b._unsloth_capture_device = 0, 1
+    assert cg.reclaim_batch_pool("test", device = 0) == 0
+    assert b._batched and not getattr(b, "_batched_off", None)
+    assert cg.reclaim_batch_pool("test", device = 1) == 1 and not b._batched

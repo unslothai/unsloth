@@ -1088,7 +1088,11 @@ def reclaim_batch_pool(reason: Optional[str] = None, device: Optional[int] = Non
             ]
             if not keys:
                 continue
-            gone = [getattr(wrapper.cache.pop(k), "pool_token", None) for k in keys]
+            gone = [
+                getattr(wrapper.cache.pop(k, None), "pool_token", None)
+                for k in keys
+                if k in wrapper.cache
+            ]
             for k in keys:
                 batched.pop(k, None)
                 getattr(wrapper, "_batched_canvas", {}).pop(k, None)
@@ -2052,10 +2056,10 @@ class GraphedForward:
         retries once). Never twice per load: the reclaim turns batched graphs off, so the pool stays empty."""
         if self.placement is not None:
             return False
-        gone = reclaim_batch_pool(
-            "out of memory on a single-user call",
-            device = getattr(self, "_unsloth_capture_device", None),
-        )
+        device = getattr(self, "_unsloth_capture_device", None)
+        if device is None:
+            device = capture_device()  # before this wrapper's first capture: the card it runs on
+        gone = reclaim_batch_pool("out of memory on a single-user call", device = device)
         if not gone:
             return False
         # A sibling's batched graph went: this wrapper records none either, so the pool stays empty.
