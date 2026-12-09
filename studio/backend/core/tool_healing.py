@@ -1140,7 +1140,6 @@ def parse_tool_calls_from_text(
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
 
-    # Closers-minus-openers balance: a value open at pos still closes only if the balance later exceeds its level at pos.
     param_events: list = []
     param_balance: list = []
     param_suffix_max: list = []
@@ -1164,7 +1163,6 @@ def parse_tool_calls_from_text(
         i, level = _param_level(pos)
         return i < len(param_events) and param_suffix_max[i] > level
 
-    # A tag below the function's own balance sits in a value nested tags closed (an example call), so it is data.
     def _literal(pos: int, floor: int) -> bool:
         return (inside(pos) or _param_level(pos)[1] < floor) and _value_closes_later(pos)
 
@@ -1178,7 +1176,6 @@ def parse_tool_calls_from_text(
     for fm in _TC_FUNC_START_RE.finditer(content):
         if (
             inside(fm.start())
-            # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
             or in_tag_mention(mention_spans, fm.start())
             or _in_think(fm.start())
             or _in_blocked(fm.start())
@@ -1232,7 +1229,6 @@ def parse_tool_calls_from_text(
         ]
         if len(outer) < len(param_starts):
             outer_at = {pm.start() for pm in outer}
-            # Each newline search stops at the previous opener, keeping the pass linear.
             inner_count = [0] * len(outer)
             line_start = [False] * len(outer)
             vidx = -1
