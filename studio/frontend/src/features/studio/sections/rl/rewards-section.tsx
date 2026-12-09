@@ -741,6 +741,8 @@ export function RewardsSection(): ReactElement {
             library={library}
             completion={completion}
             referenceFor={referenceFor}
+            row={previewRow}
+            mapping={mapping}
             onClose={() => setEditor(null)}
             onSaved={(record) => {
               refreshLibrary();
