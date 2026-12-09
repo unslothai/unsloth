@@ -628,3 +628,20 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
     assert lane._generate_impl(prompt = "after", seed = 2)["images"] == ["img:after:2"]
     server.stop()
     assert not server.is_alive()
+
+
+def test_the_replica_process_is_forked_from_the_process_lifetime_thread(monkeypatch):
+    """PR_SET_PDEATHSIG fires when the forking thread exits; the pool starts a replica on a short-lived thread, so a
+    replica forked there died right after its load (seen on 2x RTX 4060 Ti, Dec 9)."""
+    cr = _cr()
+    import utils.process_lifetime as pl
+
+    used: list = []
+    monkeypatch.setattr(
+        pl,
+        "spawn_on_lifetime_thread",
+        lambda spawn: used.append(spawn) or (_ for _ in ()).throw(RuntimeError("spawned")),
+    )
+    with pytest.raises(RuntimeError, match = "spawned"):
+        cr.ReplicaProcess(1).start({}, lambda: False)
+    assert len(used) == 1

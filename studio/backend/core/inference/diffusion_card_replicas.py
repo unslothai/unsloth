@@ -420,18 +420,26 @@ class ReplicaProcess:
         key = secrets.token_bytes(32)
         listener = Listener(("127.0.0.1", 0), authkey = key)
         try:
-            popen_kwargs: dict[str, Any] = {}
+            env = self._env(listener.address, key)
             try:
-                from utils.process_lifetime import child_popen_kwargs
+                from utils.process_lifetime import child_popen_kwargs, spawn_on_lifetime_thread
                 popen_kwargs = child_popen_kwargs()
             except Exception:  # noqa: BLE001
-                popen_kwargs = {}
-            self.process = subprocess.Popen(
-                [sys.executable, "-m", "core.inference.diffusion_replica_worker"],
-                env = self._env(listener.address, key),
-                cwd = str(backend_dir()),
-                stdin = subprocess.DEVNULL,
-                **popen_kwargs,
+                popen_kwargs, spawn_on_lifetime_thread = {}, None
+
+            def _spawn() -> subprocess.Popen:
+                return subprocess.Popen(
+                    [sys.executable, "-m", "core.inference.diffusion_replica_worker"],
+                    env = env,
+                    cwd = str(backend_dir()),
+                    stdin = subprocess.DEVNULL,
+                    **popen_kwargs,
+                )
+
+            # PDEATHSIG fires when the forking thread exits, and the pool starts a replica on a short-lived thread:
+            # fork from the process-lifetime spawner, or the replica dies as soon as it is ready.
+            self.process = (
+                spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
             )
             try:
                 from utils.process_lifetime import adopt_pid
