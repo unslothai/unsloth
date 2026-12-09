@@ -96,12 +96,16 @@ def _unpack_tile3(
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
     HAS_G: tl.constexpr,  # act-order g_idx present
+    IDX64: tl.constexpr,  # an element offset can pass 2**31: address rows in int64
 ):
     # fp32 decode of W[rn, words rkp] as [BLOCK_N, BLOCK_KP, PF] (column = word * PF + j).
     MASK: tl.constexpr = (1 << BITS) - 1
     n_ok = rn < N
     kp_ok = rkp < KP
-    rn64 = rn.to(tl.int64)  # int64 row offsets: rn * stride must not wrap in int32
+    if IDX64:
+        rn64 = rn.to(tl.int64)
+    else:
+        rn64 = rn
     words = tl.load(
         P + rn64[:, None] * stride_pn + rkp[None, :],
         mask = n_ok[:, None] & kp_ok[None, :],
@@ -161,10 +165,11 @@ def _unpack_tile(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
+    IDX64: tl.constexpr,  # int64 row offsets
 ):
     w = _unpack_tile3(
         P, S, Z, G, rn, rkp, N, K, KP, stride_pn, stride_sn, stride_zn,
-        BITS, PF, GROUP, HAS_Z, HAS_G,
+        BITS, PF, GROUP, HAS_Z, HAS_G, IDX64,
     )  # fmt: skip
     return tl.reshape(w, (BLOCK_N, BLOCK_KP * PF))
 
@@ -190,6 +195,7 @@ def _dequant_kernel(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
+    IDX64: tl.constexpr,  # int64 row offsets
 ):
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -198,11 +204,13 @@ def _dequant_kernel(
     rk = pid_k * (BLOCK_KP * PF) + tl.arange(0, BLOCK_KP * PF)
     w = _unpack_tile(
         P, S, Z, G, rn, rkp, rk, N, K, KP, stride_pn, stride_sn, stride_zn,
-        BITS, PF, GROUP, HAS_Z, HAS_G, BLOCK_N, BLOCK_KP,
+        BITS, PF, GROUP, HAS_Z, HAS_G, BLOCK_N, BLOCK_KP, IDX64,
     )  # fmt: skip
+    if IDX64:
+        rn = rn.to(tl.int64)
     # compressed-tensors multiplies in the scale dtype, then casts: round the same way twice.
     tl.store(
-        Out + rn.to(tl.int64)[:, None] * stride_on + rk[None, :],
+        Out + rn[:, None] * stride_on + rk[None, :],
         w.to(S.dtype.element_ty).to(Out.dtype.element_ty),
         mask = (rn < N)[:, None] & (rk < K)[None, :],
     )
@@ -233,6 +241,7 @@ def _gemv_kernel(
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
     SPLIT_K: tl.constexpr,  # split-K factor
+    IDX64: tl.constexpr,  # int64 row offsets
 ):
     # Decode: one activation row per program axis 2 (M tiny), CUDA-core reduction.
     pid_n = tl.program_id(0)
@@ -248,7 +257,7 @@ def _gemv_kernel(
         x = tl.load(X + m * stride_xm + k2, mask = k2 < K, other = 0.0).to(tl.float32)
         w = _unpack_tile3(
             P, S, Z, G, rn, rkp, N, K, KP, stride_pn, stride_sn, stride_zn,
-            BITS, PF, GROUP, HAS_Z, HAS_G,
+            BITS, PF, GROUP, HAS_Z, HAS_G, IDX64,
         )  # fmt: skip
         acc += tl.sum(tl.sum(w * x[None, :, :], axis = 2), axis = 1)
     ptrs = Y + m * stride_ym + rn
@@ -256,6 +265,11 @@ def _gemv_kernel(
         tl.store(ptrs, acc.to(Y.dtype.element_ty), mask = rn < N)
     else:
         tl.atomic_add(ptrs, acc, mask = rn < N, sem = "relaxed")
+
+
+def _needs_i64(*tensors):
+    # Bound on the largest element offset; only past int32 do the kernels pay for int64 addressing.
+    return any(sum(n * abs(s) for n, s in zip(t.shape, t.stride())) >= 2**31 for t in tensors)
 
 
 def _launch_args(packed, qs):
@@ -287,7 +301,14 @@ def _make_launch_args(packed, qs, store):
         (packed, scale, Z, G),
         (N, K, packed.shape[1]),
         (packed.stride(0), scale.stride(0), Z.stride(0) if zp is not None else 0),
-        dict(BITS = bits, PF = pf, GROUP = group, HAS_Z = zp is not None, HAS_G = g_idx is not None),
+        dict(
+            BITS = bits,
+            PF = pf,
+            GROUP = group,
+            HAS_Z = zp is not None,
+            HAS_G = g_idx is not None,
+            IDX64 = _needs_i64(packed, scale, Z),
+        ),
     )
     return args
 
@@ -351,6 +372,11 @@ def int4_dequantize(
     )
     if out is None:
         out = torch.empty((N, K), dtype = dtype, device = packed.device)
+        big = N * K >= 2**31
+    else:
+        big = _needs_i64(out)
+    if big and not meta["IDX64"]:
+        meta = {**meta, "IDX64": True}
     BLOCK_N, BLOCK_KP = 16, max(1, 512 // meta["PF"])
     grid = (triton.cdiv(N, BLOCK_N), triton.cdiv(KP, BLOCK_KP), 1)
     args = (P, S, Z, G, out, N, K, KP, sp, ss, sz, out.stride(0))
@@ -359,7 +385,14 @@ def int4_dequantize(
             *args, BLOCK_N = BLOCK_N, BLOCK_KP = BLOCK_KP, num_warps = 4, **meta, enable_fp_fusion = True
         )
         return out
-    key = (packed.device.index, "dq", out.dtype, out.data_ptr() % 16 == 0, out.stride(0) % 16 == 0)
+    key = (
+        packed.device.index,
+        "dq",
+        out.dtype,
+        out.data_ptr() % 16 == 0,
+        out.stride(0) % 16 == 0,
+        meta["IDX64"],
+    )
     launchers = qs._launchers
     if launchers is None:
         launchers = qs._launchers = {}
@@ -576,6 +609,7 @@ def _dequant_repacked_kernel(
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
     RAW: tl.constexpr,  # store raw int codes
+    IDX64: tl.constexpr,  # int64 row offsets
 ):
     # One program: tile row tn, R tiles along K, written as [TN, R * TK] contiguous rows.
     pid = tl.program_id(0)
@@ -586,6 +620,8 @@ def _dequant_repacked_kernel(
         tile = (tk0 + r) * NT_N + tn
     else:
         tile = tn * NT_K + tk0 + r
+    if IDX64:
+        tile = tile.to(tl.int64)
     words = tl.load(P + tile[:, None] * 128 + tl.arange(0, 128)[None, :])
     q = (words[:, :, None] >> (tl.arange(0, 8) * 4)[None, None, :]) & 15
     # The tile's nibble-index bits, grouped by where they land (_LAYOUTS), permuted into row-major [TN, R * TK].
@@ -595,15 +631,19 @@ def _dequant_repacked_kernel(
         q = tl.permute(tl.reshape(q, (R, 8, 4, 4, 2, 4)), (1, 0, 3, 5, 2, 4))
     q = tl.reshape(q, (TN, R * TK))
     n = tn * TN + tl.arange(0, TN)
-    offs = n.to(tl.int64)[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
+    if IDX64:
+        n64 = n.to(tl.int64)
+    else:
+        n64 = n
+    offs = n64[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
     if RAW:
         tl.store(Out + offs, q.to(tl.int8))
     else:
         NG: tl.constexpr = (R * TK) // GROUP
         g = (tk0 * TK) // GROUP + tl.arange(0, NG)
-        s = tl.load(S + n.to(tl.int64)[:, None] * stride_sn + g[None, :]).to(tl.float32)
+        s = tl.load(S + n64[:, None] * stride_sn + g[None, :]).to(tl.float32)
         if HAS_Z:
-            zw = tl.load(Z + (n.to(tl.int64) // 8)[:, None] * stride_zn + g[None, :])
+            zw = tl.load(Z + (n64 // 8)[:, None] * stride_zn + g[None, :])
             z = _as_float((zw >> ((n % 8) * 4)[:, None]) & 15)
         else:
             z = tl.full((TN, NG), 8.0, tl.float32)
@@ -631,12 +671,13 @@ def _dequant_repacked(
     if out is None:
         out = torch.empty((N, K), dtype = torch.int8 if raw else dtype, device = words.device)
     zp = qs.zero_point
+    Z = qs.scale if zp is None else zp
     with _on_device(words.device):
         _dequant_repacked_kernel[(NT_N * (NT_K // R),)](
-            words, qs.scale, qs.scale if zp is None else zp, out, NT_N, NT_K, qs.scale.stride(0),
+            words, qs.scale, Z, out, NT_N, NT_K, qs.scale.stride(0),
             0 if zp is None else zp.stride(0), out.stride(0), MARLIN = qs.layout == "marlin", TN = TN, TK = TK,
-            R = R, GROUP = group, HAS_Z = zp is not None, RAW = raw, num_warps = 4,
-            enable_fp_fusion = True,
+            R = R, GROUP = group, HAS_Z = zp is not None, RAW = raw,
+            IDX64 = _needs_i64(words, qs.scale, Z, out), num_warps = 4, enable_fp_fusion = True,
         )  # fmt: skip
     return out
 
