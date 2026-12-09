@@ -6,7 +6,6 @@ import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons"
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
-  type ComponentProps,
   type ReactNode,
   useCallback,
   useEffect,
@@ -17,6 +16,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -67,8 +68,10 @@ import {
   browserTimeZone,
   clockFace,
   defaultScheduleForm,
+  formatDay,
   formFromSchedule,
   intervalUnitName,
+  localDateKey,
   rezoneForm,
   zoneDateKey,
   sameSchedule,
@@ -221,22 +224,63 @@ function ClockPicker({
   );
 }
 
-function DateField({ className, ...props }: ComponentProps<typeof Input>) {
+function keyDay(key: string): Date {
+  const [year, month, day] = key.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function DateField({
+  id,
+  label,
+  value,
+  min,
+  onChange,
+  disabled,
+  className,
+}: {
+  id?: string;
+  label: string;
+  value: string;
+  min?: string;
+  onChange: (day: string) => void;
+  disabled: boolean;
+  className?: string;
+}) {
+  const locale = useLocale();
+  const [open, setOpen] = useState(false);
+  const day = keyDay(value);
+  const first = min ? keyDay(min) : undefined;
+  const text = formatDay(value, locale);
   return (
-    <Input
-      type="date"
-      min="1970-01-01"
-      max="2999-12-31"
-      onClick={(event) => {
-        try {
-          event.currentTarget.showPicker();
-        } catch {
-          // Typing the date still works.
-        }
-      }}
-      className={cn(BARE_INPUT, "cursor-pointer [&::-webkit-calendar-picker-indicator]:hidden", className)}
-      {...props}
-    />
+    <Popover open={open} onOpenChange={setOpen} modal={true}>
+      <PopoverTrigger asChild={true}>
+        <button
+          id={id}
+          type="button"
+          aria-label={`${label}, ${text}`}
+          disabled={disabled}
+          className={cn(BARE_SELECT, "flex cursor-pointer items-center disabled:cursor-not-allowed", className)}
+        >
+          {text}
+          <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={4} className="w-auto rounded-lg p-2">
+        <Calendar
+          mode="single"
+          required={true}
+          selected={day}
+          defaultMonth={day}
+          startMonth={first}
+          showOutsideDays={false}
+          disabled={first && { before: first }}
+          onSelect={(picked) => {
+            onChange(localDateKey(picked));
+            setOpen(false);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -715,8 +759,9 @@ export function TaskDialog({
               <DateField
                 id={`${ids}-date`}
                 value={form.date}
+                label={t("scheduledTasks.form.date")}
                 min={zoneDateKey(now, timezone)}
-                onChange={(event) => patchForm({ date: event.target.value })}
+                onChange={(date) => patchForm({ date })}
                 disabled={busy}
               />
             </Row>
@@ -772,8 +817,9 @@ export function TaskDialog({
             <Row id={`${ids}-start`} label={t("scheduledTasks.form.starts")} hint={t("scheduledTasks.form.startsHint")}>
               <DateField
                 id={`${ids}-start`}
+                label={t("scheduledTasks.form.starts")}
                 value={form.start}
-                onChange={(event) => patchForm({ start: event.target.value })}
+                onChange={(start) => patchForm({ start })}
                 disabled={busy}
               />
             </Row>
@@ -893,10 +939,10 @@ export function TaskDialog({
                   <span className="flex items-center">
                     {form.until !== "" && (
                       <DateField
-                        aria-label={t("scheduledTasks.form.endsOn")}
+                        label={t("scheduledTasks.form.endsOn")}
                         value={form.until}
                         min={zoneDateKey(now, timezone)}
-                        onChange={(event) => patchForm({ until: event.target.value })}
+                        onChange={(until) => patchForm({ until })}
                         disabled={busy}
                         className="mr-0"
                       />

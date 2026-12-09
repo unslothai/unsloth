@@ -34,7 +34,9 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       DialogHeader: box,
       DialogTitle: box,
     },
+    "@/components/ui/calendar": { Calendar: none },
     "@/components/ui/input": { Input: none },
+    "@/components/ui/popover": { Popover: box, PopoverContent: box, PopoverTrigger: box },
     "@/components/ui/select": {
       Select: box,
       SelectContent: box,

@@ -334,9 +334,10 @@ export function clockFace(locale: string): { twelve: boolean; periodFirst: boole
   return { twelve: at("dayPeriod") >= 0, periodFirst: at("dayPeriod") >= 0 && at("dayPeriod") < at("hour"), periods: [word(parts(11)), word(parts(13))] };
 }
 
-function formatDay(day: string, locale: string): string {
+export function formatDay(day: string, locale: string): string {
   const [year, month, date] = day.split("-").map(Number);
-  return dateFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(Date.UTC(year, month - 1, date));
+  // Gregorian like the date picker, even where a locale defaults otherwise (Thai, Persian).
+  return dateFormat(locale, { dateStyle: "medium", timeZone: "UTC", calendar: "gregory" }).format(Date.UTC(year, month - 1, date));
 }
 
 /** A time zone as briefly as the locale names it ("PT", "MEZ"), else its offset at `at` ("GMT+3"). */
