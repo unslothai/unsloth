@@ -3705,6 +3705,43 @@ def _strata_split_parts_complete(path: Path) -> bool:
     return False
 
 
+def _strata_requires_ple_table(path: Path) -> bool:
+    """Architectures whose .strata packs require a sibling PLE lookup table to launch (e.g. Qwen4)."""
+    return "qwen4" in path.name.lower()
+
+
+def _strata_local_companions_complete(found_path: Path) -> bool:
+    """Offline fallback companion check when neither remote plan nor download manifest is available."""
+    from hub.utils.gguf_plan import _strata_companion_prefix, _strata_main_prefix
+
+    target_prefix = _strata_main_prefix(found_path.name)
+    has_ple = False
+    try:
+        entries = list(found_path.parent.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        is_ple = _is_ple_table_filename(entry.name)
+        is_side = _is_strata_companion_filename(entry.name)
+        if not (is_ple or is_side):
+            continue
+        cand_prefix = _strata_companion_prefix(entry.name)
+        if target_prefix and cand_prefix not in (target_prefix, ""):
+            continue
+        try:
+            if entry.stat().st_size <= 0:
+                return False
+        except OSError:
+            return False
+        if is_ple:
+            has_ple = True
+    if _strata_requires_ple_table(found_path) and not has_ple:
+        return False
+    return True
+
+
 def _strata_snapshot_expected_files_ready(snap: Path, expected_files) -> bool:
     for ef in expected_files:
         target = snap / ef.path
@@ -3752,6 +3789,10 @@ def _cached_strata_for_load(
     except Exception:
         manifest_expected = None
 
+    # Online verified loads must not reuse an unverified snapshot when neither remote plan nor manifest is available.
+    if verify_sizes and not hf_env_offline() and remote_plan is None and manifest_expected is None:
+        return None
+
     for snap in _iter_hf_cache_snapshots(repo_id):
         found = _find_local_gguf_by_variant(str(snap), variant)
         if not found or not _is_main_strata_filename(found):
@@ -3766,6 +3807,8 @@ def _cached_strata_for_load(
                 continue
             return found
         if not _strata_split_parts_complete(found_path):
+            continue
+        if not _strata_local_companions_complete(found_path):
             continue
         return found
     return None
@@ -5222,7 +5265,16 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                # list_gguf_variants() detects vision & resolves the variant (including mixed GGUF + Strata repos)
+                variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
+                variant = gguf_variant
                 is_strata_remote = _is_strata_filename(gguf_filename)
+                if variant and not is_strata_remote:
+                    matched_strata_variant = _strata_files_for_variant(
+                        (v.filename for v in variants), variant
+                    )
+                    if matched_strata_variant:
+                        is_strata_remote = True
                 # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
                 if not is_strata_remote:
                     audio_cpp_config = cls._from_audio_cpp_identifier(
@@ -5232,10 +5284,6 @@ class ModelConfig:
                         return audio_cpp_config
                 if require_llama_server and not is_strata_remote:
                     _require_llama_server_for_remote_gguf()
-
-                # list_gguf_variants() detects vision & resolves the variant
-                variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
-                variant = gguf_variant
                 verified_file: Optional[str] = None
                 if variant:
                     from core.inference.llama_cpp import (
