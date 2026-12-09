@@ -3360,6 +3360,15 @@ class TestOpenAICompatibilityHelpers:
         assert entry["total_tokens"] == 10
         assert entry["context_usage"] == 0.1
 
+    def test_cmpl_stream_keeps_an_error_frame_that_carries_usage(self):
+        event = b'data: {"error":{"message":"boom"},"choices":[],"usage":{"prompt_tokens":1}}'
+
+        out = _cmpl_stream_event_out(event, include_usage = False)
+
+        assert out is not None
+        assert b'"boom"' in out
+        assert b'"usage"' not in out
+
     def test_developer_message_preserves_existing_system_prompt(self):
         payload = ChatCompletionRequest(
             messages = [

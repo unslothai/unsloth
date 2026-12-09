@@ -62,11 +62,13 @@ function PythonToolImage({
   filename: string;
 }) {
   // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
-  const { ref, state } = useSandboxImage(pythonToolImagePath(sessionId, filename));
+  const path = pythonToolImagePath(sessionId, filename);
+  const { ref, state } = useSandboxImage(path);
 
   return (
     <img
       ref={ref}
+      data-chat-sandbox-path={path}
       src={state.status === "loaded" ? state.url : undefined}
       alt={filename}
       loading="lazy"
@@ -133,6 +135,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     // The script renders outside ToolFallbackContent so it stays visible on reopen, except with
     // tool calls set to collapsed; awaiting approval always shows it. Created files stay outside.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >

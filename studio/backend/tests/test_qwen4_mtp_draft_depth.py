@@ -164,6 +164,7 @@ def _launched_and_priced(
     tmp_path,
     model_id,
     header_names = (),
+    n_ctx = 8192,
     **load_kwargs,
 ):
     """The launched --spec-draft-n-max (last wins) and the MTP reserve the fit was asked to hold back."""
@@ -184,7 +185,7 @@ def _launched_and_priced(
             backend,
             gguf,
             model_identifier = model_id,
-            n_ctx = 8192,
+            n_ctx = n_ctx,
             n_parallel = 4,
             speculative_type = "mtp",
             **load_kwargs,
@@ -201,8 +202,15 @@ Q4 = "org/qwen4-test-gguf"
 FLASH = "org/qwen3.8-flash-next-test-gguf"
 
 
-def _priced_at(tmp_path, model_id, n):
-    depth, charged = _launched_and_priced(tmp_path / f"pin{n}", model_id, spec_draft_n_max = n)
+def _priced_at(
+    tmp_path,
+    model_id,
+    n,
+    n_ctx = 8192,
+):
+    depth, charged = _launched_and_priced(
+        tmp_path / f"pin{n}_{n_ctx}", model_id, n_ctx = n_ctx, spec_draft_n_max = n
+    )
     assert depth == n
     return charged
 
@@ -374,8 +382,6 @@ def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N
 
 
-# The 12-07 MTP head: Qwen4 drafts 3 resident on discrete CUDA / ROCm, read from the head's weights; a spill keeps main's depth.
-
 # blk.40.indexer.k_norm.weight (F32[128]) of unsloth/Qwen4-35B-A3B-GGUF at 252c8a4e (new) and 85a51187 (old).
 _NEW_HEAD_NORM = zlib.decompress(
     base64.b64decode(
@@ -395,7 +401,7 @@ _OLD_HEAD_NORM = zlib.decompress(
         "ir7qtjn4WvzTy/2nWZa+e4SbkQu/nBs9RrRc//kTqB9"
     )
 )
-NEW_N = lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX
+NEW_N = 3
 _NORM = "blk.40.indexer.k_norm.weight"
 
 
@@ -461,6 +467,7 @@ def _draft_on(monkeypatch, family):
 @pytest.fixture(autouse = True)
 def _fresh_head_cache(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_MTP_NEW_HEAD_ENV, raising = False)
+    monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, str(NEW_N))
     # A discrete CUDA card unless a test names another GPU family.
     _draft_on(monkeypatch, "cuda")
     cached = lc._qwen4_mtp_head_sha256
@@ -535,8 +542,34 @@ def test_the_detection_follows_a_rewritten_file(tmp_path):
     assert lc._qwen4_mtp_head_updated(path)
 
 
-def test_the_default_depth_with_the_new_head():
-    assert NEW_N == 3
+def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
+    assert lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX == 2
+    assert lc._QWEN4_NEW_HEAD_SHORT_CTX_MAX == 8192
+    assert lc._QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX == 3
+    for raw in (None, "", "0", "-1", "three", "2.5"):
+        if raw is None:
+            monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
+        else:
+            monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raw)
+        assert lc._qwen4_new_head_draft_n_max() == 2, raw
+        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 2, raw
+        assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2, raw
+        for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 2), (16384, 2), (262144, 2), (0, 2)):
+            got = lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = ctx)
+            assert got == n, (raw, ctx)
+        assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True, planned_ctx = 4096) == 2
+        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = False, planned_ctx = 4096) == 2
+    monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, " 3 ")
+    assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 3
+    monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, "2")
+    assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = 4096) == 2
+    monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, "3")
+    assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = False) == 2
+    assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2
+    assert lc._mtp_default_draft_n_max(True, (FLASH,), new_head = True) == 2
+
+
+def test_the_default_depth_with_the_opted_in_new_head():
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == NEW_N
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = False) == QWEN4_N
     assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == QWEN4_N
@@ -650,6 +683,59 @@ def test_resident_qwen4_launch_and_pricing_follow_the_head(
     assert depth == expected
     assert charged == _priced_at(tmp_path, Q4, expected)
     assert env or seen
+
+
+@pytest.mark.parametrize(
+    "digest,n_ctx,expected",
+    [
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8192, 3),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 4096, 3),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8448, 2),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 32768, 2),
+        (_OLD_SHA, 8192, 2),
+        (_OLD_SHA, 32768, 2),
+    ],
+    ids = ["new_8k", "new_4k", "new_8k_plus", "new_32k", "old_8k", "old_32k"],
+)
+def test_resident_qwen4_default_depth_follows_head_and_planned_context(
+    tmp_path, monkeypatch, capsys, digest, n_ctx, expected
+):
+    monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+    seen = _head_digests(monkeypatch, digest)
+    capsys.readouterr()
+    depth, charged = _launched_and_priced(tmp_path / "default", Q4, n_ctx = n_ctx)
+    assert depth == expected
+    assert charged == _priced_at(tmp_path, Q4, expected, n_ctx = n_ctx)
+    assert charged != _priced_at(tmp_path, Q4, 5 - expected, n_ctx = n_ctx)
+    assert seen
+    out = capsys.readouterr().out
+    announced = f"Qwen4 MTP head is the 12-07 update: drafting {expected} tokens" in out
+    assert announced == (digest == lc._QWEN4_NEW_MTP_HEAD_SHA256), out
+    if announced:
+        assert lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV in out and lc._QWEN4_MTP_NEW_HEAD_ENV in out
+
+
+def test_the_depth_env_overrides_a_short_planned_context(tmp_path, monkeypatch):
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, "2")
+    assert _launched_and_priced(tmp_path / "pin2", Q4, n_ctx = 4096)[0] == 2
+
+
+@pytest.mark.parametrize("gpu_count", [1, 0])
+def test_memory_estimate_prices_two_for_the_new_head_by_default(monkeypatch, gpu_count):
+    monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend, "_effective_gpu_count", classmethod(lambda cls: gpu_count)
+    )
+    config = SimpleNamespace(gguf_dspark_file = None)
+    est = lambda **kw: ri._estimate_draft_n_max(
+        config, "/tmp/m.gguf", requested = None, extras = [], model_names = (Q4,), **kw
+    )
+    assert est(new_head = True) == 2
+    assert est(new_head = True, planned_ctx = 32768) == 2
+    assert est(new_head = True, planned_ctx = 8192) == (3 if gpu_count else 2)
+    assert est(new_head = False, planned_ctx = 8192) == 2
 
 
 def test_flash_next_ignores_the_new_head(tmp_path, monkeypatch):

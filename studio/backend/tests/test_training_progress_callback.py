@@ -437,3 +437,39 @@ def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
         + " Gradient checkpointing keeps 4 of 4 decoder layers' activations in spare VRAM instead of "
         "recomputing them (faster steps).",
     ]
+
+
+def _drive_warmup(callback):
+    """First step ends at 400 s (compile + autotune), then one step every 30 s."""
+    state = SimpleNamespace(global_step = 0, epoch = 0.0, num_input_tokens_seen = 0)
+    control = SimpleNamespace(should_training_stop = False)
+    with patch("time.time", return_value = 0):
+        callback.on_train_begin(None, state, control)
+    for step, now in ((1, 400), (2, 430), (5, 520)):
+        state.global_step = step
+        with patch("time.time", return_value = now):
+            callback.on_log(None, state, control, logs = {"loss": 0.5, "learning_rate": 1e-4})
+
+
+def test_eta_leaves_out_the_first_step_warmup():
+    owner = _make_owner()
+    owner._update_progress(total_steps = 60)
+    owner.training_start_time = 0
+
+    _drive_warmup(owner._create_progress_callback())
+
+    assert owner.training_progress.eta_seconds == pytest.approx(30 * 55)
+
+
+def test_embedding_eta_leaves_out_the_first_step_warmup():
+    event_queue = _FakeQueue()
+    callback = _create_embedding_progress_callback(
+        event_queue,
+        total_steps = 60,
+        training_start_time = 0,
+        should_stop = lambda: False,
+    )
+
+    _drive_warmup(callback)
+
+    assert event_queue.events[-1]["eta_seconds"] == pytest.approx(30 * 55)

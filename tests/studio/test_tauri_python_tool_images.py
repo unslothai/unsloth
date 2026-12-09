@@ -18,7 +18,8 @@ def test_python_tool_images_use_authenticated_blob_urls() -> None:
     source = PYTHON_TOOL_UI.read_text(encoding = "utf-8")
     hook = SANDBOX_IMAGE_HOOK.read_text(encoding = "utf-8")
 
-    assert "useSandboxImage(pythonToolImagePath(sessionId, filename))" in source
+    assert "const path = pythonToolImagePath(sessionId, filename)" in source
+    assert "useSandboxImage(path)" in source
     assert 'import { authFetch } from "@/features/auth";' in hook
     assert "authFetch(url, { signal: controller.signal })" in hook
     assert "new AbortController()" in hook

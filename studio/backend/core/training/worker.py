@@ -70,7 +70,7 @@ from core.training.dataset_bounds import (
 from core.training.resume import (
     _checkpoint_state,
     checked_resume_checkpoint,
-    session_eta_seconds,
+    SessionEta,
 )
 from utils.training_runs import build_default_output_dir_name
 from utils.kernel_install import (
@@ -3031,11 +3031,11 @@ def _start_mlx_stop_poller(stop_queue):
 
 
 def _resolve_mlx_output_dir(config, model_name):
-    from utils.paths import resolve_output_dir, default_run_dir_name
+    from utils.paths import resolve_output_dir
 
     output_dir = config.get("output_dir", "")
     if not output_dir:
-        output_dir = f"{default_run_dir_name(model_name)}_{int(time.time())}"
+        output_dir = build_default_output_dir_name(model_name, config.get("project_name"))
         return str(resolve_output_dir(output_dir))
     if config.get("allow_external_output_dir"):
         output_path = Path(output_dir).expanduser()
@@ -4207,6 +4207,8 @@ def _run_mlx_training(
     if resume_from_checkpoint:
         start_step = _checkpoint_state(Path(resume_from_checkpoint)) or 0
 
+    session_eta = SessionEta()
+
     def _on_step(
         step,
         total,
@@ -4218,7 +4220,7 @@ def _run_mlx_training(
         num_tokens,
         grad_norm = None,
     ):
-        eta = session_eta_seconds(elapsed, step, start_step, total) or 0
+        eta = session_eta(elapsed, step, start_step, total) or 0
         _send(
             "progress",
             step = step,
@@ -4685,15 +4687,15 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     try:
         if config.get("gguf_file"):
             from utils.transformers_version import (
-                TRANSFORMERS_GGUF_VERSION,
                 activate_transformers_for_gguf_training,
+                gguf_training_transformers_version,
             )
             _send_status(
                 event_queue,
-                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
-                "(installed once, on the first GGUF run)...",
+                f"Preparing transformers {gguf_training_transformers_version(config['gguf_file'])} "
+                "for GGUF training (installed once, on the first GGUF run)...",
             )
-            activate_transformers_for_gguf_training()
+            activate_transformers_for_gguf_training(config["gguf_file"])
         else:
             _activate_transformers_version(
                 model_load_target,
@@ -6230,9 +6232,11 @@ def _create_embedding_progress_callback(
     class _EmbeddingProgressCallback(TrainerCallback):
         _start_step = 0
         _training_start_time = training_start_time
+        _eta = None
 
         def on_train_begin(self, args, state, control, **kwargs):
             self._start_step = state.global_step
+            self._eta = SessionEta()
             if state.global_step > 0:
                 self._training_start_time = time.time()
             if should_stop():
@@ -6280,7 +6284,9 @@ def _create_embedding_progress_callback(
             current_step = state.global_step
 
             elapsed = time.time() - self._training_start_time
-            eta = session_eta_seconds(elapsed, current_step, self._start_step, total_steps)
+            if self._eta is None:
+                self._eta = SessionEta()
+            eta = self._eta(elapsed, current_step, self._start_step, total_steps)
 
             event_queue.put(
                 {
@@ -6782,6 +6788,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:

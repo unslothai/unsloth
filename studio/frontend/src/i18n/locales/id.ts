@@ -760,6 +760,8 @@ export const id = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth.",
+    useLlamaCpp: "Gunakan llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",
@@ -1026,8 +1028,10 @@ export const id = {
       "Pemadatan memerlukan model GGUF atau MLX yang mendukung alat",
   },
   chatFiles: {
+    search: "Cari nama file atau prompt",
+    otherFiles: "File lainnya",
+    preview: "Pratinjau {name}",
     title: "File di obrolan ini",
-    code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
@@ -1183,6 +1187,10 @@ export const id = {
       audio: "Audio",
       tasks: "Terjadwal",
       translate: "Terjemahkan",
+      imagesDescription: "Hasilkan gambar",
+      videoDescription: "Hasilkan video",
+      audioDescription: "Hasilkan audio",
+      exportDescription: "Ekspor model",
       trainChecking: "Memeriksa dukungan pelatihan di mesin ini...",
       videoChecking: "Memeriksa dukungan video di mesin ini...",
       more: "Lainnya",
@@ -1295,6 +1303,32 @@ export const id = {
       title: "Halaman tidak ditemukan",
       description: "{path} tidak ada.",
       backToChat: "Kembali ke chat",
+    },
+    sleep: {
+      sleep: "Tunda",
+      inHour: "1 jam lagi",
+      inThreeHours: "3 jam lagi",
+      thisEvening: "Malam ini",
+      tomorrow: "Besok",
+      nextWeek: "Minggu depan",
+      whenFinished: "Saat obrolan ini selesai",
+      custom: "Kustom…",
+      sleeping: "Ditunda",
+      sleepingCount: "Ditunda, {count}",
+      wake: "Munculkan",
+      wakeChat: "Munculkan {title}",
+      untilFinished: "Sampai selesai",
+      toastUntil: "Ditunda hingga {time}",
+      toastUntilFinished: "Ditunda hingga obrolan ini selesai",
+      undo: "Urungkan",
+      failedToSleep: "Tidak dapat menunda obrolan",
+      failedToWake: "Tidak dapat memunculkan obrolan",
+      dialogTitle: "Tunda hingga",
+      dialogTitleAt: "Tunda hingga {date} pukul {time}",
+      dialogNoTimeLeft: "Tidak ada waktu tersisa hari ini. Pilih hari yang lebih akhir.",
+      dialogTime: "Waktu",
+      confirm: "Tunda",
+      cancel: "Batal",
     },
     selection: {
       pinProjects: "Sematkan proyek",
@@ -2804,6 +2838,8 @@ export const id = {
           "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
         recommendedDriver:
           "PyTorch {torch} lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50, tetapi driver GPU ini tidak mendukung CUDA 13. Perbarui driver GPU terlebih dahulu, lalu perbaiki instalasi.",
+        recommendedMpsTorch:
+          "Perbaikan disarankan: Mac ini memakai PyTorch {torch}, yang tidak memiliki kernel atensi terfusi untuk GPU Apple. Perbaikan meningkatkannya ke {managedTorch}, sehingga atensi gambar dan video jauh lebih cepat.",
       },
       resetPreferences: {
         sectionTitle: "Zona berbahaya",
@@ -3696,6 +3732,7 @@ export const id = {
         mcp: "MCP",
         skills: "Skill",
         memory: "Memori",
+        enhancePrompt: "Sempurnakan prompt",
         savedPrompts: "Prompt tersimpan",
         compareChat: "Bandingkan chat",
         exportChat: "Ekspor chat",
@@ -4157,6 +4194,10 @@ export const id = {
         "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Laporkan penggunaan token",
+        description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
       title: "API",
       description:
         "Akses Unsloth melalui API yang kompatibel dengan OpenAI dan Anthropic.",
@@ -4455,7 +4496,7 @@ export const id = {
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
       studioVersion: "Versi Unsloth",
       packageVersion: "Versi Paket",
-      desktopAppVersion: "Versi Aplikasi Desktop",
+      backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
       llamaCppVersion: "Versi llama.cpp",
       audioCppVersion: "Versi audio.cpp",
@@ -4531,6 +4572,11 @@ export const id = {
         repoCheckoutFallback:
           "Jika Anda masih memiliki checkout repo, jalankan penginstal lokal dari sana:",
         restartAfterUpdate: "Mulai ulang Unsloth setelah memperbarui.",
+        dockerInstallDetected: "Instalasi Docker terdeteksi. Jalankan perintah ini di host, bukan di dalam container.",
+        dockerUpdateInPlace: "Perbarui di tempat, dengan <container> diganti nama atau ID container. Unsloth memulai ulang sendiri, dan pembaruan bertahan sampai container dihapus:",
+        dockerUpdateCommand: "Perintah pembaruan Docker",
+        dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
+        dockerPullCommand: "Perintah docker pull",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
           "Periksa apakah versi aplikasi desktop yang lebih baru tersedia.",
@@ -4540,7 +4586,7 @@ export const id = {
         desktopAvailableDescription:
           "Perbarui sekarang dan aplikasi desktop akan dimulai ulang setelah selesai.",
         desktopExternalServer:
-          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Hentikan server itu di tempat ia dijalankan, lalu tutup dan buka kembali aplikasi untuk memperbarui.",
+          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Pembaruan akan menghentikan server itu terlebih dahulu.",
         desktopManualInstall:
           "Buka halaman rilis untuk menginstal paket Linux terbaru.",
         desktopCheckFailed: "Tidak dapat memeriksa pembaruan",
@@ -4553,6 +4599,7 @@ export const id = {
         retryCheck: "Coba lagi",
         checking: "Memeriksa...",
         updateNow: "Perbarui sekarang",
+        stopServerAndUpdate: "Hentikan server dan perbarui",
         openReleasePage: "Buka halaman rilis",
         unknownInstall:
           "Tidak dapat mendeteksi cara Unsloth diinstal. Untuk instalasi melalui penginstal atau PyPI, gunakan perintah di atas.",
@@ -5204,10 +5251,12 @@ export const id = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "kedalaman prefetch",
       offloadPanelPinned: "disematkan",
-      offloadPanelSweepNote:
-        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Kartu tidak dikenal",
+      offloadPanelSweepNote:
+        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
+      offloadPanelRunning: "Berjalan",
+      offloadPanelLayer: "Lapisan {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "Tukar komputasi dengan memori dengan menghitung ulang aktivasi.",
@@ -6069,6 +6118,7 @@ export const id = {
       filter: "Filter",
       source: "Sumber",
       fileType: "Jenis file",
+      unfiledOnly: "Hanya item di luar folder",
       clearFilters: "Hapus filter",
       workflow: "Dibuat dengan",
       uploaded: "Diunggah",
@@ -6414,6 +6464,14 @@ export const id = {
     },
   },
   projectsPage: {
+    newFolder: "Folder baru",
+    newSubfolder: "Subfolder baru",
+    renameFolder: "Ganti nama folder",
+    deleteFolder: "Hapus folder",
+    folderName: "Nama folder",
+    folderOptions: "Opsi folder",
+    moveToFolder: "Pindahkan ke folder",
+    removeFromFolder: "Keluarkan dari folder",
     title: "Proyek",
     search: "Cari proyek",
     importExport: "Impor / Ekspor proyek",
@@ -6671,6 +6729,7 @@ export const id = {
   },
   desktopUpdate: {
     updatingBackend: "Memperbarui backend...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
     downloadingApp: "Mengunduh pembaruan aplikasi...",
     installing: "Menginstal pembaruan...",
     failed: "Pembaruan gagal",

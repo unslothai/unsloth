@@ -760,6 +760,8 @@ export const cs = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata vyžaduje plnou instalaci Unsloth.",
+    useLlamaCpp: "Použít llama.cpp",
     gpu: "GPU",
     gpuHelp: "Vyberte, které GPU se mají použít.",
     parallelism: "Režim více GPU",
@@ -1027,8 +1029,10 @@ export const cs = {
       "Komprimace vyžaduje model GGUF nebo MLX s podporou nástrojů",
   },
   chatFiles: {
+    search: "Hledat soubory nebo prompty",
+    otherFiles: "Ostatní soubory",
+    preview: "Zobrazit náhled {name}",
     title: "Soubory v tomto chatu",
-    code: "Úryvky kódu",
     showInChat: "Zobrazit v chatu",
     download: "Stáhnout {name}",
     saveFailed: "{name} se nepodařilo uložit.",
@@ -1184,6 +1188,10 @@ export const cs = {
       audio: "Zvuk",
       tasks: "Naplánované",
       translate: "Překlad",
+      imagesDescription: "Generovat obrázky",
+      videoDescription: "Generovat videa",
+      audioDescription: "Generovat zvuk",
+      exportDescription: "Exportovat modely",
       trainChecking: "Zjišťuje se, zda tento počítač podporuje trénování...",
       videoChecking: "Zjišťuje se, zda tento počítač podporuje video...",
       more: "Další",
@@ -1297,6 +1305,32 @@ export const cs = {
       title: "Stránka nebyla nalezena",
       description: "Cesta {path} neexistuje.",
       backToChat: "Zpět do chatu",
+    },
+    sleep: {
+      sleep: "Odložit",
+      inHour: "Za 1 hodinu",
+      inThreeHours: "Za 3 hodiny",
+      thisEvening: "Dnes večer",
+      tomorrow: "Zítra",
+      nextWeek: "Příští týden",
+      whenFinished: "Po dokončení tohoto chatu",
+      custom: "Vlastní…",
+      sleeping: "Odložené",
+      sleepingCount: "Odložené, {count}",
+      wake: "Probudit",
+      wakeChat: "Probudit {title}",
+      untilFinished: "Do dokončení",
+      toastUntil: "Odloženo do {time}",
+      toastUntilFinished: "Odloženo do dokončení tohoto chatu",
+      undo: "Zpět",
+      failedToSleep: "Chat se nepodařilo odložit",
+      failedToWake: "Chat se nepodařilo probudit",
+      dialogTitle: "Odložit do",
+      dialogTitleAt: "Odložit do {date} v {time}",
+      dialogNoTimeLeft: "Dnes už nezbývá čas. Vyberte pozdější den.",
+      dialogTime: "Čas",
+      confirm: "Odložit",
+      cancel: "Zrušit",
     },
     selection: {
       pinProjects: "Připnout projekty",
@@ -2822,6 +2856,8 @@ export const cs = {
           "Doporučena oprava: tato instalace má PyTorch {torch}, starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50.",
         recommendedDriver:
           "PyTorch {torch} je starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50, ale tento ovladač GPU nepodporuje CUDA 13. Nejprve aktualizujte ovladač GPU a pak instalaci opravte.",
+        recommendedMpsTorch:
+          "Doporučujeme opravu: tento Mac má PyTorch {torch}, který nemá sloučené jádro pozornosti pro GPU Apple. Oprava jej aktualizuje na {managedTorch}, čímž se pozornost u obrázků a videa výrazně zrychlí.",
       },
       resetPreferences: {
         sectionTitle: "Nebezpečná zóna",
@@ -3712,6 +3748,7 @@ export const cs = {
         mcp: "MCP",
         skills: "Dovednosti",
         memory: "Paměť",
+        enhancePrompt: "Vylepšit prompt",
         savedPrompts: "Uložené prompty",
         compareChat: "Porovnat chat",
         exportChat: "Exportovat chat",
@@ -4175,6 +4212,10 @@ export const cs = {
         "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo dočasnou veřejnou adresu URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Hlásit využití tokenů",
+        description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
       title: "API",
       description:
         "Přistupujte k Unsloth přes API kompatibilní s OpenAI a Anthropic.",
@@ -4473,7 +4514,7 @@ export const cs = {
         "Dokumentace, poznámky k verzi, zpětná vazba a informace o sestavení.",
       studioVersion: "Verze Unsloth",
       packageVersion: "Verze balíčku",
-      desktopAppVersion: "Verze desktopové aplikace",
+      backendVersion: "Verze backendu",
       desktopAppVersionUnavailable: "Nedostupné",
       llamaCppVersion: "Verze llama.cpp",
       audioCppVersion: "Verze audio.cpp",
@@ -4549,6 +4590,11 @@ export const cs = {
         repoCheckoutFallback:
           "Pokud stále máte klon repozitáře, spusťte z něj místní instalátor:",
         restartAfterUpdate: "Po aktualizaci Unsloth restartujte.",
+        dockerInstallDetected: "Zjištěna instalace v Dockeru. Spusťte tyto příkazy na hostiteli, ne uvnitř kontejneru.",
+        dockerUpdateInPlace: "Aktualizace na místě, s <container> nahrazeným názvem nebo ID kontejneru. Unsloth se sám restartuje a aktualizace vydrží, dokud kontejner neodstraníte:",
+        dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
+        dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
+        dockerPullCommand: "Příkaz docker pull",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
           "Zkontrolujte, zda je k dispozici novější verze desktopové aplikace.",
@@ -4558,7 +4604,7 @@ export const cs = {
         desktopAvailableDescription:
           "Aktualizujte nyní; po dokončení se desktopová aplikace restartuje.",
         desktopExternalServer:
-          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Zastavte ho tam, kde byl spuštěn, potom aplikaci ukončete a znovu otevřete, aby se aktualizovala.",
+          "Připojeno k serveru Unsloth na portu {port}, který tato aplikace nespustila, například `unsloth studio` v terminálu. Aktualizace tento server nejprve zastaví.",
         desktopManualInstall:
           "Otevřete stránku vydání a nainstalujte nejnovější balíček pro Linux.",
         desktopCheckFailed: "Aktualizace se nepodařilo zkontrolovat",
@@ -4572,6 +4618,7 @@ export const cs = {
         retryCheck: "Zkusit znovu",
         checking: "Kontrola...",
         updateNow: "Aktualizovat nyní",
+        stopServerAndUpdate: "Zastavit server a aktualizovat",
         openReleasePage: "Otevřít stránku vydání",
         unknownInstall:
           "Nepodařilo se zjistit, jak byl Unsloth nainstalován. U instalací instalátorem nebo z PyPI použijte výše uvedené příkazy.",
@@ -5221,10 +5268,12 @@ export const cs = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "hloubka předběžného načítání",
       offloadPanelPinned: "připnuto",
-      offloadPanelSweepNote:
-        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Neznámá karta",
+      offloadPanelSweepNote:
+        "Pohyblivé okno ukazuje pořadí, v jakém se vrstvy načítají, zpomaleně, aby bylo vidět; čísla jsou naměřena v posledním kroku.",
+      offloadPanelRunning: "Běží",
+      offloadPanelLayer: "Vrstva {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Šetří paměť za cenu výpočtů tím, že aktivace počítá znovu.",
@@ -6091,6 +6140,7 @@ export const cs = {
       filter: "Filtr",
       source: "Zdroj",
       fileType: "Typ souboru",
+      unfiledOnly: "Pouze položky mimo složky",
       clearFilters: "Vymazat filtry",
       workflow: "Vytvořeno pomocí",
       uploaded: "Nahrané",
@@ -6434,6 +6484,14 @@ export const cs = {
     },
   },
   projectsPage: {
+    newFolder: "Nová složka",
+    newSubfolder: "Nová podsložka",
+    renameFolder: "Přejmenovat složku",
+    deleteFolder: "Smazat složku",
+    folderName: "Název složky",
+    folderOptions: "Možnosti složky",
+    moveToFolder: "Přesunout do složky",
+    removeFromFolder: "Odebrat ze složky",
     title: "Projekty",
     search: "Hledat projekty",
     importExport: "Import / export projektů",
@@ -6692,6 +6750,7 @@ export const cs = {
   },
   desktopUpdate: {
     updatingBackend: "Aktualizace backendu...",
+    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu...",
     downloadingApp: "Stahování aktualizace aplikace...",
     installing: "Instalace aktualizace...",
     failed: "Aktualizace se nezdařila",

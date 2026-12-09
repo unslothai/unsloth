@@ -22,6 +22,8 @@ __all__ = [
     "inkling2_owns_modelopt_quantization",
     "drop_inkling2_quantization_config",
     "register_inkling2_expert_dequantization",
+    "inkling2_expert_dequantization_available",
+    "raise_if_inkling2_unsupported",
     "patch_inkling2_model",
     "checkpoint_inkling2_message_inputs",
     "inkling2_lora_target_modules",
@@ -832,6 +834,27 @@ def _has_dequant_op(transform) -> bool:
     )
 
 
+def inkling2_expert_dequantization_available() -> bool:
+    """True when transformers ships the dequantizing expert converters of ``inkling2_loop_text`` (5.24 onwards).
+    Probed, not version-gated: dev builds report a version above the release whether or not they carry them."""
+    try:
+        from transformers import conversion_mapping as cm
+        loop_text = cm.get_checkpoint_conversion_mapping("inkling2_loop_text")
+    except Exception:
+        return False
+    dequant = [t for t in loop_text or () if _is_expert_transform(t)]
+    return len(dequant) == 2 and all(_has_dequant_op(t) for t in dequant)
+
+
+def raise_if_inkling2_unsupported() -> None:
+    """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
+    if inkling2_expert_dequantization_available():
+        return
+    from ._transformers_minimum import transformers_minimum_error
+
+    raise transformers_minimum_error("Inkling 2", "5.24.0")
+
+
 def register_inkling2_expert_dequantization() -> bool:
     """Load the released NVFP4 / MXFP8 experts of ``inkling2`` checkpoints the way transformers loads ``inkling2_loop``.
 
@@ -1257,6 +1280,12 @@ def _weak_or_dead(obj):
     return (lambda: None) if obj is None else weakref.ref(obj)
 
 
+# Keys whose residual forward runs eager_attention_forward (inkling2_flex.ATTN_KEY sends non-language callers there).
+_MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
+# Under flex the recompute costs ~0.2% step time (A100), so it engages only from this many tokens (~7 GB saved on Mini).
+_FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS = 8192
+
+
 class _CheckpointedMessageInput:
     """Inkling-2-Mini's loop message residual runs in the text model's forward, between the checkpointed decoder
     layers, so everything its fp32 attention saves for backward stays on the GPU for the whole step: about 50 MB per
@@ -1269,7 +1298,8 @@ class _CheckpointedMessageInput:
     run-to-run different first-step gradients on a model split over two GPUs, where the engine runs each device's
     backward on its own thread. The checkpoint is reentrant or not as the model's layers are (``autograd.grad`` needs
     non-reentrant), and a module whose weights accelerate offloads keeps its hooked forward (the hook loads them).
-    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual.
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual; under flex it engages from
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS (batch x sequence, default 8192) tokens.
 
     Installed as the residual's instance ``forward``. ``copy.deepcopy`` of the residual (or the model) binds the copy to
     the copied residual and owner, and the residual pickles: the residual and owner are weak references at run time,
@@ -1336,12 +1366,22 @@ class _CheckpointedMessageInput:
             or not tm.training
             or not torch.is_grad_enabled()
             or torch.compiler.is_compiling()
-            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager") != "eager"
+            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager")
+            not in _MESSAGE_EAGER_ATTENTION
             or os.environ.get("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1") == "0"
             or _weights_offloaded(mi)
         ):
             return self._call_original(mi, *args, **kwargs)
         block_states, partial_block_states, loop_layer_idx = args
+        min_tokens = int(
+            os.environ.get(
+                "UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS",
+                _FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS,
+            )
+        )
+        flex = getattr(mi.config, "_attn_implementation", "eager") != "eager"
+        if flex and block_states.shape[:-2].numel() < min_tokens:
+            return self._call_original(mi, *args, **kwargs)
         device = mi.query.device
         # Where accelerate's hook would put the inputs (a split model); autograd follows the moves.
         block_states = block_states.to(device)

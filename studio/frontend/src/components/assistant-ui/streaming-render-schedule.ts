@@ -80,6 +80,12 @@ function hasLinkDefinition(text: string): boolean {
 }
 // A list marker needs trailing whitespace: `-[label]:` is prose, not a bullet.
 const CONTAINER_PREFIX = "[ \t]*(?:(?:>[ \t]*)|(?:(?:[-*+]|\\d{1,9}[.)])[ \t]+))*";
+// Streamdown's early footnote check only covers ASCII word characters and hyphens.
+// GFM also hides unreferenced definitions with punctuation or non-Latin labels.
+const FOOTNOTE_DEFINITION_LINE_RE = new RegExp(
+  String.raw`^${CONTAINER_PREFIX}\[\^(?:\\[^ \t\r\n]|[^ \t\r\n[\]\\]){1,999}\]:`,
+  "mu",
+);
 const LINK_DEFINITION_LINE_RE = new RegExp(
   `^${CONTAINER_PREFIX}${LINK_DEFINITION_RE.source}`,
   `m${LINK_DEFINITION_RE.flags}`,
@@ -275,6 +281,7 @@ function documentProse(markdown: string): string | null {
       .filter((block) => !isCodeBlock(block))
       .join("\n"),
   );
+  if (FOOTNOTE_DEFINITION_LINE_RE.test(prose)) return prose;
   return LINK_DEFINITION_LINE_RE.test(prose) &&
     (hasLinkReference(prose) ||
       hasShortcutReference(

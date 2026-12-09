@@ -172,7 +172,7 @@ function loadCount(
         buildLocalTokenCountReasoning: () => ({}),
         messagesContainImage: () => false,
         hasUncountableChatAudio: () => false,
-        findLatestUserVideoBase64: () => undefined,
+        hasUncountableChatVideo: () => false,
         ...media,
       },
       "./chat-api": {
@@ -308,7 +308,7 @@ const compacted = [
 for (const [name, media, loadedIsGguf, branch] of [
   ["an image", { messagesContainImage: () => true }, true, []],
   ["audio", { hasUncountableChatAudio: () => true }, true, []],
-  ["video", { findLatestUserVideoBase64: () => "AAAAIGZ0eXA=" }, true, []],
+  ["video", { hasUncountableChatVideo: () => true }, true, []],
   ["a compacted chat off GGUF", {}, false, compacted],
 ] as const) {
   test(`/context counts nothing for ${name}`, async () => {

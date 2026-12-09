@@ -1365,7 +1365,7 @@ def _build_sft_trainer(
     from transformers import TrainerCallback
     from trl import SFTConfig, SFTTrainer
 
-    from core.training.resume import session_eta_seconds
+    from core.training.resume import SessionEta
     from unsloth.models._fused_rl_logprobs import hidden_states_forward
     from core.training.training import apply_save_strategy
     from unsloth.kernels.multi_lora import (
@@ -1473,7 +1473,7 @@ def _build_sft_trainer(
                     # _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
-                    self.optimizer = UnslothMuon(groups)
+                    self.optimizer = UnslothMuon(groups, adjust_lr_fn = "match_rms_adamw_unit")
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer
@@ -1612,6 +1612,10 @@ def _build_sft_trainer(
                 export(member, os.path.join(member.output_dir, name))
                 _prune_checkpoints(member.output_dir, self.args.save_total_limit)
 
+        def _member_eta(self, member):
+            etas = self.__dict__.setdefault("_unsloth_member_etas", {})
+            return etas.setdefault(id(member), SessionEta())
+
         def progress(self, member, loss, grad_norm, elapsed, lr) -> None:
             _send(
                 event_queue,
@@ -1623,7 +1627,7 @@ def _build_sft_trainer(
                 learning_rate = lr,
                 total_steps = member.total_steps,
                 elapsed_seconds = elapsed,
-                eta_seconds = session_eta_seconds(elapsed, member.step, 0, member.total_steps),
+                eta_seconds = self._member_eta(member)(elapsed, member.step, 0, member.total_steps),
                 session_start_step = 0,
                 grad_norm = grad_norm,
                 num_tokens = member.num_tokens,

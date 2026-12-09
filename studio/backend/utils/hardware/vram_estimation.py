@@ -127,6 +127,8 @@ class TrainingVramConfig:
     optimizer: str = "adamw_8bit"
     load_in_4bit: bool = True
     attention_implementation: str = "flash_attention_2"
+    # GPU bytes of weights kept as stored (fp8 / packed NVFP4); replaces the computed 16-bit or NF4 size.
+    model_weights_override: Optional[int] = None
 
 
 @dataclass
@@ -1260,6 +1262,8 @@ def estimate_training_vram(arch: ModelArchConfig, config: TrainingVramConfig) ->
     load_in_4bit = config.load_in_4bit or method == "qlora"
 
     model_weights = compute_model_weights_bytes(arch, method, load_in_4bit)
+    if config.model_weights_override is not None:
+        model_weights = config.model_weights_override
 
     lora_params = 0
     lora_adapter_bytes = 0

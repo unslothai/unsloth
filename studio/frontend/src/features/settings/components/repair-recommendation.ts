@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `/api/system` `repair_recommendation`: an existing Windows home older than the managed torch. */
 export interface RepairRecommendation {
   reason:
     | "torch_older_than_managed"
     | "driver_older_than_managed"
+    | "mps_torch_older_than_managed"
     | string;
   torch?: string | null;
   managed_torch?: string | null;
@@ -28,6 +28,9 @@ export function repairRecommendationText(
   }
   if (rec.reason === "driver_older_than_managed") {
     return t("settings.general.repairInstall.recommendedDriver" as never, values);
+  }
+  if (rec.reason === "mps_torch_older_than_managed") {
+    return t("settings.general.repairInstall.recommendedMpsTorch" as never, values);
   }
   return null;
 }

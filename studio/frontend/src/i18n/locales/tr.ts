@@ -760,6 +760,8 @@ export const tr = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata için Unsloth’un tam kurulumu gerekir.",
+    useLlamaCpp: "llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
     parallelism: "Çoklu GPU modu",
@@ -1020,8 +1022,10 @@ export const tr = {
       "Sıkıştırma için araç desteği olan bir GGUF veya MLX modeli gerekir",
   },
   chatFiles: {
+    search: "Dosya adlarında veya istemlerde ara",
+    otherFiles: "Diğer dosyalar",
+    preview: "{name} için önizlemeyi göster",
     title: "Bu sohbetteki dosyalar",
-    code: "Kod parçacıkları",
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",
@@ -1177,6 +1181,10 @@ export const tr = {
       audio: "Ses",
       tasks: "Zamanlanmış",
       translate: "Çeviri",
+      imagesDescription: "Görsel üret",
+      videoDescription: "Video üret",
+      audioDescription: "Ses üret",
+      exportDescription: "Modelleri dışa aktar",
       trainChecking: "Bu makinenin eğitim desteği denetleniyor...",
       videoChecking: "Bu makinenin video desteği denetleniyor...",
       more: "Diğer",
@@ -1290,6 +1298,32 @@ export const tr = {
       title: "Sayfa bulunamadı",
       description: "Bu sayfa mevcut değil: {path}",
       backToChat: "Sohbete dön",
+    },
+    sleep: {
+      sleep: "Ertele",
+      inHour: "1 saat sonra",
+      inThreeHours: "3 saat sonra",
+      thisEvening: "Bu akşam",
+      tomorrow: "Yarın",
+      nextWeek: "Gelecek hafta",
+      whenFinished: "Bu sohbet bittiğinde",
+      custom: "Özel…",
+      sleeping: "Ertelenenler",
+      sleepingCount: "Ertelenenler, {count}",
+      wake: "Geri getir",
+      wakeChat: "{title} sohbetini geri getir",
+      untilFinished: "Bitene kadar",
+      toastUntil: "{time} saatine kadar ertelendi",
+      toastUntilFinished: "Sohbet bitene kadar ertelendi",
+      undo: "Geri al",
+      failedToSleep: "Sohbet ertelenemedi",
+      failedToWake: "Sohbet geri getirilemedi",
+      dialogTitle: "Şu zamana kadar ertele",
+      dialogTitleAt: "{date} {time} saatine kadar ertele",
+      dialogNoTimeLeft: "Bugün için zaman kalmadı. Daha sonraki bir gün seçin.",
+      dialogTime: "Saat",
+      confirm: "Ertele",
+      cancel: "İptal",
     },
     selection: {
       pinProjects: "Projeleri sabitle",
@@ -2800,6 +2834,8 @@ export const tr = {
           "Onarım önerilir: bu kurulumda PyTorch {torch} var; bu, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski.",
         recommendedDriver:
           "PyTorch {torch}, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski, ancak bu GPU sürücüsü CUDA 13'ü desteklemiyor. Önce GPU sürücüsünü güncelleyin, ardından kurulumu onarın.",
+        recommendedMpsTorch:
+          "Onarım önerilir: bu Mac'te Apple GPU için birleştirilmiş dikkat çekirdeği olmayan PyTorch {torch} var. Onarım onu {managedTorch} sürümüne yükseltir ve görüntü ile video dikkatini çok daha hızlı hale getirir.",
       },
       resetPreferences: {
         sectionTitle: "Tehlikeli bölge",
@@ -3695,6 +3731,7 @@ export const tr = {
         mcp: "MCP",
         skills: "Beceriler",
         memory: "Bellek",
+        enhancePrompt: "İstemi iyileştir",
         savedPrompts: "Kayıtlı istemler",
         compareChat: "Sohbeti karşılaştır",
         exportChat: "Sohbeti dışa aktar",
@@ -4157,6 +4194,10 @@ export const tr = {
         "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Token kullanımını bildir",
+        description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
       readDocs: "API belgelerini okuyun",
@@ -4454,7 +4495,7 @@ export const tr = {
         "Belgeler, sürüm notları, geri bildirim ve derleme bilgileri.",
       studioVersion: "Unsloth Sürümü",
       packageVersion: "Paket Sürümü",
-      desktopAppVersion: "Masaüstü Uygulaması Sürümü",
+      backendVersion: "Arka uç sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",
       llamaCppVersion: "llama.cpp Sürümü",
       audioCppVersion: "audio.cpp Sürümü",
@@ -4530,6 +4571,11 @@ export const tr = {
         repoCheckoutFallback:
           "Depo checkout'u hâlâ duruyorsa yerel yükleyiciyi oradan çalıştırın:",
         restartAfterUpdate: "Güncellemeden sonra Unsloth'u yeniden başlatın.",
+        dockerInstallDetected: "Docker kurulumu algılandı. Bu komutları kapsayıcının içinde değil, ana makinede çalıştırın.",
+        dockerUpdateInPlace: "Yerinde güncelleyin; <container> yerine kapsayıcının adını veya kimliğini yazın. Unsloth kendiliğinden yeniden başlar ve güncelleme kapsayıcı silinene kadar kalır:",
+        dockerUpdateCommand: "Docker güncelleme komutu",
+        dockerPullThenRecreate: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aynı docker run komutu ve aynı birimlerle yeniden başlatın. Birimler Unsloth'un verilerini korur:",
+        dockerPullCommand: "docker pull komutu",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
           "Daha yeni bir masaüstü uygulaması sürümü olup olmadığını denetleyin.",
@@ -4539,7 +4585,7 @@ export const tr = {
         desktopAvailableDescription:
           "Şimdi güncelleyin; işlem bittiğinde masaüstü uygulaması yeniden başlar.",
         desktopExternalServer:
-          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncellemek için sunucuyu başlatıldığı yerden durdurun, ardından uygulamadan çıkıp yeniden açın.",
+          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncelleme önce bu sunucuyu durdurur.",
         desktopManualInstall:
           "En son Linux paketini kurmak için sürüm sayfasını açın.",
         desktopCheckFailed: "Güncellemeler denetlenemedi",
@@ -4553,6 +4599,7 @@ export const tr = {
         retryCheck: "Yeniden dene",
         checking: "Denetleniyor...",
         updateNow: "Şimdi güncelle",
+        stopServerAndUpdate: "Sunucuyu durdur ve güncelle",
         openReleasePage: "Sürüm sayfasını aç",
         unknownInstall:
           "Unsloth'un nasıl kurulduğu algılanamadı. Yükleyici veya PyPI kurulumları için yukarıdaki komutları kullanın.",
@@ -5206,10 +5253,12 @@ export const tr = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ön getirme derinliği",
       offloadPanelPinned: "sabitlenmiş",
-      offloadPanelSweepNote:
-        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Bilinmeyen kart",
+      offloadPanelSweepNote:
+        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
+      offloadPanelRunning: "Çalışıyor",
+      offloadPanelLayer: "Katman {index}",
       gradCheckpoint: "Gradyan Kontrol Noktası Oluşturma",
       gradCheckpointTooltip:
         "Aktivasyonları yeniden hesaplayarak bellekten tasarruf için hesaplama gücünden ödün verir.",
@@ -6068,6 +6117,7 @@ export const tr = {
       filter: "Filtrele",
       source: "Kaynak",
       fileType: "Dosya türü",
+      unfiledOnly: "Yalnızca klasör dışındaki öğeler",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -6409,6 +6459,14 @@ export const tr = {
     },
   },
   projectsPage: {
+    newFolder: "Yeni klasör",
+    newSubfolder: "Yeni alt klasör",
+    renameFolder: "Klasörü yeniden adlandır",
+    deleteFolder: "Klasörü sil",
+    folderName: "Klasör adı",
+    folderOptions: "Klasör seçenekleri",
+    moveToFolder: "Klasöre taşı",
+    removeFromFolder: "Klasörden çıkar",
     title: "Projeler",
     search: "Projelerde ara",
     importExport: "Projeleri içe / dışa aktar",
@@ -6666,6 +6724,7 @@ export const tr = {
   },
   desktopUpdate: {
     updatingBackend: "Arka uç güncelleniyor...",
+    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor...",
     downloadingApp: "Uygulama güncellemesi indiriliyor...",
     installing: "Güncelleme yükleniyor...",
     failed: "Güncelleme başarısız oldu",

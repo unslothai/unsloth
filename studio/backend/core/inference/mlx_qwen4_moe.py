@@ -166,6 +166,17 @@ def _build_mlx_lm_module() -> types.ModuleType:
     return module
 
 
+def _root_tokenizer_needs_remote_code(path) -> bool:
+    # Re-quants keep the base repo's remote-code tokenizer (needs xgrammar) beside a root tokenizer.json.
+    try:
+        with open(os.path.join(path, "tokenizer_config.json"), encoding = "utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return False
+    auto_map = config.get("auto_map") if isinstance(config, dict) else None
+    return isinstance(auto_map, dict) and "AutoTokenizer" in auto_map
+
+
 def _compat_tokenizer_path(model_path):
     try:
         path = os.fspath(model_path)
@@ -174,8 +185,11 @@ def _compat_tokenizer_path(model_path):
     compat = os.path.join(path, _TOKENIZER_COMPAT_DIR)
     if (
         os.path.isdir(path)
-        and not os.path.exists(os.path.join(path, "tokenizer.json"))
         and os.path.exists(os.path.join(compat, "tokenizer.json"))
+        and (
+            not os.path.exists(os.path.join(path, "tokenizer.json"))
+            or _root_tokenizer_needs_remote_code(path)
+        )
     ):
         return compat if isinstance(model_path, str) else type(model_path)(compat)
     return model_path
