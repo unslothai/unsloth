@@ -6750,6 +6750,184 @@ def _get_hf_safetensors_total_params(
     return None
 
 
+# Mirrors Core's load routing for LoRA: transformers' fp8 stays fp8 on sm_89+ (block fp8 converts to NF4 under
+# 4-bit unless turned off or its experts are already packed), a ModelOpt FP8 build loads as per-tensor fp8, a
+# ModelOpt NVFP4 build stays packed on any card. Core cannot keep a MIXED_PRECISION build packed, and Inkling 2
+# drops its ModelOpt config and dequantizes.
+_MODELOPT_FP8_ALGOS = ("FP8", "FP8_PER_TENSOR")
+_INKLING2_MODEL_TYPES = ("inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text")
+_PACKED_EXPERT_DTYPES = ("fp4", "mxfp4", "nvfp4", "int4")
+_OFF = ("0", "false", "off", "no")
+
+
+def _namespace_to_plain(value):
+    if isinstance(value, types.SimpleNamespace):
+        return {k: _namespace_to_plain(v) for k, v in vars(value).items()}
+    if isinstance(value, dict):
+        return {k: _namespace_to_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_namespace_to_plain(v) for v in value]
+    return value
+
+
+def _quant_dict(config) -> Optional[dict]:
+    for holder in (config, getattr(config, "text_config", None)):
+        quant = _namespace_to_plain(getattr(holder, "quantization_config", None))
+        if isinstance(quant, dict):
+            return quant
+    return None
+
+
+def _stored_weight_quant_method(config) -> Optional[str]:
+    """``fp8_block`` (4-bit converts it to NF4), ``fp8`` / ``nvfp4`` (kept as stored, 4-bit dropped) or ``dense``
+    (4-bit dropped, decompressed to 16 bit); None leaves the usual sizing."""
+    quant = _quant_dict(config)
+    if quant is None:
+        return None
+    method = str(quant.get("quant_method") or "").lower()
+    if method == "fp8":
+        nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
+        packed = str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES
+        if quant.get("weight_block_size") and not (nf4_off or packed):
+            return None if quant.get("dequantize") else "fp8_block"
+        # dequantize: transformers expands it to 16 bit, and 4-bit is dropped.
+        return "dense" if quant.get("dequantize") else "fp8"
+    if quant.get("dequantize"):
+        return None
+    if method != "modelopt":
+        return None
+    model_types = {
+        str(getattr(c, "model_type", "") or "").lower()
+        for c in (config, getattr(config, "text_config", None))
+        if c is not None
+    }
+    if model_types & set(_INKLING2_MODEL_TYPES):
+        return None
+    inner = quant.get("quantization")
+    algo = quant.get("quant_algo") or (inner.get("quant_algo") if isinstance(inner, dict) else None)
+    algo = str(algo or "").upper()
+    if algo == "NVFP4":
+        if (
+            os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0"
+            or os.environ.get("UNSLOTH_PACKED_EXPERTS", "1").strip().lower() in _OFF
+        ):
+            return "dense"
+        return "nvfp4"
+    return "fp8" if algo in _MODELOPT_FP8_ALGOS else None
+
+
+def _frozen_table_stored_bytes_per_param(config) -> int:
+    """2 when the quant config leaves the n-gram / engram table unquantized, else 1: an fp8 table can be missing
+    from ``modules_to_convert`` (Core recovers it from the checkpoint), and subtracting too little stays safe."""
+    quant = _quant_dict(config)
+    if quant is None:
+        return 2
+    inner = quant.get("quantization") if isinstance(quant.get("quantization"), dict) else {}
+    names = []
+    for holder, key in [
+        (quant, k)
+        for k in ("modules_to_not_convert", "ignore", "exclude_modules", "ignored_layers")
+    ] + [(inner, "exclude_modules")]:
+        value = holder.get(key) or []
+        names += (
+            [value]
+            if isinstance(value, str)
+            else list(value)
+            if isinstance(value, (list, tuple))
+            else []
+        )
+    # The table itself, not a projection inside the engram block (engram.wkv).
+    table = ("ngram_embedding", "engram_table", "engram.embed")
+    return (
+        2
+        if any(
+            any(t in str(n) for t in table) or str(n).rstrip("*").rstrip(".").endswith("engram")
+            for n in names
+        )
+        else 1
+    )
+
+
+def _get_hf_safetensors_file_bytes(
+    model_name: str, hf_token: Optional[str] = None
+) -> Optional[int]:
+    """Bytes of the repo's safetensors files (the stored, possibly packed, weights); None offline or unknown."""
+    try:
+        from utils.utils import hf_env_offline
+
+        if hf_env_offline():
+            return None
+        from utils.models.model_config import _hub_model_info
+
+        # Bounded, anonymous retry, and shared with the caller's scope when one is open.
+        info = _hub_model_info(model_name, hf_token, files_metadata = True)
+        # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
+        shards = [
+            s
+            for s in (getattr(info, "siblings", None) or [])
+            if str(s.rfilename).endswith(".safetensors")
+            and "/" not in str(s.rfilename)
+            and not str(s.rfilename).startswith("consolidated")
+        ]
+        if not shards or any(not getattr(s, "size", None) for s in shards):
+            return None
+        return int(sum(s.size for s in shards))
+    except Exception as e:
+        logger.debug("Could not get safetensors file sizes for '%s': %s", model_name, e)
+        return None
+
+
+def _fp8_weights_stay_fp8() -> bool:
+    """Below sm_89 Core dequantizes an fp8 checkpoint's weights to 16 bit on load, so only fp8 cards keep them."""
+    try:
+        from utils.hardware.nvidia import get_checkpoint_quant_formats
+        return "fp8" in get_checkpoint_quant_formats()
+    except Exception:
+        return False
+
+
+def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
+    """Core's mapper swaps some fp8 repos for a 16-bit (4-bit off) or bitsandbytes (4-bit on) one; a target that is
+    itself fp8 (upstream name -> Unsloth fp8 mirror) keeps the fp8 load."""
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    if not tables:
+        return False
+    target = tables[1 if load_in_4bit else 2].get(str(model_name).strip().lower())
+    return bool(target) and "fp8" not in str(target).lower()
+
+
+def _prequantized_weight_bytes(
+    model_name: str,
+    config,
+    hf_token: Optional[str] = None,
+) -> Optional[int]:
+    """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes."""
+    method = _stored_weight_quant_method(config)
+    if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
+        return None
+    if Path(model_name).is_dir():
+        # A partial download would read as a small checkpoint: every shard its index names must be on disk.
+        for index in Path(model_name).glob("*.safetensors.index.json"):
+            try:
+                shards = set(
+                    json.loads(index.read_text(encoding = "utf-8")).get("weight_map", {}).values()
+                )
+            except Exception:
+                return None
+            if any(not (index.parent / shard).is_file() for shard in shards):
+                return None
+    local = _get_local_weight_size_bytes(model_name)
+    if local:
+        return local
+    if "/" in model_name and not Path(model_name).exists():
+        return _get_hf_safetensors_file_bytes(model_name, hf_token = hf_token)
+    return None
+
+
 def _load_config_for_gpu_estimate(model_name: str, hf_token: Optional[str] = None):
     # Estimation needs only declarative config.json fields and this probe runs on model selection, so read raw config.json (never run auto_map Python) and expose it as an attribute namespace.
     try:
@@ -7032,14 +7210,37 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored, and Core drops 4-bit for all but block
+        # fp8 (converted to NF4, which the qlora sizing models); when they dequantize, they load as 16 bit.
+        method = None
+        if training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
+            method = _stored_weight_quant_method(config)
+        stored_bytes = None
+        if method is not None and not (method == "fp8_block" and load_in_4bit):
+            if load_in_4bit:
+                vram_config.training_method = "lora"
+                vram_config.load_in_4bit = False
+            stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
+        stored_table = 0
+        if stored_bytes:
+            stored_table = frozen_table_params(config) * _frozen_table_stored_bytes_per_param(
+                config
+            )
+            if int(stored_bytes) > stored_table:
+                vram_config.model_weights_override = int(stored_bytes) - stored_table
+            else:  # a partial download: keep the computed size
+                stored_bytes, stored_table = None, 0
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
         # Host/disk-resident, not GPU weights.
         table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
         if table_bytes:
-            metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
+            metadata["frozen_table_gb"] = round((stored_table or table_bytes) / (1024**3), 2)
         extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
+        if stored_bytes:
+            metadata["prequantized_weight_gb"] = round(breakdown.model_weights / (1024**3), 3)
+            extra_bytes = 0
         if extra_bytes > 0:
             breakdown.model_weights += extra_bytes
             if training_method == "full":
@@ -7758,7 +7959,91 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; absent from an older probe.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
+        **({} if row.get("type_known", True) else {"type_known": False}),
     }
+
+
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
+    """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
+    proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
+    otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
+    its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
+    one. Else a card name (driver tag dropped) proves a match when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and nothing filters the Vulkan list
+    (_vulkan_list_filtered); a mismatch proves nothing, as two APIs may name one card differently.
+    An iGPU is never a displayed card; a device of unread type is never proven one by name, but
+    still counts as a possible match for the others."""
+    devices = inference_info.get("devices") or []
+    for dev in devices:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") else None
+    candidates = [dev for dev in devices if not dev.get("shared_memory")]
+    if not gpu_info.get("available"):
+        for dev in candidates:
+            if dev.get("type_known") is not False:
+                dev["is_displayed_gpu"] = True
+        return
+    displayed = [
+        d
+        for d in gpu_info.get("devices") or []
+        if not d.get("shared_memory") and not d.get("unified_memory")
+    ]
+    if not displayed or not candidates:
+        return
+
+    from . import nvidia
+
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in candidates):
+        # Bus ids are keyed by nvidia-smi row, which only a physical index names.
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus = {
+            bus_ids.get(d.get("index")) if d.get("index_kind", "physical") == "physical" else None
+            for d in displayed
+        }
+        if None not in displayed_bus:
+            for dev in candidates:
+                if dev.get("pci_id"):
+                    dev["is_displayed_gpu"] = (
+                        nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    )
+            return
+    names = [_real_card_name(d) for d in displayed]
+    vulkan_names = [_real_card_name(dev) for dev in candidates]
+    if not all(names) or not all(vulkan_names):
+        return
+    if _vulkan_list_filtered():
+        return
+    for dev, name in zip(candidates, vulkan_names):
+        if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
+            dev["is_displayed_gpu"] = True
+
+
+def _vulkan_list_filtered() -> bool:
+    """Whether the Vulkan list may leave out cards, so a filtered list can hold another physical card
+    of a displayed card's model: GGML_VK_VISIBLE_DEVICES, MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE,
+    or a Mesa selector ending in "!" (DRI_PRIME, MESA_VK_DEVICE_SELECT), which keeps only the device
+    it names. Without "!" Mesa only reorders."""
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    # A Mesa boolean: "0", "n", "no", "f" and "false" leave every device exposed.
+    force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
+    if force not in ("", "0", "n", "no", "f", "false"):
+        return True
+    return any(
+        "!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT")
+    )
+
+
+def _real_card_name(device: Dict[str, Any]) -> str:
+    """The card-name key, empty when there is no real name: the Vulkan probe labels an unnamed
+    device ``Vulkan<i>`` (vulkan_device_inventory), which identifies nothing."""
+    from utils.card_names import card_name_key
+
+    name = str(device.get("name") or "")
+    if re.fullmatch(r"\s*Vulkan\d+\s*", name, re.IGNORECASE):
+        return ""
+    return card_name_key(name)
 
 
 def get_mixed_vulkan_inference_gpu_info(
@@ -7933,12 +8218,15 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
 
 
 def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
-    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope."""
+    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
+    llama.cpp without ROCm torch asks llama-server itself (#22093)."""
     try:
         llama_backend = _installed_llama_backend()
     except Exception as e:
         logger.debug("Could not read the installed llama.cpp backend: %s", e)
         return None
+    if llama_backend == "rocm" and _backend_label(get_device()) != "rocm":
+        return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
     try:
@@ -7952,6 +8240,39 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
     return {
         "available": True,
         "backend": llama_backend,
+        "backend_cuda_visible_devices": None,
+        "parent_visible_gpu_ids": [],
+        "devices": devices,
+        "index_kind": "physical",
+    }
+
+
+def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """The cards a ROCm llama-server runs on when no ROCm torch can list them (chat-only install),
+    from its own --list-devices; None when that inventory does not apply."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = LlamaCppBackend.hip_device_inventory(display = True)
+    except Exception as e:
+        logger.debug("ROCm llama.cpp device query failed: %s", e)
+        return None
+    if not rows:
+        return None
+    # Windows HIP reports free near total whatever else is resident, so usage stays unknown there.
+    usage_known = sys.platform != "win32"
+    devices = [
+        _smi_inference_device(
+            row["index"],
+            row["index"],
+            row["name"],
+            round(row["total_mib"] / 1024, 2),
+            round((row["total_mib"] - row["free_mib"]) / 1024, 2) if usage_known else None,
+        )
+        for row in rows
+    ]
+    return {
+        "available": True,
+        "backend": "rocm",
         "backend_cuda_visible_devices": None,
         "parent_visible_gpu_ids": [],
         "devices": devices,

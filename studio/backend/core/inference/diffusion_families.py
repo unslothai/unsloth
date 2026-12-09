@@ -504,6 +504,7 @@ _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.ffn_down",
 )
 
+_FLUX2_KLEIN_FP8_KEEP = ("modulation", "timestep_embed", "norm_out", "context_embedder")
 # All 101 int8 Linear widths are 256-divisible.
 _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "context_embedder",
@@ -626,6 +627,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.2 Klein",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX2_KLEIN_TURING_AUTO_INT8,
+            # FP8 only: timestep conditioning and text projection stay bf16, the layers BFL's own fp8 file keeps
+            # bf16. L4, 4B, 4 steps, 16 renders vs bf16: LPIPS mean 0.108 -> 0.081 (BFL fp8 0.082), max 0.314 -> 0.147.
+            # The hosted fp8 file predates this: refused online (dense weights quantised instead), used offline; int8 unchanged.
+            fp8_exclude_tokens = _FLUX2_KLEIN_FP8_KEEP,
             # LPIPS vs fp16 (4B, T4 W8A8, 16 renders): plain 0.103 -> ConvRot 0.037; A100 0.092 -> 0.034.
             int8_convrot = ConvRotSpec(
                 group = 256,
@@ -793,6 +798,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "unsloth/flux-3-image-klein-base-FP8",
             "vae/diffusion_pytorch_model.safetensors",
         ),
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         sd_cpp_sampling_method = "euler",
         # BFL's reference shift; sd.cpp's built-in FLUX.3 default is still 6.93.
@@ -866,6 +872,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # in both FP8 repos and in unsloth/FLUX.2-VAE (sha256 d64f3a68...), taken from this family's own FP8 repo,
         # which prequant_repos keeps loadable. sd.cpp detects its layout itself, so no --vae-format.
         sd_cpp_vae = ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
+        # Byte-identical to the FLUX.2 VAE the Metal direct conv default was measured on (sd_cpp_args.py).
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         # sd.cpp's documented invocation (docs/flux3.md) at BFL's reference shift (sd.cpp's built-in is still 6.93).
         sd_cpp_sampling_method = "euler",

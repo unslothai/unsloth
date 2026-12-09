@@ -98,6 +98,7 @@ import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedSandboxReceiptPath,
   extractCreatedFiles,
   isSandboxFileList,
   isSandboxToolResult,
@@ -342,6 +343,8 @@ import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
+import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
+import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
@@ -5421,6 +5424,12 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      // Single chat also runs as "base", so only a compare pair takes pane choices.
+      const comparePane = options.pairId ? options.modelType : undefined;
+      runtime = withComparePaneQwenSampling(
+        withComparePaneReasoning(runtime, comparePane),
+        comparePane,
+      );
       const { params } = runtime;
       if (
         options.pairId &&
@@ -7796,12 +7805,30 @@ export function createOpenAIStreamAdapter(
                     completion_tokens?: unknown;
                     context_tokens?: unknown;
                     cached_tokens?: unknown;
+                    context_window?: unknown;
+                    display_only?: unknown;
                   };
                 }
               )._contextUsage;
               if (liveContext !== undefined) {
-                const { prompt_tokens, completion_tokens, context_tokens, cached_tokens } =
+                const {
+                  prompt_tokens,
+                  completion_tokens,
+                  context_tokens,
+                  cached_tokens,
+                  context_window,
+                  display_only,
+                } =
                   liveContext ?? {};
+                if (
+                  (context_window === null ||
+                    (typeof context_window === "number" && context_window > 0)) &&
+                  isExternalModelId(params.checkpoint)
+                ) {
+                  useChatRuntimeStore
+                    .getState()
+                    .setExternalContextWindow(params.checkpoint, context_window, display_only === true);
+                }
                 if (
                   typeof prompt_tokens === "number" &&
                   typeof completion_tokens === "number" &&
@@ -8340,6 +8367,7 @@ export function createOpenAIStreamAdapter(
                       }
                     } else if (
                       createdFiles.length > 0 ||
+                      editedSandboxReceiptPath(toolCallParts[idx].toolName, rawResult) ||
                       SANDBOX_RUN_TOOLS.has(toolCallParts[idx].toolName ?? "")
                     ) {
                       // Structured even without files or images: the session is the only record of WHERE it ran.
