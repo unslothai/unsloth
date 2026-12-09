@@ -165,9 +165,9 @@ def test_explicit_int8_on_a_windows_rocm_card_needs_no_torchao(monkeypatch):
         "int8 requested",
     )
     assert h3i.explicit_scheme_refusal("int8", "cuda") is None
-    # fp8 and Auto still need torchao there
+    # fp8 still needs torchao there; Auto without a reachable hosted file keeps bf16
     assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 100.0)[0] is None
-    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0, hosted_int8 = True)[0] is None
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0)[0] is None
     assert h3i.explicit_scheme_refusal("fp8", "cuda") is not None
 
 
@@ -188,18 +188,42 @@ def test_preflight_never_runs_the_allocating_probe(monkeypatch):
     assert calls == []
 
 
-def test_auto_keeps_bf16_by_default_on_a_measured_rdna_card(monkeypatch):
-    """8-prompt gfx1151 check: int8 (either build) reaches LPIPS 0.28 vs bf16 on a prompt, so Auto stays bf16."""
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+@pytest.mark.parametrize("vram", [120.0, 107.1])
+def test_auto_takes_int8_w8a8_by_default_on_gfx1151(monkeypatch, stubbed, vram):
+    """gfx1151 2048x2048: the bf16 DiT runs 8.3 s/step against 6.6 for the RDNA W8A8 route, so Auto takes int8 even
+    where bf16 fits, on Linux and under the Windows torchao stub."""
     _fake_rocm(monkeypatch)
-    _stub_torchao(monkeypatch, False)
-    assert R.RDNA_H3_IMAGE_AUTO_MEASURED is False
+    _stub_torchao(monkeypatch, stubbed)
+    assert R.RDNA_H3_IMAGE_AUTO_MEASURED is True
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = vram, hosted_int8 = True)
+    assert (got, why) == ("int8", R.RDNA_H3_IMAGE_AUTO_REASON)
+    assert (
+        h3i.resolve_dit_scheme("auto", device = "cuda", vram_gb = vram, hosted_int8 = True)[0] == "int8"
+    )
+    # explicit requests are untouched
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = vram) == ("int8", "int8 requested")
+    assert h3i.resolve_dit_scheme("bf16", device = "cuda", vram_gb = vram, hosted_int8 = True)[0] is None
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_auto_opt_out_keeps_the_bf16_pick_on_gfx1151(monkeypatch, stubbed):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
     got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)
     assert got is None and "RDNA" not in why
-    # explicit int8 still takes the route
-    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 120.0) == (
-        "int8",
-        "int8 requested",
-    )
+    assert h3i._rdna_auto_may_apply(None, "cuda") is False
+
+
+def test_auto_under_the_stub_without_the_route_keeps_bf16(monkeypatch):
+    """A failed kernel probe or a kill switch under the Windows stub: Auto keeps bf16, never int8 it cannot read."""
+    _fake_rocm(monkeypatch, probe = False)
+    _stub_torchao(monkeypatch, True)
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
+    _fake_rocm(monkeypatch)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_ENV, "0")
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
 
 def test_the_auto_opt_in_takes_the_hosted_int8_file(monkeypatch):
@@ -223,11 +247,20 @@ def test_auto_follows_the_measured_flag(monkeypatch):
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
 
-def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch):
-    _fake_rocm(monkeypatch, arch = "gfx1100")
-    _stub_torchao(monkeypatch, False)
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1201", "gfx942", "gfx90a"])
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch, arch, stubbed):
+    calls = []
+    _fake_rocm(monkeypatch, arch = arch, calls = calls)
+    _stub_torchao(monkeypatch, stubbed)
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
-    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 16.0, hosted_int8 = True)[0] == "int8"
+    if not stubbed:
+        assert (
+            h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 16.0, hosted_int8 = True)[0] == "int8"
+        )
+    # no Hub lookup for the hosted file on a card the route never takes
+    assert h3i._rdna_auto_may_apply(None, "cuda") is False
+    assert calls == []
 
 
 @pytest.mark.parametrize("cap", [(7, 5), (8, 0), (8, 9), (12, 0)])
@@ -253,10 +286,11 @@ def test_the_download_plan_follows_the_auto_choice_on_a_measured_rdna_card(monke
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))
-    assert h3i.planned_dit_scheme(None, "cuda") is None
-    assert h3i.planned_dit_scheme("int8", "cuda") == "int8"
-    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
     assert h3i.planned_dit_scheme(None, "cuda") == "int8"
+    assert h3i.planned_dit_scheme("int8", "cuda") == "int8"
+    assert h3i.planned_dit_scheme("bf16", "cuda") is None
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
+    assert h3i.planned_dit_scheme(None, "cuda") is None
 
 
 # ── the hosted file read as native W8A8 Linears ──
@@ -572,14 +606,15 @@ def test_a_stub_torchao_load_whose_hosted_read_fails_says_so(monkeypatch, releas
     [
         ("nvidia", "1", None, False),
         ("nvidia", "1", "int8", False),
-        ("rocm", None, None, False),
+        ("rocm", None, None, True),
+        ("rocm", "0", None, False),
         ("rocm", "1", "int8", False),
         ("rocm", "1", "bf16", False),
         ("rocm", "1", None, True),
         ("rocm", "1", "auto", True),
     ],
 )
-def test_the_hosted_int8_hub_lookup_runs_only_for_an_opted_in_rocm_auto(
+def test_the_hosted_int8_hub_lookup_runs_only_for_a_rocm_auto(
     monkeypatch, platform, opt_in, quant, lookup
 ):
     (_fake_rocm if platform == "rocm" else _fake_nvidia)(monkeypatch)
@@ -793,15 +828,17 @@ def test_the_download_plan_never_runs_the_allocating_probe(monkeypatch):
     assert len(calls) == 1
 
 
-def test_the_torchao_stub_makes_no_hosted_int8_hub_lookup(monkeypatch):
-    """Under the stub Auto keeps bf16 whatever the lookup finds, so the opt-in makes no lookup there."""
-    _fake_rocm(monkeypatch)
-    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+def test_the_torchao_stub_looks_up_the_hosted_int8_file_for_auto(monkeypatch):
+    """Under the Windows stub Auto reads the hosted file natively, so the lookup runs there too, without a probe."""
+    calls = []
+    _fake_rocm(monkeypatch, calls = calls)
     _stub_torchao(monkeypatch, True)
-    assert h3i._rdna_auto_may_apply(None) is False
-    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0, hosted_int8 = True)[0] is None
-    _stub_torchao(monkeypatch, False)
     assert h3i._rdna_auto_may_apply(None) is True
+    assert h3i._rdna_auto_may_apply(None, "cuda") is True
+    assert calls == []
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0, hosted_int8 = True)[0] == "int8"
+    _stub_torchao(monkeypatch, False)
+    assert h3i._rdna_auto_may_apply(None, "cuda") is True
 
 
 @pytest.mark.parametrize("placement", ["stream", "sequential"])
@@ -848,3 +885,64 @@ def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_
     assert "no torchao" in str(err.value)
     # Refusal must come before the 33 GB hosted torchao read
     assert torchao_loads == []
+
+
+@pytest.mark.parametrize("torchao", [True, False], ids = ["linux", "windows_stub"])
+def test_an_auto_pick_whose_hosted_read_fails_keeps_the_fit_pick(
+    monkeypatch, release, tmp_path, torchao
+):
+    """Auto took int8 for the native read only: an unreadable hosted file loads the bf16 DiT, not the torchao build
+    (24.5 s/step on gfx1151) and, under the Windows stub, no refusal."""
+    monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
+    monkeypatch.setattr(h3i, "_auto_scheme_by_fit", lambda *a, **k: (None, "auto: bf16 fits"))
+    torchao_loads: list = []
+    pipe, _ = _pipeline(
+        monkeypatch,
+        release,
+        tmp_path,
+        reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+        quant = None,
+        torchao = torchao,
+        torchao_loads = torchao_loads,
+        resolve = lambda req, **k: ("int8", R.RDNA_H3_IMAGE_AUTO_REASON),
+    )
+    report = pipe._unsloth_h3_report.as_dict()
+    assert report["transformer_quant"] == "bf16"
+    assert report["transformer_quant_reason"] == "auto: bf16 fits"
+    assert torchao_loads == []
+
+
+def test_an_explicit_int8_whose_hosted_read_fails_keeps_the_torchao_build(
+    monkeypatch, release, tmp_path
+):
+    """Only an Auto pick falls back: an explicit int8 request keeps its torchao int8 load as before."""
+    monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
+    torchao_loads: list = []
+    try:
+        pipe, _ = _pipeline(
+            monkeypatch,
+            release,
+            tmp_path,
+            reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+            torchao_loads = torchao_loads,
+        )
+    except Exception:  # noqa: BLE001 - the at-load torchao build may need a real card; the attempt is the point
+        pipe = None
+    assert torchao_loads == [1]
+    if pipe is not None:
+        assert pipe._unsloth_h3_report.as_dict()["transformer_quant"] == "int8"
+
+
+def test_other_families_keep_their_rocm_auto_tables():
+    """The H3-Image Auto rung is family-local: the shared ROCm AUTO W8A8 table (and the explicit one) is unchanged,
+    and the shared hosted int8 route still never changes AUTO for any family."""
+    from core.inference import diffusion_transformer_quant as dtq
+    from core.inference.diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+    assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == ["qwen-image", "qwen-image-2.1"]
+    assert sorted(dtq._FAMILY_RDNA_EXPLICIT_W8A8) == [
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "ltx-2.5",
+    ]
+    assert ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})

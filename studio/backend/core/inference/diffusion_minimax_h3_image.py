@@ -4359,6 +4359,11 @@ def resolve_dit_scheme(
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
         if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
+        if req not in QUANT_SCHEMES and hosted_int8:
+            from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
+            rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
+            if rdna_auto is not None:
+                return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)
@@ -4406,20 +4411,20 @@ def _rdna_auto_reason_text() -> str:
     return RDNA_H3_IMAGE_AUTO_REASON
 
 
-def _rdna_auto_may_apply(requested: Optional[str]) -> bool:
-    """Auto on ROCm with the RDNA opt-in: only then is the hosted int8 Hub lookup worth making."""
+def _rdna_auto_may_apply(requested: Optional[str], device: Any = None) -> bool:
+    """Auto on ROCm with the RDNA route on (Linux or the Windows torchao stub): only then is the hosted int8 Hub
+    lookup worth making. ``device``: also require the route on that card (a measured arch, no kill switch; no probe),
+    so an unmeasured ROCm card makes no lookup."""
     if (requested or "auto").strip().lower() in (*QUANT_SCHEMES, "bf16", "none", "off", "dense"):
         return False
     try:
         from core._torchao_stub import torch_is_rocm
 
         from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_enabled
-        from .diffusion_precision import torchao_quantize_importable
 
-        # Under the torchao stub (Windows ROCm) Auto keeps bf16 whatever the lookup finds (resolve_dit_scheme)
-        return (
-            bool(torch_is_rocm()) and rdna_h3_image_auto_enabled() and torchao_quantize_importable()
-        )
+        if not (bool(torch_is_rocm()) and rdna_h3_image_auto_enabled()):
+            return False
+        return device is None or _rdna_reason(device, probe = False) is not None
     except Exception:  # noqa: BLE001
         return False
 
@@ -6787,7 +6792,7 @@ def load_minimax_h3_image_pipeline(
         measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
         or dense_dit_cached(root),
         hosted_int8 = hosted_reachable
-        and _rdna_auto_may_apply(transformer_quant)
+        and _rdna_auto_may_apply(transformer_quant, device)
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
     # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.
@@ -6876,10 +6881,27 @@ def load_minimax_h3_image_pipeline(
                     "quantized_linears": 0,
                     "bytes_read": 0,
                 }
+            elif scheme_reason == _rdna_auto_reason_text():
+                # Auto took int8 for this read only: an unreadable file keeps the fit pick, not the torchao build
+                # (24.5 s/step on gfx1151) nor, under the Windows stub, a refusal
+                te_gb_now = (
+                    te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
+                )
+                scheme, scheme_reason = _auto_scheme_by_fit(
+                    vram, plan_width, plan_height, host, te_gb_now, inflight
+                )
+                plan_args["dit_gb"] = dit_gb_for(scheme, table)
+                plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
+                plan = plan_placement(te_gb = te_gb_now, **plan_args)
+                logger.warning(
+                    "diffusion.minimax_h3_image: hosted int8 DiT unreadable for the RDNA kernels, Auto takes %s (%s)",
+                    scheme or "bf16",
+                    scheme_reason,
+                )
         from .diffusion_precision import torchao_quantize_importable
 
         # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
-        if transformer is None and torchao_quantize_importable():
+        if transformer is None and scheme in QUANT_SCHEMES and torchao_quantize_importable():
             transformer = load_hosted_prequant_transformer(
                 scheme,
                 base = repo_id,
