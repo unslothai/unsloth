@@ -84,4 +84,18 @@ test("the GRPO preflight stops when the reward library can't be read", () => {
   const src = readSrc("features/training/lib/start-fresh-training-run.ts");
   assert.doesNotMatch(src, /listRewards\(\)\.catch\(/);
   assert.match(src, /attempt\.cancel\(translate\("rl\.rewards\.loadError"/);
+  // A selected reward that is gone, shadowed, invalid or Python also stops it.
+  assert.match(src, /!r\.shadowed && r\.valid && r\.kind === "rule"/);
+  assert.match(src, /translate\("rl\.rewards\.unavailable"/);
+});
+
+test("on a Mac a stored RL objective keeps Start off until it is SFT", () => {
+  const readiness = deriveTrainingReadiness(readyConfig("grpo"), "mac", true, []);
+  assert.equal(readiness.configValidation.errorKey, "rl.objective.macLocked");
+  assert.notEqual(
+    deriveTrainingReadiness(readyConfig("sft"), "mac", true, []).configValidation.errorKey,
+    "rl.objective.macLocked",
+  );
+  const src = readSrc("features/studio/sections/rl/objective-select.tsx");
+  assert.match(src, /if \(isMac && stored !== "sft"\) setObjective\("sft"\)/);
 });

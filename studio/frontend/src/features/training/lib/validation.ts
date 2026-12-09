@@ -17,7 +17,18 @@ import {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
-import { effectiveTrainingObjective } from "./rl-roles";
+import {
+  effectiveTrainingObjective,
+  isPreferenceObjective,
+} from "./rl-roles";
+
+function trainsRl(config: TrainingConfigState): boolean {
+  const objective = effectiveTrainingObjective(config);
+  return (
+    config.trainingMethod !== "cpt" &&
+    (objective === "grpo" || isPreferenceObjective(objective))
+  );
+}
 
 export type StartValidationResult =
   | { ok: true; errorKey: null }
@@ -161,10 +172,7 @@ function validateDatasetSelection(
     }
   } else if (config.datasetSource === "s3") {
     // The backend can't read RL column roles from S3 data yet.
-    if (
-      effectiveTrainingObjective(config) !== "sft" &&
-      config.trainingMethod !== "cpt"
-    ) {
+    if (trainsRl(config)) {
       return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
     }
     return validateS3Source(config);
@@ -243,6 +251,9 @@ export function validateTrainingConfig(
       ok: false,
       errorKey: "studio.training.validation.learningRatePositive",
     };
+  }
+  if (deviceType === "mac" && trainsRl(config)) {
+    return { ok: false, errorKey: "rl.objective.macLocked" };
   }
   if (
     effectiveTrainingObjective(config) === "grpo" &&

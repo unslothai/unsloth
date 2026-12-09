@@ -934,15 +934,38 @@ def _build_config(config_cls, **kwargs):
     return build_training_args(config_cls, **kwargs)
 
 
-def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int, int]:
-    """(max_prompt_length, max_completion_length) within max_seq_length."""
+def rl_lengths(
+    objective: str,
+    max_seq_length: int,
+    settings: dict,
+    warn: Optional[Callable[[str], None]] = None,
+) -> tuple[int, int]:
+    """(max_prompt_length, max_completion_length) within max_seq_length. A set completion
+    length with no set prompt length keeps its value and the prompt gets the rest."""
     max_seq_length = max(int(max_seq_length or 2048), 64)
-    default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
-    prompt = int(settings.get("max_prompt_length") or default_prompt)
-    prompt = min(max(prompt, 16), max_seq_length - 16)
-    completion = settings.get("max_completion_length")
-    completion = int(completion) if completion else max_seq_length - prompt
-    return prompt, max(16, min(completion, max_seq_length - prompt))
+    asked_prompt = settings.get("max_prompt_length")
+    asked_completion = settings.get("max_completion_length")
+    asked_prompt = int(asked_prompt) if asked_prompt else None
+    asked_completion = int(asked_completion) if asked_completion else None
+    if asked_completion is not None and asked_prompt is None:
+        completion = min(max(asked_completion, 16), max_seq_length - 16)
+        prompt = max_seq_length - completion
+    else:
+        default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
+        prompt = min(max(asked_prompt or default_prompt, 16), max_seq_length - 16)
+        completion = asked_completion or max_seq_length - prompt
+        completion = max(16, min(completion, max_seq_length - prompt))
+    if warn is not None:
+        for name, asked, used in (
+            ("max prompt length", asked_prompt, prompt),
+            ("max completion length", asked_completion, completion),
+        ):
+            if asked is not None and asked != used:
+                warn(
+                    f"The {name} {asked} doesn't fit a max sequence length of "
+                    f"{max_seq_length} (prompt + completion); training uses {used}."
+                )
+    return prompt, completion
 
 
 def start_reward_worker(
@@ -1027,7 +1050,9 @@ def build_rl_trainer(
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
-    max_prompt_length, max_completion_length = rl_lengths(objective, max_seq_length, settings)
+    max_prompt_length, max_completion_length = rl_lengths(
+        objective, max_seq_length, settings, on_warning
+    )
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
     reward_isolation: dict = {}

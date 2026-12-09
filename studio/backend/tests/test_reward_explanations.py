@@ -197,6 +197,27 @@ def test_a_retry_that_matches_after_a_timeout_is_reported_as_a_match(monkeypatch
     assert result["explanation"]["reason"] == "matched"
 
 
+def test_a_reference_extract_timeout_falls_back_without_a_timeout_reason(monkeypatch):
+    reward = spec(
+        "type: exact_match\ncompare_to: answer\nreference_extract: {regex: '#### (.*)'}\n"
+        "score: {match: 1, miss: 0}"
+    )
+    real_compile = rewards._rx.compile
+
+    class TimesOut:
+        def search(self, *args, **kwargs):
+            raise TimeoutError
+
+    def compile_(pattern, *args, **kwargs):
+        return TimesOut() if pattern == "#### (.*)" else real_compile(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(rewards._rx, "compile", compile_)
+    [result] = rewards.preview_scores([reward], "72", reference = "72", explain = True)
+    assert result["score"] == 1
+    assert result["explanation"]["reason"] == "matched"
+    assert result["explanation"]["reference_fallback"] is True
+
+
 def test_preview_api_explanations_are_optional_and_weights_are_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr(rewards, "_user_root", lambda: tmp_path / "rewards")
     app = FastAPI()

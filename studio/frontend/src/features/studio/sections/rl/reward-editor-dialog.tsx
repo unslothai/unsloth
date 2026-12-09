@@ -403,7 +403,7 @@ export function RewardEditorDialog({
               >
                 <Input
                   aria-label={t("rl.rewardEditor.referenceColumn")}
-                  value={column}
+                  value={String(rule.compare_to)}
                   onChange={(e) => setRule({ compare_to: e.target.value })}
                 />
               </SectionField>

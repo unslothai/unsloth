@@ -153,3 +153,17 @@ test("compare_to is saved trimmed, as the backend validates it", () => {
   );
   assert.equal((body as DraftRule).compare_to, "answer");
 });
+
+test("the compare_to field keeps what is typed, and with no row every column shows the tested reference", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  // Bound to the raw value: a trimmed binding eats the space in "gold answer" as it is typed.
+  assert.match(dialog, /value=\{String\(rule\.compare_to\)\}/);
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /column === "answer" \|\| referenceEdit !== null \|\| !previewRow/);
+});
