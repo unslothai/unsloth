@@ -1708,7 +1708,9 @@ def list_local_gguf_variants(
         if is_strata_vision_filename(file.name):
             try:
                 info = file.stat()
-                has_vision = has_vision or (info.st_size > 0 and file_contents_available_locally(file, info))
+                has_vision = has_vision or (
+                    info.st_size > 0 and file_contents_available_locally(file, info)
+                )
             except OSError:
                 pass
             continue

@@ -2934,9 +2934,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             gguf_files = whole
         if gguf_files:
             return str(_local_gguf_load_path(gguf_files[0]))
-        strata_files = [
-            f for f in _iter_strata_files(p) if _is_main_strata_filename(f.name)
-        ]
+        strata_files = [f for f in _iter_strata_files(p) if _is_main_strata_filename(f.name)]
         if strata_files:
             strata_files.sort(key = lambda f: f.stat().st_size, reverse = True)
             return str(strata_files[0])
@@ -3847,9 +3845,12 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                 # Prefer Balanced -> Compact -> Ultra -> lexicographical first
                 strata_files.sort(
                     key = lambda name: (
-                        0 if "balanced" in name.lower()
-                        else 1 if "compact" in name.lower()
-                        else 2 if "ultra" in name.lower()
+                        0
+                        if "balanced" in name.lower()
+                        else 1
+                        if "compact" in name.lower()
+                        else 2
+                        if "ultra" in name.lower()
                         else 3,
                         name,
                     )

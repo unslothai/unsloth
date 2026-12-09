@@ -493,7 +493,7 @@ def _nested_training_gguf(folder: Path) -> Optional[str]:
 
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
     if _is_strata_filename(str(gguf_path)):
-        return "Strata (.strata) model packs are inference-only and cannot be fine-tuned." 
+        return "Strata (.strata) model packs are inference-only and cannot be fine-tuned."
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
     from utils.paths.path_utils import file_contents_available_locally
@@ -816,10 +816,7 @@ def _main_gguf_files(path: Path, *, include_symlinks: bool = False) -> list[Path
     return [
         entry
         for entry in _iter_immediate_files(path, include_symlinks = include_symlinks)
-        if (
-            _is_main_gguf_filename(entry.name)
-            or _is_main_strata_filename(entry.name)
-        )
+        if (_is_main_gguf_filename(entry.name) or _is_main_strata_filename(entry.name))
         and not is_appledouble_metadata(entry)
         and not is_image_lora_file(entry)
     ]

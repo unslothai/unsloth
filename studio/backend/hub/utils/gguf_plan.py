@@ -175,7 +175,9 @@ def _is_strata_tokenizer_path(path: str) -> bool:
     if name.startswith("sha256sums"):
         return False
     if normalized.lower().startswith("tokenizer/"):
-        return name in _STRATA_TOKENIZER_FILENAMES or name.endswith((".json", ".jinja", ".model", ".txt"))
+        return name in _STRATA_TOKENIZER_FILENAMES or name.endswith(
+            (".json", ".jinja", ".model", ".txt")
+        )
     return "/" not in normalized and name in _STRATA_TOKENIZER_FILENAMES
 
 

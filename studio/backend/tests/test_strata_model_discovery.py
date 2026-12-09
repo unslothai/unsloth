@@ -150,9 +150,7 @@ def test_split_strata_shards_group_into_single_variant():
         SimpleNamespace(
             rfilename = "Ling-3.2-Air-SQ-96.strata.part-ab", size = 8_000, lfs = {"sha256": "222"}
         ),
-        SimpleNamespace(
-            rfilename = "Ling-3.2-Air-MTP.strata", size = 500, lfs = {"sha256": "333"}
-        ),
+        SimpleNamespace(rfilename = "Ling-3.2-Air-MTP.strata", size = 500, lfs = {"sha256": "333"}),
     ]
     plans = build_gguf_variant_plans(siblings)
     assert list(plans.keys()) == ["sq-96"]
@@ -197,9 +195,7 @@ def test_local_and_custom_folder_discovery_for_strata_files(tmp_path):
     assert model_config.detect_gguf_model(str(balanced)) == str(balanced)
     assert model_config.detect_gguf_model(str(model_dir / "Qwen4-35B-A3B-PLE-Q4.gguf")) is None
     assert model_config.detect_gguf_model(str(model_dir / "Qwen4-35B-A3B-MTP.strata")) is None
-    assert (
-        model_config._find_local_gguf_by_variant(str(model_dir), "Balanced") == str(balanced)
-    )
+    assert model_config._find_local_gguf_by_variant(str(model_dir), "Balanced") == str(balanced)
 
     # Loose .strata file directly inside a Custom Folder
     loose_dir = tmp_path / "loose"

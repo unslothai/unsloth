@@ -90,9 +90,7 @@ def is_ple_table_filename(path: str) -> bool:
 
 
 STRATA_SPLIT_RE = re.compile(r"\.strata\.part-[a-z0-9]+$", re.IGNORECASE)
-_STRATA_COMPANION_TOKEN_RE = re.compile(
-    r"(?:^|[-_])(mtp|vision|engram)(?:[-_]|$)", re.IGNORECASE
-)
+_STRATA_COMPANION_TOKEN_RE = re.compile(r"(?:^|[-_])(mtp|vision|engram)(?:[-_]|$)", re.IGNORECASE)
 _STRATA_LOOP_RE = re.compile(r"(?:^|[-_])loop\.safetensors$", re.IGNORECASE)
 _STRATA_SQ_RE = re.compile(r"(?:^|[-_])(SQ(?:v[0-9]+)?-[0-9]+(?:[A-Za-z0-9._-]*)?)$", re.IGNORECASE)
 _STRATA_PACK_RE = re.compile(

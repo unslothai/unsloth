@@ -21276,7 +21276,6 @@ def _managed_engine_unsupported_controls(payload, model_info = None) -> bool:
 
 def _is_strata_config(config) -> bool:
     from utils.gguf_names import is_strata_filename
-
     return bool(
         is_strata_filename(getattr(config, "gguf_file", None) or "")
         or is_strata_filename(getattr(config, "path", None) or "")
@@ -23557,7 +23556,6 @@ async def validate_model(
         managed_engine_offer = None
         if request.engine == "auto" and _is_strata_config(config):
             from core.inference.engine_install import ENGINE_NAMES, support_reason
-
             if await asyncio.to_thread(support_reason, "strata") is None:
                 managed_engine_offer = {
                     "quantization": "strata",
