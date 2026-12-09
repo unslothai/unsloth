@@ -373,6 +373,17 @@ _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block, as FLUX.3 Klein: weight-only int8 measured slower than "
     "bf16 on gfx1151"
 )
+# Krea-2 / Z-Image explicit int8 on gfx1151 (1024^2, 8 steps, compiled, ROCm 7.14, base vs head ABBA on AMD CI): weight-only
+# int8 widened every weight per call and ran slower than bf16; W8A8 ConvRot g256 runs the int8 GEMM. LPIPS vs the same
+# process's bf16 Auto render is no worse than weight-only (figures in the PR that added these rows).
+_KREA2_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
+    "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
+)
+_ZIMAGE_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
+    "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
+)
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.
 _FLUX3_FP16_INCOMPATIBLE = (
     os.environ.get("UNSLOTH_STUDIO_FLUX3_FP16") or ""
@@ -1306,10 +1317,12 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ),
             auto_prefer = _GATED_AUTO_PREFER,
             turing_auto_int8 = _ZIMAGE_TURING_AUTO_INT8,
+            rdna_explicit_w8a8 = _ZIMAGE_RDNA_EXPLICIT_W8A8,
             preview_factors = "zimage",
         ),
-        # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents.
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0),),
+        # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents. gfx1151: the
+        # explicit int8 W8A8 build rendered one seed at LPIPS 0.03-0.10 apart across fresh processes; pinned, identical.
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,  # ComfyUI shift 3 for Turbo and base (Turbo already ships 3.0)
         pipeline_class = "ZImagePipeline",
@@ -1362,6 +1375,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "krea-2",
         comfy_shift_node = "flux",
         label = "Krea 2",
+        profile = FamilyProfile(rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
         # homes rendered one seed two ways (A100 INT8 1024 px, 12 prompts, LPIPS 0.146 mean); the filter pins one.
