@@ -2,8 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  GRPO_DEFAULT_REWARDS,
+  GRPO_DEFAULT_SYSTEM_PROMPT,
   GRPO_FORMAT_WARMUP_MIN_CONTEXT,
   GRPO_FORMAT_WARMUP_STEPS,
+  GRPO_REASONING_REWARDS,
+  GRPO_REASONING_SYSTEM_PROMPT,
 } from "@/config/training";
 import {
   GRPO_VARIANTS,
@@ -310,6 +314,17 @@ function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
         isNum(x.weight) && x.weight >= -10 && x.weight <= 10 ? x.weight : 1;
       return [{ name: x.name, weight }];
     });
+  }
+  // A config that names the format but not its prompt or rewards gets that format's, not
+  // whatever the store had.
+  if (out.grpoReasoningFormat !== undefined) {
+    const reasoning = out.grpoReasoningFormat;
+    out.grpoSystemPrompt ??= reasoning
+      ? GRPO_REASONING_SYSTEM_PROMPT
+      : GRPO_DEFAULT_SYSTEM_PROMPT;
+    out.grpoRewards ??= (
+      reasoning ? GRPO_REASONING_REWARDS : GRPO_DEFAULT_REWARDS
+    ).map((r) => ({ ...r }));
   }
   return out;
 }
