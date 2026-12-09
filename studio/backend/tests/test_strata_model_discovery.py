@@ -852,7 +852,9 @@ def test_cache_inventory_admits_strata_only_hf_snapshot(tmp_path):
     assert cache_inventory._repo_has_gguf_files(fake_repo) is True
 
 
-def test_refused_mixed_repo_reserves_gguf_selector_and_reuses_complete_strata_pack(monkeypatch, tmp_path):
+def test_refused_mixed_repo_reserves_gguf_selector_and_reuses_complete_strata_pack(
+    monkeypatch, tmp_path
+):
     snap = tmp_path / "models--org--Mixed-SameQuant" / "snapshots" / "rev1"
     snap.mkdir(parents = True)
     gguf_file = snap / "Model-Q4_K_M.gguf"
@@ -865,7 +867,9 @@ def test_refused_mixed_repo_reserves_gguf_selector_and_reuses_complete_strata_pa
     monkeypatch.setattr(model_config, "cache_reads_authorized", lambda *a, **k: True)
     monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
-    monkeypatch.setattr(model_config, "_hf_cache_main_gguf_files", lambda *a, **k: ["Model-Q4_K_M.gguf"])
+    monkeypatch.setattr(
+        model_config, "_hf_cache_main_gguf_files", lambda *a, **k: ["Model-Q4_K_M.gguf"]
+    )
     # Simulate incomplete/unusable GGUF so auto-selection falls through to Strata
     monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda *a, **k: None)
 
