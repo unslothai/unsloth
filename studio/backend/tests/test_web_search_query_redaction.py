@@ -192,6 +192,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "curl https://api.stripe.com/v1/customers -u Hunter2b:",
         'requests 401 headers["X-API-Key"] = "Hunter2b"',
         'os.environ["JWT_SECRET"] = "Hunter2b"',
+        "APP_AUTHORIZATION=Hunter2b",
+        "curl -u :Hunter2b https://dev.azure.com/org/_apis/projects",
         "curl --cert client.pem --key client.key --pass Hunter2b https://example.com",
         "curl -x admin:Hunter2b@proxy.example.com:8080 https://example.com 407",
         'curl -u "service account:Hunter2b" https://example.com 401',

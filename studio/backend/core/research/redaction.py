@@ -112,7 +112,8 @@ _QUERY_CREDENTIAL = re.compile(
     r"""(?ix)(?<![A-Za-z0-9])(?P<label>api[\s_-]?key|access[\s_-]?(?:key|token)
     |auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key
     |refresh[\s_-]?token|session[\s_-]?token|password|secret
-    |(?:(?<=proxy-)|(?<=x-)|(?<=http_)|(?<=x_)|(?<![a-z][-_]))authorization
+    |(?<!(?<![a-z])pre[\s_-])(?<!(?<![a-z])post[\s_-])(?<!(?<![a-z])non[\s_-])
+    (?<!(?<![a-z])prior[\s_-])authorization
     |(?<!(?<![A-Za-z0-9])design[\s_-])(?<!(?<![A-Za-z0-9])cancellation[\s_-])
     (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
@@ -173,7 +174,7 @@ _CURL_USER = re.compile(
     # -x / --proxy may embed "user:password@" without a scheme.
     # A long option needs its separator: "option --user: requires parameter" is an error message.
     r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?:--user|--proxy-user)(?:\s+|=))"
-    r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:)"""
+    r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:|:\S)"""
     r"|--(?:proxy-)?pass(?:\s+|=)\S"
     r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
     r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
@@ -367,10 +368,13 @@ def _public_label(label: str) -> bool:
     )
 
 
+_PROSE_AUTHORIZATION_PREFIXES = frozenset({"pre", "post", "non", "prior"})
+
+
 def _credential_label(label: str) -> bool:
-    # "pre-authorization" is prose; only Authorization header names carry credentials.
-    prefix = re.search(r"([a-z0-9]*)[\s_-]authorization$", label.lower())
-    if prefix and prefix[1] not in {"proxy", "x", "http"}:
+    # "pre-authorization" (insurance, payments) is prose; APP_AUTHORIZATION is a credential.
+    prefix = re.search(r"(?:^|[^a-z0-9])([a-z]+)[\s_-]authorization$", label.lower())
+    if prefix and prefix[1] in _PROSE_AUTHORIZATION_PREFIXES:
         return False
     normalized = re.sub(r"[^a-z0-9]", "", label.lower())
     return normalized.endswith(_QUERY_CREDENTIAL_SUFFIXES) and not _public_label(label)
