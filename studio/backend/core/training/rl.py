@@ -598,7 +598,8 @@ def reasoning_format_refusal(dataset) -> Optional[str]:
         has_tools = True
     else:
         has_tools = any(
-            isinstance(m, dict) and (m.get("role") == "tool" or m.get("tool_calls"))
+            isinstance(m, dict)
+            and (m.get("role") in ("tool", "function") or m.get("tool_calls") or m.get("function_call"))
             for p in (dataset["prompt"] if "prompt" in columns else [])
             if isinstance(p, list)
             for m in p
