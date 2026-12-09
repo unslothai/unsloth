@@ -194,6 +194,6 @@ def _calls_after(tree, first, then):
 
 @pytest.mark.parametrize("source", ["llama.py", "vision.py"])
 def test_both_get_peft_model_paths_wired(source):
-    tree = ast.parse((MODELS / source).read_text())
+    tree = ast.parse((MODELS / source).read_text(encoding = "utf-8"))
     assert _calls_after(tree, "lora_config_dropout", "LoraConfig")
     assert _calls_after(tree, "lora_config_dropout", "_get_peft_model")
