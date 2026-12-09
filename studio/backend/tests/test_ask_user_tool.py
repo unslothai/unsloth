@@ -60,7 +60,6 @@ def test_options_are_normalized(raw, expected):
 )
 def test_an_unusable_question_is_an_error_the_model_can_fix(arguments):
     from core.inference.tool_loop_controller import is_tool_error
-
     assert is_tool_error(tools_mod._ask_user_result(arguments))
 
 
@@ -105,7 +104,12 @@ def test_a_failed_question_does_not_end_the_turn():
 # --- offered only to the Studio chat ---
 
 
-def _offered(*, ui_events = True, tools_on = True, **fields):
+def _offered(
+    *,
+    ui_events = True,
+    tools_on = True,
+    **fields,
+):
     from models.inference import ChatCompletionRequest
     from routes.inference import _select_request_tools
 
@@ -285,8 +289,18 @@ def test_two_questions_in_a_row_withdraw_the_tool():
         _tool_result(),
         {"role": "user", "content": "City"},
     ]
-    two = [*one[:-1], {"role": "user", "content": "City"}, _asked(), _tool_result(), {"role": "user", "content": "Paris"}]
-    answered = [*two, {"role": "assistant", "content": "Here is your plan."}, {"role": "user", "content": "Thanks"}]
+    two = [
+        *one[:-1],
+        {"role": "user", "content": "City"},
+        _asked(),
+        _tool_result(),
+        {"role": "user", "content": "Paris"},
+    ]
+    answered = [
+        *two,
+        {"role": "assistant", "content": "Here is your plan."},
+        {"role": "user", "content": "Thanks"},
+    ]
 
     def offered(messages):
         payload = ChatCompletionRequest(
@@ -308,6 +322,5 @@ def test_two_questions_in_a_row_withdraw_the_tool():
 )
 def test_a_long_or_multi_part_question_is_not_shown(question):
     from core.inference.tool_loop_controller import is_tool_error
-
     result = tools_mod._ask_user_result({"question": question, "options": ["A", "B"]})
     assert is_tool_error(result)
