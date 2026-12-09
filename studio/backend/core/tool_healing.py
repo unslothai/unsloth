@@ -1140,50 +1140,63 @@ def parse_tool_calls_from_text(
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
 
-    # A value open at pos can still close only if the closers-minus-openers balance later exceeds its level at pos.
+    # Closers-minus-openers balance: a value open at pos still closes only if the balance later exceeds its level at pos.
     param_events: list = []
     param_balance: list = []
     param_suffix_max: list = []
 
-    def _value_closes_later(pos: int) -> bool:
-        if not param_events:
+    def _param_level(pos: int) -> tuple:
+        if not param_balance:
             param_events.extend((m.start(), -1) for m in _TC_PARAM_START_RE.finditer(content))
             at = content.find(_PARAM_CLOSE_TAG)
             while at >= 0:
                 param_events.append((at, 1))
                 at = content.find(_PARAM_CLOSE_TAG, at + 1)
             param_events.sort()
-            param_balance.extend(itertools.accumulate(delta for _at, delta in param_events))
+            param_balance.extend(itertools.accumulate((d for _at, d in param_events), initial = 0))
             param_suffix_max.extend(
-                reversed(list(itertools.accumulate(reversed(param_balance), max)))
+                reversed(list(itertools.accumulate(reversed(param_balance[1:]), max)))
             )
         i = bisect.bisect_left(param_events, (pos,))
-        level = param_balance[i - 1] if i else 0
+        return i, param_balance[i]
+
+    def _value_closes_later(pos: int) -> bool:
+        i, level = _param_level(pos)
         return i < len(param_events) and param_suffix_max[i] > level
+
+    # A tag below the function's own balance sits in a value nested tags closed (an example call), so it is data.
+    def _literal(pos: int, floor: int) -> bool:
+        return (inside(pos) or _param_level(pos)[1] < floor) and _value_closes_later(pos)
 
     def _covered(pos: int) -> bool:
         i = bisect.bisect_right(coverage_starts, pos) - 1
         return i >= 0 and pos < coverage_max_ends[i]
 
     mention_spans = tag_mention_spans(content) if "<function" in content else []
-    func_starts = [
-        fm
-        for fm in _TC_FUNC_START_RE.finditer(content)
-        if not inside(fm.start())
-        # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
-        and not in_tag_mention(mention_spans, fm.start())
-        and not _in_think(fm.start())
-        and not _in_blocked(fm.start())
-        and not _covered(fm.start())
-    ]
+    func_starts = []
+    floor = None
+    for fm in _TC_FUNC_START_RE.finditer(content):
+        if (
+            inside(fm.start())
+            # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
+            or in_tag_mention(mention_spans, fm.start())
+            or _in_think(fm.start())
+            or _in_blocked(fm.start())
+            or _covered(fm.start())
+            or (floor is not None and _literal(fm.start(), floor))
+        ):
+            continue
+        func_starts.append(fm)
+        floor = _param_level(fm.end())[1]
     for idx, fm in enumerate(func_starts):
         func_name = fm.group(1)
         body_start = fm.end()
         next_func = func_starts[idx + 1].start() if idx + 1 < len(func_starts) else len(content)
         # Bounded at the next opener, where body_end is capped anyway.
+        floor = _param_level(body_start)[1]
         end_tag = None
         for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
-            if not inside(cm.start()) or not _value_closes_later(cm.start()):
+            if not _literal(cm.start(), floor):
                 end_tag = cm
                 break
         if end_tag:
@@ -1192,7 +1205,12 @@ def parse_tool_calls_from_text(
             body_end = len(content)
         body_end = min(body_end, next_func)
         body = content[body_start:body_end]
-        close_idx = _func_close_index(content, body_start, body, inside = inside)
+        close_idx = _func_close_index(
+            content,
+            body_start,
+            body,
+            inside = lambda pos, floor = floor: inside(pos) or _literal(pos, floor),
+        )
         if close_idx >= 0:
             span_end = body_start + close_idx + len(_FUNC_CLOSE_TAG)
             body = body[:close_idx]
@@ -1207,7 +1225,11 @@ def parse_tool_calls_from_text(
         # Openers inside an open value are literal, unless a line-start one sits in a value missing its own close (dropped </parameter>).
         param_starts = list(_TC_PARAM_START_RE.finditer(body))
         body_inside = _OpenParameterIndex(body).inside
-        outer = [pm for pm in param_starts if not body_inside(pm.start())]
+        outer = [
+            pm
+            for pm in param_starts
+            if not body_inside(pm.start()) and _param_level(body_start + pm.start())[1] >= floor
+        ]
         if len(outer) < len(param_starts):
             outer_at = {pm.start() for pm in outer}
             # Each newline search stops at the previous opener, keeping the pass linear.

@@ -1579,6 +1579,24 @@ class TestProseCloseTagAfterClosedFunctionCall:
                 {"content": 'tpl = "<parameter=x>1</parameter>"', "path": "demo.py"},
                 id = "literal_parameter_tag_inside_open_parameter_stays_data",
             ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                "<parameter=content>Example:\n"
+                "<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                "<parameter=b>2</parameter>\n</function>\n</tool_call>\n"
+                "</parameter>\n"
+                "<parameter=path>demo.md</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": "Example:\n<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                    "<parameter=b>2</parameter>\n</function>\n</tool_call>",
+                    "path": "demo.md",
+                },
+                id = "example_tool_call_inside_open_parameter_stays_data",
+            ),
         ],
     )
     def test_literal_wrapper_close_and_param_tag_inside_open_parameter(
