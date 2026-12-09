@@ -1,0 +1,24 @@
+{
+  "name": "unsloth",
+  "displayName": "Unsloth",
+  "version": "0.1.0",
+  "description": "Teach coding agents how to install Unsloth, start agents against local models with `unsloth start`, fine-tune with the Core Python API, and connect Studio MCP.",
+  "author": {
+    "name": "Unsloth AI",
+    "url": "https://unsloth.ai"
+  },
+  "homepage": "https://unsloth.ai/docs",
+  "repository": "https://github.com/unslothai/unsloth",
+  "license": "Apache-2.0",
+  "keywords": [
+    "unsloth",
+    "llm",
+    "fine-tuning",
+    "lora",
+    "qlora",
+    "gguf",
+    "local-models",
+    "mcp",
+    "agent-skills"
+  ]
+}

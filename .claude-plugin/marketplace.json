@@ -1,0 +1,26 @@
+{
+  "name": "unsloth",
+  "description": "Agent skills marketplace for Unsloth (run, train, and serve local models)",
+  "owner": {
+    "name": "Unsloth AI",
+    "email": "daniel@unsloth.ai"
+  },
+  "plugins": [
+    {
+      "name": "unsloth",
+      "displayName": "Unsloth",
+      "source": "./plugins/unsloth",
+      "description": "Teach coding agents how to install Unsloth, start agents against local models, fine-tune with the Core API, and connect Studio MCP.",
+      "category": "development",
+      "keywords": [
+        "unsloth",
+        "llm",
+        "fine-tuning",
+        "lora",
+        "gguf",
+        "local-models",
+        "agent-skills"
+      ]
+    }
+  ]
+}
