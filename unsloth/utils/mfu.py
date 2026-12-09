@@ -278,7 +278,6 @@ def count_attention_flops_per_pair(config, gradient_checkpointing = False):
     try:
         head_dim = getattr(config, "head_dim", None) or (config.hidden_size // heads)
     except Exception:
-        # Heterogeneous config (Gemma 4 on transformers >= 5.15): head sizes differ per layer, so sum them.
         return _per_layer_attention_flops(
             config, layer_types if typed else None, gradient_checkpointing
         )

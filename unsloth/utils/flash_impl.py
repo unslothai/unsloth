@@ -230,7 +230,6 @@ def model_facts(model):
         try:
             head_dim = getattr(cfg, "head_dim", None)
         except Exception:
-            # Heterogeneous config (Gemma 4 on transformers >= 5.15): every layer's head size must pass the gate.
             layer_dims = sorted(
                 {d for d in per_layer_values(cfg, "head_dim") if isinstance(d, int) and d > 0}
             )

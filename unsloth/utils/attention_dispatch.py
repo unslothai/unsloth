@@ -1846,7 +1846,6 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
         try:
             n_kv_heads = getattr(config, "num_key_value_heads", None) or n_heads
         except Exception:
-            # Heterogeneous config (Gemma 4 on transformers >= 5.15) raises: use this layer's groups.
             groups = getattr(attention, "num_key_value_groups", None)
             n_kv_heads = (
                 n_heads // groups

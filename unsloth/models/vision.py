@@ -2363,7 +2363,7 @@ def _static_cache_bytes(
             if type(getattr(layer, "max_cache_len", None)) is int
         )
     n_heads = text_config.num_attention_heads
-    # Heterogeneous configs (Gemma 4 on transformers >= 5.15) raise on a global head_dim: take the widest layer.
+    # Heterogeneous configs (Gemma 4, transformers >= 5.15) raise on a global head_dim: take the widest K / V row.
     kv_heads, head_dim = kv_heads_and_head_dim(text_config, n_heads, text_config.hidden_size)
     # MLA (DeepSeek) caches keys of nope + rope dims and values of v_head_dim.
     nope = getattr(text_config, "qk_nope_head_dim", None)

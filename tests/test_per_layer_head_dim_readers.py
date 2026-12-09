@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 12B on transformers >= 5.15: head_dim / num_key_value_heads are per-layer and a global read raises
-(a RuntimeError, so a getattr default does not catch it). The MFU attention count, the FA3 / FA4 model facts, the
-static KV cache size and the FSDP2 generate estimate read them per layer; homogeneous configs read as before."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +11,6 @@ import unsloth  # noqa: F401
 from unsloth.models import vision
 from unsloth.utils import flash_impl, mfu
 
-# Gemma 4 12B text config, shrunk: sliding layers 8 kv heads x 256, full layers 1 kv head x 512.
 LAYER_TYPES = ["sliding_attention"] * 5 + ["full_attention"]
 SLIDING = dict(head_dim = 256, num_key_value_heads = 8)
 FULL = dict(head_dim = 512, num_key_value_heads = 1)
@@ -26,8 +21,6 @@ class AmbiguousGlobalPerLayerAttributeError(RuntimeError):
 
 
 class HeterogeneousConfig:
-    """Refuses global reads of per-layer fields, like a transformers >= 5.15 Gemma 4 config."""
-
     def __init__(
         self,
         num_attention_heads = 16,
@@ -93,7 +86,6 @@ def test_helpers_on_heterogeneous_and_homogeneous_configs():
     assert config_value(config, "head_dim") == 512
     assert config_value(config, "num_key_value_heads") == 8
     assert config_value(config, "num_attention_heads") == 16
-    # Widest K / V row: sliding 8 x 256 = 2048 beats full 1 x 512.
     assert kv_heads_and_head_dim(config, 16, 3840) == (8, 256)
 
     plain = _homogeneous()
@@ -134,7 +126,6 @@ def test_mfu_attention_flops_homogeneous_unchanged(overrides, per_layer_head_dim
 def test_flash_model_facts_see_every_layer_head_dim():
     model = SimpleNamespace(config = HeterogeneousConfig(), dtype = torch.bfloat16)
     dropout, dims, heads, kv, window, dtype = flash_impl.model_facts(model)
-    # The 512-wide full-attention layers must reach the gate, which refuses heads over 256.
     assert (256, 256) in dims and (512, 512) in dims
     assert (heads, kv, window, dropout) == (16, 8, 1024, False)
 
@@ -162,7 +153,6 @@ def test_static_cache_bytes_reads_the_widest_layer(heterogeneous, monkeypatch):
     need = vision._static_cache_bytes(
         _CacheModel(config), input_ids, {"max_new_tokens": 91}, exact = False
     )
-    # 6 layers x 100 cached tokens x 8 kv heads x (256 + 256) x 2 bytes
     assert need == 6 * 100 * 8 * 512 * 2
 
 
@@ -246,5 +236,4 @@ def test_dpo_prefix_share_layer_params_on_per_layer_config():
 
     config = _real_gemma4_config()
     params = dpo_prefix_share._layer_params(SimpleNamespace(config = config))
-    # widest K / V row: sliding 2 x 16 ties full 1 x 32, the first wins
     assert params == 2 * 64 * 4 * 16 + 2 * 64 * 2 * 16 + 3 * 64 * 128

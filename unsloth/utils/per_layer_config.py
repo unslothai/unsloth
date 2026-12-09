@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Config reads of per-layer fields (head_dim, num_key_value_heads) that also work on heterogeneous configs.
-
-transformers >= 5.15 builds Gemma 4 (the 12B / unified family included) with a per_layer_config: a global read of a
-per-layer field raises AmbiguousGlobalPerLayerAttributeError, a RuntimeError, so a getattr default does not catch it.
-Homogeneous and older configs take the plain getattr, unchanged. Load / plan time only, never per step."""
+"""Per-layer reads for heterogeneous configs: a global read raises, which getattr defaults miss. Plan time only."""
 
 __all__ = [
     "per_layer_values",
@@ -15,7 +11,6 @@ __all__ = [
 
 
 def per_layer_values(config, name):
-    """`name` on every layer of a per-layer config, in layer order (None where a layer has none); [] without one."""
     try:
         layers = getattr(config, "per_layer_config", None)
         return [getattr(layer, name, None) for layer in layers] if layers is not None else []
@@ -28,7 +23,6 @@ def config_value(
     name,
     default = None,
 ):
-    """getattr(config, name, default); a per-layer field of a heterogeneous config gives its largest layer's value."""
     try:
         return getattr(config, name, default)
     except Exception:
@@ -40,8 +34,6 @@ def config_value(
 
 
 def kv_heads_and_head_dim(config, heads, hidden):
-    """(num_key_value_heads or heads, head_dim or hidden // heads). On a heterogeneous config: the pair of the layer
-    with the widest K / V row (kv heads x head_dim), so a memory estimate stays an upper bound."""
     try:
         return (
             getattr(config, "num_key_value_heads", None) or heads,
