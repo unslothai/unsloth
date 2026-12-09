@@ -83,7 +83,6 @@ def _fake_pretrained_model(error):
         ):
             if use_kernels:
                 self._use_kernels = True
-                # kernels binds the hub layer's forward to the module (here behind the hook) and records the repo.
                 vars(self.norm).pop("forward", None)
                 self.norm._old_forward = types.MethodType(lambda norm: "kernel", self.norm)
                 self.norm._kernel_repo = "kernels-community/rmsnorm"

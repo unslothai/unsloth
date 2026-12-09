@@ -1322,8 +1322,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
     An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
     use_kernels = args[0] if args else kwargs.get("use_kernels")
-    # model.train() / eval() re-kernelize a default-kernelized model for the new mode (transformers' kernels_mode
-    # setter calls set_use_kernels(True, mode = ...)) long after the load, e.g. when a trainer switches modes.
+    # train() / eval() re-kernelize for the new mode after the load: set_use_kernels(True, mode = ...).
     mode_switch = (
         len(args) == 1
         and set(kwargs) == {"mode"}
@@ -1333,8 +1332,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
-    # hook); a load without kernels keeps them. A kernel forward from an earlier kernelize (kernels binds it to the
-    # module and records _kernel_repo) is not restored: on a mode switch it would keep running the old mode's kernel.
+    # hook); a load without kernels keeps them. An earlier kernelize's forward is the old mode's kernel: dropped.
     forwards = [
         (m, name, m.__dict__[name])
         for m in model.modules()
