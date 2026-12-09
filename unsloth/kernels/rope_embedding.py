@@ -88,7 +88,10 @@ def _rope_heads_tile(
     # x0 * c - x1 * s and x1 * c + x0 * s with the contraction pinned: left to the backend it
     # changes with the tile shape. These are the fma forms the one-head-per-program kernels got.
     # XPU: bf16 tl.fma lowers to llvm.fma.bf16, which aborts on LTS drivers (#21244).
-    widen_bf16: tl.constexpr = BF16_FMA_FP32 and x0.dtype == tl.bfloat16 and c.dtype == tl.bfloat16
+    # Two-operand `and`s: Triton < 3.4 rejects a chained `A and B and C` inside @triton.jit code.
+    widen_bf16: tl.constexpr = (
+        BF16_FMA_FP32 and x0.dtype == tl.bfloat16
+    ) and c.dtype == tl.bfloat16
     if widen_bf16:
         x0 = x0.to(tl.float32)
         x1 = x1.to(tl.float32)
