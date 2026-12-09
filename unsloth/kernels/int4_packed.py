@@ -268,7 +268,6 @@ def _gemv_kernel(
 
 
 def _needs_i64(*tensors):
-    # Bound on the largest element offset; only past int32 do the kernels pay for int64 addressing.
     return any(sum(n * abs(s) for n, s in zip(t.shape, t.stride())) >= 2**31 for t in tensors)
 
 

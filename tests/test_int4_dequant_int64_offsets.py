@@ -37,13 +37,12 @@ def test_int64_addressing_only_past_int32():
     for n, k, big in ((14336, 4096, False), (128256, 4096, False), (N, K, True)):
         bf = meta(n, k, dtype = torch.bfloat16)
         assert ip._needs_i64(bf) is big
-    # Weights read in int32 offsets until the packed words themselves pass 2**31.
     for n, k, big in ((N, K, False), (2**31 // 256 + 8, 2048, True)):
         qs = Int4QuantState(
             meta(n, k // GROUP, dtype = torch.bfloat16), None, None, (n, k), 4, GROUP, torch.bfloat16
         )
         assert ip._make_launch_args(meta(n, k // 8), qs, store = False)[3]["IDX64"] is big
-    # A strided destination counts its stride, not its element count.
+    # Bound follows strides, not element count.
     assert ip._needs_i64(meta(16, 2**28, dtype = torch.bfloat16)[:, :2048])
 
 
