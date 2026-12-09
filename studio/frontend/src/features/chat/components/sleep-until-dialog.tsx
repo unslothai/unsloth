@@ -23,7 +23,6 @@ import { sleepSlotTime, sleepTimeSlots } from "../utils/chat-sleep";
 
 const MORNING_MINUTES = 9 * 60;
 
-/** The "Custom…" step of Sleep: a day and a time of day, in the user's own time zone. */
 export function SleepUntilDialog({
   open,
   onOpenChange,
@@ -35,14 +34,11 @@ export function SleepUntilDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Cancel closes it: a second close control in the corner would say the same thing. */}
       <DialogContent
         showCloseButton={false}
-        // The title says it all; there is no description to point at.
         aria-describedby={undefined}
         className="sm:max-w-[calc(26rem*var(--ui-space-scale,1))]"
       >
-        {/* Mounted per opening, so each starts from its own defaults. */}
         <SleepUntilForm onOpenChange={onOpenChange} onConfirm={onConfirm} />
       </DialogContent>
     </Dialog>
@@ -59,7 +55,6 @@ function SleepUntilForm({
   const t = useT();
   const locale = useLocale();
   const timeId = useId();
-  // "Now" as of opening: the days and times on offer do not shift while the dialog is read.
   const [now] = useState(() => new Date());
   const [day, setDay] = useState(
     () => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
@@ -67,7 +62,6 @@ function SleepUntilForm({
   const [picked, setPicked] = useState(MORNING_MINUTES);
 
   const slots = useMemo(() => sleepTimeSlots(day, now), [day, now]);
-  // Today's earlier times are gone: fall to the first one left.
   const minutes = slots.includes(picked) ? picked : slots[0];
   const until = minutes === undefined ? null : sleepSlotTime(day, minutes);
 
@@ -76,7 +70,7 @@ function SleepUntilForm({
     [locale],
   );
   const dayFormat = useMemo(
-    () => new Intl.DateTimeFormat(locale, // Gregorian, as the calendar below is, even where the locale's default is not (Thai, Persian).
+    () => new Intl.DateTimeFormat(locale, // Gregorian like the calendar below, even where a locale defaults otherwise (Thai, Persian).
       { weekday: "short", month: "short", day: "numeric", calendar: "gregory" }),
     [locale],
   );

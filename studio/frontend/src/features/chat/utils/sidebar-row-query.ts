@@ -48,7 +48,6 @@ export function applySidebarRowQuery<T extends QueryRow>(
       return false;
     }
     if (exclude.has(row.id)) return false;
-    // Archived lists show every archived chat, asleep or not, as the server's do.
     if (!query.archived && isAsleep(row, now) !== query.sleeping) return false;
     if (
       query.projectId !== null &&

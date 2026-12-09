@@ -219,7 +219,6 @@ class ChatThread(BaseModel):
     scheduledTaskId: Optional[str] = None
     # Server-set on rename, move or (un)archive.
     modifiedAt: Optional[int] = None
-    # Set by PATCH only. Asleep while sleepUntil (epoch ms) is ahead or sleepEvent is set.
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
@@ -469,7 +468,6 @@ class ChatSidebarRowsRequest(BaseModel):
     manualOrder: Optional[list[str]] = None
     limit: int = Field(default = 20, ge = 1, le = SIDEBAR_ROWS_MAX_LIMIT)
     cursor: Optional[str] = Field(default = None, max_length = 4096)
-    # Unarchived lists only: the sleeping chats instead of the awake ones.
     sleeping: bool = False
 
 

@@ -598,9 +598,8 @@ const CONTEXT_ROW_MENU: RowMenuParts = {
 const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 const NO_SLEEPING_CHATS: SidebarItem[] = [];
-/** How soon a chat sleeping "until it finishes" is asked about again while its run goes on. */
 const SLEEP_RUN_RECHECK_MS = 5_000;
-/** The sleeping chats `query` leaves out: archiving a whole list must leave none to come back. */
+/** The sleeping chats `query` leaves out: archiving a whole list must take them too. */
 const readSleepingRows = (query: Parameters<typeof readAllSidebarRows>[0]) =>
   chatSleepSupported()
     ? readAllSidebarRows({ ...query, sleeping: true })
@@ -3387,14 +3386,12 @@ export function AppSidebar() {
 
   const sleepingRows = chatRowLists.sleeping?.rows ?? NO_SLEEPING_CHATS;
   const [wakeCheck, setWakeCheck] = useState(0);
-  // Wakes the sleeping rows whose time has passed: re-runs the wake effect below while they are
-  // still loaded. Also on focus: a suspended computer fires no timers.
+  // Re-checks when a sleep is due, and on focus: a suspended computer fires no timers.
   useEffect(() => {
     const delay = wakeCheckDelay(sleepingRows, Date.now());
     if (delay === null) return;
     const due = Date.now() + delay;
     const read = () => {
-      // armed again even when the read changes nothing: the next wake, or a row still overdue
       setWakeCheck((n) => n + 1);
     };
     const check = () => {
@@ -3410,10 +3407,8 @@ export function AppSidebar() {
     };
   }, [sleepingRows, wakeCheck]);
 
-  // Rows being woken, or whose run is being asked about: left alone until that settles.
   const wakingRowIdsRef = useRef(new Set<string>());
   const [runRecheck, setRunRecheck] = useState(0);
-  // Chats whose sleep is over: shown as news (unread, top of the list) and their sleep cleared.
   // A message sent in a sleeping chat is not news: the server clears that sleep as it stores it.
   useEffect(() => {
     const held = wakingRowIdsRef.current;
@@ -3432,7 +3427,6 @@ export function AppSidebar() {
         finishing.push(item);
       }
     }
-    // a woken row stays held until a read shows it awake, however long that read takes
     for (const id of held) if (!pending.has(id)) held.delete(id);
     const wake = (items: SidebarItem[]) => {
       if (items.length === 0) return;
@@ -3455,8 +3449,7 @@ export function AppSidebar() {
       );
     };
     wake(arrived);
-    // This window only knows the runs it follows, so the server says whether one still goes on:
-    // another window, or this one before a reload, may have started it.
+    // Only the server knows every run: another window, or a reload, may have started one.
     for (const item of finishing) {
       held.add(item.id);
       void anyRunGoesOn(getSidebarItemThreadIds(item), {
@@ -3929,8 +3922,7 @@ export function AppSidebar() {
   function renderSleepSubmenu(P: RowMenuParts, items: SidebarItem[]) {
     if (!sleepSupported || items.length === 0) return null;
     const now = Date.now();
-    // Not for a compare: its two models can run one after the other, and between them nothing
-    // is running, which is all "finished" can be told by.
+    // Not for a compare: its models run one after the other, and the gap would read as finished.
     const generating =
       items.length === 1 &&
       items[0].type === "single" &&

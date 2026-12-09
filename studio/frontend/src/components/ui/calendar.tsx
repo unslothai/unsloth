@@ -20,8 +20,6 @@ import { cn } from "@/lib/utils";
 import { getLocale, type Locale, subscribeLocale, useLocale } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// DayPicker's translations (month and weekday names, first day of the week, screen-reader labels),
-// one chunk per app locale. English is its built-in default.
 const DAY_PICKER_LOCALES: Record<Locale, (() => Promise<DayPickerLocale>) | null> = {
   en: null,
   "zh-CN": () => import("react-day-picker/locale/zh-CN").then((m) => m.zhCN),
@@ -65,8 +63,7 @@ function loadDayPickerLocale(locale: Locale) {
     .catch(() => {});
 }
 
-// Loaded with the app locale, not when a calendar opens: swapping the locale in under an open
-// calendar re-renders the day that holds focus, and focus falls back to the dialog.
+// Loaded with the app locale, not on open: a locale swap under an open calendar would drop its focus.
 loadDayPickerLocale(getLocale());
 subscribeLocale(() => loadDayPickerLocale(getLocale()));
 
@@ -83,7 +80,6 @@ function useDayPickerLocale(): { locale?: DayPickerLocale; numerals: Numerals } 
     loadedDayPickerLocales.get(locale),
   );
   const numerals = React.useMemo(
-    // Persian digits for Persian, matching the dates Intl writes elsewhere.
     () => new Intl.NumberFormat(locale).resolvedOptions().numberingSystem as Numerals,
     [locale],
   );
@@ -182,8 +178,7 @@ function Calendar({
           defaultClassNames.week_number,
         ),
         day: cn(
-          // Rounds a range's ends at the row's edges. A single selected day is already a circle: one
-          // corner at --cell-radius beside rounded-full ones scales that corner to nothing.
+          // Range ends only: a lone selected day is already a circle, and one radius corner would scale to nothing.
           "relative w-full rounded-(--cell-radius) h-full p-0 text-center [&:last-child[data-selected=true]_button:not([data-selected-single=true])]:rounded-r-(--cell-radius) group/day aspect-square select-none",
           props.showWeekNumber
             ? "[&:nth-child(2)[data-selected=true]_button:not([data-selected-single=true])]:rounded-l-(--cell-radius)"
@@ -200,7 +195,6 @@ function Calendar({
           defaultClassNames.range_end,
         ),
         today: cn(
-          // Squared to join a range; a single selected today drops it, or its corners show past the circle.
           "bg-muted text-foreground rounded-(--cell-radius) data-[selected=true]:rounded-none [&:has([data-selected-single=true])]:bg-transparent",
           defaultClassNames.today,
         ),
@@ -289,8 +283,7 @@ function CalendarDayButton({
   }, [modifiers.focused]);
 
   return (
-    // The dark: repeats keep a selected day green under the pointer: dark:hover from the ghost
-    // variant sorts after plain data-* selectors and would win.
+    // dark: repeats keep a selected day green under the pointer; the ghost variant's dark:hover sorts after data-* and would win.
     <Button
       ref={ref}
       variant="ghost"

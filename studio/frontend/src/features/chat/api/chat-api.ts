@@ -991,13 +991,11 @@ export interface SidebarRowRecord {
   projectId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: string | null;
-  /** An awake row whose sleep ended and no client has cleared yet. */
   wokeAt?: number | null;
 }
 
 export interface SidebarRowsRequest {
   archived: boolean;
-  /** Unarchived lists only: the sleeping chats instead of the awake ones. */
   sleeping: boolean;
   projectId: string | null;
   unfiledOnly: boolean;

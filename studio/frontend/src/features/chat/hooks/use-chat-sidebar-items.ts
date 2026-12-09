@@ -45,14 +45,11 @@ export interface SidebarItem {
   /** Made by a scheduled task's run. */
   isScheduled?: boolean;
   projectId?: string | null;
-  /** Asleep until this time (epoch ms), or until `sleepEvent` happens. */
   sleepUntil?: number | null;
   sleepEvent?: string | null;
-  /** Awake again since this time, and not yet shown as woken. */
   wokeAt?: number | null;
 }
 
-/** A pair sleeps as one row: the latest time and any event among its panes. */
 function sleepOf(thread: ThreadRecord): Pick<SidebarItem, "sleepUntil" | "sleepEvent"> {
   return {
     ...(thread.sleepUntil ? { sleepUntil: thread.sleepUntil } : {}),
@@ -339,8 +336,6 @@ export async function sleepChatItems(
   notifyChatHistoryUpdated();
 }
 
-/** Brings the chats back. `arrivedAt` also moves each to the top of a list sorted by activity,
- *  where a chat that just woke belongs. */
 export async function wakeChatItems(
   items: SidebarItem[],
   args: { arrivedAt?: number } = {},

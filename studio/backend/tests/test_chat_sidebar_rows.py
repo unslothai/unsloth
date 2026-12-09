@@ -483,7 +483,6 @@ def test_sleeping_chat_leaves_the_list_until_its_time(client, monkeypatch):
     asleep = _sleep_rows(client, sleeping = True)["rows"]
     assert [(row["id"], row["sleepUntil"]) for row in asleep] == [("t0001", 200_000)]
 
-    # Nothing ran in between: the clock alone brings it back, flagged until a client clears it.
     monkeypatch.setattr(studio_db.time, "time", lambda: 200.0)
     woken = {row["id"]: row for row in _sleep_rows(client)["rows"]}
     assert woken["t0001"]["wokeAt"] == 200_000
@@ -515,7 +514,6 @@ def test_sleep_hides_included_rows_and_whole_pairs(client, monkeypatch):
         ]
     )
     _patch(client, "a", sleepUntil = 900_000)
-    # One sleeping pane is enough, and a pinned (included) row sleeps like any other.
     assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["solo"]
     assert _sleep_rows(client, includeIds = ["pair", "b"])["rows"] == []
     assert [row["id"] for row in _sleep_rows(client, sleeping = True)["rows"]] == ["pair"]
@@ -538,18 +536,15 @@ def test_archiving_wakes_and_archived_lists_ignore_sleep(client, monkeypatch):
 def test_a_woken_chat_leads_the_list_from_any_depth(client, monkeypatch):
     _insert_threads(_singles(30))
     monkeypatch.setattr(studio_db.time, "time", lambda: 100.0)
-    # the oldest chat: far below the first page by its own activity
     _patch(client, "t0000", sleepUntil = 200_000)
     assert _sleep_rows(client, limit = 5)["rows"][0]["id"] == "t0029"
 
     monkeypatch.setattr(studio_db.time, "time", lambda: 300.0)
     first = _sleep_rows(client, limit = 5)["rows"][0]
     assert (first["id"], first["wokeAt"], first["updatedAt"]) == ("t0000", 200_000, 200_000)
-    # paged through, it comes once and nothing else is lost
     ids = [row["id"] for row in _page_all(client, {"limit": 7})]
     assert ids[0] == "t0000" and sorted(ids) == [f"t{i:04d}" for i in range(30)]
 
-    # cleared without a new activity time, it goes back to its own place
     _patch(client, "t0000", sleepUntil = None)
     assert _sleep_rows(client, limit = 5)["rows"][0]["id"] == "t0029"
 
@@ -572,7 +567,6 @@ def test_a_new_user_message_wakes_the_chat(client, monkeypatch):
     def sleeping():
         return sorted(row["id"] for row in _sleep_rows(client, sleeping = True)["rows"])
 
-    # a reply landing in a sleeping chat is not the user coming back to it
     studio_db.upsert_chat_message(message("t0000", "reply", "assistant"))
     assert sleeping() == ["t0000", "t0001"]
 
@@ -581,7 +575,6 @@ def test_a_new_user_message_wakes_the_chat(client, monkeypatch):
     awake = {row["id"]: row for row in _sleep_rows(client)["rows"]}
     assert "wokeAt" not in awake["t0000"]
 
-    # saving that message again is an update: a chat slept since stays asleep
     _patch(client, "t0000", sleepUntil = 900_000)
     studio_db.upsert_chat_message(message("t0000", "ask", "user"))
     assert sleeping() == ["t0000", "t0001"]
