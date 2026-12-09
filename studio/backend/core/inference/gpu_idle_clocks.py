@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Warn when NVIDIA GPUs in a multi-GPU llama-server split idle in a low P-state while it decodes.
-
-On Windows (WDDM) a GGUF split by layer over several GPUs keeps each card busy for only a
-slice of every token, and the driver can hold them in P8 with a 405 MHz memory clock for the
-whole generation: decode ran ~12x slower than with locked clocks (#22281). Raising clocks
-needs administrator rights (NVML device commands, nvidia-smi -lgc / -lmc, driver profile
-writes), which Studio never asks for, so this only detects it, read-only through nvidia-smi
-queries, and tells the user what they can do.
-"""
+"""Detect a multi-GPU llama-server split idling in P8 while decoding (#22281); read-only, never elevates."""
 
 from __future__ import annotations
 
@@ -24,14 +16,13 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 IDLE_CLOCK_CHECK_ENV = "UNSLOTH_GPU_IDLE_CLOCK_CHECK"
-# nvmlClocksEventReasonGpuIdle: "Nothing is running on the GPU and the clocks are dropping to Idle state".
+# nvmlClocksEventReasonGpuIdle.
 _GPU_IDLE_REASON_BIT = 0x1
-# P0-P2 are the compute states; P5 and lower-power states never serve a busy decode.
+# P5 and deeper states never serve a busy decode.
 _MIN_IDLE_PSTATE = 5
-# A memory clock under half of its maximum: decode is bandwidth bound, so this is the cost.
+# Decode is bandwidth bound, so a memory clock under half of max is the cost.
 _MAX_IDLE_MEM_CLOCK_SHARE = 0.5
 _CHECK_INTERVAL_S = 5.0
-# Decode seen at normal clocks this many times: the driver boosts here, stop polling.
 _MAX_CLEAN_CHECKS = 3
 _MAX_QUERY_FAILURES = 3
 # Older drivers name the field clocks_throttle_reasons; newer ones accept both.
@@ -63,7 +54,6 @@ def should_watch(
     cpu_only: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Windows CUDA build spread over 2+ GPUs; WDDM is where #22281 was seen."""
     if not check_enabled(env) or cpu_only or not platform.startswith("win"):
         return False
     backends = frozenset(backends)
@@ -80,7 +70,6 @@ def _number(raw: str) -> Optional[float]:
 
 
 def parse_clock_rows(stdout: str) -> list[ClockRow]:
-    """Rows of ``--query-gpu=<_QUERY_FIELDS> --format=csv,noheader,nounits``; [N/A] reads as None."""
     rows = []
     for line in (stdout or "").strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -101,7 +90,6 @@ def parse_clock_rows(stdout: str) -> list[ClockRow]:
 
 
 def is_idle_clocked(row: ClockRow) -> bool:
-    """Low P-state with the driver's own Idle reason, and the memory clock well under its max."""
     if row.pstate is None or row.pstate < _MIN_IDLE_PSTATE:
         return False
     if row.reasons is None or not row.reasons & _GPU_IDLE_REASON_BIT:
@@ -112,7 +100,6 @@ def is_idle_clocked(row: ClockRow) -> bool:
 
 
 def idle_clocked_gpus(rows: Sequence[ClockRow], gpu_ids: Sequence[int]) -> list[int]:
-    """The loaded GPUs stuck idle, when at least two and at least half of them are; else []."""
     wanted = sorted({int(i) for i in gpu_ids})
     by_idx = {row.index: row for row in rows}
     stuck = [idx for idx in wanted if idx in by_idx and is_idle_clocked(by_idx[idx])]
@@ -138,7 +125,6 @@ def idle_clock_message(stuck: Sequence[int], gpu_ids: Sequence[int]) -> str:
 
 
 def query_clock_rows(gpu_ids: Sequence[int]) -> Optional[list[ClockRow]]:
-    """Read-only nvidia-smi query (no elevation, no UAC); None if it cannot answer."""
     from utils.hardware import gpu_query
     from utils.hardware.nvidia import _nvidia_smi_executable
     from utils.native_path_leases import child_env_without_native_path_secret
@@ -174,7 +160,6 @@ def query_clock_rows(gpu_ids: Sequence[int]) -> Optional[list[ClockRow]]:
 
 
 def decoded_tokens(slots: Any) -> Optional[int]:
-    """Tokens decoded so far by the busy slots of GET /slots, or None when no slot is decoding."""
     if not isinstance(slots, list):
         return None
     total, busy = 0, False
@@ -194,10 +179,7 @@ def decoded_tokens(slots: Any) -> Optional[int]:
 
 
 class IdleClockMonitor:
-    """Samples clocks only while the server decodes, warns once, then stops.
-
-    A sample counts only if decoded tokens grew across the nvidia-smi query, so an idle
-    server between requests (where P8 is correct) never warns."""
+    """Warns once. Judges a sample only if decoded tokens grew across its query; idle P8 is correct."""
 
     def __init__(
         self,

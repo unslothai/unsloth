@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#22281: a Windows multi-GPU layer split whose NVIDIA cards idle in P8 while decoding."""
-
 from __future__ import annotations
 
 import subprocess
@@ -20,7 +18,6 @@ from test_llama_cpp_placement import (  # noqa: E402
 )
 from core.inference import gpu_idle_clocks as gic  # noqa: E402
 
-# The issue's reading: P8, 405 MHz memory on a 10501 MHz card, clock event reason Idle.
 _P8_IDLE = "{i}, P8, 405, 10501, 0x0000000000000001"
 _P2_BUSY = "{i}, P2, 10251, 10501, 0x0000000000000000"
 
@@ -43,9 +40,7 @@ def test_parse_reads_issue_values_and_na():
         (_P2_BUSY, False),
         # P8 but not the driver's Idle reason (power or thermal cap): not this bug.
         ("{i}, P8, 405, 10501, 0x0000000000000004", False),
-        # Idle bit at P0 (a datacenter card between kernels): not this bug.
         ("{i}, P0, 3996, 3996, 0x0000000000000001", False),
-        # Low P-state but memory near max: decode is not starved.
         ("{i}, P5, 9000, 10501, 0x1", False),
         ("{i}, P8, [N/A], [N/A], 0x1", True),
     ],
@@ -64,7 +59,6 @@ def test_needs_two_and_half_of_the_split():
     assert gic.idle_clocked_gpus(half, four) == [0, 1]
     one = _rows(_P8_IDLE.format(i = 0), *(_P2_BUSY.format(i = i) for i in (1, 2, 3)))
     assert gic.idle_clocked_gpus(one, four) == []
-    # A card the split does not use never counts.
     assert gic.idle_clocked_gpus(all_idle, [0]) == []
 
 
@@ -133,10 +127,8 @@ def test_warns_once_while_decoding_at_p8():
 def test_idle_server_between_requests_never_warns():
     warnings = []
     rows = _rows(*(_P8_IDLE.format(i = i) for i in range(4)))
-    # No slot processing: P8 is correct here.
     idle = [{"id": 0, "is_processing": False, "next_token": [{"n_decoded": 50}]}]
     assert _monitor([idle], rows, warnings).step() is None
-    # Generation ended during the query (count did not grow): not judged.
     assert _monitor([_slots(10), _slots(10)], rows, warnings).step() is None
     assert _monitor([_slots(10), idle], rows, warnings).step() is None
     assert warnings == []
@@ -172,7 +164,7 @@ def test_run_stops_after_clean_checks_and_failures():
         alive = lambda: True,
         interval_s = 0.0,
     )
-    failing.run()  # returns after _MAX_QUERY_FAILURES instead of looping
+    failing.run()
 
 
 def test_query_is_read_only_nvidia_smi(monkeypatch):
@@ -195,7 +187,6 @@ def test_query_is_read_only_nvidia_smi(monkeypatch):
     for argv in seen:
         assert argv[1].startswith("--query-gpu=")
         assert argv[-2:] == ["-i", "0,1"]
-        # Only queries: no clock, power or persistence setters.
         assert not any(a in ("-lgc", "-lmc", "-rgc", "-rmc", "-ac", "-pl", "-pm") for a in argv)
 
 

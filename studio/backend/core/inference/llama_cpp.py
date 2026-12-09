@@ -10953,7 +10953,6 @@ class LlamaCppBackend:
         # Watchdog recovers MTP crashes no request observes (direct proxy, nothing in flight).
         self._mtp_watchdog_thread: Optional[threading.Thread] = None
         self._mtp_watchdog_stop = threading.Event()
-        # #22281: read-only watch for a multi-GPU split whose cards idle in P8 while decoding.
         self._idle_clock_monitor = None
         self._idle_clock_warning: Optional[str] = None
         # True when MTP actually runs, Unsloth- or user/env; gates watchdog and recovery.
@@ -43616,13 +43615,12 @@ class LlamaCppBackend:
         *,
         cpu_only: bool = False,
     ) -> None:
-        """#22281: warn once when the split's NVIDIA GPUs sit in P8 while decoding; never elevates."""
         previous = getattr(self, "_idle_clock_monitor", None)
         if previous is not None:
             previous.stop()
         self._idle_clock_monitor = None
         self._idle_clock_warning = None
-        # Gate before listing the backend libraries, so other platforms skip that disk read.
+        # Platform check first, so other platforms skip listing backend libraries.
         if not sys.platform.startswith("win"):
             return
         try:
