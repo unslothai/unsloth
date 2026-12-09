@@ -28,6 +28,7 @@ import functools
 import math
 import os
 import re
+import sys
 import threading
 import types
 import warnings
@@ -43,6 +44,7 @@ from .._gguf_load import (
     recorded_gguf_retry_kwargs,
 )
 from ..kernels import dequant_cache as _dequant_cache
+from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -2258,6 +2260,8 @@ def check_gguf_packed_request(
     load_in_fp8 = False,
     qat_scheme = None,
     token = None,
+    model_name = None,
+    revision = None,
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
@@ -2301,11 +2305,78 @@ def check_gguf_packed_request(
         )
     reason = gguf_packed_supported()
     if reason is not None:
+        arch = _gguf_header_arch(
+            model_name,
+            kwargs["gguf_file"],
+            token,
+            revision,
+            kwargs.get("cache_dir"),
+            bool(kwargs.get("local_files_only")),
+        )
+        if arch in ("inkling2", "inkling2_loop"):  # 5.18 cannot load it either, dense or packed
+            from ._transformers_minimum import transformers_minimum_error
+            raise transformers_minimum_error("Inkling 2", "5.24.0")
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
     return True
+
+
+def _read_gguf_arch(file):
+    # general.architecture from the header alone (older transformers lack a GGUF reader); converters write it first.
+    import struct
+
+    if file.read(4) != b"GGUF" or struct.unpack("<I", file.read(4))[0] < 2:
+        return None
+    _, kv_count = struct.unpack("<QQ", file.read(16))
+    scalar = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    for _ in range(min(kv_count, 16)):
+        key = file.read(struct.unpack("<Q", file.read(8))[0]).decode("utf-8", "replace")
+        kind = struct.unpack("<I", file.read(4))[0]
+        if kind == 8:
+            value = file.read(struct.unpack("<Q", file.read(8))[0])
+            if key == "general.architecture":
+                return value.decode("utf-8", "replace")
+        elif kind in scalar:
+            file.read(scalar[kind])
+        else:
+            return None  # an array before the architecture: give up
+    return None
+
+
+def _gguf_header_arch(
+    model_name,
+    gguf_file,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """The GGUF's general.architecture, or None when it cannot be read cheaply (fails open)."""
+    if not isinstance(model_name, (str, os.PathLike)) or not isinstance(gguf_file, str):
+        return None
+    try:
+        name = os.fspath(model_name)
+        path = os.path.join(name, gguf_file)
+        if not os.path.isfile(path):
+            from huggingface_hub import try_to_load_from_cache
+            path = try_to_load_from_cache(name, gguf_file, cache_dir = cache_dir, revision = revision)
+        if isinstance(path, str) and os.path.isfile(path):
+            with open(path, "rb") as file:
+                return _read_gguf_arch(file)
+        from huggingface_hub import constants
+
+        if local_files_only or constants.HF_HUB_OFFLINE or os.path.isdir(name):
+            return None
+        from huggingface_hub import HfFileSystem
+
+        # Ranged reads: only the header leaves the Hub.
+        remote = f"{name}@{revision}/{gguf_file}" if revision else f"{name}/{gguf_file}"
+        with HfFileSystem(token = token).open(remote, "rb", block_size = 1 << 16) as file:
+            return _read_gguf_arch(file)
+    except Exception:
+        return None
 
 
 # A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU.
@@ -2516,10 +2587,11 @@ _UNREADABLE_GGUF_ARCH = re.compile(
 )
 
 
-def packed_only_gguf_arch(error):
+def packed_only_gguf_arch(error, stop = None):
     archs = None
     seen = set()
-    while error is not None and id(error) not in seen:
+    # `stop`: the error the caller was already handling when the load began; not this load's.
+    while error is not None and error is not stop and id(error) not in seen:
         seen.add(id(error))
         match = _UNREADABLE_GGUF_ARCH.search(str(error))
         if match is not None:
@@ -2555,10 +2627,19 @@ def _packed_config_archs():
     return frozenset()
 
 
-def gguf_packed_retry_kwargs(error, kwargs):
-    arch = packed_only_gguf_arch(error)
+def gguf_packed_retry_kwargs(
+    error,
+    kwargs,
+    stop = None,
+):
+    if getattr(error, "_unsloth_transformers_minimum", False):
+        return None  # the installed transformers lacks the model type: a packed load cannot help
+    arch = packed_only_gguf_arch(error, stop)
     if arch is None:
         return None
+    if arch.startswith("inkling2"):
+        from .inkling2 import raise_if_inkling2_unsupported
+        raise_if_inkling2_unsupported()  # a packed load would need transformers 5.24 too
     gguf_file = kwargs.get("gguf_file")
     what = (
         f"Unsloth: `{gguf_file}` is a `{arch}` GGUF. transformers cannot read this architecture's GGUFs, so "
@@ -2694,10 +2775,14 @@ def gguf_packed_config_scope(fn):
         model_name = kwargs.get("model_name", args[0] if args else None)
         if not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
+        handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         if not kwargs.get("gguf_file"):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # A saved adapter's base config is probed inside the loader, after its own minimum check.
+                # Before the recorded GGUF retry: its own failure (e.g. a renamed file) would hide this one.
+                raise_if_transformers_too_old_in_chain(error, handling)
                 # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
@@ -2752,7 +2837,9 @@ def gguf_packed_config_scope(fn):
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
-                    packed = gguf_packed_retry_kwargs(error, kwargs)
+                    # A saved adapter's base config is probed in here too: name the minimum before any retry.
+                    raise_if_transformers_too_old_in_chain(error, handling)
+                    packed = gguf_packed_retry_kwargs(error, kwargs, handling)
                     if packed is None:
                         flush_gguf_dense_notes()
                         raise
@@ -2767,6 +2854,9 @@ def gguf_packed_config_scope(fn):
                 finally:
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
+        except Exception as error:
+            raise_if_transformers_too_old_in_chain(error, handling)
+            raise
         finally:
             scan.__exit__(None, None, None)
             _GGUF_CONFIG_SOURCE.reset(token)
