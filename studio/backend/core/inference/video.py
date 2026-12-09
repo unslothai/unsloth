@@ -9854,10 +9854,17 @@ class VideoBackend:
         from .diffusion_prequant import restricted_prequant_load_supported
 
         readable = None
+        rdna = _h3_video_rdna_reads_without_torchao(fam, transformer_quant)
+        if rdna:
+            readable = _convrot_safetensors_name
         if not restricted_prequant_load_supported(transformer_quant):
-            if not (
-                native_hosted and _video_native_hosted_reads_without_torchao(fam, transformer_quant)
-            ) and not _h3_video_rdna_reads_without_torchao(fam, transformer_quant):
+            if (
+                not (
+                    native_hosted
+                    and _video_native_hosted_reads_without_torchao(fam, transformer_quant)
+                )
+                and not rdna
+            ):
                 # This decision commits (drops 66 GB) and also runs for explicit requests.
                 logger.info(
                     "video.denoiser_prequant: this install cannot deserialize a pre-quantized "
@@ -10471,6 +10478,10 @@ class VideoBackend:
                     source, scheme, base, hf_token = hf_token
                 ):
                     return []
+                if _h3_video_rdna_reads_without_torchao(fam, scheme):
+                    # The RDNA read opens only the ConvRot safetensors file: never plan a cached pickle twin.
+                    from .diffusion_rocm_hosted_int8 import rocm_convrot_source
+                    source = rocm_convrot_source(source) or source
                 return [source]
             resolved = denoiser_prequant_sources(fam, scheme, base, hf_token = hf_token)
             return list(resolved.values()) if resolved else []

@@ -582,6 +582,35 @@ def test_a_real_torchao_plan_is_unchanged(monkeypatch):
     assert ok is True and calls == [None]
 
 
+def test_the_route_with_real_torchao_still_plans_only_the_convrot_file(monkeypatch):
+    _fake_rocm(monkeypatch)
+    ok, calls = _verified(monkeypatch, restricted = True)
+    (readable,) = calls
+    assert ok is True and not readable("MiniMax-H3-INT8-ConvRot.pt")
+
+
+def _sources(monkeypatch):
+    from core.inference import video_denoiser_prequant
+
+    monkeypatch.setattr(prequant, "resolve_prequant_source", lambda *a, **k: _source())
+    monkeypatch.setattr(video_denoiser_prequant, "hosted_denoiser_refused", lambda *a, **k: False)
+    monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **k: _target())
+    return V.VideoBackend._denoiser_prequant_source_list(H3, "int8", BASE)
+
+
+def test_the_planned_and_fetched_source_drops_the_pickle_twin_on_the_route(monkeypatch):
+    # a verified cached .pt twin would otherwise be fetched, then the RDNA read downloads the safetensors unplanned
+    _fake_rocm(monkeypatch)
+    (src,) = _sources(monkeypatch)
+    assert list(prequant.candidate_filenames_of(src)) == ["MiniMax-H3-INT8-ConvRot.safetensors"]
+
+
+def test_off_the_route_the_planned_source_keeps_its_pickle_twin(monkeypatch):
+    _fake_nvidia(monkeypatch)
+    (src,) = _sources(monkeypatch)
+    assert "MiniMax-H3-INT8-ConvRot.pt" in prequant.candidate_filenames_of(src)
+
+
 # -- Auto (an unset precision) on a measured RDNA card takes the route; everywhere else Auto's rules are unchanged --
 
 
