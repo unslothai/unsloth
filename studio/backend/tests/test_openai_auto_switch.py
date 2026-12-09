@@ -572,6 +572,19 @@ def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch,
     assert [c.cache_type_kv for c in rec.calls] == (["f16"] if reloads else [])
 
 
+def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkeypatch):
+    # A blank KV field loads Auto on a cold load, so a resident pinned to f16 does not serve it.
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
+    )
+    rec.backend.cache_types_pinned = True
+    alias = {**_FAST, "load_settings": {"max_seq_length": 4096}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [(c.max_seq_length, c.cache_type_kv) for c in rec.calls] == [(4096, None)]
+
+
 def _alias_request(
     path,
     alias = _FAST,

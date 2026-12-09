@@ -5316,6 +5316,11 @@ def _kv_step_user_owned(
     )
 
 
+def _requested_kv_type(request_type: Optional[str]) -> Optional[str]:
+    """The KV type a load request named, normalized; None is Auto."""
+    return (request_type or "").strip().lower() or None
+
+
 def _kv_step_pick(
     reach_at: Callable[[Optional[str]], int],
     target_ctx: int,
@@ -11026,6 +11031,8 @@ class LlamaCppBackend:
         self._cache_type_kv_auto_stepped: bool = False
         # Whether the active load's request, extras or env named a KV type (False is Auto, which may step).
         self._cache_types_pinned: bool = False
+        # The type the active load's request named (None is Auto), which status reports back.
+        self._requested_cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
         # Set when Auto, not the request, chose --split-mode tensor.
@@ -12492,7 +12499,11 @@ class LlamaCppBackend:
         ):
             return False
         # Auto and a pinned f16 plan the same pair, but only Auto may step, and status reports the ask.
-        if self._cache_types_pinned != _kv_step_user_owned(intent.cache_type_kv, _invoked_extras):
+        # Diffusion runners ignore KV types, so an env pin must not reject an identical load.
+        if not self._is_diffusion and (
+            self._cache_types_pinned != _kv_step_user_owned(intent.cache_type_kv, _invoked_extras)
+            or self._requested_cache_type_kv != _requested_kv_type(intent.cache_type_kv)
+        ):
             return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
         if _metal_device_is_paravirtual():
@@ -25583,6 +25594,7 @@ class LlamaCppBackend:
         self._effective_cache_types = ("f16", "f16")
         self._requested_cache_types = ("f16", "f16")
         self._cache_types_pinned = False
+        self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
         # False means confirmed to hold no VRAM and makes the coordinator skip the unload, so claim it only for a zero-layer split.
         self._gpu_offload_active = not holds_no_gpu
@@ -30730,6 +30742,7 @@ class LlamaCppBackend:
                 )
                 cache_override = parse_cache_override(extra_args)
                 _kv_step_user_type = _kv_step_user_owned(cache_type_kv, extra_args)
+                _requested_kv = _requested_kv_type(cache_type_kv)
                 # Budget the heavier of asymmetric K/V extras; this only affects the reserve.
                 _extras_cache = _extra_args_main_cache_type_for_budget(extra_args)
                 cache_type_kv = _extras_cache if _extras_cache is not None else cache_type_kv
@@ -42583,6 +42596,7 @@ class LlamaCppBackend:
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
                 self._cache_types_pinned = _kv_step_user_type
+                self._requested_cache_type_kv = _requested_kv
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -43747,6 +43761,7 @@ class LlamaCppBackend:
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
             self._cache_types_pinned = False
+            self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None
             self._markup_tokens = []

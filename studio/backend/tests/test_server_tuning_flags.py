@@ -332,17 +332,45 @@ def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped):
 
     backend._cache_type_kv_auto_stepped = False
     backend._cache_types_pinned = True
+    backend._requested_cache_type_kv = "f16"
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = " F16 "), None) is True
     # Auto must replan: a fresh Auto load may step to q8_0 and reach a longer context.
     assert backend._runtime_matches_intent(_intent(), None) is False
+
+
+def test_dedupe_compares_the_asked_type_when_the_env_pins_one(monkeypatch):
+    # The env makes every load pinned, so only the ask tells Auto from f16, and status reports the ask.
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "f16")
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_V", "f16")
+    backend = _loaded_backend()
+    backend._requested_cache_types = ("f16", "f16")
+    backend._cache_types_pinned = True
+    assert backend._runtime_matches_intent(_intent(), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
+    backend._requested_cache_type_kv = "f16"
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+    assert backend._runtime_matches_intent(_intent(), None) is False
+
+
+def test_dedupe_ignores_an_env_kv_pin_for_diffusion(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "f16")
+    backend = _loaded_backend()
+    backend._is_diffusion = True
+    backend._diffusion_requested_ngl = None
+    backend._gpu_layers = -1
+    backend._cache_types_pinned = False
+    assert backend._runtime_matches_intent(_intent(), None) is True
 
 
 def test_unload_forgets_a_pinned_cache_type():
     backend = _loaded_backend()
     backend._cache_types_pinned = True
+    backend._requested_cache_type_kv = "f16"
     backend._process = None
     backend.unload_model()
     assert backend.cache_types_pinned is False
+    assert backend._requested_cache_type_kv is None
 
 
 @pytest.mark.parametrize(
