@@ -180,6 +180,7 @@ export function useComposerReasoning(
         enabled: true,
         ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
       });
+      if (isKimiExternal && toolsEnabled) setToolsEnabled(false, { persist: false });
       return;
     }
     applyQwenThinkingParams(true, () => {

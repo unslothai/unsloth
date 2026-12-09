@@ -171,6 +171,7 @@ import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
+  useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
@@ -961,6 +962,21 @@ export function SharedComposer({
     selectedExternalProvider?.providerType,
     externalSelection?.modelId,
   );
+  // Each Kimi pane's own thinking follows Search the same way.
+  const syncKimiPaneThinking = (searchOn: boolean) => {
+    for (const [pane, sel] of [
+      ["model1", model1],
+      ["model2", model2],
+    ] as const) {
+      const ext = sel ? parseExternalModelId(sel.id) : null;
+      const provider = ext
+        ? externalProvidersAll.find((p) => p.id === ext.providerId)
+        : undefined;
+      if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
+        useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });
+      }
+    }
+  };
   // Code never falls back to local execution when a hosted model lacks code support.
   const supportsBuiltinCodeExecution = providerSupportsBuiltinCodeExecution(
     selectedExternalProvider?.providerType,
@@ -2891,6 +2907,7 @@ export function SharedComposer({
                   onSelect={() => {
                     const next = !toolsEnabled;
                     setToolsEnabled(next);
+                    syncKimiPaneThinking(next);
                     // Mirror the Search pill: Kimi forbids search + thinking together.
                     if (isKimiExternal) {
                       setReasoningEnabled(!next, { persist: false });
@@ -3003,6 +3020,7 @@ export function SharedComposer({
               onClick={() => {
                 const next = !toolsEnabled;
                 setToolsEnabled(next);
+                syncKimiPaneThinking(next);
                 // Kimi's $web_search builtin requires thinking=disabled, so toggle the Think pill off when Search is
                 // on, mirroring the backend. Per https://platform.kimi.ai/docs/guide/use-web-search.
                 if (isKimiExternal) {

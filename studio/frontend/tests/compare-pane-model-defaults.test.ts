@@ -32,6 +32,7 @@ const { loadedContextFields } = await import(
 const { useCompareReasoningStore, withComparePaneReasoning } = await import(
   "../src/features/chat/stores/compare-reasoning-store.ts"
 );
+const { withComparePaneQwenSampling } = await import("../src/features/chat/utils/qwen-params.ts");
 
 const QWEN = "unsloth/Qwen3-0.6B-GGUF";
 const GEMMA = "unsloth/gemma-3-270m-it-GGUF";
@@ -239,4 +240,30 @@ test("an NPU load keeps its sized window when Lemonade reports no model limit", 
   const fallback = loadedContextFields({ is_npu: true, context_length: 8192, npu_context_fit: 0 });
   assert.equal(fallback.loadedNpuContextFit, 0);
   assert.equal(fallback.loadedContextLength, 8192);
+});
+
+test("a compare pane's request runs Qwen's sampling for its own thinking mode", () => {
+  const model = "unsloth/Qwen3.5-27B-GGUF";
+  const base = {
+    params: { checkpoint: model, temperature: 1, topP: 1, topK: 1 },
+    reasoningAlwaysOn: false,
+    activePresetSource: "builtin-default",
+    presetEditedKeys: [],
+  } as never as Parameters<typeof withComparePaneQwenSampling>[0];
+  const sampled = (enabled: boolean, pane: unknown, over = {}) => {
+    const { temperature, topP, topK } = withComparePaneQwenSampling(
+      { ...base, reasoningEnabled: enabled, ...over },
+      pane,
+    ).params;
+    return { temperature, topP, topK };
+  };
+  const on = resolveQwenThinkingParams(model.toLowerCase(), true);
+  const off = resolveQwenThinkingParams(model.toLowerCase(), false);
+  assert.notDeepEqual(on, off);
+  // Same loaded model, one pane thinking and one not: each gets its own mode's sampling.
+  assert.deepEqual(sampled(true, "model1"), { temperature: on?.temperature, topP: on?.topP, topK: on?.topK });
+  assert.deepEqual(sampled(false, "lora"), { temperature: off?.temperature, topP: off?.topP, topK: off?.topK });
+  // Single chat and a held custom preset are left alone.
+  assert.deepEqual(sampled(true, undefined), { temperature: 1, topP: 1, topK: 1 });
+  assert.deepEqual(sampled(true, "model1", { activePresetSource: "custom" }), { temperature: 1, topP: 1, topK: 1 });
 });

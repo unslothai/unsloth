@@ -61,7 +61,7 @@ test("compare's composer has no Thinking pill; each pane sets and sends its own"
   assert.match(composer, /withComparePaneReasoning\(paneState, pane\)\.reasoningEnabled/);
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
-    /runtime = withComparePaneReasoning\(runtime, options\.modelType\);/,
+    /runtime = withComparePaneQwenSampling\(\s*withComparePaneReasoning\(runtime, options\.modelType\),\s*options\.modelType,\s*\);/,
   );
   const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
   assert.match(hook, /if \(pane\) \{\s*setPaneChoice\(pane\.key, \{\s*enabled: true,/);
@@ -81,4 +81,18 @@ test("LoRA compare's pane headers carry each side's thinking", () => {
   assert.match(lora, /Fine-tuned\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
   const control = readSrc("features/chat/compare-pane-thinking.tsx");
   assert.match(control, /useComposerReasoning\(\{ key: pane, id: modelId \}\)/);
+});
+
+test("Kimi's Search and a pane's Thinking exclude each other, as the backend requires", () => {
+  const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
+  assert.match(
+    hook,
+    /if \(pane\) \{\s*setPaneChoice\(pane\.key, \{\s*enabled: true,[\s\S]*?\}\);\s*if \(isKimiExternal && toolsEnabled\) setToolsEnabled\(false, \{ persist: false \}\);\s*return;/,
+  );
+  const composer = readSrc("features/chat/shared-composer.tsx");
+  assert.equal(composer.match(/setToolsEnabled\(next\);\s*syncKimiPaneThinking\(next\);/g)?.length, 2);
+  assert.match(
+    composer,
+    /kimiSearchExcludesThinking\(provider\?\.providerType, ext\.modelId\)\) \{\s*useCompareReasoningStore\.getState\(\)\.setChoice\(pane, \{ enabled: !searchOn \}\);/,
+  );
 });
