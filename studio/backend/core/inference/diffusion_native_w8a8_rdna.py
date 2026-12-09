@@ -585,6 +585,58 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
+# The probe also runs the ConvRot Hadamard, the kernels' closure globals and the tile race's suspended() default
+# tile: edits there re-probe.
+_PARITY_SOURCES = (
+    "diffusion_native_w8a8_rdna.py",
+    "rocm_bf16.py",
+    "diffusion_convrot.py",
+    "diffusion_rdna_int8_tile_race.py",
+    "triton_closure_globals.py",
+)
+_PARITY_STORE: list = []  # [Namespace or None]
+_PARITY_MISMATCH = re.compile(r"^(?:rotate\+quant (?:codes|scales) differ|int8 GEMM differs) \(")
+
+
+def _parity_store() -> Any:
+    if not _PARITY_STORE:
+        try:
+            from .diffusion_probe_cache import Namespace
+            _PARITY_STORE.append(Namespace("rdna_w8a8_parity", _PARITY_SOURCES))
+        except Exception:  # noqa: BLE001
+            _PARITY_STORE.append(None)
+    return _PARITY_STORE[0]
+
+
+def _stored_parity(key: Any, slot: str) -> Optional[tuple[Optional[str]]]:
+    """(why,) from the probe cache for this card / arch / driver / torch / Triton / source, else None (probe)."""
+    try:
+        ns = _parity_store()
+        hit = None if ns is None else ns.get(f"cuda:{int(key.index)}", slot)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(hit, dict) or "why" not in hit:
+        return None
+    why = hit["why"]
+    return (why,) if _durable(why) else None
+
+
+def _durable(why: Any) -> bool:
+    # A pass or a parity mismatch repeats on this card and toolchain; a failed launch (an OOM among them) may not.
+    return why is None or (isinstance(why, str) and bool(_PARITY_MISMATCH.match(why)))
+
+
+def _store_parity(key: Any, slot: str, why: Optional[str]) -> None:
+    if not _durable(why):
+        return
+    try:
+        ns = _parity_store()
+        if ns is not None:
+            ns.put(f"cuda:{int(key.index)}", slot, {"why": why})
+    except Exception:  # noqa: BLE001 - a cache write never fails a load
+        pass
+
+
 def _probe_oom(torch: Any, exc: BaseException) -> bool:
     try:
         from . import diffusion_rdna_int8_tile_race as race
@@ -621,15 +673,22 @@ def prepare(device: Any = None) -> bool:
         elif _ops() is None:
             why = "no torch.library.custom_op"
         else:
-            try:
-                from .diffusion_rdna_int8_tile_race import suspended
-                with suspended():
-                    why = _probe(key)
-            except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
-                why = f"{type(exc).__name__}: {exc}"
-                if _probe_oom(torch, exc):
-                    # a full card is transient: the next call probes again
-                    return False
+            slot = f"parity:{arch}"
+            stored = _stored_parity(key, slot)
+            if stored is not None:
+                why = stored[0]
+            else:
+                try:
+                    from .diffusion_rdna_int8_tile_race import suspended
+                    with suspended():
+                        why = _probe(key)
+                except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
+                    why = f"{type(exc).__name__}: {exc}"
+                    if _probe_oom(torch, exc):
+                        # a full card is transient: the next call probes again
+                        return False
+                else:
+                    _store_parity(key, slot, why)
         devices[key] = why
         if why is None:
             ops = _ops()
