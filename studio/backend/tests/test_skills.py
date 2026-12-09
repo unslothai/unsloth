@@ -778,27 +778,108 @@ def test_catalog_is_bounded_and_names_every_skill_that_fits():
     *described, names = catalog.splitlines()
     assert described and all(line.startswith("- skill-") for line in described)
     assert names.startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
-    for index in range(20):
-        assert f"skill-{index}" in catalog
+    tokens = re.split(r"[\s,:]+", catalog)
+    assert all(f"skill-{index}" in tokens for index in range(20))
     assert "more enabled skills" not in catalog
     large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
-    assert len(large.splitlines()) > len(described)
+    prefix = skills.SKILL_CATALOG_NAMES_PREFIX
+    assert sum(not line.startswith(prefix) for line in large.splitlines()) > len(described)
     assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
 
 
-def test_catalog_counts_only_names_that_cannot_fit():
-    candidates = [{"name": f"skill-{index:04d}", "description": "x"} for index in range(400)]
+# The printed count is narrower than the total; the second shape overflows if the
+# marker were reserved one digit narrower than the count it prints.
+@pytest.mark.parametrize("long_names", [0, 12])
+def test_catalog_counts_only_names_that_cannot_fit(long_names):
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+    total = 188 + 2 * (long_names > 0)
+    candidates = [
+        {"name": f"sk{index:04d}" + "a" * (index >= total - long_names), "description": "Use this."}
+        for index in range(total)
+    ]
 
-    *lines, marker = skills.format_skill_catalog(candidates).splitlines()
+    catalog = skills.format_skill_catalog(candidates)
+    *described, names, count = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    shown = len(described) + names.count(", ") + 1
+    assert count == marker.format(total - shown)
+    following = candidates[shown]["name"]
+    grown = "\n".join([*described, f"{names}, {following}", marker.format(total - shown - 1)])
+    assert len(grown.encode("utf-8")) > skills.MAX_SKILL_CATALOG_BYTES
+
+
+def test_catalog_reserves_the_marker_at_the_width_that_names_the_most_skills():
+    # The tighter two-digit limit skips both 60-byte names and so fits more names.
+    lengths = [1, 30, 1, 1, 1, 60, 60, 30, 1, 1]
+    candidates = [
+        {"name": chr(ord("a") + index) + "x" * (length - 1), "description": "d" * 300}
+        for index, length in enumerate(lengths)
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 209).splitlines() == [
+        skills.SKILL_CATALOG_NAMES_PREFIX + f"a, b{'x' * 29}, c, d, e, h{'x' * 29}, i, j",
+        "- 2 more enabled skills not listed; mention one as @skill-name.",
+    ]
+
+
+def test_catalog_spends_room_left_after_overflow_on_descriptions():
+    candidates = [
+        {"name": f"s{index:02d}", "description": "Do the helper step."} for index in range(130)
+    ]
+    candidates += [{"name": f"z{index:02d}" + "a" * 61, "description": "x"} for index in range(15)]
+
+    catalog = skills.format_skill_catalog(candidates)
+    lines = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert lines[0].startswith("- ") and not lines[0].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-2].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-1].endswith("more enabled skills not listed; mention one as @skill-name.")
+
+
+def test_catalog_describes_every_skill_the_budget_still_has_room_for():
+    candidates = [
+        {"name": "long", "description": "x" * 900},
+        {"name": "medium", "description": "z" * 600},
+    ]
+    candidates += [{"name": f"short-{i}", "description": "y" * 100} for i in range(5)]
+
+    lines = skills.format_skill_catalog(candidates).splitlines()
 
     assert len("\n".join(lines).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
-    shown = sum(line.count("skill-") for line in lines)
-    assert marker == f"- {400 - shown} more enabled skills not listed; mention one as @skill-name."
+    assert [line.split(":")[0] for line in lines[:-1]] == [
+        "- medium",
+        *(f"- short-{i}" for i in range(5)),
+    ]
+    assert lines[-1] == skills.SKILL_CATALOG_NAMES_PREFIX + "long"
+
+
+def test_catalog_keeps_every_description_when_all_of_them_fit():
+    candidates = [{"name": f"s{index:03d}", "description": "short"} for index in range(109)]
+    full = "\n".join(f"- s{index:03d}: short" for index in range(109))
+
+    assert len(full.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert skills.format_skill_catalog(candidates) == full
+
+
+def test_catalog_spends_descriptions_by_their_own_cost_not_the_name_length():
+    candidates = [
+        {"name": "b", "description": "Run checks again."},
+        {"name": "export-dataset-files", "description": "Export"},
+        {"name": "import-dataset-files", "description": "Import"},
+        {"name": "pad", "description": "p" * 2000},
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 112).splitlines() == [
+        "- export-dataset-files: Export",
+        "- import-dataset-files: Import",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "b, pad",
+    ]
 
 
 def test_catalog_keeps_an_orchestrator_visible_behind_many_helpers():
-    # Discord report: bs-* sorts before bs2, the helpers' descriptions ate the budget
-    # and bs2 was reduced to a count, so the model only ever tried the helpers.
+    # bs-* sorts before bs2, so the helpers' descriptions used to crowd bs2 out entirely.
     helpers = [f"bs-sa{i}" for i in range(1, 9)] + ["bs-fixes", "bs-stub2", "bs-stub3"]
     candidates = [{"name": name, "description": "Helper step. " * 20} for name in helpers]
     candidates += [
@@ -1480,11 +1561,15 @@ def test_disable_model_invocation_hides_a_skill_from_the_catalog_only(isolated_s
     assert skills.read_skill_resource("helper", home = home).endswith("Instructions")
 
 
-@pytest.mark.parametrize("value", ["false", "0", "[]"])
-def test_disable_model_invocation_other_values_keep_the_skill_listed(isolated_skills, value):
+@pytest.mark.parametrize("value, expected", [("false", False), ("0", None), ("[]", None)])
+def test_disable_model_invocation_other_values_keep_the_skill_listed(
+    isolated_skills, value, expected
+):
     home, _ = isolated_skills
     _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
 
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    assert record["valid"] is True and record.get("disable_model_invocation") is expected
     assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills(home = home))
 
 

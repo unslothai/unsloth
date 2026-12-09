@@ -34,10 +34,10 @@ in the model's catalog and `read_skill` can load it, but the @ menu leaves it ou
 typed `@name` for it is plain text, like an unknown name.
 
 A skill that sets `disable-model-invocation: true` is the reverse: it is left out of the
-model's catalog, so the model won't pick it on its own, but `@name` and `read_skill` by
-exact name still load it. Use it for helper skills another skill calls. When the catalog's
-byte budget runs out, skills that don't fit with their description are still listed by
-name.
+model's catalog, but `@name` and `read_skill` by exact name still load it, which suits
+helper skills that another skill calls. When the catalog's byte budget runs out, skills
+without room for their description are still listed by name; only names that don't fit
+either are reduced to a count.
 
 ## Context and evidence
 

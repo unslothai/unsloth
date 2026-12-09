@@ -460,21 +460,15 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
-    # Claude Code extension, outside the Agent Skills spec: main ignored it, so an
-    # unreadable value falls back to the default rather than invalidating the skill.
-    user_invocable = frontmatter.get("user-invocable")
-    if isinstance(user_invocable, str):
-        user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
-    elif not isinstance(user_invocable, bool):
-        user_invocable = None
-    # Same Claude Code extension: kept out of the model's catalog, still loadable by name.
-    disable_model_invocation = frontmatter.get("disable-model-invocation")
-    if isinstance(disable_model_invocation, str):
-        disable_model_invocation = {"true": True, "false": False}.get(
-            disable_model_invocation.strip().lower()
-        )
-    elif not isinstance(disable_model_invocation, bool):
-        disable_model_invocation = None
+    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
+    # back to the default rather than invalidating the skill.
+    flags = {}
+    for key in ("user-invocable", "disable-model-invocation"):
+        value = frontmatter.get(key)
+        if isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().lower())
+        if isinstance(value, bool):
+            flags[key.replace("-", "_")] = value
 
     parsed = {
         "name": name,
@@ -483,12 +477,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
-        **({"user_invocable": user_invocable} if user_invocable is not None else {}),
-        **(
-            {"disable_model_invocation": disable_model_invocation}
-            if disable_model_invocation is not None
-            else {}
-        ),
+        **flags,
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
@@ -1167,43 +1156,62 @@ def format_skill_catalog(
         for skill in (enabled_skills() if skills is None else skills)
         if skill.get("disable_model_invocation") is not True
     ]
+    names = [skill["name"] for skill in candidates]
     entries = [
-        (skill["name"], f"- {skill['name']}: {' '.join(skill['description'].split())}")
-        for skill in candidates
+        f"- {skill['name']}: {' '.join(skill['description'].split())}" for skill in candidates
     ]
 
-    def size(lines: list[str]) -> int:
-        return len("\n".join(lines).encode("utf-8"))
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
 
-    def names_line(names: list[str]) -> list[str]:
-        return [SKILL_CATALOG_NAMES_PREFIX + ", ".join(names)] if names else []
+    def fit_names(limit: int) -> list[int]:
+        fitted: list[int] = []
+        size = len(SKILL_CATALOG_NAMES_PREFIX.encode("utf-8")) - 2
+        for index, name in enumerate(names):
+            cost = 2 + len(name.encode("utf-8"))
+            if size + cost <= limit:
+                fitted.append(index)
+                size += cost
+        return fitted
 
-    listed: list[int] = []
-    for index, (_, line) in enumerate(entries):
-        if size([entries[i][1] for i in listed] + [line]) <= budget:
-            listed.append(index)
-    # A skill the model can't name can't be read, so names outrank descriptions:
-    # drop the longest description into the names line until everything fits.
-    while listed:
-        unlisted = [name for i, (name, _) in enumerate(entries) if i not in listed]
-        if size([entries[i][1] for i in listed] + names_line(unlisted)) <= budget:
-            break
-        listed.remove(max(listed, key = lambda i: len(entries[i][1].encode("utf-8"))))
-    lines = [entries[i][1] for i in listed]
-    named: list[str] = []
-    dropped = 0
-    for i, (name, _) in enumerate(entries):
-        if i in listed:
-            continue
-        if size(lines + names_line(named + [name])) <= budget:
-            named.append(name)
-        else:
-            dropped += 1
-    lines += names_line(named)
-    if dropped:
-        # read_skill accepts any enabled name, so the model must know the list is cut.
-        lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
-    return "\n".join(lines)
+    # A skill the model can't name can't be read, so every name that fits is placed
+    # before any description.
+    named = fit_names(budget)
+    if len(named) < len(names):
+        # Reserve the count marker at each width it could print; the fit is not monotonic.
+        widths = range(1, len(str(len(names))) + 1)
+        options = [
+            fit_names(budget - 1 - len(marker.format("9" * width).encode("utf-8")))
+            for width in widths
+        ]
+        named = max(
+            (fit for w, fit in zip(widths, options) if len(str(len(names) - len(fit))) <= w),
+            key = len,
+        )
+    dropped = len(names) - len(named)
+
+    def render(described: set[int]) -> str:
+        lines = [entries[i] for i in named if i in described]
+        rest = [names[i] for i in named if i not in described]
+        if rest:
+            lines.append(SKILL_CATALOG_NAMES_PREFIX + ", ".join(rest))
+        if dropped:
+            # read_skill accepts any enabled name, so the model must know the list is cut.
+            lines.append(marker.format(dropped))
+        return "\n".join(lines)
+
+    def fits(described: set[int]) -> bool:
+        return len(render(described).encode("utf-8")) <= budget
+
+    described = set(named)
+    if not fits(described):
+        described = set()
+        # A description costs its length over the name's names-line entry; cheapest first.
+        for index in sorted(
+            named, key = lambda i: len(entries[i].encode("utf-8")) - len(names[i].encode("utf-8"))
+        ):
+            if fits(described | {index}):
+                described.add(index)
+    return render(described)
 
 
 def _normalize_resource_path(resource: str) -> PurePosixPath:
