@@ -3832,7 +3832,9 @@ def _calibrated_activation(
     ``unpriced_references_ok``: skip the reference rule; the caller sizes references via measured_request_extra_mib.
     ``fp32_scaled``: a float32 ``fp32_calibrated`` load reads the table scaled 2x; False keeps it unmeasured (post-load seeds)."""
     if getattr(target, "backend", None) != "cuda" or getattr(target, "vendor", None) != "nvidia":
-        return None
+        from .diffusion_rocm_discrete import rocm_calibrated_activation_ok
+        if not rocm_calibrated_activation_ok(fam, target):
+            return None
     # Measured without input images: references the guard cannot size (no reference_resolutions) would overflow.
     # FLUX.3 can: every reference is resized to 1 MP and the request guard charges those pixels on top.
     if not unpriced_references_ok and _references_unpriced(fam):
@@ -11377,6 +11379,36 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
+                rocm_discrete_auto_int8 = (
+                    self._rocm_discrete_auto_int8(
+                        plan,
+                        target,
+                        fam,
+                        base,
+                        memory_mode,
+                        cpu_offload,
+                        single_file_path = single_file_path,
+                        kind = kind,
+                        repo_id = repo_id,
+                        fetch_base = fetch_base,
+                        base_local_dir = _base_local_dir,
+                        text_encoder_quant = text_encoder_quant,
+                    )
+                    if turing_auto_int8 is None
+                    and transformer_quant == TQ_AUTO
+                    and kind == "pipeline"
+                    and pipeline_seed_scheme is None
+                    and not _has_active_lora(loras)
+                    and not _memory_request_forces_offload(memory_mode, cpu_offload)
+                    else None
+                )
+                if rocm_discrete_auto_int8 is not None:
+                    logger.info(
+                        "diffusion.transformer_quant: auto picks native int8 on this discrete ROCm GPU (%s; "
+                        "UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0 keeps bf16)",
+                        rocm_discrete_auto_int8,
+                    )
+                    transformer_quant = transformer_quant_pinned = TQ_INT8
                 # explicit none / off on a small host: keep the denoiser memory-mapped, not int8 behind 'off'
                 small_host_dense = (
                     not transformer_quant_auto
@@ -12235,8 +12267,9 @@ class DiffusionBackend:
 
                     if (
                         transformer_quant_pinned is not None
-                        # AUTO's Turing int8 is AUTO's own pick: a decline loads fp16 as before, never refuses.
+                        # AUTO's Turing / discrete ROCm int8 is AUTO's own pick: a decline loads 16-bit as before.
                         and turing_auto_int8 is None
+                        and rocm_discrete_auto_int8 is None
                         and not precision_fallback_allowed()
                         # Refuse known failures before downloading a pipeline.
                         and (
@@ -13458,6 +13491,15 @@ class DiffusionBackend:
                                     f"auto int8 W8A8 on RDNA is resident-only; the '{plan.offload_policy}' "
                                     "offload keeps the bf16 transformer"
                                 )
+                            elif rocm_discrete_auto_int8 is not None and not keeps_resident:
+                                # The loaded-weights replan streams the int8 DiT too: AUTO keeps bf16 (the pick stays set
+                                # so the pinned-precision refusal below still treats this as AUTO's choice).
+                                native_scheme = None
+                                plan = bf16_plan
+                                inplace_decline = (
+                                    "auto int8 on this discrete ROCm GPU is resident-only; the "
+                                    f"'{plan.offload_policy}' offload keeps the bf16 transformer"
+                                )
                             elif not keeps_resident and native_scheme is None:
                                 plan, inplace_decline = _inplace_torchao_placement(
                                     plan,
@@ -13635,6 +13677,7 @@ class DiffusionBackend:
                             transformer_quant_engaged is None
                             and transformer_quant_pinned is not None
                             and turing_auto_int8 is None
+                            and rocm_discrete_auto_int8 is None
                             and not precision_fallback_allowed()
                         ):
                             # Rebound, not deleted: the enclosing finally reads `pipe`.
@@ -14265,6 +14308,15 @@ class DiffusionBackend:
                         )
                         # the dense default / max tier seeds hold on the measured target only
                         pipe._unsloth_dense_tier_seeds = _measured_target(target)
+                        from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
+
+                        pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
+                        if pipe._unsloth_rocm_native_int8_seed:
+                            logger.info(
+                                "diffusion.memory: the measured native int8 seed may place %s on this discrete "
+                                "ROCm card (UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0 keeps the learned peak only)",
+                                fam.name,
+                            )
                         pipe._unsloth_unpriced_references = _references_unpriced(fam)
                         # a CFG-capable family may place from a peak recorded without CFG (``cfg:off``)
                         pipe._unsloth_peak_expects_cfg = bool(
@@ -14364,6 +14416,8 @@ class DiffusionBackend:
                                 else None,
                                 # MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
                                 plan.estimates.get("measured_small_host_dense", False),
+                                # MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX
+                                plan.estimates.get("measured_rocm_native_int8", False),
                             )
                             setattr(pipe, DECODE_LEND_ATTR, decode_lend_from_plan(plan))
 
@@ -15980,6 +16034,64 @@ class DiffusionBackend:
             text_encoder_override_mib = text_encoder_mib,
             device_memory_override = device_memory_override,
         )
+
+    def _rocm_discrete_auto_int8(
+        self,
+        plan: Any,
+        target: DiffusionDeviceTarget,
+        fam: DiffusionFamily,
+        base: str,
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        *,
+        single_file_path: Optional[str],
+        kind: str,
+        repo_id: Optional[str],
+        fetch_base: Optional[str] = None,
+        base_local_dir: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
+    ) -> Optional[str]:
+        """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
+        try:
+            from .diffusion_rocm_discrete import (
+                ROCM_DISCRETE_MEASURED_FAMILIES,
+                rocm_discrete_auto_int8_reason,
+                rocm_discrete_enabled,
+            )
+
+            if (
+                kind != "pipeline"
+                or plan is None
+                or not rocm_discrete_enabled()
+                or getattr(target, "backend", None) != "rocm"
+                or getattr(fam, "name", None) not in ROCM_DISCRETE_MEASURED_FAMILIES
+                or plan_keeps_transformer_resident(plan)
+            ):
+                return None
+            estimate = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+            if estimate is None:
+                return None
+            int8_plan = self._plan_memory(
+                target,
+                single_file_path,
+                base,
+                fam,
+                memory_mode,
+                cpu_offload,
+                kind = kind,
+                repo_id = repo_id,
+                fetch_base = fetch_base,
+                base_local_dir = base_local_dir,
+                transformer_resident_override_mib = estimate.steady_transformer_mib,
+                **self._candidate_companion_overrides(
+                    estimate, fam, base, target, text_encoder_quant
+                ),
+                text_encoder_quant = text_encoder_quant,
+            )
+            return rocm_discrete_auto_int8_reason(target, fam, bf16_plan = plan, int8_plan = int8_plan)
+        except Exception as exc:  # noqa: BLE001 - sizing aid only: bf16 as before
+            logger.info("diffusion.transformer_quant: discrete ROCm int8 check skipped (%s)", exc)
+            return None
 
     def _bf16_resident_plan(
         self,
