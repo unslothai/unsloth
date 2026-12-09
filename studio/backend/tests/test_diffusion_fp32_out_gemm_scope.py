@@ -129,12 +129,26 @@ def test_scope_is_a_noop_for_non_fp16(monkeypatch, dtype, fp16_accum_on):
     assert entered == []
 
 
-def test_scope_is_a_noop_while_dynamo_traces(monkeypatch, fp16_accum_on):
+def test_scope_is_a_noop_while_this_thread_compiles(monkeypatch, fp16_accum_on):
+    from core.inference import diffusion_compiling as C
+
     entered = _entered(monkeypatch)
-    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(C, "is_compiling", lambda: True)
     with S.fp32_out_gemm_scope(torch.float16):
         pass
     assert entered == []
+
+
+def test_scope_is_entered_while_another_thread_compiles(monkeypatch, fp16_accum_on):
+    # torch 2.13+ reports a background compile on every thread; the render thread still needs the scope
+    from core.inference import diffusion_compiling as C
+
+    entered = _entered(monkeypatch)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(C, "_OPEN", [1])
+    with S.fp32_out_gemm_scope(torch.float16):
+        pass
+    assert entered == [False]
 
 
 def test_scope_is_entered_even_when_the_flag_reads_off(monkeypatch):
