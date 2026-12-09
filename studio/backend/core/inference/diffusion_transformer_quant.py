@@ -1634,11 +1634,28 @@ def fp16_card_fp8_scheme(
 
 
 _FAMILY_TURING_AUTO_INT8: dict[str, str] = _profile_table("turing_auto_int8", quant = True)
+_FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_auto_int8_variants", quant = True
+)
 
 
-def turing_auto_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16)."""
-    reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
+def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+    tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
+    if not tail:
+        return None
+    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+        if variant.rsplit("/", 1)[-1].strip().lower() == tail:
+            return reason
+    return None
+
+
+def turing_auto_int8_reason(
+    target: Any,
+    family: Optional[str],
+    base: Optional[str] = None,
+) -> Optional[str]:
+    key = str(family or "").strip().lower()
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
     return reason
@@ -1775,6 +1792,32 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
     if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
         return None
     if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
+# Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
+FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
+
+
+def fp16_card_w8a8_host_quant_device(
+    target: Any, family: Optional[str], scheme: Optional[str]
+) -> Any:
+    """Device for a host-resident fp16-card W8A8 build, else None. Not gated on native_int8_act (False on Turing)."""
+    if normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return None
+    if fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8 or not fp16_card_int8_act(target):
         return None
     try:
         import torch
