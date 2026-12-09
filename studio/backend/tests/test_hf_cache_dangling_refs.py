@@ -252,6 +252,17 @@ def test_an_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypa
     assert _ref_names(repo_dir) == ["._main", "main"]
 
 
+def test_a_decodable_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
+    """A FinderInfo-only ``._main`` decodes as text, so upstream reports it as a dangling ref and
+    drops the repo instead of raising: recovery must still see why."""
+    repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
+    (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X")
+
+    repo = _only_repo(tmp_path, monkeypatch)
+
+    assert repo.repo_id == "Org/Model"
+
+
 def test_a_scan_object_without_warnings_still_reaches_the_caller(tmp_path, monkeypatch):
     """The gate must read .warnings defensively: an AttributeError here lands in the per-root
     ``except Exception`` and silently blanks the whole cache."""

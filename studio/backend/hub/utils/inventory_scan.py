@@ -263,6 +263,15 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     return refs_by_commit
 
 
+def _refs_metadata_count(refs_dir: Path) -> int:
+    """How many AppleDouble entries ``_read_refs_by_commit`` dropped from ``refs/``."""
+    try:
+        entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
+    except OSError:
+        return 0
+    return len(entries) - len(drop_appledouble_metadata(entries))
+
+
 def _recover_repo_dropped_by_scan(
     repo_dir: Path, *, scan_failed: bool = False
 ) -> Optional[_RecoveredRepoInfo]:
@@ -285,8 +294,9 @@ def _recover_repo_dropped_by_scan(
     blob_stats: dict[Path, object] = {}
     revisions: set[_RecoveredRevisionInfo] = set()
     dangling = dict(refs_by_commit)
-    # Entries that explain why upstream dropped the repo.
-    skipped = 0
+    # Entries that explain why upstream dropped the repo, including Finder metadata under refs/
+    # that upstream read as a ref.
+    skipped = _refs_metadata_count(repo_dir / "refs")
     for snapshot in snapshot_entries:
         if snapshot.name in _CACHE_ENTRIES_TO_IGNORE:
             continue
