@@ -2314,7 +2314,8 @@ def gguf_packed_offload_default(
         device = block_swap_load_device(device_map)
         if device is None or is_integrated_unified_memory_gpu():
             return False
-        if getattr(torch.version, "hip", None) and not _hip_auto_offload_default():
+        # ROCm keeps the old default until measured on discrete AMD cards; an explicit "auto" works there.
+        if getattr(torch.version, "hip", None):
             return False
         free = int(torch.cuda.mem_get_info(device)[0])
         hub_kwargs = {"token": token, "revision": revision}
@@ -2334,11 +2335,6 @@ def gguf_packed_offload_default(
         "offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
     )
     return True
-
-
-def _hip_auto_offload_default():
-    """ROCm joins the default only once measured there; offload_layers = 'auto' passed by hand works on both."""
-    return False
 
 
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
