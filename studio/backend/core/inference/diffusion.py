@@ -20858,7 +20858,8 @@ class DiffusionBackend:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             return {
-                "active": False,
+                # A render on a card replica has no step feed here but still runs.
+                "active": bool(getattr(self, "_replica_generate_cancels", None)),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,

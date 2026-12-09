@@ -787,3 +787,13 @@ def test_a_replica_refuses_a_request_pinned_to_another_checkpoint():
     with pin_checkpoint("x-Q4_K_M.gguf"):
         lane._generate_impl(prompt = "a")
     assert len(sent) == 1
+
+
+def test_progress_stays_active_while_a_replica_renders():
+    from core.inference.diffusion import DiffusionBackend
+
+    b = types.SimpleNamespace(_gen = None, _replica_generate_cancels = {})
+    progress = types.MethodType(DiffusionBackend.generate_progress, b)
+    assert progress()["active"] is False
+    b._replica_generate_cancels[threading.Event()] = "owner"
+    assert progress()["active"] is True
