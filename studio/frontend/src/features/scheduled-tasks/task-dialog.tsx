@@ -147,8 +147,9 @@ const CARD =
   "flex flex-col divide-y divide-border overflow-hidden rounded-[20px] border border-border dark:divide-y-0 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
 const BARE_SELECT =
   "-mr-1.5 h-9 w-auto gap-1.5 border-none bg-transparent px-3.5 text-ui-15 text-muted-foreground shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
-const BARE_INPUT =
-  "-mr-1.5 h-9 w-auto border-none bg-transparent px-3.5 text-right text-ui-15 text-muted-foreground shadow-none focus-visible:ring-1 dark:bg-transparent dark:[color-scheme:dark]";
+// Keeps the input's own field shape, so it reads as editable among the bare selects, and leaves
+// room on the right for the stepper that shows on hover and focus.
+const NUMBER_FIELD = "w-15 pl-3 pr-7 text-center text-ui-15 tabular-nums shadow-none dark:[color-scheme:dark]";
 // Its scroll buttons paint the base popover colour, which shows as bands on the lifted dark menu.
 const LONG_LIST =
   "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
@@ -268,6 +269,8 @@ function DateField({
           defaultMonth={day}
           startMonth={first}
           showOutsideDays={false}
+          // Six rows in every month, so paging months never resizes the popover and flips its side.
+          fixedWeeks={true}
           disabled={first && { before: first }}
           onSelect={(picked) => {
             onChange(localDateKey(picked));
@@ -729,7 +732,7 @@ export function TaskDialog({
                   value={Number.isNaN(form.every) ? "" : form.every}
                   onChange={(event) => patchForm({ every: event.target.valueAsNumber })}
                   disabled={busy}
-                  className={cn(BARE_INPUT, "mr-0 w-20 pr-1")}
+                  className={NUMBER_FIELD}
                 />
                 <Select
                   value={form.unit}
@@ -761,7 +764,7 @@ export function TaskDialog({
                 value={Number.isNaN(form.hours) ? "" : form.hours}
                 onChange={(event) => patchForm({ hours: event.target.valueAsNumber })}
                 disabled={busy}
-                className={cn(BARE_INPUT, "w-24 pr-8")}
+                className={NUMBER_FIELD}
               />
             </Row>
           )}
