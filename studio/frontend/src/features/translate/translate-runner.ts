@@ -470,7 +470,7 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
       const choice = event.choices?.[0];
       // A later usage chunk has no finish reason; it must not erase this one.
       finishReason = choice?.finish_reason ?? finishReason;
-      const delta = deltaText(choice?.delta?.content);
+      const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
       onText?.(stripLeadingReasoning(raw).trimStart());

@@ -1201,6 +1201,16 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
   );
 }
 
+let globalReasoningEffortSaved = false;
+
+export function reasoningEffortSaved(): boolean {
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
+  );
+}
+
 function reasoningEffortOnRecord(): ReasoningEffort | undefined {
   return (
     activeThreadScopedSettings?.reasoningEffort ??
@@ -3133,6 +3143,7 @@ type ChatRuntimeStore = {
   mlxExpertOffloadReason: string | null;
   loadedMlxOffloadDiskBytes: number | null;
   loadedKvCacheDtype: string | null;
+  loadedEffectiveKvCacheDtype: string | null;
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
@@ -3225,6 +3236,7 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
+  externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
   activeLoadId: string | null;
@@ -3434,6 +3446,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -4327,6 +4340,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4342,6 +4356,7 @@ function getHydratedSettingsState(
         nextState.deepResearchEnabled = false;
         continue;
       }
+      if (key === "reasoningEffort") globalReasoningEffortSaved = true;
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
@@ -4457,6 +4472,7 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "reasoningEffort") globalReasoningEffortSaved = true;
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -5131,6 +5147,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   mlxExpertOffloadReason: null,
   loadedMlxOffloadDiskBytes: null,
   loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: null,
   speculativeType: readPersistedSpeculativeType(),
   loadedSpeculativeType: null,
   specFallbackReason: null,
@@ -5209,6 +5226,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   pendingImageEditReference: null,
   contextUsage: null,
   contextUsageByThreadId: {},
+  externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
   activeLoadId: null,
@@ -6200,6 +6218,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       mlxExpertOffloadReason: null,
       loadedMlxOffloadDiskBytes: null,
       loadedKvCacheDtype: null,
+      loadedEffectiveKvCacheDtype: null,
       speculativeType: readPersistedSpeculativeType(),
       loadedSpeculativeType: null,
       specFallbackReason: null,
@@ -7302,6 +7321,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         delete next[state.activeThreadId];
       }
       return { contextUsage: stamped, contextUsageByThreadId: next };
+    }),
+  setExternalContextWindow: (checkpoint, window, displayOnly) =>
+    set((state) => {
+      const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
+      return known?.window === window && known.displayOnly === displayOnly
+        ? state
+        : {
+            externalContextWindows: {
+              ...state.externalContextWindows,
+              [checkpoint]: { window, displayOnly },
+            },
+          };
     }),
   setThreadContextUsage: (threadId, usage) =>
     set((state) => {

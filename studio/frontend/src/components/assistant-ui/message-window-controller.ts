@@ -67,6 +67,11 @@ class MessageWindowController {
     };
   }
 
+  restoreForJump(root: HTMLElement): void {
+    const row = this.rows.get(root);
+    if (row) this.restore(row, false);
+  }
+
   private restoreHeight(row: Row, saved: Array<[string, string, string]>) {
     for (const [name, value, priority] of saved) {
       if (value) row.root.style.setProperty(name, value, priority);
@@ -277,6 +282,11 @@ class MessageWindowController {
     this.viewport.removeAttribute("data-windowed-messages");
     controllers.delete(this.viewport);
   }
+}
+
+/** A file jump needs the actual code block or tool output inside a parked row. */
+export function restoreWindowedMessage(viewport: HTMLElement, root: HTMLElement): void {
+  controllers.get(viewport)?.restoreForJump(root);
 }
 
 export function observeMessageWindow(

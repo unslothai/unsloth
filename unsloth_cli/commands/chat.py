@@ -311,6 +311,12 @@ def chat(
                 )
             raise typer.Exit(code = 1)
         model = _pick_model(console)
+    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+
+    target = ollama_load_target(model)
+    if target != model and not system_prompt:
+        system_prompt = ollama_system_prompt(target)
+    model = target
 
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 

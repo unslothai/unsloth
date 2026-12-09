@@ -246,6 +246,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
+from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
     __version__,
@@ -310,6 +311,7 @@ from .gguf_packed import (
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
 )
+from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -342,6 +344,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     resolve_unsloth_device_map,
@@ -1276,6 +1279,8 @@ def offload_input_embedding(model, embeddings = None):
     head = getattr(out_embed, "weight", None)
     nbytes = 0
     for embedding in found if embeddings is None else embeddings:
+        if is_nf4_embedding(embedding):
+            continue  # already NF4 on the card; the CPU lookup path cannot read its packed rows
         weight = embedding.weight
         if weight.device.type == "cpu":
             # Streamed to host by the block swap load: hook it (home = head's card) and move its buffers (embed_scale).
@@ -1362,6 +1367,7 @@ def offload_spare_embeddings(model, require_frozen = True):
         weight = getattr(embedding, "weight", None)
         if (
             weight is None
+            or is_nf4_embedding(embedding)
             or weight.device.type == "meta"
             or (
                 weight.device.type == "cpu"
@@ -5337,6 +5343,7 @@ class FastBaseModel:
             )
         _embedding_needed = None
         _ddp_auto_swap = False
+        _expert_lora_note = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5393,6 +5400,7 @@ class FastBaseModel:
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
+            _expert_lora_note = auto_plan_expert_lora_note()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6494,6 +6502,8 @@ class FastBaseModel:
             auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        if _expert_lora_note:
+            setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -7069,7 +7079,11 @@ class FastBaseModel:
                 lora_config = lora_config,
             ),
         ):
-            model = _get_peft_model(model, lora_config)
+            try:
+                model = _get_peft_model(model, lora_config)
+            except torch.OutOfMemoryError as error:
+                raise_if_expert_lora_shortfall(model, error)
+                raise
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)
@@ -7115,6 +7129,8 @@ class FastBaseModel:
         model.max_seq_length = max_seq_length
         for module in model.modules():
             module.max_seq_length = max_seq_length
+        # UNSLOTH_NF4_EMBEDDING=1: frozen untied token tables in NF4 (before the auto offload looks at them).
+        quantize_frozen_embeddings_nf4(model)
         offload_embedding_if_tight(model)
         install_block_swap(
             model,

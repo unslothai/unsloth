@@ -137,8 +137,6 @@ def test_estimate_uses_the_measured_family_profile(monkeypatch):
     assert generic == af.estimate_resident_gb(3 * gb, "neutts") == 9.0
     assert af.estimate_resident_gb(3 * gb, None) == generic
     assert af.estimate_resident_gb(3 * gb, "new") == generic
-    # Peak grows with the input, so it keeps the generic formula.
-    assert af.estimate_resident_gb(3 * gb, "vibevoice") == generic
     # Measured below the generic formula.
     assert af.estimate_resident_gb(3 * gb, "chatterbox") == 6.13
     assert af.estimate_resident_gb(int(4.4 * gb), "voxtral_tts") == 6.4
@@ -189,6 +187,10 @@ MEASURED_PEAKS = [
     ("stable_audio", 2358473088, 2.8, 2.54),
     ("stable_audio", 3582601408, 5.27, 5.34),
     ("stable_audio", 5834365856, 7.3, 9.48),
+    # VibeVoice 1.5B Q8_0 / BF16, 7B Q8_0 on a 600-word script; Vulkan measured on AMD.
+    ("vibevoice", 3224706114, 7.58, 7.8),
+    ("vibevoice", 5420026434, 9.64, 9.76),
+    ("vibevoice", 10581659618, 20.1, 20.39),
     ("voxcpm2", int(2.752 * GIB), 8.62, 8.94),
     ("voxcpm2", int(4.445 * GIB), 11.09, 11.15),
     ("voxcpm2", int(4.620 * GIB), 11.09, 13.11),
@@ -244,8 +246,8 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     gb = 1024**3
     assert af.estimate_resident_gb(3 * gb, "neutts") == at_3
     assert af.estimate_resident_gb(int(9.5 * gb), "neutts") == at_9_5
-    assert af.estimate_resident_gb(3 * gb, "vibevoice") == 9.0
-    assert af.estimate_resident_gb(int(9.85 * gb), "vibevoice") == 26.12
+    assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.33
+    assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
 
 
 def test_the_runtime_backend_is_the_installed_servers(monkeypatch):

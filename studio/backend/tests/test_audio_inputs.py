@@ -183,6 +183,19 @@ def test_an_upload_with_a_damaged_frame_keeps_the_audio_after_it(client):
     assert response.json()["duration_s"] > 19
 
 
+@pytest.mark.parametrize("rate, layout", [(48000, "mono"), (44100, "stereo")])
+def test_an_mp3_that_changes_format_midstream_keeps_all_its_audio(client, rate, layout):
+    data = encode("mp3", "libmp3lame", 44100, "mono", 2.0) + encode(
+        "mp3", "libmp3lame", rate, layout, 2.0, freq = 880.0
+    )
+    response = _upload(client, data, "two-parts.mp3")
+    assert response.status_code == 201, response.text
+    assert response.json()["duration_s"] > 3.9
+    with wave.open(io.BytesIO(client.get(response.json()["url"]).content)) as w:
+        tail = np.frombuffer(w.readframes(w.getnframes()), dtype = np.int16)[-44100:]
+    assert abs(np.fft.rfftfreq(len(tail), 1 / 44100)[np.abs(np.fft.rfft(tail)).argmax()] - 880) < 5
+
+
 def test_an_oversize_body_is_refused_while_streaming():
     seen: list[int] = []
     with pytest.raises(audio_inputs.AudioInputError) as refused:

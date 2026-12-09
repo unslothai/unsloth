@@ -199,6 +199,7 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_stopping_word,
     register_serving_backend,
+    reasoning_effort_is_off,
     requested_video_fps,
 )
 from core.inference.model_slots import ExtraSlot as _ExtraSlot
@@ -4062,6 +4063,8 @@ from core.inference.external_provider import (
     llama_cpp_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
+    _SERVED_WINDOW_PROVIDERS,
+    with_studio_timings,
 )
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
@@ -5483,16 +5486,11 @@ def _anthropic_preserve_thinking(
 
 
 def _resolved_kwargs_think(llama_backend, resolved) -> bool:
-    """Every reasoning_effort level but none thinks; with no kwargs the launch default applies."""
+    """Efforts besides none and template Off aliases think. With no kwargs, use the launch default."""
     if "enable_thinking" in resolved:
         return bool(resolved["enable_thinking"])
     if "reasoning_effort" in resolved:
-        effort = resolved["reasoning_effort"]
-        if isinstance(effort, str):
-            return effort.strip().lower() != "none"
-        if isinstance(effort, (int, float)) and not isinstance(effort, bool):
-            return float(effort) != 0.0
-        return True
+        return not reasoning_effort_is_off(resolved["reasoning_effort"])
     return bool(getattr(llama_backend, "reasoning_default", True))
 
 
@@ -8003,7 +8001,9 @@ def _monitor_usage(
         prompt_tok_per_sec = timings.get("prompt_per_second")
         prompt_ms = timings.get("prompt_ms")
         # The span the tile rates on: total tokens over total time, not a mean of per-request rates.
-        decode_ms = timings.get("predicted_ms")
+        # Studio-measured spans omit bursts and hidden reasoning that usage still counts.
+        if timings.get("source") != "studio":
+            decode_ms = timings.get("predicted_ms")
         prompt_progress = timings.get("prompt_progress")
         if isinstance(prompt_progress, dict):
             api_monitor.set_prompt_progress(
@@ -8415,6 +8415,8 @@ def _monitor_openai_chunk(
                     delta.get("function_call"),
                 )
         content = _delta_text(raw_content)
+        if isinstance(delta, dict) and isinstance(delta.get("refusal"), str):
+            content += delta["refusal"]
         if content:
             if streaming:
                 _flush_monitor_stream_tool_calls(
@@ -9610,6 +9612,7 @@ def _gguf_load_response(
         display_name = display_name or display_model_name(model) or model,
         is_lora = False,
         is_gguf = True,
+        gguf_variant = getattr(llama_backend, "hf_variant", None),
         is_local_model = is_local_model,
         inference = _gguf_inference_config(
             llama_backend, inference_identifier or llama_backend.model_identifier or model
@@ -16282,6 +16285,7 @@ def _estimate_draft_n_max(
     model_names: tuple = (),
     header_names: tuple = (),
     new_head: bool = False,
+    planned_ctx: Optional[int] = None,
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
     from core.inference.llama_cpp import (
@@ -16305,7 +16309,9 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return _mtp_default_draft_n_max(gpus, model_names, header_names, new_head = new_head)
+    return _mtp_default_draft_n_max(
+        gpus, model_names, header_names, new_head = new_head, planned_ctx = planned_ctx
+    )
 
 
 def _embedded_mtp_engages(
@@ -16394,6 +16400,7 @@ def _gguf_memory_breakdown(
     gguf_path: str,
     *,
     hf_token: Optional[str] = None,
+    engram_table_bytes: Optional[int] = None,
     n_ctx: int = 0,
     llama_extra_args: Optional[list[str]] = None,
     speculative_type: Optional[str] = None,
@@ -16611,6 +16618,7 @@ def _gguf_memory_breakdown(
             extras = extras,
             model_names = (getattr(config, "identifier", None), gguf_path),
             header_names = getattr(probe, "_gguf_general_names", ()),
+            planned_ctx = runtime.n_ctx,
             new_head = drafter_kind == "mtp"
             and probe._qwen4_draft_placement_resident(
                 extras,
@@ -16687,6 +16695,7 @@ def _gguf_memory_breakdown(
         _override_places_tensor_on_device,
         _without_torch_gpu_probe,
     )
+    from core.inference.lookup_tables import PLE_TABLE_TENSOR, lazy_read_bytes
     from hub.utils.gguf_lookup_tables import local_lookup_info
 
     _lt_backend = get_llama_cpp_backend()
@@ -16696,9 +16705,10 @@ def _gguf_memory_breakdown(
         )
     except Exception:  # noqa: BLE001 -- unknown build: the default spelling
         _lt_flag = "--lazy-mode"
+    _lt_mode = _effective_lazy_mode(extras, os.environ, flag = _lt_flag)
+    # A swap replaces the on-disk tensor even if Auto would keep it resident.
     _lt_arch, _lt_bytes = local_lookup_info(
-        gguf_path,
-        "on" if _effective_lazy_mode(extras, os.environ, flag = _lt_flag) == "on" else "auto",
+        gguf_path, "on" if engram_table_bytes is not None or _lt_mode == "on" else "auto"
     )
     lookup_table_bytes = min(main_bytes, _lt_bytes)
     lookup_table_on_disk = False
@@ -16709,14 +16719,24 @@ def _gguf_memory_breakdown(
     if gpu_memory_mode == "manual":
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
-    if lookup_table_bytes:
+    lazy_table_bytes = lookup_table_bytes
+    if engram_table_bytes is not None:
+        delta = engram_table_bytes - lookup_table_bytes
+        weights_bytes += delta
+        main_bytes += delta
+        lookup_table_bytes = engram_table_bytes
+        _lt_arch = _lt_arch or getattr(probe, "_architecture", None)
+        lazy_table_bytes = lazy_read_bytes(
+            _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
+        )
+    if lazy_table_bytes:
         lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
             _lt_extras,
             _lt_env,
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
         )
-    if not lookup_table_on_disk:
+    if not lookup_table_on_disk and engram_table_bytes is None:
         try:
             _lt_scan = _lt_backend._gguf_tensor_scan(gguf_path)
         except Exception:  # noqa: BLE001 -- unread header: keep the lazy answer
@@ -16942,6 +16962,8 @@ def _gguf_memory_breakdown(
             _pl_table = _lt_backend._gguf_tensor_table(gguf_path)
         except Exception:  # noqa: BLE001 -- unread header: the layer share below
             _pl_table = None
+        if _pl_table and engram_table_bytes is not None:
+            _pl_table = {**_pl_table, PLE_TABLE_TENSOR: engram_table_bytes}
         if _pl_table and nextn_unloaded:
             from core.inference.offload_layout import _BLOCK_RE
 
@@ -19839,6 +19861,18 @@ _scoped_load_attempts: dict[tuple[str, str], _ScopedLoadAttempt] = {}
 _scoped_load_cancel_tombstones: dict[tuple[str, str], tuple[str, float]] = {}
 _running_load_attempt: Optional[_ScopedLoadAttempt] = None
 _pending_load_attempts: dict[str, _ScopedLoadAttempt] = {}
+
+
+def model_load_in_flight() -> bool:
+    """A large GGUF load can starve /api/liveness for tens of seconds; the watchdog must see it as busy (#22198)."""
+    return bool(_pending_load_attempts)
+
+
+def _log_model_loads_in_flight(count: int) -> None:
+    """Read from stdout by the desktop watchdog (process.rs), which may see no probe answer before the stall."""
+    logger.info("model_loads_in_flight", count = count)
+
+
 # Latched by cancel_pending_loads, cleared by begin_load_lifecycle; catches admitted-but-unscheduled
 # requests during shutdown. Lifecycle-scoped so an embedded host can run_server again.
 _loads_shutting_down = False
@@ -20310,6 +20344,8 @@ async def load_model_gated(
         _pending_load_attempts[attempt.token] = attempt
         # Under the latch lock; a load registered after the shutdown sweep snapshot is never cancelled by it, so check the latch here too.
         _shutting_down_now = _loads_shutting_down
+        loads_in_flight = len(_pending_load_attempts)
+    _log_model_loads_in_flight(loads_in_flight)
     if _shutting_down_now:
         _cancel_for_shutdown(attempt)
     try:
@@ -20650,6 +20686,8 @@ async def load_model_gated(
             # A slot that would not stop stays stuck, but this attempt is over either way.
             with _scoped_load_attempts_lock:
                 _pending_load_attempts.pop(attempt.token, None)
+                loads_in_flight = len(_pending_load_attempts)
+            _log_model_loads_in_flight(loads_in_flight)
             _finish_load_attempt(attempt)
     token = _replaces_its_repo.set(True)
     # Auto placement again for the replacement: the pin only bounded the beside attempt.
@@ -24245,10 +24283,23 @@ async def estimate_memory(
         device_count = _guard_device_count(
             pinned_gpu_ids, _cached_inference_devices(), tensor_parallel = tensor_split
         )
+        engram_table_bytes = None
+        if request.engram_precision:
+            from core.inference.engram_tables import estimate_table_bytes
+
+            repo = (
+                getattr(config, "gguf_hf_repo", None)
+                or getattr(config, "gguf_cache_repo", None)
+                or _snapshot_repo_or_self(model_identifier, require_cache = True)
+            )
+            engram_table_bytes = estimate_table_bytes(repo, request.engram_precision)
+            if engram_table_bytes is None:
+                return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(
             _gguf_memory_breakdown,
             config,
             gguf_path,
+            engram_table_bytes = engram_table_bytes,
             hf_token = request.hf_token,
             llama_extra_args = request.llama_extra_args,
             speculative_type = request.speculative_type,
@@ -30240,7 +30291,7 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
     sample_rate = 0
     sample_count = 0
     ceiling = 0
-    resampler = None
+    resampler = source = None
 
     def append_resampled(resampled) -> None:
         nonlocal joined, sample_count
@@ -30265,14 +30316,19 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
                 sample_rate = int(frame.sample_rate or 0)
                 if sample_rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
+                ceiling = _decoded_sample_ceiling(sample_rate)
+                joined = np.empty(
+                    _av_expected_samples(container, sample_rate, ceiling), dtype = np.float32
+                )
+            if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                if resampler is not None:
+                    for resampled in resampler.resample(None):
+                        append_resampled(resampled)
+                source = (frame.format.name, frame.layout.name, frame.sample_rate)
                 resampler = av.AudioResampler(
                     format = "flt",
                     layout = "mono",
                     rate = sample_rate,
-                )
-                ceiling = _decoded_sample_ceiling(sample_rate)
-                joined = np.empty(
-                    _av_expected_samples(container, sample_rate, ceiling), dtype = np.float32
                 )
             for resampled in resampler.resample(frame):
                 append_resampled(resampled)
@@ -32666,6 +32722,7 @@ async def _proxy_to_external_provider(
     base_url = payload.provider_base_url
     api_type = payload.provider_api_type
     reasoning_config = normalize_provider_reasoning_config(payload.provider_reasoning_config)
+    request_usage = payload.provider_request_usage
     extra_headers: Optional[dict] = None
     saved_provider_snapshot: Optional[dict] = None
 
@@ -32674,10 +32731,13 @@ async def _proxy_to_external_provider(
         base_url = managed.base_url
         api_type = "chat_completions"
         reasoning_config = None
+        request_usage = False
     elif payload.provider_id and (
-        not payload.encrypted_api_key or payload.provider_reasoning_config is not None
+        not payload.encrypted_api_key
+        or payload.provider_reasoning_config is not None
+        or payload.provider_request_usage
     ):
-        # Legacy explicit-key requests retain editable routing; reasoning opt-ins use the saved contract.
+        # Explicit-key requests keep editable routing; opt-ins use the saved contract.
         config = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
         if config is None:
             raise HTTPException(
@@ -32698,6 +32758,7 @@ async def _proxy_to_external_provider(
         base_url = config["base_url"]
         api_type = config.get("api_type", "chat_completions")
         reasoning_config = normalize_provider_reasoning_config(config.get("reasoning_config"))
+        request_usage = bool(config.get("request_usage"))
         extra_headers = config.get("extra_headers")
 
     # An explicit key keeps the edited target: headers come from the request, not the saved row.
@@ -33223,6 +33284,7 @@ async def _proxy_to_external_provider(
                 "api_type",
                 "is_enabled",
                 "reasoning_config",
+                "request_usage",
             )
             if current is None or any(
                 current.get(field) != saved_provider_snapshot.get(field) for field in routing_fields
@@ -33283,6 +33345,7 @@ async def _proxy_to_external_provider(
         api_key = api_key,
         api_type = api_type,
         **({"reasoning_config": reasoning_config} if reasoning_config is not None else {}),
+        **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
     )
@@ -33445,6 +33508,21 @@ async def _proxy_to_external_provider(
                     ),
                 }
             )
+
+    _meter_window, _meter_display_only = None, False
+    _meter_frame = (
+        managed is None
+        and _ui_events
+        and payload.stream
+        and payload.context_overflow == "truncate_oldest"
+        and provider_type in _SERVED_WINDOW_PROVIDERS
+    )
+    if _meter_frame:
+        _meter_window = payload.context_window or await client.served_context_window(model)
+        if not _meter_window:
+            # Nothing compacts against a catalogue window, so the UI marks no trigger.
+            _meter_display_only = True
+            _meter_window = await client.listed_context_window(model)
 
     async def _tool_result_window() -> Optional[int]:
         served = await client.served_context_window(model)
@@ -33952,6 +34030,13 @@ async def _proxy_to_external_provider(
                     stream = payload.stream,
                     **{**_provider_kwargs, **overrides},
                 )
+                # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
+                if (
+                    payload.stream
+                    and managed is None
+                    and not getattr(client, "folds_unseen_reasoning", False)
+                ):
+                    lines = with_studio_timings(lines)
                 if not _heal_names:
                     return lines
 
@@ -34032,6 +34117,12 @@ async def _proxy_to_external_provider(
                 yield _context_truncated_sse_chunk(
                     f"chatcmpl-{uuid.uuid4().hex}", model, _external_truncation
                 )
+            if _meter_frame:
+                # A null window clears one an earlier target of this connection reported.
+                _frame = {"type": "context_usage", "context_window": _meter_window}
+                if _meter_window and _meter_display_only:
+                    _frame["display_only"] = True
+                yield f"data: {json.dumps(_frame)}\n\n"
             async for line in gen:
                 if _is_openai_sse_done(line) and _managed_cut_short():
                     # intercept [DONE] before the monitor records a cut-short reply as complete.
@@ -45070,6 +45161,27 @@ def _responses_error_code(exc: Exception) -> str:
     return "server_error"
 
 
+def _responses_message_part(part_type: str, value: str) -> dict:
+    if part_type == "refusal":
+        return {"type": "refusal", "refusal": value}
+    return {"type": "output_text", "text": value, "annotations": []}
+
+
+def _responses_message_item(state: dict, status: str) -> dict:
+    return {
+        "type": "message",
+        "id": state["item_id"],
+        "status": status,
+        "role": "assistant",
+        "content": [
+            _responses_message_part(
+                part_type, state["refusal" if part_type == "refusal" else "text"]
+            )
+            for part_type in state["parts"]
+        ],
+    }
+
+
 class _ResponsesStreamTranslator:
     """Chat Completions stream chunks -> named Responses SSE events for one response.
 
@@ -45128,6 +45240,8 @@ class _ResponsesStreamTranslator:
             "item_id": None,
             "opened": False,
             "text": "",
+            "refusal": "",
+            "parts": [],
         }
         # Message items a healed tool call closed mid-stream, for the response.completed snapshot.
         self.closed_message_states: list[dict] = []
@@ -45265,40 +45379,85 @@ class _ResponsesStreamTranslator:
             ),
         ]
 
-    def _ensure_message_open(self) -> list[str]:
-        if self.message_state["opened"]:
-            return []
-        self.message_state["output_index"] = self._claim_output_index()
-        self.message_state["item_id"] = f"msg_{uuid.uuid4().hex[:12]}"
-        self.message_state["opened"] = True
-        output_index = self.message_state["output_index"]
-        item_id = self.message_state["item_id"]
-        return [
-            self.sse(
-                "response.output_item.added",
-                {
-                    "type": "response.output_item.added",
-                    "output_index": output_index,
-                    "item": {
-                        "type": "message",
-                        "id": item_id,
-                        "status": "in_progress",
-                        "role": "assistant",
-                        "content": [],
+    def _ensure_message_open(self, part_type: str = "output_text") -> list[str]:
+        state = self.message_state
+        events = []
+        if not state["opened"]:
+            state["output_index"] = self._claim_output_index()
+            state["item_id"] = f"msg_{uuid.uuid4().hex[:12]}"
+            state["opened"] = True
+            events.append(
+                self.sse(
+                    "response.output_item.added",
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": state["output_index"],
+                        "item": {
+                            "type": "message",
+                            "id": state["item_id"],
+                            "status": "in_progress",
+                            "role": "assistant",
+                            "content": [],
+                        },
                     },
-                },
-            ),
+                )
+            )
+        if part_type not in state["parts"]:
+            state["parts"].append(part_type)
+            events.append(
+                self.sse(
+                    "response.content_part.added",
+                    {
+                        "type": "response.content_part.added",
+                        "item_id": state["item_id"],
+                        "output_index": state["output_index"],
+                        "content_index": len(state["parts"]) - 1,
+                        "part": _responses_message_part(part_type, ""),
+                    },
+                )
+            )
+        return events
+
+    def _message_done_events(self, state: dict, status: str) -> list[str]:
+        events = []
+        for content_index, part_type in enumerate(state["parts"]):
+            field = "refusal" if part_type == "refusal" else "text"
+            value = state[field]
+            events.append(
+                self.sse(
+                    f"response.{part_type}.done",
+                    {
+                        "type": f"response.{part_type}.done",
+                        "item_id": state["item_id"],
+                        "output_index": state["output_index"],
+                        "content_index": content_index,
+                        field: value,
+                    },
+                )
+            )
+            events.append(
+                self.sse(
+                    "response.content_part.done",
+                    {
+                        "type": "response.content_part.done",
+                        "item_id": state["item_id"],
+                        "output_index": state["output_index"],
+                        "content_index": content_index,
+                        "part": _responses_message_part(part_type, value),
+                    },
+                )
+            )
+        events.append(
             self.sse(
-                "response.content_part.added",
+                "response.output_item.done",
                 {
-                    "type": "response.content_part.added",
-                    "item_id": item_id,
-                    "output_index": output_index,
-                    "content_index": 0,
-                    "part": {"type": "output_text", "text": "", "annotations": []},
+                    "type": "response.output_item.done",
+                    "output_index": state["output_index"],
+                    "item": _responses_message_item(state, status),
                 },
-            ),
-        ]
+            )
+        )
+        return events
 
     def _close_message_item(self) -> list[str]:
         """Close the open message item so later text opens a fresh one.
@@ -45310,45 +45469,18 @@ class _ResponsesStreamTranslator:
         message_state = self.message_state
         if not message_state["opened"]:
             return []
-        text = message_state["text"]
-        events = [
-            self.sse(
-                "response.output_text.done",
-                {
-                    "type": "response.output_text.done",
-                    "item_id": message_state["item_id"],
-                    "output_index": message_state["output_index"],
-                    "content_index": 0,
-                    "text": text,
-                },
-            ),
-            self.sse(
-                "response.content_part.done",
-                {
-                    "type": "response.content_part.done",
-                    "item_id": message_state["item_id"],
-                    "output_index": message_state["output_index"],
-                    "content_index": 0,
-                    "part": {"type": "output_text", "text": text, "annotations": []},
-                },
-            ),
-            self.sse(
-                "response.output_item.done",
-                {
-                    "type": "response.output_item.done",
-                    "output_index": message_state["output_index"],
-                    "item": {
-                        "type": "message",
-                        "id": message_state["item_id"],
-                        "status": "completed",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": text, "annotations": []}],
-                    },
-                },
-            ),
-        ]
+        events = self._message_done_events(message_state, "completed")
         self.closed_message_states.append(dict(message_state))
-        message_state.update({"output_index": None, "item_id": None, "opened": False, "text": ""})
+        message_state.update(
+            {
+                "output_index": None,
+                "item_id": None,
+                "opened": False,
+                "text": "",
+                "refusal": "",
+                "parts": [],
+            }
+        )
         return events
 
     # Generators, so the opening events go out before the reply is recorded.
@@ -45362,7 +45494,22 @@ class _ResponsesStreamTranslator:
                 "type": "response.output_text.delta",
                 "item_id": self.message_state["item_id"],
                 "output_index": self.message_state["output_index"],
-                "content_index": 0,
+                "content_index": self.message_state["parts"].index("output_text"),
+                "delta": value,
+            },
+        )
+
+    def _refusal_events(self, value: str) -> Iterator[str]:
+        yield from self._ensure_message_open("refusal")
+        self.message_state["refusal"] += value
+        api_monitor.append_reply(self.monitor_id, value)
+        yield self.sse(
+            "response.refusal.delta",
+            {
+                "type": "response.refusal.delta",
+                "item_id": self.message_state["item_id"],
+                "output_index": self.message_state["output_index"],
+                "content_index": self.message_state["parts"].index("refusal"),
                 "delta": value,
             },
         )
@@ -45429,21 +45576,10 @@ class _ResponsesStreamTranslator:
             indexed_items.append(
                 (
                     msg_st["output_index"],
-                    {
-                        "type": "message",
-                        "id": msg_st["item_id"],
-                        "status": (
-                            "completed" if msg_st is not self.message_state else active_item_status
-                        ),
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": msg_st["text"],
-                                "annotations": [],
-                            }
-                        ],
-                    },
+                    _responses_message_item(
+                        msg_st,
+                        "completed" if msg_st is not self.message_state else active_item_status,
+                    ),
                 )
             )
         for st in self.tool_call_state.values():
@@ -45589,6 +45725,9 @@ class _ResponsesStreamTranslator:
             yield from self._healed_event_sse(healed_events)
         if visible_delta:
             yield from self._visible_text_events(visible_delta)
+        refusal = delta.get("refusal")
+        if isinstance(refusal, str) and refusal:
+            yield from self._refusal_events(refusal)
 
         if delta.get("tool_calls"):
             # A tool call is output the client already received; stamp it too.
@@ -45687,44 +45826,8 @@ class _ResponsesStreamTranslator:
                 continue
 
             if kind == "message":
-                # Items closed mid-stream already emitted their done events: this one's text only.
-                _msg_text = st["text"]
-                yield self.sse(
-                    "response.output_text.done",
-                    {
-                        "type": "response.output_text.done",
-                        "item_id": st["item_id"],
-                        "output_index": st["output_index"],
-                        "content_index": 0,
-                        "text": _msg_text,
-                    },
-                )
-                yield self.sse(
-                    "response.content_part.done",
-                    {
-                        "type": "response.content_part.done",
-                        "item_id": st["item_id"],
-                        "output_index": st["output_index"],
-                        "content_index": 0,
-                        "part": {"type": "output_text", "text": _msg_text, "annotations": []},
-                    },
-                )
-                yield self.sse(
-                    "response.output_item.done",
-                    {
-                        "type": "response.output_item.done",
-                        "output_index": st["output_index"],
-                        "item": {
-                            "type": "message",
-                            "id": st["item_id"],
-                            "status": active_item_status,
-                            "role": "assistant",
-                            "content": [
-                                {"type": "output_text", "text": _msg_text, "annotations": []}
-                            ],
-                        },
-                    },
-                )
+                # Items closed mid-stream already emitted their done events.
+                yield from self._message_done_events(st, active_item_status)
                 continue
 
             if st["name"] in self.custom_tool_names:
@@ -46134,6 +46237,13 @@ async def _responses_stream(
         # half the client called.
         if _folds_studio_tool_history(chat_req, llama_backend):
             chat_req.messages = _folded_studio_tool_messages(chat_req.messages)
+        elif not _takes_tool_passthrough(chat_req, llama_backend):
+            chat_req.messages = [
+                ChatMessage.model_validate(_revalidatable(message))
+                for message in _coalesce_consecutive_user_turns(
+                    [m.model_dump(exclude_none = True) for m in chat_req.messages]
+                )
+            ]
 
         # Facts only: this passthrough has no tool loop to offer update_memory.
         from core.chat_memory import apply_to_request
@@ -48561,7 +48671,7 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     choices = chunk.get("choices") or []
     if not any(
         isinstance(choice.get("delta"), dict)
-        and (choice["delta"].get("content") or choice["delta"].get("reasoning_content"))
+        and any(choice["delta"].get(k) for k in ("content", "reasoning_content", "refusal"))
         for choice in choices
     ):
         return chunk
@@ -48569,6 +48679,8 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     for choice in choices:
         delta = dict(choice.get("delta") or {})
         text = delta.get("content") if isinstance(delta.get("content"), str) else ""
+        refusal = delta.pop("refusal", None)
+        text += refusal if isinstance(refusal, str) else ""
         if think is not None:
             reasoning, text = think.feed(text, delta.get("reasoning_content"))
             delta["reasoning_content"] = reasoning or None
@@ -55291,8 +55403,8 @@ _diffusion_persist_active = 0
 
 
 def generation_in_flight() -> bool:
-    """Stays true past marker clearing while gallery records are written; else watchdog cuts a live job"""
-    return _diffusion_persist_active > 0
+    """Stays true past marker clearing while gallery records are written, and while a model loads; else watchdog cuts a live job"""
+    return _diffusion_persist_active > 0 or model_load_in_flight()
 
 
 _GENERATE_FAILURE_FALLBACK = "Image generation failed."

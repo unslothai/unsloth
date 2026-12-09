@@ -760,6 +760,8 @@ export const tr = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata için Unsloth Studio’nun tam kurulumu gerekir.",
+    useLlamaCpp: "llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
     parallelism: "Çoklu GPU modu",
@@ -1020,8 +1022,10 @@ export const tr = {
       "Sıkıştırma için araç desteği olan bir GGUF veya MLX modeli gerekir",
   },
   chatFiles: {
+    search: "Dosya adlarında veya istemlerde ara",
+    otherFiles: "Diğer dosyalar",
+    preview: "{name} için önizlemeyi göster",
     title: "Bu sohbetteki dosyalar",
-    code: "Kod parçacıkları",
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",
@@ -4264,6 +4268,10 @@ export const tr = {
         "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Token kullanımını bildir",
+        description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
       readDocs: "API belgelerini okuyun",
@@ -4561,7 +4569,7 @@ export const tr = {
         "Belgeler, sürüm notları, geri bildirim ve derleme bilgileri.",
       studioVersion: "Unsloth Sürümü",
       packageVersion: "Paket Sürümü",
-      desktopAppVersion: "Masaüstü Uygulaması Sürümü",
+      backendVersion: "Arka uç sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",
       llamaCppVersion: "llama.cpp Sürümü",
       audioCppVersion: "audio.cpp Sürümü",
@@ -4646,7 +4654,7 @@ export const tr = {
         desktopAvailableDescription:
           "Şimdi güncelleyin; işlem bittiğinde masaüstü uygulaması yeniden başlar.",
         desktopExternalServer:
-          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncellemek için sunucuyu başlatıldığı yerden durdurun, ardından uygulamadan çıkıp yeniden açın.",
+          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncelleme önce bu sunucuyu durdurur.",
         desktopManualInstall:
           "En son Linux paketini kurmak için sürüm sayfasını açın.",
         desktopCheckFailed: "Güncellemeler denetlenemedi",
@@ -4660,6 +4668,7 @@ export const tr = {
         retryCheck: "Yeniden dene",
         checking: "Denetleniyor...",
         updateNow: "Şimdi güncelle",
+        stopServerAndUpdate: "Sunucuyu durdur ve güncelle",
         openReleasePage: "Sürüm sayfasını aç",
         unknownInstall:
           "Unsloth'un nasıl kurulduğu algılanamadı. Yükleyici veya PyPI kurulumları için yukarıdaki komutları kullanın.",
@@ -6177,6 +6186,7 @@ export const tr = {
       filter: "Filtrele",
       source: "Kaynak",
       fileType: "Dosya türü",
+      unfiledOnly: "Yalnızca klasör dışındaki öğeler",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -6518,6 +6528,14 @@ export const tr = {
     },
   },
   projectsPage: {
+    newFolder: "Yeni klasör",
+    newSubfolder: "Yeni alt klasör",
+    renameFolder: "Klasörü yeniden adlandır",
+    deleteFolder: "Klasörü sil",
+    folderName: "Klasör adı",
+    folderOptions: "Klasör seçenekleri",
+    moveToFolder: "Klasöre taşı",
+    removeFromFolder: "Klasörden çıkar",
     title: "Projeler",
     search: "Projelerde ara",
     importExport: "Projeleri içe / dışa aktar",

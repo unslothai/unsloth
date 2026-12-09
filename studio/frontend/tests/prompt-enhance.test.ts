@@ -90,3 +90,24 @@ test("leaving the chat does not save over another writer's draft", () => {
       leave.indexOf("saveDraft?.(before)"),
   );
 });
+
+test("Shorten is a built-in option with its own icon and progress label", () => {
+  const options = readSrc("features/chat/prompt-enhance.ts");
+  const builtIns = options.slice(
+    options.indexOf("BUILT_IN_ENHANCE_OPTIONS"),
+    options.indexOf("PROMPT_ENHANCE_STORAGE_KEY"),
+  );
+  assert.deepEqual(
+    [...builtIns.matchAll(/id: "(\w+)"/g)].map((m) => m[1]),
+    ["improve", "rephrase", "shorten"],
+  );
+  assert.match(builtIns, /slightly shorter/i);
+  assert.match(MENU, /shorten: \{ verb: "Shortening", icon: ArrowShrink02Icon \}/);
+});
+
+test("Enhance prompt carries a New tag in the + menu", () => {
+  assert.match(
+    MENU,
+    /Enhance prompt\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
+  );
+});

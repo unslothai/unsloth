@@ -196,6 +196,15 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
       presencePenalty: 1.5,
     });
   });
+
+  test(`auto-loading ${path} samples for the loaded Qwen4 quant`, () => {
+    const model = "unsloth/Qwen4-35B-A3B-GGUF";
+    autoLoad(commits[index], model, {
+      ...GEMMA_LOAD, model, gguf_variant: "UD-IQ1_S",
+      inference: { ...GEMMA_LOAD.inference, min_p: 0.01, presence_penalty: 1.5 },
+    });
+    assert.deepEqual([sampling().minP, sampling().presencePenalty], [0.01, 1.5]);
+  });
 }
 
 test("a send queued before the model resolved takes the loaded model's sampling", () => {

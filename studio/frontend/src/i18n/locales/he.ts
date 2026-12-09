@@ -718,6 +718,8 @@ export const he = {
     },
   },
   managedEngines: {
+    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth Studio.",
+    useLlamaCpp: "השתמש ב-llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",
@@ -965,8 +967,10 @@ export const he = {
     compactUnsupported: "כיווץ שיחה דורש מודל GGUF או MLX עם תמיכה בכלים",
   },
   chatFiles: {
+    search: "חיפוש בשמות קבצים או בפרומפטים",
+    otherFiles: "קבצים אחרים",
+    preview: "תצוגה מקדימה של {name}",
     title: "קבצים בצ׳אט הזה",
-    code: "קטעי קוד",
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",
@@ -4149,6 +4153,10 @@ export const he = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "דיווח על שימוש בטוקנים",
+        description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",
       readDocs: "קרא את תיעוד ה-API",
@@ -4345,7 +4353,7 @@ export const he = {
       description: "תיעוד, הערות גרסה, משוב ופרטי Build.",
       studioVersion: "גרסת Unsloth",
       packageVersion: "גרסת חבילה",
-      desktopAppVersion: "גרסת אפליקציית Desktop",
+      backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
       llamaCppVersion: "גרסת llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
@@ -4428,7 +4436,7 @@ export const he = {
         desktopAvailableDescription:
           "עדכן כעת ואפליקציית שולחן העבודה תופעל מחדש בסיום.",
         desktopExternalServer:
-          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. עצור אותו במקום שבו הופעל, ואז צא מהאפליקציה ופתח אותה מחדש כדי לעדכן.",
+          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. העדכון יעצור קודם את השרת הזה.",
         desktopManualInstall:
           "פתח את דף השחרור כדי להתקין את חבילת ה-Linux העדכנית ביותר.",
         desktopCheckFailed: "לא ניתן לבדוק עדכונים",
@@ -4440,6 +4448,7 @@ export const he = {
         retryCheck: "נסה שוב",
         checking: "בודק...",
         updateNow: "עדכן כעת",
+        stopServerAndUpdate: "עצור את השרת ועדכן",
         openReleasePage: "פתח את דף הגרסה",
         unknownInstall:
           "לא ניתן לזהות כיצד Unsloth הותקן. עבור התקנות באמצעות Installer או PyPI, השתמש בפקודות למעלה.",
@@ -5887,6 +5896,7 @@ export const he = {
       filter: "סינון",
       source: "מקור",
       fileType: "סוג קובץ",
+      unfiledOnly: "רק פריטים שאינם בתיקייה",
       clearFilters: "נקה מסננים",
       workflow: "נוצר באמצעות",
       uploaded: "הועלו",
@@ -6217,6 +6227,14 @@ export const he = {
     },
   },
   projectsPage: {
+    newFolder: "תיקייה חדשה",
+    newSubfolder: "תת-תיקייה חדשה",
+    renameFolder: "שינוי שם התיקייה",
+    deleteFolder: "מחיקת התיקייה",
+    folderName: "שם התיקייה",
+    folderOptions: "אפשרויות תיקייה",
+    moveToFolder: "העברה לתיקייה",
+    removeFromFolder: "הסרה מהתיקייה",
     title: "פרויקטים",
     search: "חיפוש פרויקטים",
     importExport: "ייבוא / ייצוא פרויקטים",

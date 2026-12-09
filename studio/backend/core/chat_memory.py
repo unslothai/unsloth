@@ -118,8 +118,12 @@ def update(
         conn.close()
 
 
-def context(thread_id, context_length = 4096):
-    status, thread = _memory_status(thread_id)
+def context(
+    thread_id,
+    context_length = 4096,
+    thread = None,
+):
+    status, thread = ("enabled", thread) if thread else _memory_status(thread_id)
     if not thread:
         return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
     blocks = [("personal", read())]
@@ -309,7 +313,10 @@ def apply_to_request(payload, resident_context_length = None):
     _snapshot.set(None)
     requested = getattr(payload, "compaction_threshold", None) or resident_context_length or 4096
     limit = min(requested, resident_context_length) if resident_context_length else requested
-    block = context(getattr(payload, "thread_id", None), limit)
+    limit = getattr(payload, "_scheduled_memory_limit", None) or limit
+    block = context(
+        getattr(payload, "thread_id", None), limit, getattr(payload, "_scheduled_memory", None)
+    )
     messages = list(payload.messages or [])
     selected_text = block["text"]
     if not selected_text:

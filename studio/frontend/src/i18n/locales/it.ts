@@ -695,6 +695,8 @@ export const it = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata richiede l’installazione completa di Unsloth Studio.",
+    useLlamaCpp: "Usa llama.cpp",
     gpu: "GPU",
     gpuHelp: "Scegli quali GPU usare.",
     parallelism: "Modalità multi-GPU",
@@ -3966,6 +3968,10 @@ export const it = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Segnala l'uso dei token",
+        description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
       title: "API",
       description: "Accedi a Unsloth tramite le API compatibili con OpenAI.",
       readDocs: "Leggi la documentazione delle API",
@@ -4159,7 +4165,7 @@ export const it = {
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
       studioVersion: "Versione di Unsloth",
-      desktopAppVersion: "Versione dell'app desktop",
+      backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
       llamaCppVersion: "Versione di llama.cpp",
@@ -4247,7 +4253,7 @@ export const it = {
         desktopAvailableDescription:
           "Aggiorna ora: al termine, l'app desktop verrà riavviata.",
         desktopExternalServer:
-          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. Arrestalo dove è stato avviato, poi chiudi e riapri l’app per aggiornare.",
+          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. L’aggiornamento arresta prima quel server.",
         desktopManualInstall:
           "Apri la pagina della release per installare il pacchetto Linux più recente.",
         desktopCheckFailed:
@@ -4261,6 +4267,7 @@ export const it = {
         retryCheck: "Riprova",
         checking: "Verifica in corso...",
         updateNow: "Aggiorna ora",
+        stopServerAndUpdate: "Arresta il server e aggiorna",
         openReleasePage: "Apri la pagina della release",
         unknownInstall:
           "Impossibile rilevare come è stato installato Unsloth. Per installazioni tramite installer o PyPI, usa i comandi sopra.",
@@ -4357,8 +4364,10 @@ export const it = {
     compactUnsupported: "La compattazione richiede un modello GGUF o MLX con supporto per gli strumenti",
   },
   chatFiles: {
+    search: "Cerca nei nomi dei file o nei prompt",
+    otherFiles: "Altri file",
+    preview: "Mostra l’anteprima di {name}",
     title: "File in questa chat",
-    code: "Frammenti di codice",
     showInChat: "Mostra nella chat",
     download: "Scarica {name}",
     saveFailed: "Impossibile salvare {name}.",
@@ -5876,6 +5885,7 @@ export const it = {
       filter: "Filtra",
       source: "Origine",
       fileType: "Tipo di file",
+      unfiledOnly: "Solo elementi senza cartella",
       clearFilters: "Rimuovi filtri",
       workflow: "Creato con",
       uploaded: "Caricati",
@@ -6198,6 +6208,14 @@ export const it = {
     },
   },
   projectsPage: {
+    newFolder: "Nuova cartella",
+    newSubfolder: "Nuova sottocartella",
+    renameFolder: "Rinomina cartella",
+    deleteFolder: "Elimina cartella",
+    folderName: "Nome cartella",
+    folderOptions: "Opzioni cartella",
+    moveToFolder: "Sposta nella cartella",
+    removeFromFolder: "Rimuovi dalla cartella",
     title: "Progetti",
     search: "Cerca progetti",
     importExport: "Importa / esporta progetti",

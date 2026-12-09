@@ -134,6 +134,8 @@ def export(
     if load_in_4bit is None and format == "merged-4bit":
         load_in_4bit = True
 
+    output_dir = output_dir.expanduser().resolve()
+
     with studio_backend_imports("unsloth export"):
         from studio.backend.core.export import ExportBackend
 

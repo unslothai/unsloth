@@ -699,6 +699,8 @@ export const ja = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata を使うには Unsloth Studio のフルインストールが必要です。",
+    useLlamaCpp: "llama.cpp を使用",
     gpu: "GPU",
     gpuHelp: "使用する GPU を選択します。",
     parallelism: "マルチ GPU モード",
@@ -929,8 +931,10 @@ export const ja = {
     compactUnsupported: "会話の圧縮にはツール対応のGGUFまたはMLXモデルが必要です",
   },
   chatFiles: {
+    search: "ファイル名やプロンプトを検索",
+    otherFiles: "その他のファイル",
+    preview: "{name} をプレビュー",
     title: "このチャットのファイル",
-    code: "コードスニペット",
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",
@@ -4035,6 +4039,10 @@ export const ja = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "トークン使用量を報告",
+        description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
+      },
       title: "API",
       description: "OpenAI互換 API を介して Unsloth にアクセスします。",
       readDocs: "API ドキュメントを読む",
@@ -4224,7 +4232,7 @@ export const ja = {
       description: "ドキュメント、リリースノート、フィードバック、およびビルド情報。",
       studioVersion: "Unsloth バージョン",
       packageVersion: "パッケージバージョン",
-      desktopAppVersion: "デスクトップアプリのバージョン",
+      backendVersion: "バックエンドのバージョン",
       desktopAppVersionUnavailable: "利用できません",
       llamaCppVersion: "llama.cpp バージョン",
       audioCppVersion: "audio.cpp バージョン",
@@ -4304,7 +4312,7 @@ export const ja = {
         desktopAvailableDescription:
           "今すぐアップデートします。完了するとデスクトップアプリが再起動します。",
         desktopExternalServer:
-          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。起動した場所で停止してから、アプリを終了して再度開き、更新してください。",
+          "このアプリが起動していないポート {port} の Unsloth サーバー（ターミナルで実行した `unsloth studio` など）に接続しています。アップデートすると、先にこのサーバーを停止します。",
         desktopManualInstall:
           "リリースページを開き、最新の Linux パッケージをインストールしてください。",
         desktopCheckFailed: "アップデートを確認できませんでした",
@@ -4318,6 +4326,7 @@ export const ja = {
         retryCheck: "再試行",
         checking: "確認中...",
         updateNow: "今すぐアップデート",
+        stopServerAndUpdate: "サーバーを停止してアップデート",
         openReleasePage: "リリースページを開く",
         unknownInstall: "Unsloth がどのようにインストールされたか検出できませんでした。インストーラーまたは PyPI インストールの場合は、上記のコマンドを使用してください。",
         localCheckout:
@@ -5739,6 +5748,7 @@ export const ja = {
       filter: "フィルタ",
       source: "ソース",
       fileType: "ファイルの種類",
+      unfiledOnly: "フォルダーに入っていない項目のみ",
       clearFilters: "フィルタをクリア",
       workflow: "作成元",
       uploaded: "アップロード済み",
@@ -6061,6 +6071,14 @@ export const ja = {
     },
   },
   projectsPage: {
+    newFolder: "新しいフォルダー",
+    newSubfolder: "新しいサブフォルダー",
+    renameFolder: "フォルダー名を変更",
+    deleteFolder: "フォルダーを削除",
+    folderName: "フォルダー名",
+    folderOptions: "フォルダーのオプション",
+    moveToFolder: "フォルダーに移動",
+    removeFromFolder: "フォルダーから外す",
     title: "プロジェクト",
     search: "プロジェクトを検索",
     importExport: "プロジェクトのインポート / エクスポート",
