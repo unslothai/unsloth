@@ -20,7 +20,7 @@ assert_empty() {
 }
 
 _EXTRACTED_HELPERS=$(mktemp)
-for _f in _macos_has_selected_install_name_tool _run_uv_venv; do
+for _f in _macos_has_selected_install_name_tool _run_uv_venv _run_uv_venv_once _uv_python_dir_fallback _uv_python_dir_is_writable _uv_cache_root_is_writable; do
     sed -n "/^$_f()/,/^}/p" "$INSTALL_SH" >> "$_EXTRACTED_HELPERS"
 done
 if ! grep -q '^_macos_has_selected_install_name_tool()' "$_EXTRACTED_HELPERS" \
@@ -188,7 +188,7 @@ done
 
 echo "=== call-site and trap cleanup coverage ==="
 _outside=$(awk '
-    /^_run_uv_venv\(\)/ { in_helper=1 }
+    /^_run_uv_venv_once\(\)/ { in_helper=1 }
     in_helper && /^}/ { in_helper=0; next }
     !in_helper && /run_install_cmd .*uv venv/ { print }
 ' "$INSTALL_SH")
