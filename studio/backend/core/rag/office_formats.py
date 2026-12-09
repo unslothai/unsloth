@@ -353,6 +353,8 @@ def _format_tokens(code: str) -> list[tuple[str, str]] | None:
 
 
 def _shift(value: float, places: int) -> float:
+    if not places:
+        return value
     return float(decimal.Decimal(repr(value)).scaleb(places))
 
 
