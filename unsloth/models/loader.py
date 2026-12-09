@@ -1333,12 +1333,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
-    # hook); a load without kernels keeps them.
+    # hook); a load without kernels keeps them. A kernel forward from an earlier kernelize (kernels binds it to the
+    # module and records _kernel_repo) is not restored: on a mode switch it would keep running the old mode's kernel.
     forwards = [
         (m, name, m.__dict__[name])
         for m in model.modules()
         for name in ("forward", "_old_forward")
         if name in m.__dict__
+        and not ("_kernel_repo" in m.__dict__ and getattr(m.__dict__[name], "__self__", None) is m)
     ]
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)

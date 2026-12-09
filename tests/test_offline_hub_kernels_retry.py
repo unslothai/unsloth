@@ -83,8 +83,10 @@ def _fake_pretrained_model(error):
         ):
             if use_kernels:
                 self._use_kernels = True
+                # kernels binds the hub layer's forward to the module (here behind the hook) and records the repo.
                 vars(self.norm).pop("forward", None)
-                self.norm._old_forward = "kernel"
+                self.norm._old_forward = types.MethodType(lambda norm: "kernel", self.norm)
+                self.norm._kernel_repo = "kernels-community/rmsnorm"
                 self._kernels_device = "cuda"
                 failure = vars(self).get("fail", error)
                 if failure is not None:
@@ -98,6 +100,7 @@ def _fake_pretrained_model(error):
 
         def reset_kernels(self):
             vars(self.norm).pop("forward", None)
+            vars(self.norm).pop("_kernel_repo", None)
             self.norm._old_forward = "class"
             self.resets += 1
             self._use_kernels = False
@@ -337,6 +340,8 @@ def test_mode_switch_lookup_failure_after_a_default_load_keeps_the_model(patched
     model.fail = _raised_in_kernels_package(ValueError(_TRUST))
     assert model.train(False) is model
     assert model.resets == 1 and not model._use_kernels
+    # The inference kernel from the load is not put back behind the hook.
+    assert model.norm._old_forward == "class" and "_kernel_repo" not in vars(model.norm)
     assert "continuing without Hub kernels" in capsys.readouterr().out
     model.train(True)  # kernels are off now: no further lookup
     assert model.resets == 1
