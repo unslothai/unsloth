@@ -93,11 +93,11 @@ def test_restarted_gram_recurrence_equals_direct_newton_schulz_in_fp64(monkeypat
     torch.testing.assert_close(out, _ns64(X, sum(blocks)), rtol = 1e-9, atol = 1e-9)
 
 
-def test_blocks_restart_every_three_steps():
+def test_blocks_restart_every_two_steps():
     M = _load()
-    assert M._gram_gpu_blocks(5) == (3, 2)
-    assert M._gram_gpu_blocks(3) == (3,)
-    assert M._gram_gpu_blocks(7) == (3, 3, 1)
+    assert M._gram_gpu_blocks(5) == (2, 2, 1)
+    assert M._gram_gpu_blocks(3) == (2, 1)
+    assert M._gram_gpu_blocks(4) == (2, 2)
     assert M._gram_gpu_blocks(1) == (1,)
 
 
@@ -420,7 +420,7 @@ def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
     assert outs["1"][1:].norm() > 0.5 * ref[1:].norm()
 
 
-@pytest.mark.parametrize("at", [3, 6, 8, 10])
+@pytest.mark.parametrize("at", [3, 4, 5, 6])  # the first (2-step) block makes 6 calls
 def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
     """Out of memory after the input was released but inside the first block: the direct path still runs on it."""
     M = _load()

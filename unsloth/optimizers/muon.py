@@ -575,11 +575,12 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
 
 # Gram-space Newton-Schulz on CUDA (bfloat16 stacks with n / m >= _GRAM_GPU_MIN_ASPECT, short side m on the
 # half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
-# 2048 x 6144 stack drops from ~25 m^3 to ~16 m^3 multiply-adds. float16 inside, restarted every
-# _GRAM_GPU_BLOCK steps. UNSLOTH_MUON_GRAM_NS=0 keeps the direct half-Gram iteration.
+# 2048 x 6144 stack drops from ~25 m^3 to ~19 m^3 multiply-adds. float16 inside, restarted every
+# _GRAM_GPU_BLOCK steps (3-step blocks: ~16 m^3, but low-rank inputs lost up to ~5% accuracy to the a^3 gain on
+# float16 roundoff). UNSLOTH_MUON_GRAM_NS=0 keeps the direct half-Gram iteration.
 _GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
 _GRAM_GPU_MIN_ASPECT = 1.5
-_GRAM_GPU_BLOCK = 3
+_GRAM_GPU_BLOCK = 2
 _GRAM_GPU_CALLS = {"triton": 0}
 # Iteration counts the float16 Gram recurrence was validated for; more steps grow directions float16 cannot hold.
 _GRAM_GPU_MAX_STEPS = 5
@@ -592,7 +593,7 @@ def _gram_gpu_blocks(ns_steps):
 
 def _gram_gpu_coefficients_ok(ns_coefficients):
     """Only the default coefficients, as plain numbers: float16 accuracy and range (the accumulator Q holds the
-    product of a block's polynomials, 3.4445^3 ~ 41 here) were validated for them. Others take the direct path."""
+    product of a block's polynomials, 3.4445^2 ~ 12 here) were validated for them. Others take the direct path."""
     if ns_coefficients is None:
         return True
     try:

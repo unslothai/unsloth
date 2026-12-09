@@ -205,7 +205,7 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
 # subnormal range; the m x n products stay below ~50x of it (Q's gain over a block times the stack's spectral norm).
 _GRAM_SCALE = 512.0
 # The m x m matrices (R, B, T, Q) are held times this power of two, so their small cross terms stay out of float16's
-# subnormal range; the largest (Q, gain <= ~41 over a block) stays below 41 * 256 ~ 10.5k.
+# subnormal range; the largest (Q, gain <= ~41 over even a 3-step block) stays below 41 * 256 ~ 10.5k.
 _GRAM_SQ_SCALE = 256.0
 
 
