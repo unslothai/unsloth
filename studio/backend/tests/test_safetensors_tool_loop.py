@@ -5979,3 +5979,30 @@ def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatc
     )
     assert exec_fn.calls == [] and offered == [["python", "mcp_tool_search"]]
     assert not [e for e in events if e["type"] == "client_tool_calls"]
+
+
+@pytest.mark.parametrize("pages, turns_left, raised", [(1, 5, True), (2, 5, False), (1, 1, False)])
+def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(pages, turns_left, raised):
+    from core.inference.context_window import tool_result_budget
+
+    read = (
+        '<tool_call>{{"name":"web_search","arguments":{{"url":"https://h{}.test/p"}}}}</tool_call>'
+    )
+    turns = iter([["".join(read.format(i) for i in range(pages))], ["Done."]])
+    budgets, previewed = [], []
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "old turn " * 5_000}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = lambda *_a, **k: budgets.append(k.get("result_budget_tokens")) or "page",
+            context_length = 8_192,
+            max_tokens = 1_024,
+            reset_preview = lambda prompt, tools: previewed.append(prompt[-1]) or 100,
+            max_tool_iterations = turns_left,
+        )
+    )
+    # Only the batch's last read sees no call still to come, as on llama-server.
+    assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
+    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1)

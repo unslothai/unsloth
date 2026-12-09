@@ -629,9 +629,11 @@ def run_safetensors_tool_loop(
     disable_parallel_tool_use: bool = False,
     mcp_match_exchange: Optional[dict] = None,
     client_tool_names: frozenset = frozenset(),
+    reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
 ) -> Generator[dict, None, None]:
     """Yields status, content, tool_start and tool_end event dicts; content is cumulative text per turn.
-    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
+    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event.
+    ``reset_preview(prompt, tools)`` is the prompt's token count after a checkpoint reset, or None."""
     # The caller runs its own tools, so they open none of Unsloth's paths here.
     studio_tools = tools
     if client_tool_names:
@@ -671,7 +673,7 @@ def run_safetensors_tool_loop(
     from core.inference.context_window import compaction_receipt_field
     from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
     from core.inference.tool_stream_exec import stream_tool_execution
-    from core.inference.tools import PythonCallAnalyses, StartedUrlRead
+    from core.inference.tools import _PAGE_CONTEXT_SHARE, PythonCallAnalyses, StartedUrlRead
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -1790,6 +1792,7 @@ def run_safetensors_tool_loop(
                     _strict = strict_isolation,
                     _analyses = python_analyses,
                     _read = _started_read,
+                    _host = _read_host,
                 ):
                     kwargs = dict(
                         cancel_event = cancel_event,
@@ -1872,6 +1875,28 @@ def run_safetensors_tool_loop(
                             # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
                             + 2 * _dense_tokens(pending_args),
                         ) // (len(pending) + 1)
+                        # A page read alone may take the room a checkpoint reset would free.
+                        if (
+                            reset_preview is not None
+                            and _host is not None
+                            and not pending_args
+                            and not batch_mcp_images
+                            and not deferred_noop_msgs
+                            and not _forced_turn
+                            # The last tool turn's next fit has no tools, so it cannot reset.
+                            and _executed_tool_iters + 1 < max_tool_iterations
+                            and kwargs["result_budget_tokens"]
+                            < int(int(context_length) * _PAGE_CONTEXT_SHARE)
+                        ):
+                            probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
+                            if _decision.tool_call_id:
+                                probe["tool_call_id"] = _decision.tool_call_id
+                            after = reset_preview([*conversation, probe], active_tools)
+                            if after is not None:
+                                kwargs["result_budget_tokens"] = max(
+                                    kwargs["result_budget_tokens"],
+                                    tool_result_budget(int(context_length), max_tokens, after),
+                                )
                     if _accepts_output_callback(execute_tool):
                         kwargs["output_callback"] = _output_callback
                     kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))

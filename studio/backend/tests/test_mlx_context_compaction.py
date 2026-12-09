@@ -430,3 +430,43 @@ def test_a_threadless_tool_loop_keeps_its_cut_between_rounds(
     heads = [str(prompt[:3]) for prompt in prompts]
     moves = sum(before != after for before, after in zip(heads, heads[1:]))
     assert moves < len(prompts) // 2, moves
+
+
+def _loop_preview(monkeypatch, backend, **kwargs):
+    import core.inference.safetensors_agentic as agentic
+
+    seen = {}
+    monkeypatch.setattr(
+        agentic, "run_safetensors_tool_loop", lambda **kw: seen.update(kw) or iter(())
+    )
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = _thread(), tools = [WEB], thread_id = "thread-1", max_tokens = 200, **kwargs
+        )
+    )
+    return seen["reset_preview"]
+
+
+@pytest.mark.parametrize("policy", ["checkpoint", "rolling", None])
+def test_a_page_read_previews_the_reset_without_archiving_anything(
+    monkeypatch, archive_calls, policy
+):
+    backend = _backend()
+    # The thread fits this window, so only a forced reset frees room.
+    backend.models["mlx-test"]["context_length"] = 4_000
+    preview = _loop_preview(
+        monkeypatch,
+        backend,
+        context_overflow = "truncate_oldest" if policy else None,
+        context_policy = policy,
+    )
+    if policy is None:
+        assert preview is None
+        return
+    prompt = [*_thread(), {"role": "tool", "name": "web_search", "content": ""}]
+    after = preview(prompt, [WEB])
+    if policy == "rolling":
+        assert after is None
+    else:
+        assert after is not None and after < _count(prompt)[0]
+    assert archive_calls == []

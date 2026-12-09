@@ -3994,6 +3994,54 @@ class InferenceOrchestrator:
                     _rolling_anchor_ids.add(id(message))
             return result
 
+        def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
+            from core.inference.checkpoint import fit_checkpoint_context
+            from core.inference.context_window import messages_without_unpriced_media
+            from core.inference.llama_cpp import (
+                _archive_is_degraded,
+                _can_reset_epoch,
+                _memory_tool_withheld,
+                _request_uses_checkpoint,
+            )
+
+            if (
+                loop_images
+                or messages_without_unpriced_media(conversation) is not conversation
+                or not _request_uses_checkpoint(context_policy)
+                or not _can_reset_epoch(
+                    thread_id,
+                    True,
+                    tools_withheld = _memory_tool_withheld(thread_id, active_tools),
+                )
+            ):
+                return None
+            try:
+                _, preview = fit_checkpoint_context(
+                    conversation,
+                    context_length = int(_model_info.get("context_length") or 0),
+                    max_tokens = max_new_tokens,
+                    count_tokens = lambda fitted: self.count_chat_tokens(
+                        fitted,
+                        "",
+                        tools = active_tools,
+                        enable_thinking = enable_thinking,
+                        reasoning_effort = reasoning_effort,
+                        preserve_thinking = preserve_thinking,
+                    )[0],
+                    protected_message_ids = _rolling_anchor_ids,
+                    can_reset = lambda: not _archive_is_degraded(),
+                    searchable = "search_conversation"
+                    in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
+                    headroom_ratio = compaction_headroom_ratio,
+                    force_reset = True,
+                )
+            except Exception:
+                logger.debug("Web result checkpoint preview failed", exc_info = True)
+                return None
+            if preview and preview.get("checkpoint_started"):
+                return preview["prompt_tokens_after"]
+            return None
+
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
             split_reasoning_content = replays_reasoning_content(
@@ -4039,6 +4087,10 @@ class InferenceOrchestrator:
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
+            # The fit resets only an MLX prompt, so only there can a page take the room it frees.
+            reset_preview = _reset_preview
+            if context_overflow == "truncate_oldest" and _model_info.get("is_mlx")
+            else None,
         )
 
     def generate_with_adapter_control(
