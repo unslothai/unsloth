@@ -1750,8 +1750,10 @@ export function ComposerModelPicker({
     [rawSource],
   );
   const navigate = useNavigate();
-  const reasoning = useComposerReasoning();
   const pane = source?.selection;
+  const reasoning = useComposerReasoning(
+    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+  );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
@@ -4095,12 +4097,14 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const showEffort = !pane && reasoning.isEffort && reasoning.levels.length > 1;
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
+  const showEffort =
+    ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
-    !pane && reasoning.supportsReasoning && !showEffort;
+    ownsReasoning && reasoning.supportsReasoning && !showEffort;
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
-  const reasoningChip = pane ? null : reasoning.chipLabel;
+  const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
   const hasFoot =
     showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
