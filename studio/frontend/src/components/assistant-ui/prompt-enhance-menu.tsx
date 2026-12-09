@@ -196,7 +196,6 @@ export function PromptEnhanceSubmenu({
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   disabled: boolean;
-  /** Shown on hover while disabled: what the item does and what it needs. */
   disabledHint?: string;
   /** Closes the + menu: Enter in a field is not a menu selection. */
   onClose: () => void;
@@ -376,7 +375,6 @@ export function PromptEnhanceSubmenu({
     <DropdownMenuSubTrigger disabled={disabled || running}>
       <HugeiconsIcon icon={MagicWand01Icon} strokeWidth={2} />
       Enhance prompt
-      {/* The sidebar's nav tag look. */}
       <span className="ml-auto shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
         New
       </span>
@@ -394,7 +392,7 @@ export function PromptEnhanceSubmenu({
     >
       {disabled && disabledHint ? (
         <Tooltip>
-          {/* The disabled row takes no pointer events, so the wrapper carries the hover. */}
+          {/* A disabled row takes no pointer events. */}
           <TooltipTrigger asChild={true}>
             <div>{trigger}</div>
           </TooltipTrigger>

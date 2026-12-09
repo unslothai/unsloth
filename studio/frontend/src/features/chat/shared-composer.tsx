@@ -2663,7 +2663,7 @@ export function SharedComposer({
   const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
-    // Enhance prompt rewrites the single composer's draft; compare has two panes.
+    // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
