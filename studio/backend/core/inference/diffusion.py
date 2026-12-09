@@ -7624,6 +7624,7 @@ class DiffusionBackend:
                 kept_loaded = models_kept_loaded(),
                 same_model = same_model_secondaries,
             )
+            measure_cards = (int(selection.primary), *map(int, same_model_secondaries(selection)))
         except Exception as exc:  # noqa: BLE001 -- today's Automatic placement
             logger.debug("diffusion.replicas: planning skipped (%s)", exc)
             return None, ordinals
@@ -7637,6 +7638,7 @@ class DiffusionBackend:
             plan = plan,
             measure_key = key,
             note = note,
+            measure_cards = measure_cards,
         )
         # Automatic placement stays as it is; a replica takes its card back only when one starts.
         return record, ordinals
@@ -7746,7 +7748,7 @@ class DiffusionBackend:
             from .diffusion_multigpu import placement_decision
 
             verdict = card_replicas.measure_verdict(
-                state.pipe, placement_decision, multigpu_placement_status
+                state.pipe, placement_decision, multigpu_placement_status, record.measure_cards
             )
             if verdict is None:
                 return

@@ -90,6 +90,24 @@ def test_measure_verdict_reads_each_used_card(monkeypatch):
     assert v.eligible and v.need_mib == 7600 + 4900 + cr.PROCESS_CONTEXT_MIB
 
 
+def test_measure_verdict_ignores_a_smaller_card_no_replica_uses(monkeypatch):
+    cr = _cr()
+    import torch
+
+    totals = {0: 24564, 1: 24564, 2: 8188}
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda o: 12000 << 20)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 3)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda o: types.SimpleNamespace(total_memory = totals[int(o)] << 20, name = "fake"),
+    )
+    monkeypatch.setattr(cr, "card_reserve_mib", lambda total: 1536)
+    decision = types.SimpleNamespace(chosen = "one_card", primary = 0)
+    v = cr.measure_verdict(object(), lambda p: decision, lambda p: {}, (0, 1))
+    assert v.eligible and v.limit_mib == 24564 - 1536
+
+
 def _plan(
     selection,
     verdict = None,
@@ -461,7 +479,12 @@ def test_a_measured_load_stores_its_verdict_once(monkeypatch):
     b = _backend_stub(measure_key = "k1")
     seen: list = []
 
-    def measure(pipe, chosen_of, placed_of):
+    def measure(
+        pipe,
+        chosen_of,
+        placed_of,
+        eligible = (),
+    ):
         seen.append(pipe)
         return cr.Verdict(True, "fits", "companion_split", 13000, 14844)
 
@@ -489,6 +512,7 @@ def test_an_engaged_plan_keeps_automatic_placement_at_load(monkeypatch):
     b = _backend_stub()
     record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
     assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan is None and record.measure_key
+    assert record.measure_cards == (0, 1)
     cr.write_verdict(record.measure_key, cr.Verdict(True, "fits", "companion_split", 13000, 14844))
     record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
     assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan.cards == (1,)

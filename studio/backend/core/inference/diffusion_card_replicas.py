@@ -238,6 +238,8 @@ class LoadReplicas:
     measure_key: Optional[str] = None
     measured: Optional[Verdict] = None
     note: Optional[str] = None
+    # The primary and its same-model cards: the only cards the verdict's key covers.
+    measure_cards: tuple[int, ...] = ()
 
 
 def plan_for_load(
@@ -297,7 +299,10 @@ def child_load_kwargs(begin_kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def measure_verdict(
-    pipe: Any, chosen_of: Callable[[Any], Any], placed_of: Callable[[Any], Any]
+    pipe: Any,
+    chosen_of: Callable[[Any], Any],
+    placed_of: Callable[[Any], Any],
+    eligible: Sequence[int] = (),
 ) -> Optional[Verdict]:
     import torch
 
@@ -311,7 +316,8 @@ def measure_verdict(
     if chosen == "companion_split" and secondary:
         cards.append(int(str(secondary).split(":")[-1]))
     peaks = {o: int(torch.cuda.max_memory_reserved(o)) // (1 << 20) for o in cards}
-    selection_cards = sorted(set(cards) | set(range(int(torch.cuda.device_count()))))
+    others = eligible or range(int(torch.cuda.device_count()))
+    selection_cards = sorted(set(cards) | {int(o) for o in others})
     totals = {
         o: int(torch.cuda.get_device_properties(o).total_memory) // (1 << 20)
         for o in selection_cards
