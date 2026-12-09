@@ -648,9 +648,9 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
     if isinstance(prompts, list):
         prompts = [_without_padding(p) for p in prompts]
     if isinstance(prefills, list) and isinstance(completions, list):
-        completions = [
-            _with_prefill(p, c) for p, c in zip(prefills, completions)
-        ] + completions[len(prefills) :]
+        completions = [_with_prefill(p, c) for p, c in zip(prefills, completions)] + completions[
+            len(prefills) :
+        ]
     return _as_turns(prompts, "user"), _as_turns(completions, "assistant"), kwargs
 
 

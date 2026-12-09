@@ -1461,9 +1461,7 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
         json.dumps({"specs": [{"name": "hang", "code": hang, "entry": "reward"}]})
     )
     (tmp_path / "req-0.json").write_text(json.dumps({"rewards": ["hang"], "completions": ["x"]}))
-    proc = subprocess.Popen(
-        [sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True
-    )
+    proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
     try:
         assert proc.wait(timeout = 30) == 0
     finally:
@@ -1473,7 +1471,6 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
 
 def test_try_it_scores_a_reply_turn_with_the_prefill_training_scores():
     from core.training.rewards import PREFILL_COLUMN
-
     _, completions, _ = python_rewards.reward_call_inputs(
         [[{"role": "user", "content": "q"}]],
         [[{"role": "assistant", "content": "42</answer>"}]],
