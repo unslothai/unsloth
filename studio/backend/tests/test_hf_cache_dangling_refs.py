@@ -241,8 +241,6 @@ def test_a_non_repo_directory_is_ignored(tmp_path, monkeypatch):
 
 
 def test_an_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
-    """On exFAT, Finder writes a binary ``._main`` beside ``refs/main`` and upstream's scan
-    raises UnicodeDecodeError on it, taking every repo in the cache with it."""
     repo_dir = _build_repo(tmp_path)
     (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07" + b"\xb0\xff junk")
 
@@ -253,8 +251,7 @@ def test_an_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypa
 
 
 def test_a_decodable_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
-    """A FinderInfo-only ``._main`` decodes as text, so upstream reports it as a dangling ref and
-    drops the repo instead of raising: recovery must still see why."""
+    """A FinderInfo-only ``._main`` decodes, so upstream drops the repo as a dangling ref."""
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
     (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X")
 
