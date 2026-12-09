@@ -3643,9 +3643,7 @@ def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
     from hub.utils.gguf import drop_shadowed_appledouble_names
 
     main_files = [
-        f
-        for f in drop_shadowed_appledouble_names(list(files))
-        if _is_main_strata_filename(f)
+        f for f in drop_shadowed_appledouble_names(list(files)) if _is_main_strata_filename(f)
     ]
     wanted = (variant or "").strip()
     if not wanted:
