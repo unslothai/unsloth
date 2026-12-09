@@ -494,8 +494,8 @@ const probeCache = new WeakMap<
   Map<string, string | null>
 >();
 
-// A short name left out of the guide still spells a name in the passage, so a
-// guide spelling it shares is not annotated either.
+// Subtitle cues are annotated from every known spelling, so only names never
+// accepted are missing there.
 function unusedSpellings(
   text: string,
   known: Map<string, string | null>,
@@ -512,7 +512,7 @@ async function spellNames(
   complete: Complete,
   known: Map<string, string | null>,
   signal: AbortSignal,
-): Promise<NameSpelling[]> {
+): Promise<{ names: NameSpelling[]; unused: string[] }> {
   const found = findNames(text);
   // A surname inside a full name is checked against it, not trusted alone: on
   // its own "Way" also reads as a common word, and the model translates that.
@@ -521,6 +521,9 @@ async function spellNames(
       !found.some((other) => other !== name && nameInsideName(name, other)),
   );
   const names: NameSpelling[] = [];
+  // A short name left out of the guide still spells a name in the passage, so
+  // a guide spelling it shares is not annotated either.
+  const unused: string[] = [];
   // Standalone answers wait here until accepted: only `known` spellings can be
   // a longer name to check against, so a rejected probe never becomes one.
   let probes = probeCache.get(known);
@@ -567,15 +570,15 @@ async function spellNames(
     // a misreading (Way as a common word) or another referent (Jordan the
     // country beside Michael Jordan), so the passage decides.
     const spelled = await ask(source);
-    if (
-      !spelled ||
-      !longer.some(({ target }) => spellingWithin(spelled, target))
-    )
+    if (!spelled) continue;
+    if (!longer.some(({ target }) => spellingWithin(spelled, target))) {
+      unused.push(spelled);
       continue;
+    }
     known.set(source, spelled);
     names.push({ source, target: spelled });
   }
-  return names;
+  return { names, unused };
 }
 
 export async function runTranslation(
@@ -605,7 +608,7 @@ export async function runTranslation(
           source,
           undefined,
           keepNames
-            ? await spellNames(source, complete, spellings, signal)
+            ? (await spellNames(source, complete, spellings, signal)).names
             : [],
         ),
       {
@@ -640,9 +643,9 @@ export async function runTranslation(
       }
       part += 1;
       onPhase({ kind: "translating", part, parts });
-      const names = keepNames
+      const { names, unused } = keepNames
         ? await spellNames(chunk.text, complete, spellings, signal)
-        : [];
+        : { names: [], unused: [] };
       const translated = annotateNames(
         await complete(
           chunk.text,
@@ -651,7 +654,7 @@ export async function runTranslation(
         ),
         names,
         annotated,
-        unusedSpellings(chunk.text, spellings),
+        unused,
       );
       output = joinPassage(
         output,
