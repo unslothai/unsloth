@@ -1536,6 +1536,7 @@ def prepare_gguf_int8(model):
     returned = []
     marked = False
     fused = _gguf_int8_fused_bases(model) if auto else None
+    unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
@@ -1548,7 +1549,7 @@ def prepare_gguf_int8(model):
             # Accepted under =1, now Auto: back to packed (a switch back to =1 prepares it again, also after an
             # OOM restoring its blocks).
             base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
-            _drop_gguf_int8([base])
+            unforced.append(base)
             marked = True
             continue
         if decided is True and "_unsloth_gguf_packed_home" not in base.__dict__:
@@ -1570,6 +1571,13 @@ def prepare_gguf_int8(model):
         marked = True
         if ok:
             bases.append(base)
+    if unforced:
+        # Every code freed before any block comes back: one layer's blocks can outweigh its codes.
+        for base in unforced:
+            base.__dict__["_unsloth_gguf_int8_ok"] = False
+            base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            base.__dict__.pop("_unsloth_packed_state", None)
+        _drop_gguf_int8(unforced)
     if marked:
         for root in _gguf_int8_roots(model):
             root.__dict__[_GGUF_INT8_MARKED] = True

@@ -512,6 +512,25 @@ def test_fsdp2_gate_frees_codes_without_fused_layers(fake):
     )
 
 
+def test_switch_to_auto_frees_every_code_before_restoring_blocks(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False) for _ in range(3)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 3
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    seen = []
+    restore = gp._restore_gguf_packed
+    monkeypatch.setattr(
+        gp,
+        "_restore_gguf_packed",
+        lambda b: seen.append([("_unsloth_gguf_int8_codes" in x.__dict__) for x in bases[1:]])
+        or restore(b),
+    )
+    gp.prepare_gguf_int8(model)
+    assert seen and all(not any(row) for row in seen)
+
+
 def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fake):
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
     model = nn.ModuleList([_Lora(b) for b in bases])
