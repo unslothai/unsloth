@@ -797,3 +797,48 @@ def test_progress_stays_active_while_a_replica_renders():
     assert progress()["active"] is False
     b._replica_generate_cancels[threading.Event()] = "owner"
     assert progress()["active"] is True
+
+
+def test_a_replica_render_holds_the_generation_slot_for_its_account():
+    from core.inference.diffusion import DiffusionBackend
+    from hub.services.models import account_access as aa
+    from utils.account_context import AccountContext, run_as
+
+    b = types.SimpleNamespace(
+        _generation_cancel_lock = threading.Lock(), _replica_generate_cancels = {}
+    )
+    track = types.MethodType(DiffusionBackend._track_replica_cancel, b)
+    untrack = run_as(AccountContext("acct-b", "bob"), track, threading.Event())
+    try:
+        assert aa.foreign_media_generations("acct-a") == 1
+        assert aa.foreign_media_generations("acct-b") == 0
+    finally:
+        untrack()
+    assert aa.foreign_media_generations("acct-a") == 0
+
+
+def test_stop_beside_another_accounts_render_stops_only_the_callers(monkeypatch):
+    import asyncio
+
+    import core.inference.diffusion_engine_router as router
+    import core.inference.flux3_prompt_upsampler as pup
+    from routes import inference as routes
+
+    calls, upsampling = [], []
+    monkeypatch.setattr(routes.account_access, "generation_is_foreign", lambda kind: True)
+    monkeypatch.setattr(routes.account_access, "tracked_generation_account", lambda: "acct-b")
+    monkeypatch.setattr(pup, "cancel_active", lambda: upsampling.append(1) or True)
+    monkeypatch.setattr(
+        router,
+        "get_active_diffusion_engine",
+        lambda: types.SimpleNamespace(
+            cancel_generate = lambda expected_account = None: calls.append(expected_account) or True
+        ),
+    )
+    monkeypatch.setattr(routes.account_access, "generation_is_mine", lambda kind: True)
+    out = asyncio.run(routes.cancel_diffusion_generation(target = None, current_subject = "u"))
+    assert out == {"cancelled": True} and calls == ["acct-b"] and upsampling == []
+    monkeypatch.setattr(routes.account_access, "generation_is_mine", lambda kind: False)
+    calls.clear()
+    out = asyncio.run(routes.cancel_diffusion_generation(target = None, current_subject = "u"))
+    assert calls == [] and not out["cancelled"]

@@ -57826,7 +57826,17 @@ async def cancel_diffusion_generation(
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids
     if account_access.generation_is_foreign("diffusion"):
-        return {"cancelled": grids}
+        if not account_access.generation_is_mine("diffusion"):
+            return {"cancelled": grids}
+        # Another account renders beside this one (image card replicas): stop only this account's render.
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+        own = functools.partial(
+            get_active_diffusion_engine().cancel_generate,
+            expected_account = account_access.tracked_generation_account(),
+        )
+        cancelled = await asyncio.get_running_loop().run_in_executor(_CANCEL_EXECUTOR, own)
+        return {"cancelled": bool(cancelled or grids)}
     mine = account_access.generation_is_mine("diffusion")
     if not mine and (
         account_access.foreign_work_active() or account_access.resident_hidden("diffusion")

@@ -7675,14 +7675,24 @@ class DiffusionBackend:
         return pool
 
     def _track_replica_cancel(self, cancel: threading.Event) -> Callable[[], None]:
+        """A replica render is this process' generation too: Stop, progress and the account holder guards see it."""
         from utils.account_context import current_account_id
 
+        from contextlib import ExitStack
+
+        holder = ExitStack()
+        try:
+            from hub.services.models.account_access import media_generation_slot
+            holder.enter_context(media_generation_slot("diffusion"))
+        except ImportError:
+            pass
         with self._generation_cancel_lock:
             self._replica_generate_cancels[cancel] = current_account_id()
 
         def untrack() -> None:
             with self._generation_cancel_lock:
                 self._replica_generate_cancels.pop(cancel, None)
+            holder.close()
 
         return untrack
 
