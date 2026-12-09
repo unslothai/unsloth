@@ -14033,9 +14033,9 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     restore = _offload_restore_bytes(swapper)
     free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
-        # A model larger than the card keeps the load-time layer plan, but the room priced for adapters the
-        # caller did not attach serves disk-tier layers instead of the drive.
-        _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+        # A model larger than the card keeps the load-time layer plan. The trainer, which knows the real batch,
+        # gives the room priced for adapters the caller did not attach to disk-tier layers.
+        model._unsloth_offload_disk_to_vram = True
         return swapper
     # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
     per_layer = max(1, swapper.host_bytes() // len(old))
@@ -14326,7 +14326,9 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
-        return replan_auto_offload_for_trainer(trainer)
+        swapper = replan_auto_offload_for_trainer(trainer)
+        _promote_disk_layers_for_trainer(trainer)
+        return swapper
     except AutoOffloadDoesNotFit:
         raise
     except Exception as e:
@@ -14532,12 +14534,9 @@ def _offload_restore_bytes(swapper):
     return restore
 
 
-def replan_auto_offload_for_trainer(trainer):
-    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
+def _trainer_batch(trainer):
+    """(per_device_train_batch_size, rows per forward, seq_len, optim) the trainer runs with."""
     model = getattr(trainer, "model", None)
-    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
-        return None
     args = getattr(trainer, "args", None)
     batch_size = getattr(args, "per_device_train_batch_size", None) or _AUTO_OFFLOAD_BATCH_SIZE
     seq_len = (
@@ -14547,8 +14546,39 @@ def replan_auto_offload_for_trainer(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    rows = batch_size * (2 if pairs else 1)
-    optim = getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+
+
+def _promote_disk_layers_for_trainer(trainer):
+    """get_peft_model kept an oversized model's plan: the room the trainer's real batch leaves serves disk-tier
+    layers from the card. Generating trainers keep them on disk (generation memory is not in the reserve)."""
+    model = getattr(trainer, "model", None)
+    if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
+        return 0
+    for m in _wrapper_chain(model):
+        m.__dict__.pop("_unsloth_offload_disk_to_vram", None)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    if (
+        swapper is None
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return 0
+    _, rows, seq_len, optim = _trainer_batch(trainer)
+    reserve, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    free = {
+        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
+    }
+    return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+
+
+def replan_auto_offload_for_trainer(trainer):
+    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
+    model = getattr(trainer, "model", None)
+    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+        return None
+    batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
