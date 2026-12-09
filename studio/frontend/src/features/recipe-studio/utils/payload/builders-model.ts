@@ -69,7 +69,7 @@ function assignFiniteNumber(
   }
 }
 
-const IMAGE_SIZE_PATTERN = /^\d+x\d+$/;
+const IMAGE_SIZE_PATTERN = /^\d+x\d+$/i;
 
 // Data Designer passes image options through extra_body; Studio reads size, steps and guidance.
 function buildImageInferenceParameters(
@@ -87,7 +87,7 @@ function buildImageInferenceParameters(
   const imageOptions: Record<string, unknown> = {};
   const size = config.image_size?.trim();
   if (size) {
-    if (!IMAGE_SIZE_PATTERN.test(size)) {
+    if (size.toLowerCase() !== "auto" && !IMAGE_SIZE_PATTERN.test(size)) {
       errors.push(`Model ${config.name}: image size must look like 1024x1024.`);
     }
     imageOptions.size = size;

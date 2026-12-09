@@ -279,3 +279,17 @@ test("a malformed size in a local image preset's extra_body is reported once", (
     ["Model image_model: image size must look like 1024x1024."],
   );
 });
+
+test("an image preset accepts the endpoint's auto size, in any case", () => {
+  for (const size of ["auto", "AUTO", "1024X1024"]) {
+    const recipe = JSON.parse(PRODUCT_PHOTOS);
+    recipe.recipe.model_configs[0].inference_parameters.extra_body = { size };
+
+    const { built } = rebuild(JSON.stringify(recipe));
+    assert.deepEqual(
+      built.errors.filter((error: string) => error.includes("image size")),
+      [],
+      size,
+    );
+  }
+});

@@ -102,7 +102,10 @@ function validateLocalImageOptions(
 ): void {
   const params = built.inference_parameters as
     { extra_body?: Record<string, unknown> } | undefined;
-  const { size, steps, guidance } = params?.extra_body ?? {};
+  const { size: rawSize, steps, guidance } = params?.extra_body ?? {};
+  // The endpoint trims and lowercases the size before parsing it.
+  const size =
+    typeof rawSize === "string" ? rawSize.trim().toLowerCase() : rawSize;
   if (size !== undefined && size !== "auto") {
     const shape = `Model ${name}: image size must look like 1024x1024.`;
     const sides =
