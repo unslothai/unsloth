@@ -264,7 +264,7 @@ def _sanitize_request(
     external = any(raw.get(field) not in (None, "") for field in _EXTERNAL_ROUTING_FIELDS)
     if external:
         _admit_saved_connection(raw, http_request)
-    # This turn's media stays legacy. Earlier turns' media is detached before persistence.
+    # Earlier turns' media is detached before persistence.
     latest_user = max(
         (index for index, message in enumerate(request.messages) if message.role == "user"),
         default = 0,

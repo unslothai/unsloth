@@ -430,7 +430,7 @@ def _renew_interval_seconds() -> float:
 def _embedded_media_slots(
     request_payload: dict[str, Any],
 ) -> Iterator[tuple[dict[str, Any], str, bool]]:
-    """Yields (slot, key, inline); a video admits bare base64 and any data: casing, so only remote clips stay."""
+    """Yields (slot, key, inline); for video, inline means anything but an http(s) URL."""
     for message in request_payload.get("messages", []):
         content = message.get("content")
         if not isinstance(content, list):
