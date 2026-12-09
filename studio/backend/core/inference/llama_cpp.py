@@ -43622,6 +43622,9 @@ class LlamaCppBackend:
             previous.stop()
         self._idle_clock_monitor = None
         self._idle_clock_warning = None
+        # Gate before listing the backend libraries, so other platforms skip that disk read.
+        if not sys.platform.startswith("win"):
+            return
         try:
             from core.inference import gpu_idle_clocks
 
