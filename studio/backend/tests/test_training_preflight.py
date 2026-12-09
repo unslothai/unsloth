@@ -1781,7 +1781,6 @@ def test_mlx_default_output_dir_keeps_the_project_name_like_cuda(monkeypatch):
 
     resolved = _resolve_mlx_output_dir({"project_name": "Sales Assistant"}, model)
 
-    # The torch path names this run with the same builder; the two must not drift apart again.
     assert resolved == str(
         resolve_output_dir(build_default_output_dir_name(model, "Sales Assistant"))
     )
@@ -1809,7 +1808,6 @@ def test_mlx_default_output_dir_escapes_a_project_marker_in_the_model_like_cuda(
     monkeypatch.setattr("time.time", lambda: 1771227800.75)
     model = "org/foo__project-bar"
 
-    # Without a project name the torch builder still escapes the marker, so the model reads back.
     name = Path(_resolve_mlx_output_dir({}, model)).name
     assert name == build_default_output_dir_name(model, None)
     assert name == "org_foo__project--bar_1771227800"
