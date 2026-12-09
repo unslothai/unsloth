@@ -1257,6 +1257,12 @@ def _weak_or_dead(obj):
     return (lambda: None) if obj is None else weakref.ref(obj)
 
 
+# Attention keys under which the residual's stock forward runs the modeling file's eager_attention_forward, the math
+# _message_input_math recomputes: eager, and inkling2_flex.ATTN_KEY, whose interface sends every caller but the
+# language attention (this residual included) to that eager function.
+_MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
+
+
 class _CheckpointedMessageInput:
     """Inkling-2-Mini's loop message residual runs in the text model's forward, between the checkpointed decoder
     layers, so everything its fp32 attention saves for backward stays on the GPU for the whole step: about 50 MB per
@@ -1336,7 +1342,8 @@ class _CheckpointedMessageInput:
             or not tm.training
             or not torch.is_grad_enabled()
             or torch.compiler.is_compiling()
-            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager") != "eager"
+            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager")
+            not in _MESSAGE_EAGER_ATTENTION
             or os.environ.get("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1") == "0"
             or _weights_offloaded(mi)
         ):
