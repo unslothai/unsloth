@@ -96,6 +96,32 @@ export function spellingInsideName(
   return [...words.slice(0, at), ...words.slice(at + restLength)].join(" ");
 }
 
+// Scripts written without spaces between words, where a name's spelling has no word boundary to check.
+const UNSPACED =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
+
+/** True when `part` is written inside `whole` as its own word or hyphenated piece (any run in unspaced scripts). */
+export function spellingWithin(part: string, whole: string): boolean {
+  const needle = part.trim();
+  const haystack = whole.trim();
+  if (!needle || needle === haystack) return false;
+  for (
+    let at = haystack.indexOf(needle);
+    at >= 0;
+    at = haystack.indexOf(needle, at + 1)
+  ) {
+    const before = haystack.slice(0, at).slice(-1);
+    const after = haystack.slice(at + needle.length, at + needle.length + 1);
+    if (
+      UNSPACED.test(needle) ||
+      !(WORD_CHAR.test(before) || WORD_CHAR.test(after))
+    )
+      return true;
+  }
+  return false;
+}
+
 /** The name as the model wrote it on its own; null when it kept the original or wrote more than a name. */
 export function nameSpelling(
   source: string,

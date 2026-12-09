@@ -59,6 +59,7 @@ import {
   namesAreCapitalised,
   restOfName,
   spellingInsideName,
+  spellingWithin,
   stripTags,
 } from "./translate-names";
 import {
@@ -490,6 +491,11 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
   };
 }
 
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
+
 async function spellNames(
   text: string,
   complete: Complete,
@@ -504,8 +510,16 @@ async function spellNames(
       !found.some((other) => other !== name && nameInsideName(name, other)),
   );
   const names: NameSpelling[] = [];
-  const spell = async (source: string): Promise<NameSpelling | null> => {
-    if (!known.has(source)) {
+  // Standalone answers wait here until accepted: only `known` spellings can be
+  // a longer name to derive from, so a rejected probe never supplies one.
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
       let target: string | null = null;
       try {
         target = nameSpelling(source, await complete(source));
@@ -513,9 +527,13 @@ async function spellNames(
         signal.throwIfAborted();
         if (!(error instanceof TranslateRunError)) throw error;
       }
-      known.set(source, target);
+      probes.set(source, target);
     }
-    const target = known.get(source);
+    return probes.get(source) ?? null;
+  };
+  const spell = async (source: string): Promise<NameSpelling | null> => {
+    const target = await ask(source);
+    known.set(source, target);
     return target ? { source, target } : null;
   };
   for (const source of longNames) {
@@ -530,21 +548,17 @@ async function spellNames(
   ): Promise<string | null> => {
     for (const { source: other, target } of longer) {
       const rest = restOfName(source, other);
-      const restSpelled = rest === null ? null : await spell(rest);
+      const restSpelled = rest === null ? null : await ask(rest);
       const derived = restSpelled
-        ? spellingInsideName(target, restSpelled.target)
+        ? spellingInsideName(target, restSpelled)
         : null;
       const spelled = derived ? nameSpelling(source, derived) : null;
       if (spelled) return spelled;
     }
-    const alone = await spell(source);
-    const inside = longer.some(({ target }) =>
-      nameInsideName(
-        alone?.target ?? "",
-        target.trim().split(/\s+/u).join(" "),
-      ),
-    );
-    return alone && inside ? alone.target : null;
+    const alone = await ask(source);
+    return alone && longer.some(({ target }) => spellingWithin(alone, target))
+      ? alone
+      : null;
   };
   for (const source of found) {
     if (longNames.includes(source)) continue;
