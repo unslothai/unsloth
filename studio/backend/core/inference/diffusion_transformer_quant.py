@@ -1808,6 +1808,31 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
         return None
 
 
+# Turing fp16-card W8A8 at-load builds measured on the card (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s
+# of a cold load); the rest build on the host until measured.
+FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
+
+
+def fp16_card_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
+    """The card a host-resident fp16-card W8A8 build of ``family`` quantises on, one Linear at a time, else None
+    (built on the host). A layer the card cannot stage builds on the host (``quantise_host_linears_on``).
+    Kill switches UNSLOTH_NATIVE_QUANT_ON_DEVICE=0 and UNSLOTH_DIFFUSION_FP16_CARD_INT8=0."""
+    if not act_int8 or str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return None
+    if not fp16_card_int8_host(target):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
 def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
     """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
     try:

@@ -659,6 +659,7 @@ from .diffusion_transformer_quant import (
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     rdna_w8a8_host_quant_device,
+    fp16_card_w8a8_host_quant_device,
     turing_auto_int8_reason,
     native_offload_host,
     native_quant_host,
@@ -13602,6 +13603,10 @@ class DiffusionBackend:
                                 if cached_scheme is not None:
                                     engaged.append(cached_scheme)
                                 quant_device = rdna_w8a8_host_quant_device(
+                                    target,
+                                    getattr(fam, "name", None),
+                                    native_kwargs.get("act_int8"),
+                                ) or fp16_card_w8a8_host_quant_device(
                                     target,
                                     getattr(fam, "name", None),
                                     native_kwargs.get("act_int8"),

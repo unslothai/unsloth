@@ -476,3 +476,66 @@ def test_the_turbo_variant_is_turing_fp16_only(nvidia, monkeypatch, cap):
     )
     monkeypatch.setenv(KILL_SWITCH, "0")
     assert tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base) is None
+
+
+# The at-load W8A8 build of an fp16-card int8 load quantises each host Linear on the card (qwen-image-2.1 only).
+def _cuda_on(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.delenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE", raising = False)
+
+
+def test_fp16_card_w8a8_build_quantises_on_the_card(nvidia, monkeypatch):
+    _cap(monkeypatch, (7, 5))
+    _cuda_on(monkeypatch)
+    for dtype in (torch.float16, torch.float32):
+        device = tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", True)
+        assert device is not None and torch.device(device).type == "cuda"
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "flux.3-klein", "z-image", "krea-2", None])
+def test_fp16_card_on_card_build_is_limited_to_the_measured_family(nvidia, monkeypatch, family):
+    _cap(monkeypatch, (7, 5))
+    _cuda_on(monkeypatch)
+    assert tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), family, True) is None
+
+
+@pytest.mark.parametrize(
+    "cap", [(6, 1), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0), None]
+)
+def test_fp16_card_on_card_build_is_turing_only(nvidia, monkeypatch, cap):
+    _cap(monkeypatch, cap)
+    _cuda_on(monkeypatch)
+    for dtype in (torch.float16, torch.bfloat16):
+        assert tq.fp16_card_w8a8_host_quant_device(_target(dtype), "qwen-image-2.1", True) is None
+
+
+def test_fp16_card_on_card_build_kill_switches(nvidia, monkeypatch):
+    _cap(monkeypatch, (7, 5))
+    _cuda_on(monkeypatch)
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", False) is None
+    )
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.bfloat16), "qwen-image-2.1", True) is None
+    )
+    monkeypatch.setenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE", "0")
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+    )
+    monkeypatch.delenv("UNSLOTH_NATIVE_QUANT_ON_DEVICE")
+    monkeypatch.setenv(KILL_SWITCH, "0")
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+    )
+    monkeypatch.delenv(KILL_SWITCH)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert (
+        tq.fp16_card_w8a8_host_quant_device(_target(torch.float16), "qwen-image-2.1", True) is None
+    )
+
+
+def test_rdna_on_card_build_is_unchanged_on_cuda(nvidia, monkeypatch):
+    _cap(monkeypatch, (7, 5))
+    _cuda_on(monkeypatch)
+    for family in ("krea-2", "z-image", "qwen-image-2.1"):
+        assert tq.rdna_w8a8_host_quant_device(_target(torch.float16), family, True) is None
