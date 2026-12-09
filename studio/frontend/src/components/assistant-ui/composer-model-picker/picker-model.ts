@@ -672,3 +672,24 @@ export function ejectTargetId(
     ? row.loadedId
     : undefined;
 }
+
+export function canUpdateGgufVariant(
+  row: Pick<PickerRow, "kind" | "format">,
+  variant: { update_available?: boolean } | undefined,
+  isGguf = true,
+): boolean {
+  if (!isGguf || variant?.update_available !== true) {
+    return false;
+  }
+  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+}
+
+/** The installed copy an update writes to: the quant's own cache, else the repo row's. */
+export function quantUpdateCachePath(
+  variant: { cache_ref?: string | null; cache_path?: string | null },
+  repo: { cache_path?: string | null } | undefined,
+): string | undefined {
+  return (
+    variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
+  );
+}

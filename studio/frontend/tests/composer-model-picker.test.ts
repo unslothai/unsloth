@@ -11,6 +11,7 @@ import {
   OFF_LEVEL,
   type PickerRow,
   RECOMMENDED_TAB,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   downloadedQuants,
@@ -28,6 +29,7 @@ import {
   pickerSide,
   pickerWidth,
   pickerZoomOut,
+  quantUpdateCachePath,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -899,7 +901,7 @@ test("a per-quant delete reconciles quant favorites and settings keep the vision
   assert.match(picker, /ggufMeta\(row, variant, onDisk, isGguf, hasVision\)/);
   assert.match(
     picker,
-    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*\)/,
+    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*(reserveMenu,\s*)?\)/,
   );
   assert.match(picker, /!mlx,\s*hasVision \?\? row\.gguf\?\.has_vision,\s*\)/);
 });
@@ -2011,4 +2013,95 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
     "components/assistant-ui/composer-model-picker/effort-slider.tsx",
   );
   assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
+});
+
+test("Update is offered on cached and Discover GGUF rows only", () => {
+  const stale = { update_available: true };
+  const yes = [
+    { kind: "gguf", format: "gguf" },
+    { kind: "hub", format: "gguf" },
+  ] as const;
+  for (const row of yes) {
+    assert.equal(canUpdateGgufVariant(row, stale), true);
+  }
+  const no = [
+    { kind: "hub", format: "mlx" },
+    { kind: "hub", format: "checkpoint" },
+    { kind: "localGguf", format: "gguf" },
+    { kind: "local", format: "gguf" },
+  ] as const;
+  for (const row of no) {
+    assert.equal(canUpdateGgufVariant(row, stale), false);
+  }
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, stale, false),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant(
+      { kind: "gguf", format: "gguf" },
+      { update_available: false },
+    ),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
+    false,
+  );
+});
+
+test("an update writes to the copy it updates, not the Download to folder", () => {
+  const repo = { cache_path: "/cache/a/models--o--r" };
+  assert.equal(
+    quantUpdateCachePath(
+      { cache_ref: "ref:1", cache_path: "/cache/b/models--o--r" },
+      repo,
+    ),
+    "ref:1",
+  );
+  assert.equal(
+    quantUpdateCachePath({ cache_path: "/cache/b/models--o--r" }, repo),
+    "/cache/b/models--o--r",
+  );
+  assert.equal(quantUpdateCachePath({}, repo), "/cache/a/models--o--r");
+  assert.equal(quantUpdateCachePath({}, { cache_path: "" }), undefined);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.slice(
+    picker.indexOf("const startUpdate = async"),
+    picker.indexOf("const updateFor ="),
+  );
+  assert.match(
+    start,
+    /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
+  );
+});
+
+test("Discover GGUF rows can run the Update their tag offers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  // The pressable tag and every menu route through this gate.
+  assert.match(
+    picker,
+    /variant && canUpdateGgufVariant\(row, variant, isGguf\)/,
+  );
+  assert.match(
+    picker,
+    /\(onDisk && canUpdateGgufVariant\(row, variant, isGguf\)\)/,
+  );
+  assert.match(
+    picker,
+    /row\.kind === "hub" && row\.onDevice === true && row\.hub\?\.isGguf/,
+  );
+  assert.match(
+    picker,
+    /const headerUpdates = pickerRowUpdates\(\s*updateCandidates,/,
+  );
+  assert.match(
+    picker,
+    /onUpdate: offer\.mlx \? undefined : pressUpdateFor\(row, variant\)/,
+  );
 });
