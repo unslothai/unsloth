@@ -991,7 +991,6 @@ def test_validate_rejects_gguf_repo_as_pipeline():
 
 
 def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
-    # Cosmos3 has no GGUF loader, so "pick one of its .gguf files" would send the user to a second refusal.
     with pytest.raises(ValueError, match = "no single-file loader") as exc:
         VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
     assert "pick one of its .gguf files" not in str(exc.value)

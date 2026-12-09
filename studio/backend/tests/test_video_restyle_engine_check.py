@@ -48,7 +48,6 @@ def _probe(monkeypatch, *, runs: bool, listing: str, calls: list):
         (True, _CUDA_LISTING, None),
         (True, _CPU_LISTING, "CPU-only build"),
         (False, "", "does not start"),
-        # An unreadable listing is not evidence of a CPU build.
         (True, "no tabs here", None),
     ],
 )
@@ -74,7 +73,7 @@ def test_probe_is_cached_until_the_binary_changes(server, monkeypatch):
     _probe(monkeypatch, runs = True, listing = _CUDA_LISTING, calls = calls)
     vr.engine_problem(str(server))
     vr.engine_problem(str(server))
-    assert len(calls) == 2  # --help and --list-devices, once
+    assert len(calls) == 2
     server.write_bytes(server.read_bytes() + b"rebuilt")
     vr.engine_problem(str(server))
     assert len(calls) == 4
