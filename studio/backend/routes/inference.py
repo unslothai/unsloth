@@ -20383,6 +20383,7 @@ async def load_model_gated(
         start = len(evicted_slots)
         note_evictions(reports)
         keyed.update(range(start, len(evicted_slots)))
+        _record_unloads(reports, "evicted")
 
     sink_token = None
     attempt = _begin_load_attempt(request, current_subject)
@@ -20896,9 +20897,9 @@ async def _retire_kept_models(request: LoadRequest) -> None:
         lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
     )
     await asyncio.to_thread(model_slots.unload_extra_models, strict = True)
-    note_evictions(
-        [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-    )
+    retired = [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
+    note_evictions(retired)
+    _record_unloads(retired, "evicted")
 
 
 def _unload_primary() -> None:
@@ -21003,6 +21004,14 @@ def _kept_slot_reports(slot) -> list[dict]:
         return []
 
 
+def _record_unloads(reports, reason: str) -> None:
+    for model in dict.fromkeys(report.get("model") for report in reports):
+        if model:
+            api_monitor.record_lifecycle(
+                event = "unload", model = _lifecycle_model_label(model), reason = reason
+            )
+
+
 def chat_eviction_reports() -> list[dict]:
     """``{kind, model, account}`` for every loaded chat model, read before an eviction tears it down.
 
@@ -21035,7 +21044,7 @@ _replaced_primary_sink: contextvars.ContextVar[Optional[list]] = contextvars.Con
 )
 
 
-async def _guard_primary_replacement(request: LoadRequest, names) -> None:
+async def _guard_primary_replacement(request: LoadRequest, names) -> list[dict]:
     """Before any teardown: under Always, refuse a load that would replace the serving primary with
     another repo, or whose vLLM/SGLang engine would retire a kept model. Otherwise report the
     primary such a load replaces."""
@@ -21045,8 +21054,6 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
 
     always = await asyncio.to_thread(get_multi_model_mode) == "always"
     sink = _replaced_primary_sink.get()
-    if not always and sink is None:
-        return
     if always and request.engine != "auto":
         for slot in list(model_slots.slots):
             if model_slots.in_use(slot):
@@ -21064,7 +21071,7 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
     if not reports:
         # A primary restarting after a crash reports no row yet, but Always still keeps it.
         if not (always and await asyncio.to_thread(model_slots.in_slot, None, _primary_respawning)):
-            return
+            return []
     # The bare repo id, so another quant of the same repo is allowed; the full name for an NPU id.
     candidates = dict.fromkeys(
         ref for name in names if name for ref in (split_model_ref(name)[0], name) if ref
@@ -21073,10 +21080,13 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
         if await asyncio.to_thread(
             model_slots.in_slot, None, functools.partial(_loaded_satisfies, ref)
         ):
-            return
+            return []
     if always:
         raise refusal_for(reports)
-    sink.extend(public_slots(reports))
+    replaced = public_slots(reports)
+    if sink is not None:
+        sink.extend(replaced)
+    return replaced
 
 
 def _primary_respawning() -> bool:
@@ -21134,9 +21144,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
                 lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
             )
             await asyncio.to_thread(model_slots.unload_idle)
-            note_evictions(
-                [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-            )
+            unloaded = [
+                r for slot, found in kept.items() if slot not in model_slots.slots for r in found
+            ]
+            note_evictions(unloaded)
+            _record_unloads(unloaded, "evicted")
         return None
     if not request.alongside:
         return None
@@ -21461,8 +21473,11 @@ async def _load_npu_model(
     flm_args = _npu_flm_args(request, model, requested_ctx)
     # The NPU model replaces the primary: under Always only the one already serving may reload.
     # After the checks above, so a request that can only fail never asks to unload a model.
-    if routed_slot.get() is None:
+    replaced = (
         await _guard_primary_replacement(request, (request.model_path,))
+        if routed_slot.get() is None
+        else []
+    )
     llama_backend = get_llama_cpp_backend()
     unsloth_backend = _peek_inference_backend()
     serving = bool(
@@ -21534,6 +21549,7 @@ async def _load_npu_model(
     if resident is None:
         raise HTTPException(status_code = 409, detail = "Model load cancelled")
     account_access.publish_resident("chat", request.model_path)
+    _record_unloads(replaced, "replaced")
     api_monitor.record_lifecycle(event = "load", model = request.model_path)
     return _npu_load_response(resident, "loaded", resident.flm_args)
 
@@ -21765,11 +21781,12 @@ async def _load_model_impl(
         )
         # Under Always, a load that would unload the serving primary or a kept model is refused
         # here, before any teardown; another quant, context or engine of the same repo is not.
+        replaced = []
         if replacing and (
             serving or (request.engine != "auto" and (model_slots.slots or model_slots.stuck))
         ):
             # A native lease's model_path is only its display label; the granted path is the identity.
-            await _guard_primary_replacement(
+            replaced = await _guard_primary_replacement(
                 request,
                 (model_identifier,)
                 if native_grant_backed
@@ -22543,6 +22560,7 @@ async def _load_model_impl(
                 model_log_label if native_grant_backed else public_model_identifier,
                 request.gguf_variant or getattr(llama_backend, "hf_variant", None),
             )
+            _record_unloads(replaced, "replaced")
             # Clear any idle-unload reload stash now, not only on the next poll.
             from core.inference.llama_keepwarm import note_model_loaded
 
@@ -22791,6 +22809,7 @@ async def _load_model_impl(
         _close_load_event(
             _load_event, model_log_label if native_grant_backed else config.identifier, None
         )
+        _record_unloads(replaced, "replaced")
         # Consume the reload stash: an MLX swap's chat context is restored, anything else dropped.
         from core.inference.llama_keepwarm import note_model_loaded
 

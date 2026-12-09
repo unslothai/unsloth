@@ -960,7 +960,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             ttl = await asyncio.to_thread(get_auto_unload_idle_seconds)
             if ttl <= 0:
                 continue
-            from core.inference.model_slots import unload_extra_models
+            from core.inference import model_slots
             from routes.inference import (
                 _peek_inference_backend,
                 get_llama_cpp_backend,
@@ -970,10 +970,18 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             backend = get_llama_cpp_backend()
             # A (re)loaded model counts as activity so it survives one TTL before its first request.
             async with _unload_gate():
-                if _is_idle(ttl) and await asyncio.to_thread(
-                    unload_extra_models, _user_pinned, True
-                ):
-                    await asyncio.to_thread(release_chat_gpu_claim)
+                if _is_idle(ttl):
+                    kept = {
+                        slot: _loaded_identity(slot.llama) or _mlx_identity(slot.orchestrator)
+                        for slot in list(model_slots.slots)
+                    }
+                    if await asyncio.to_thread(
+                        model_slots.unload_extra_models, _user_pinned, True
+                    ):
+                        await asyncio.to_thread(release_chat_gpu_claim)
+                        for slot, identity in kept.items():
+                            if slot not in model_slots.slots and slot not in model_slots.stuck:
+                                _note_idle_unload_event(identity)
                 mlx = None if backend.is_loaded else _resident_mlx(_peek_inference_backend())
                 resident = backend if backend.is_loaded else mlx
                 # Purging the stash mid-reload would race the restore.
