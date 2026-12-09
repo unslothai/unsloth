@@ -109,6 +109,33 @@ def test_bf16_logits_are_computed_in_fp16(as_mps):
     assert _err(bf16_logits, ref).mean() > 2 * _err(out, ref).mean()
 
 
+def test_bf16_values_past_the_fp16_range_stay_finite(as_mps):
+    """bf16 V entries above 65504 are scaled before the fp16 cast and restored after, so the output keeps SDPA's
+    finite values; V inside the range is untouched."""
+    q, k, v = _qkv()
+    big = v * 1e5
+    ref = _ref(q, k, big)
+    out = as_mps(q, k, big)
+    assert G.stats["matmul_calls"] == 1
+    assert bool(torch.isfinite(out).all())
+    assert (_err(out, ref) / ref.abs().amax()).max() < 1e-2
+    const = torch.full_like(v, 1e5)
+    assert torch.equal(
+        as_mps(torch.zeros_like(q), torch.zeros_like(k), const), torch.full_like(q, 1e5)
+    )
+    small = G.matmul_attention(q, k, v, 100)
+    plain = (
+        (
+            torch.bmm(
+                (q.reshape(6, 100, 16).half() * 0.25), k.reshape(6, 64, 16).half().transpose(1, 2)
+            ).softmax(-1)
+        )
+        .bmm(v.reshape(6, 64, 16).half())
+        .to(torch.bfloat16)
+    )
+    assert torch.equal(small.reshape(6, 100, 16), plain)
+
+
 def test_peaked_attention_stays_near_sdpa(as_mps):
     """q std 8: logits in the tens, the softmax near one-hot. fp16 logits stay within a few times SDPA's error."""
     q, k, v = _qkv(std = 8.0, sq = 128, sk = 128, d = 64)

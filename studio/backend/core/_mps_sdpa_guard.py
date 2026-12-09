@@ -41,6 +41,8 @@ MATMUL_MIN_ELEMENTS = 2**24
 # Head dims the route takes: the DiT ones. A QK-normed DiT bounds |logit| by sqrt(head_dim) * max |norm weight|^2, far
 # inside fp16; the VAE's single 512-wide head has no norm and keeps SDPA.
 MATMUL_HEAD_DIMS = frozenset((64, 72, 80, 96, 128, 256))
+# bf16 V is unbounded: a (batch, head) slice past this is divided by a power of two before the fp16 cast.
+MATMUL_V_TARGET = 16384.0
 _GUARD_ATTR = "_unsloth_mps_large_attention_guard"
 _ARG_NAMES = ("attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
 
@@ -181,14 +183,24 @@ def matmul_attention(
     compute = torch.float16
     q = query.reshape(batch, sq, d).to(compute) * scale
     kt = key.reshape(batch, sk, d).to(compute).transpose(1, 2)
-    v = value.reshape(batch, sk, dv).to(compute)
+    v = value.reshape(batch, sk, dv)
+    vscale = None
+    if dtype == torch.bfloat16:
+        # Powers of two >= 1: exact both ways, and a slice inside the target keeps 1 (bit identical).
+        amax = v.abs().amax(dim = (1, 2), keepdim = True).float()
+        vscale = torch.exp2(torch.ceil(torch.log2(amax / MATMUL_V_TARGET))).clamp_min(1.0).to(dtype)
+        v = v / vscale
+    v = v.to(compute)
     out = torch.empty((batch, sq, dv), device = query.device, dtype = compute)
     for start in range(0, sq, rows):
         end = min(start + rows, sq)
         probs = torch.bmm(q[:, start:end], kt).softmax(dim = -1)
         torch.bmm(probs, v, out = out[:, start:end])
         del probs
-    return out.to(dtype).reshape(*lead, sq, dv)
+    out = out.to(dtype)
+    if vscale is not None:
+        out = out * vscale
+    return out.reshape(*lead, sq, dv)
 
 
 def guard_sdpa(sdpa: Any) -> Any:
