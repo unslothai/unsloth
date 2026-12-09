@@ -756,10 +756,80 @@ def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
         return False
 
 
+ROCM_HEADS_MAJOR_COPY_ENV = "UNSLOTH_DIFFUSION_ROCM_HEADS_MAJOR_COPY"
+_HM_ROWS = 64
+_HM_FAILED = [False]  # a launch / JIT failure: the stock copy from then on
+
+
+@functools.lru_cache(maxsize = None)
+def _heads_major_kernel() -> Any:
+    import triton
+    import triton.language as tl
+
+    from .triton_closure_globals import publish
+
+    @triton.jit
+    def _heads_major_copy(src_ptr, dst_ptr, S, H, sb, ss, sh, D: tl.constexpr, ROWS: tl.constexpr):
+        # one (batch, head) x ROWS tokens per program; each token row is D contiguous elements on both sides
+        bh = tl.program_id(0).to(tl.int64)
+        b = bh // H
+        h = bh - b * H
+        rows = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
+        cols = tl.arange(0, D)
+        mask = rows[:, None] < S
+        src = src_ptr + b * sb + h * sh + rows.to(tl.int64)[:, None] * ss + cols[None, :]
+        dst = dst_ptr + bh * S * D + rows.to(tl.int64)[:, None] * D + cols[None, :]
+        tl.store(dst, tl.load(src, mask = mask), mask = mask)
+
+    return publish(_heads_major_copy)
+
+
+def _fast_heads_major(t: Any) -> Any:
+    """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
+    (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
+    if _HM_FAILED[0] or os.environ.get(ROCM_HEADS_MAJOR_COPY_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        import torch
+
+        B, S, H, D = t.shape
+        if (
+            not t.is_cuda
+            or t.requires_grad
+            or _thread_compiling()
+            or t.dtype not in (torch.bfloat16, torch.float16, torch.float32)
+            or t.stride(3) != 1
+            or D not in (64, 128, 256)
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return None
+        import triton
+
+        if not callable(getattr(triton, "jit", None)):
+            return None
+        out = torch.empty((B, H, S, D), dtype = t.dtype, device = t.device)
+        with torch.cuda.device(t.device):
+            _heads_major_kernel()[(B * H, triton.cdiv(S, _HM_ROWS))](
+                t, out, S, H, t.stride(0), t.stride(1), t.stride(2), D = D, ROWS = _HM_ROWS, num_warps = 4
+            )
+        return out
+    except Exception:  # noqa: BLE001 - any launch / JIT problem keeps the stock copy
+        _HM_FAILED[0] = True
+        return None
+
+
 def _heads_major(t: Any) -> Any:
     """``[B, H, S, D]`` memory so the native backend's permute hands SDPA a dense tensor."""
     if t.permute(0, 2, 1, 3).is_contiguous():
         return t
+    fast = _fast_heads_major(t)
+    if fast is not None:
+        return fast.permute(0, 2, 1, 3)
     return t.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3)
 
 
