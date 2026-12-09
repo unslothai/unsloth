@@ -216,12 +216,16 @@ def _forged_marker_finder(inner, instruction, response):
 
 def _ignore_forged_markers(train_fn, processor, inner, get_probe):
     def wrapped(trainer, **kwargs):
-        labelled = {n for n in _SPLITS if "labels" in _split_columns(getattr(trainer, n, None))}
+        before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
         masked = train_fn(trainer, **kwargs)
+        after = {n: _split_columns(getattr(masked, n, None)) for n in _SPLITS}
+        # A packed split whose document lengths the masker dropped can no longer be told apart by document.
         targets = [
             n
             for n in _SPLITS
-            if n not in labelled and "labels" in _split_columns(getattr(masked, n, None))
+            if "labels" not in before[n]
+            and "labels" in after[n]
+            and ("seq_lengths" in after[n] or "seq_lengths" not in before[n])
         ]
         preset = hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part")
         if preset:
