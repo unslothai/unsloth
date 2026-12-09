@@ -15197,6 +15197,7 @@ def _estimate_gguf_required_gb(
             _extra_args_set_spec_type,
             _mmproj_env_is_audio_only,
             _mtp_drafter_loads_standalone,
+            _qwen4_dflash2_lacks_tap_fix,
             extra_args_disable_mmproj,
         )
 
@@ -15277,6 +15278,17 @@ def _estimate_gguf_required_gb(
                     getattr(config, "gguf_dflash_file", None),
                     str(_vd_mmproj),
                 )
+        # Mirrors load_model's tap-fix rule (unslothai/llama.cpp#544).
+        if _auto_dflash and getattr(config, "gguf_dflash_file", None):
+            try:
+                if _qwen4_dflash2_lacks_tap_fix(
+                    LlamaCppBackend._find_llama_server_binary(),
+                    getattr(config, "gguf_file", None),
+                    (getattr(config, "identifier", None), getattr(config, "gguf_hf_repo", None)),
+                ):
+                    _auto_dflash = False
+            except Exception:
+                pass
         _dflash_capable = True
         if _forced_dflash or _auto_dflash:
             try:
