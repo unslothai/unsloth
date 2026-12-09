@@ -2471,6 +2471,9 @@ def gguf_dense_load_goes_packed(
 
 
 _AUTO_OFFLOAD_VRAM_SHARE = 0.6
+# ROCm needs more room per GGUF byte: gemma-4-26B-A4B UD-IQ2_XXS (9.2 GiB) peaked at 15.1 GiB in a LoRA step on an
+# R9700, so a 16 GB card (15.6 GiB free, a 59% share) runs out of memory at 0.6.
+_AUTO_OFFLOAD_VRAM_SHARE_ROCM = 0.5
 # AMD APUs: their VRAM is carved from host RAM, so streaming layers to host frees nothing. Matched by
 # arch as well as by is_integrated, which some ROCm builds leave 0 on Strix Halo.
 _ROCM_APU_ARCHS = frozenset(
@@ -2547,8 +2550,11 @@ def gguf_packed_offload_default(
         if device is None or is_integrated_unified_memory_gpu():
             return False
         # ROCm: discrete cards (RDNA3 / RDNA4, CDNA) take the default; APUs keep the old one.
-        if getattr(torch.version, "hip", None) and _rocm_unified_memory_device(device):
-            return False
+        share = _AUTO_OFFLOAD_VRAM_SHARE
+        if getattr(torch.version, "hip", None):
+            if _rocm_unified_memory_device(device):
+                return False
+            share = _AUTO_OFFLOAD_VRAM_SHARE_ROCM
         free = int(torch.cuda.mem_get_info(device)[0])
         hub_kwargs = {"token": token, "revision": revision}
         hub_kwargs.update(
@@ -2558,7 +2564,7 @@ def gguf_packed_offload_default(
         need = sum(os.path.getsize(path) for path in paths)
     except Exception:
         return False
-    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+    if free <= 0 or need <= share * free:
         return False
     kwargs["offload_layers"] = "auto"
     print(

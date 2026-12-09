@@ -235,6 +235,19 @@ def test_discrete_rocm_still_leaves_a_fitting_file_alone(tmp_path, card, monkeyp
     assert "offload_layers" not in kwargs
 
 
+@pytest.mark.parametrize("hip,engages", [(None, False), ("7.13", True)])
+def test_a_16gb_card_share(tmp_path, card, monkeypatch, hip, engages):
+    # gemma-4-26B-A4B UD-IQ2_XXS (9.24 GiB) with 15.65 GiB free: OOMs on a discrete ROCm card without "auto",
+    # so ROCm engages at a 50% share; CUDA keeps its 60% share.
+    if hip:
+        _hip_card(monkeypatch, "gfx1200")
+    card["free"] = 15.65
+    path = _sparse(tmp_path / "iq2.gguf", 9922480608)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is engages
+    assert kwargs.get("offload_layers") == ("auto" if engages else None)
+
+
 @pytest.mark.parametrize("value", ["0", "false", "off"])
 def test_discrete_rocm_kill_switch(tmp_path, card, monkeypatch, value):
     _hip_card(monkeypatch, "gfx1200")
