@@ -282,6 +282,12 @@ def _nf4_apply(self, fn, *args, **kwargs):
     return out
 
 
+def _nf4_requires_grad_(self, requires_grad = True):
+    if requires_grad:
+        _restore_plain(self)  # unfreezing trains a dense table, as without NF4
+    return nn.Module.requires_grad_(self, requires_grad)
+
+
 def _nf4_reduce_ex(self, protocol):
     # Pickles as the dense base class (the generated class is not importable by name).
     return (_dense_module, (copy.deepcopy(self),))
@@ -309,6 +315,7 @@ def _nf4_class(base):
                 "__deepcopy__": _nf4_deepcopy,
                 "__reduce_ex__": _nf4_reduce_ex,
                 "_apply": _nf4_apply,
+                "requires_grad_": _nf4_requires_grad_,
                 "_unsloth_nf4_embedding": True,
                 "_unsloth_nf4_base_class": base,
                 "__module__": base.__module__,

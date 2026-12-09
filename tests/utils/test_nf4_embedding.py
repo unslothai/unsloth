@@ -505,3 +505,15 @@ def test_to_empty_from_meta(monkeypatch):
     emb.to("meta").to_empty(device = "cpu")
     assert emb.nf4_packed.device.type == "cpu" and emb.nf4_absmax.device.type == "cpu"
     assert emb.nf4_absmax.dtype == torch.float32
+
+
+def test_module_requires_grad_unfreezes_a_dense_table(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    emb = model.per_layer
+    emb.requires_grad_(False)
+    assert nf4.is_nf4_embedding(emb)
+    emb.requires_grad_(True)
+    assert not nf4.is_nf4_embedding(emb) and emb.weight.requires_grad
+    emb(torch.tensor([[1, 2]])).float().sum().backward()
+    assert emb.weight.grad is not None
