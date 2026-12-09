@@ -4015,3 +4015,141 @@ def test_a_pin_survives_a_symlinked_cache_root(monkeypatch, tmp_path):
     cache_path = configured / "models--org--Two-GGUF"
 
     assert cat._quant_labels("org/Two-GGUF", str(cache_path), str(pinned.resolve())) == "Q6_K"
+
+
+_LITERAL_TAGS = "```regex\n<think>(.*?)</think>\n```"
+
+
+def _sse_frames(reasoning: str, answer: str) -> list:
+    frames = [{"reasoning_content": reasoning}] if reasoning else []
+    frames += [{"content": answer[:13]}, {"content": answer[13:]}]
+    lines = [f"data: {json.dumps({'choices': [{'delta': f}]})}\n".encode() for f in frames]
+    finish = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+    return [*lines, f"data: {json.dumps(finish)}\n".encode(), b"data: [DONE]\n"]
+
+
+def _studio_answering(monkeypatch, reasoning: str):
+    backend = HttpChatBackend("http://localhost:8888", "token")
+    requests = []
+
+    def fake_request(method, path, payload):
+        requests.append(payload["messages"])
+        return _FakeSSEResponse(_sse_frames(reasoning, _LITERAL_TAGS))
+
+    monkeypatch.setattr(backend, "_request", fake_request)
+    return backend, requests
+
+
+def _llama_server_answering(
+    monkeypatch,
+    reasoning: str,
+    answer: str = _LITERAL_TAGS,
+):
+    import contextlib
+
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path()
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    real = LlamaCppBackend.__new__(LlamaCppBackend)
+    real._process = object()
+    real._healthy = True
+    real._port = 48847
+    real._api_key = None
+    real._effective_context_length = 4096
+    real._supports_reasoning = True
+    real._reasoning_always_on = False
+    real._reasoning_style = "enable_thinking"
+    real._supports_preserve_thinking = False
+    real._model_identifier = "unsloth/gemma-4-E2B-it-GGUF"
+    real._gguf_name = None
+    requests = []
+
+    @contextlib.contextmanager
+    def fake_stream(
+        _client,
+        _url,
+        payload,
+        _cancel_event,
+        headers = None,
+        first_token_deadline = None,
+    ):
+        requests.append(payload["messages"])
+        frames = [line.decode() for line in _sse_frames(reasoning, answer)]
+        yield SimpleNamespace(status_code = 200, chunks = frames, close = lambda: None)
+
+    monkeypatch.setattr(real, "_stream_with_retry", fake_stream)
+    monkeypatch.setattr(
+        real,
+        "_iter_text_cancellable",
+        lambda response, _c, first_token_deadline = None: iter(response.chunks),
+    )
+    monkeypatch.setattr(real, "_maybe_recover_from_mtp_crash", lambda *_a, **_k: False)
+    return ChatBackend("gguf", real), requests
+
+
+@pytest.mark.parametrize("reasoning", ["", "Plan the <think> regex."], ids = ["plain", "thought"])
+@pytest.mark.parametrize(
+    "serve", [_studio_answering, _llama_server_answering], ids = ["studio", "no_server"]
+)
+def test_inference_prints_literal_think_tags_in_the_answer(monkeypatch, serve, reasoning):
+    from unsloth_cli.commands import inference as infermod
+
+    backend, _ = serve(monkeypatch, reasoning)
+    monkeypatch.setattr(infermod, "connect_studio_server", lambda *a, **k: backend)
+    monkeypatch.setattr(infermod, "load_chat_backend", lambda *a, **k: backend)
+
+    result = CliRunner().invoke(_inference_app(), ["fake-model", "regex?"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"Assistant:\n{_LITERAL_TAGS}\n"
+
+
+@pytest.mark.parametrize("reasoning", ["", "Plan the <think> regex."], ids = ["plain", "thought"])
+@pytest.mark.parametrize(
+    "serve", [_studio_answering, _llama_server_answering], ids = ["studio", "no_server"]
+)
+def test_chat_history_keeps_literal_think_tags_in_the_answer(monkeypatch, serve, reasoning):
+    backend, requests = serve(monkeypatch, reasoning)
+    monkeypatch.setattr(chatmod, "connect_studio_server", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(_chat_app(), ["fake-model"], input = "regex?\nagain\n/exit\n")
+
+    assert result.exit_code == 0, result.output
+    assert "(.*?)</think>" in result.stdout
+    assert requests[1][1] == {"role": "assistant", "content": _LITERAL_TAGS}
+
+
+def test_chat_history_drops_inline_reasoning_the_server_left_in_a_thinking_turn(monkeypatch):
+    backend, requests = _llama_server_answering(monkeypatch, "", "<think>Plan.</think>Answer.")
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(
+        _chat_app(), ["fake-model", "--no-server"], input = "/think\nhi\nagain\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert requests[1][1] == {"role": "assistant", "content": "Answer."}
+
+
+@pytest.mark.parametrize("override", ["--no-jinja", "--chat-template-file"])
+def test_chat_history_drops_inline_reasoning_under_a_template_override(monkeypatch, override):
+    backend, requests = _llama_server_answering(monkeypatch, "", "<think>Plan.</think>Answer.")
+    backend._backend._extra_args = [override, *(["t.jinja"] if override.endswith("file") else [])]
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(
+        _chat_app(), ["fake-model", "--no-server"], input = "hi\nagain\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Plan." not in result.stdout
+    assert requests[1][1] == {"role": "assistant", "content": "Answer."}
