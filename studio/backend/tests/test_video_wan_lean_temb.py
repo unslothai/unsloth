@@ -81,7 +81,8 @@ def test_lean_block_is_bit_identical_to_stock(dtype, cross_attn_norm, batch, tab
         with torch.no_grad():
             want = WanTransformerBlock.forward(blk, x, enc, temb, rot)
     except RuntimeError as exc:
-        pytest.skip(f"stock block does not run in {dtype} on this CPU build: {exc}")
+        # older CPU torch builds lack some half-precision kernels; the stock reference is what fails, not the lean path
+        pytest.skip(reason = f"stock block does not run in {dtype} on this CPU build: {exc}")
     with torch.no_grad():
         got = wf._lean_block(blk, x, enc, temb, rot)
     assert got.dtype == want.dtype and torch.equal(want, got)
