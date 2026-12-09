@@ -29,6 +29,30 @@ export function isAsleep(state: ChatSleepState, now: number): boolean {
   return Boolean(state.sleepEvent) || (state.sleepUntil ?? 0) > now;
 }
 
+/** The server marks a past sleep with `wokeAt`, but only on lists something loads: a row read
+ *  while asleep is woken from that read, or a chat in a closed folder would never be. */
+export function sleepIsOver(state: ChatSleepState & { wokeAt?: number | null }, now: number): boolean {
+  if (state.wokeAt) return true;
+  return !state.sleepEvent && Boolean(state.sleepUntil) && (state.sleepUntil ?? 0) <= now;
+}
+
+/** "Until it finishes" covers Deep Research too, which the server tracks apart from chat runs. */
+export async function anyRunGoesOn(
+  threadIds: readonly string[],
+  ask: {
+    chatRuns: (threadId: string) => Promise<readonly unknown[]>;
+    research: (threadId: string) => Promise<{ activeRun: unknown | null }>;
+  },
+): Promise<boolean> {
+  const found = await Promise.all(
+    threadIds.flatMap((id) => [
+      ask.chatRuns(id).then((runs) => runs.length > 0),
+      ask.research(id).then((state) => state.activeRun !== null),
+    ]),
+  );
+  return found.some(Boolean);
+}
+
 function atHour(day: Date, addDays: number, hour: number): number {
   // Calendar arithmetic, not +24h: a daylight-saving day is 23 or 25 hours long.
   return new Date(

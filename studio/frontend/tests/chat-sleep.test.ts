@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  anyRunGoesOn,
   isAsleep,
+  sleepIsOver,
   wakeCheckDelay,
   sleepPresets,
   sleepSlotTime,
@@ -106,4 +108,24 @@ test("the client-side list filters sleeping rows as the server does", () => {
   assert.deepEqual(ids({ sleeping: true }), ["timed", "event"]);
   assert.deepEqual(ids({ includeIds: ["timed", "awake"] }), ["awake"]);
   assert.deepEqual(ids({ archived: true }), ["awake", "timed", "woken", "event"]);
+});
+
+test("a sleep is over once its time passes, even on a row read while it slept", () => {
+  assert.equal(sleepIsOver({ wokeAt: 50 }, 100), true);
+  // a chat in a closed folder is only loaded by the Sleeping list, which drops it at its time
+  assert.equal(sleepIsOver({ sleepUntil: 100 }, 100), true);
+  assert.equal(sleepIsOver({ sleepUntil: 101 }, 100), false);
+  assert.equal(sleepIsOver({ sleepEvent: "run" }, 100), false);
+  assert.equal(sleepIsOver({}, 100), false);
+});
+
+test("a chat sleeping until it finishes stays asleep while its Deep Research runs", async () => {
+  const ask = (chat: string[], research: string[]) => ({
+    chatRuns: async (id: string) => (chat.includes(id) ? [{}] : []),
+    research: async (id: string) => ({ activeRun: research.includes(id) ? {} : null }),
+  });
+  assert.equal(await anyRunGoesOn(["a"], ask([], ["a"])), true);
+  assert.equal(await anyRunGoesOn(["a"], ask(["a"], [])), true);
+  assert.equal(await anyRunGoesOn(["a", "b"], ask([], ["b"])), true);
+  assert.equal(await anyRunGoesOn(["a"], ask([], [])), false);
 });

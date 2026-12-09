@@ -180,6 +180,8 @@ import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog"
 import {
   formatWakeTime,
   wakeCheckDelay,
+  sleepIsOver,
+  anyRunGoesOn,
   sleepPresets,
 } from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
@@ -208,6 +210,7 @@ import {
   subscribeChatSleepSupport,
 } from "@/features/chat/api/chat-api";
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
+import { getResearchThreadState } from "@/features/chat/api/research-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
@@ -3384,14 +3387,13 @@ export function AppSidebar() {
 
   const sleepingRows = chatRowLists.sleeping?.rows ?? NO_SLEEPING_CHATS;
   const [wakeCheck, setWakeCheck] = useState(0);
-  // The server lists a chat as awake once its time has passed; this redraws the lists at that
-  // moment. Also on focus: a suspended computer fires no timers.
+  // Wakes the sleeping rows whose time has passed: re-runs the wake effect below while they are
+  // still loaded. Also on focus: a suspended computer fires no timers.
   useEffect(() => {
     const delay = wakeCheckDelay(sleepingRows, Date.now());
     if (delay === null) return;
     const due = Date.now() + delay;
     const read = () => {
-      notifyChatHistoryUpdated();
       // armed again even when the read changes nothing: the next wake, or a row still overdue
       setWakeCheck((n) => n + 1);
     };
@@ -3418,11 +3420,13 @@ export function AppSidebar() {
     const pending = new Set<string>();
     const arrived: SidebarItem[] = [];
     const finishing: SidebarItem[] = [];
+    const now = Date.now();
     for (const item of allChatItems) {
-      if (!item.wokeAt && !item.sleepEvent) continue;
+      const over = sleepIsOver(item, now);
+      if (!over && !item.sleepEvent) continue;
       pending.add(item.id);
       if (held.has(item.id)) continue;
-      if (item.wokeAt) {
+      if (over) {
         arrived.push(item);
       } else if (!getSidebarItemThreadIds(item).some((id) => runningByThreadId[id])) {
         finishing.push(item);
@@ -3455,9 +3459,12 @@ export function AppSidebar() {
     // another window, or this one before a reload, may have started it.
     for (const item of finishing) {
       held.add(item.id);
-      void Promise.all(getSidebarItemThreadIds(item).map((id) => getActiveChatGenerationRuns(id)))
-        .then((runs) => {
-          if (runs.some((active) => active.length > 0)) throw new Error("still running");
+      void anyRunGoesOn(getSidebarItemThreadIds(item), {
+        chatRuns: getActiveChatGenerationRuns,
+        research: getResearchThreadState,
+      })
+        .then((going) => {
+          if (going) throw new Error("still running");
           held.delete(item.id);
           wake([item]);
         })
@@ -3468,7 +3475,7 @@ export function AppSidebar() {
           }, SLEEP_RUN_RECHECK_MS),
         );
     }
-  }, [allChatItems, runningByThreadId, runRecheck, activeThreadId, markThreadsUnread]);
+  }, [allChatItems, runningByThreadId, runRecheck, wakeCheck, activeThreadId, markThreadsUnread]);
 
   const activeJobId = useTrainingRuntimeStore((s) => s.jobId);
   const currentRunViewActive = useTrainingRuntimeStore((s) => s.currentRunViewActive);
