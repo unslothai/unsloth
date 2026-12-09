@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-TI2V-5B OOM on an 8 GB fp16 card at 1280x704x121: the request planner, the CFG plain hold, the OOM retry."""
-
 from __future__ import annotations
 
 import ast
@@ -90,7 +88,6 @@ def test_plain_hold_runs_every_step_one_branch_per_call_for_one_render(monkeypat
     torch.testing.assert_close(_loop(model), ref)
     assert model.calls == [1] * 10 and router.stats["batched_steps"] == 0
     cb.end_cfg_batch_render(pipe)
-    # the next render batches again (step 1 records, steps 2-5 doubled)
     model.calls.clear()
     torch.testing.assert_close(_loop(model), ref)
     assert model.calls == [1, 1] + [2] * 4
@@ -159,7 +156,6 @@ def test_oom_retry_needs_a_deeper_prefetch_to_give_up(monkeypatch):
     monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
     pipe, _, pf = _streamed_pipe(monkeypatch, armed = False)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True and pf.depth == 1
-    # step 1 always runs plain, so holding the branches alone would re-render into the same OOM
     pipe, router, pf = _streamed_pipe(monkeypatch, depth = 1)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is False
     assert router.request_plain is None and pf.depth == 1
@@ -173,7 +169,6 @@ def test_retry_peak_is_rebaselined_by_its_own_helper(monkeypatch):
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda dev: 1234)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     pipe.transformer._unsloth_video_pending = ("work", 99, "cuda:0")
-    # the lean retry itself leaves the baseline alone: the caller still holds the failed traceback then
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True
     assert calls == [] and pipe.transformer._unsloth_video_pending == ("work", 99, "cuda:0")
     vsr.restart_pending_peak(pipe)
@@ -299,7 +294,6 @@ def _plan(
     )
 
 
-# Measured on a T4 simulated as the 8 GB card (7,782 MiB total): floor and available MiB at 1280x704x121.
 _FLOOR, _AVAIL_8G, _AVAIL_16G = 3_792, 7_445, 14_711
 
 
@@ -343,7 +337,6 @@ def test_16gb_card_keeps_the_pair(monkeypatch):
 
 
 def test_8gb_card_keeps_the_pair_where_it_fits(monkeypatch):
-    """Fits the card, so it keeps the pair as before (bit-identical clips)."""
     state = _state()
     _with_router(monkeypatch, state)
     plan = _plan(state, floor = _FLOOR, available = _AVAIL_8G, width = 832, height = 480, frames = 49)

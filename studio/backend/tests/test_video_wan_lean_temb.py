@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The lean Wan block for per-token modulation and the token-bounded self-check, for the 8 GB fp16 OOM."""
-
 from __future__ import annotations
-
 
 import pytest
 
@@ -81,7 +78,6 @@ def test_lean_block_is_bit_identical_to_stock(dtype, cross_attn_norm, batch, tab
         with torch.no_grad():
             want = WanTransformerBlock.forward(blk, x, enc, temb, rot)
     except RuntimeError as exc:
-        # older CPU torch builds lack some half-precision kernels; the stock reference is what fails, not the lean path
         pytest.skip(reason = f"stock block does not run in {dtype} on this CPU build: {exc}")
     with torch.no_grad():
         got = wf._lean_block(blk, x, enc, temb, rot)

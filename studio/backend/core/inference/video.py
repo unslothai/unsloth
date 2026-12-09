@@ -6939,7 +6939,6 @@ def wan_ti2v_denoise_mib(
     branches: str = "plain",
     compute_bytes: int = 2,
 ) -> int:
-    """Denoise MiB above the floor. "plain" holds one guidance branch per call; "paired" and "doubled" hold two."""
     import math
 
     held = 1 if branches == "plain" else 2
@@ -7003,7 +7002,7 @@ def _wan_ti2v_request_plan(
             "guided_mib": guided_mib,
             "plain_mib": plain_mib,
         }
-    except Exception:  # noqa: BLE001 -- unpriced: the base overhead stands, CFG as armed
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -18243,7 +18242,6 @@ class VideoBackend:
                         state.pipe,
                         floor_mib = request_floor_mib,
                         available_mib = int(available_bytes // (1024 * 1024)),
-                        # never under the base overhead: a request that fit before keeps the depth it had
                         denoise_mib = request_denoise_mib
                         if wan_plan is None
                         else max(DEFAULT_BASE_OVERHEAD_MIB, wan_plan["denoise_mib"]),

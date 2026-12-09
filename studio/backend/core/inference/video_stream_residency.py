@@ -7,7 +7,7 @@ UNSLOTH_VIDEO_DIT_RESIDENT_BLOCKS=0 (top group only), UNSLOTH_VIDEO_DIT_RESIDENT
 (estimate only), UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY=0 (stored peaks widen a process's first render too),
 UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY=0 (an out-of-memory render with groups resident fails as is),
 UNSLOTH_VIDEO_DIT_DECODE_LEND=0 (the denoise keeps only what also fits beside the VAE decode). Low VRAM stays
-streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1. UNSLOTH_VIDEO_OOM_LEAN_RETRY=0 (no lean OOM retry)."""
+streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def lean_retry_enabled() -> bool:
     return not _off(VIDEO_OOM_LEAN_RETRY_ENV)
 
 
-# Measured on Wan2.2-TI2V-5B only; other streamed families keep their own out-of-memory handling.
+# Wan family only (measured on Wan2.2-TI2V-5B); other streamed families keep their own out-of-memory handling.
 LEAN_RETRY_FAMILY_PREFIXES = ("wan",)
 
 
@@ -987,8 +987,7 @@ def stream_after_oom(pipe: Any, *, logger: Any = None) -> bool:
 
 
 def restart_pending_peak(pipe: Any) -> None:
-    """Re-baseline each streamed denoiser's pending peak for a retried render: call once the failed attempt's
-    traceback is dropped and collected, so the retry's own peak is what ``record_request_peak`` stores. Never raises."""
+    """Re-baseline pending peaks for a retry, after the failed traceback is dropped and collected. Never raises."""
     try:
         import torch
         for name in _DENOISER_ATTRS:
@@ -1000,7 +999,7 @@ def restart_pending_peak(pipe: Any) -> None:
                 work, _start, dev = pending
                 torch.cuda.reset_peak_memory_stats(dev)
                 module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
-    except Exception:  # noqa: BLE001 -- an unmeasured retry keeps the old baseline
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -1010,9 +1009,7 @@ def lean_retry_after_oom(
     steps_started: int,
     logger: Any = None,
 ) -> bool:
-    """Retry once after an OOM before the first denoise step finished, with streamed denoisers one group ahead (and
-    the CFG branches one call each for the retried render). True = retry; False when off, a step finished, or every
-    prefetcher is already one group ahead. The CFG hold alone never justifies a retry: the router runs step 1 plain."""
+    """Retry once after an OOM before the first step; the CFG hold alone never justifies it: step 1 runs plain."""
     if not lean_retry_enabled() or int(steps_started or 0) > 0 or pipe is None:
         return False
     try:

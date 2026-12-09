@@ -4,10 +4,7 @@
 """Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
 pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
 (T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
-(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only).
-
-A per-token modulation (Wan2.2-TI2V) on the stock path runs lean (``_lean_block``): one float32 modulation row at a
-time, as the full [B, L, 6, D] sum OOMed 8 GB cards at 1280x704x121. UNSLOTH_DIFFUSION_WAN_LEAN_TEMB=0 keeps stock."""
+(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only)."""
 
 from __future__ import annotations
 
@@ -44,7 +41,6 @@ _VERIFY_OOM: set = set()
 _VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
-# lean stock-path calls (a subset of "stock")
 _LEAN_COUNTS = {"lean": 0}
 
 
@@ -574,14 +570,12 @@ def _lean_ok(block: Any, temb: Any) -> bool:
 
 
 def _modulation(table: Any, temb: Any, k: int) -> Any:
-    """Row ``k`` of the stock modulation sum, built alone: the same float32 add per element, so bit-identical."""
     return table[:, k].unsqueeze(1) + temb[:, :, k].float()
 
 
 def _lean_block(
     block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
 ) -> Any:
-    """The fingerprinted ``WanTransformerBlock.forward``, op for op, one float32 modulation row at a time."""
     _LEAN_COUNTS["lean"] += 1
     table = block.scale_shift_table
     x = hidden_states

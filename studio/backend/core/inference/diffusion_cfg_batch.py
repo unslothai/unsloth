@@ -1648,7 +1648,6 @@ def hold_plain_for_render(
     reason: str,
     logger: Any = None,
 ) -> bool:
-    """Guidance branches one call each on every armed router until ``end_render``; True if any was newly held."""
     router = router_for(pipe)
     if router is None:
         return False
@@ -1657,7 +1656,6 @@ def hold_plain_for_render(
     for r in routers:
         if r.disabled is None and r.request_plain is None:
             r.request_plain = reason
-            # a held router never reaches _new_step again this render: drop a failed attempt's step tensors now
             r._reset_step()
             r.prev_latent = None
             r.template = None
