@@ -3725,7 +3725,9 @@ def test_a_run_in_a_chat_samples_with_what_chat_remembers_for_the_model(monkeypa
     assert payload.messages[0].content.startswith("Be brief.\n\n")
 
 
-def test_a_run_in_a_chat_samples_with_the_shared_settings_when_not_remembered_per_model(monkeypatch):
+def test_a_run_in_a_chat_samples_with_the_shared_settings_when_not_remembered_per_model(
+    monkeypatch,
+):
     _chat_snapshot({})
     studio_db.upsert_chat_settings_merge(
         {"rememberParamsPerModel": False, "inferenceParams": {"temperature": 0.2, "topK": 5.0}}
