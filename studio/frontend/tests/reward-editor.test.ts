@@ -176,3 +176,12 @@ test("a dirty draft hides the editor's corner close button, like the Escape and 
   assert.match(dialog, /showCloseButton=\{!dirty\}/);
   assert.match(dialog, /onEscapeKeyDown=\{guard\}/);
 });
+
+test("a preview result is only returned for the inputs it was scored with", () => {
+  const hook = readFileSync(
+    new URL("../src/features/training/hooks/use-reward-preview.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(hook, /setState\(\{ key, result, error: null \}\)/);
+  assert.match(hook, /empty \|\| state\.key !== key/);
+});

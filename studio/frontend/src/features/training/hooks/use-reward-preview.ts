@@ -25,9 +25,10 @@ export function useRewardPreview(
 ): { result: RewardPreviewResponse | null; error: string | null } {
   const key = JSON.stringify([request, completion, revision]);
   const [state, setState] = useState<{
+    key: string;
     result: RewardPreviewResponse | null;
     error: string | null;
-  }>({ result: null, error: null });
+  }>({ key: "", result: null, error: null });
   const empty = request.rewards.length === 0;
 
   useEffect(() => {
@@ -45,10 +46,11 @@ export function useRewardPreview(
           request.mapping ?? null,
           true,
         );
-        if (!cancelled) setState({ result, error: null });
+        if (!cancelled) setState({ key, result, error: null });
       } catch (err) {
         if (!cancelled) {
           setState({
+            key,
             result: null,
             error: err instanceof Error ? err.message : String(err),
           });
@@ -63,5 +65,8 @@ export function useRewardPreview(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  return empty ? { result: null, error: null } : state;
+  // A result for earlier inputs is not shown as the score of the current ones.
+  return empty || state.key !== key
+    ? { result: null, error: null }
+    : { result: state.result, error: state.error };
 }
