@@ -115,7 +115,8 @@ _QUERY_CREDENTIAL = re.compile(
     |(?<!(?<![a-z])pre[\s_-])(?<!(?<![a-z])post[\s_-])(?<!(?<![a-z])non[\s_-])
     (?<!(?<![a-z])prior[\s_-])authorization
     |(?<!(?<![A-Za-z0-9])design[\s_-])(?<!(?<![A-Za-z0-9])cancellation[\s_-])
-    (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])token)\s*[:=]\s*
+    (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])
+    (?<!(?<![A-Za-z0-9])(?:image|audio|video)[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
 )
 _QUERY_NAMED_ASSIGNMENT = re.compile(
@@ -148,6 +149,9 @@ _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
     "septoken",
     "clstoken",
     "masktoken",
+    "imagetoken",
+    "audiotoken",
+    "videotoken",
 )
 # Bearer tokens carry no key=value label; short words and prose ("bearer authentication") are kept.
 _QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,}\S*)")
@@ -186,7 +190,7 @@ _CURL_USER = re.compile(
 _SUBSCRIPT_LABEL = re.compile(r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))""")
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
-    r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"(?:proxy-|x-)?authorization\\?"[^{}]*\}'
+    r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"[\w-]*authorization\\?"[^{}]*\}'
 )
 _HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"([^"\\]*)')
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
