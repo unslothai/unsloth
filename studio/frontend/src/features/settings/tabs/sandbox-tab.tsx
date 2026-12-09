@@ -14,12 +14,12 @@ import {
   type SandboxSetupJob,
   type SandboxSetupOperation,
   forgetSandboxCapability,
+  loadSandboxLevel,
   loadSandboxSetup,
   pickSandboxLevel,
   SANDBOX_DOCS_URL,
   sandboxSwitchState,
   startSandboxSetup,
-  useActivePermissionMode,
   useChatRuntimeStore,
   usePermissionModeChoice,
   useSandboxCapability,
@@ -32,7 +32,15 @@ import { ShieldIcon } from "@/lib/shield-cog-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import {
   type HostPrepJob,
@@ -397,20 +405,29 @@ function PermissionsSection() {
           />
         </SettingsRow>
       ))}
-      <FullAccessConfirmDialog open={choice.confirmOpen} onOpenChange={choice.setConfirmOpen} />
+      <FullAccessConfirmDialog
+        open={choice.confirmOpen}
+        onOpenChange={choice.setConfirmOpen}
+        onConfirm={choice.confirmFullAccess}
+      />
     </SettingsSection>
   );
 }
 
 function SandboxLevelSection() {
   const t = useT();
-  const activePermission = useActivePermissionMode();
-  const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
-  const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
+  const defaultPermission = usePermissionModeChoice().permissionMode;
+  // The installation default, not the open chat's own level.
+  const sandboxLevel = useSyncExternalStore(
+    useChatRuntimeStore.subscribe,
+    loadSandboxLevel,
+    loadSandboxLevel,
+  );
+  const setSandboxLevel = useChatRuntimeStore((s) => s.setDefaultSandboxLevel);
   const capability = useSandboxCapability(sandboxLevel === "high");
   const { checked, disabled } = sandboxSwitchState(
     sandboxLevel,
-    activePermission.value,
+    defaultPermission,
     capability,
   );
   const [setupOpen, setSetupOpen] = useState(false);
@@ -470,7 +487,11 @@ function SandboxLevelSection() {
         </div>
       </SettingsRow>
       {/* Its own instance: the chat-page root dialog is not mounted on every page. */}
-      <SandboxSetupDialog open={setupOpen} onOpenChange={setSetupOpen} />
+      <SandboxSetupDialog
+        open={setupOpen}
+        onOpenChange={setSetupOpen}
+        onSelectLevel={setSandboxLevel}
+      />
     </SettingsSection>
   );
 }

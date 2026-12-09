@@ -101,13 +101,67 @@ test("authentication changes and a reload discard ephemeral chat grants", async 
   assert.notEqual(reload.state().permissionMode, "full");
 });
 
-test("the existing dropdown Full access remains session-wide", async () => {
-  const { state } = await boot("chat-full-global-dropdown");
-  state().setPermissionMode("full");
+test("menu Full access is scoped per chat and preserves its underlying permission mode", async () => {
+  const { state } = await boot("chat-full-per-chat-menu");
   state().setActiveThreadId("chat-a");
-  state().setActiveThreadId("chat-b");
+  state().applyThreadScopedSettings("chat-a", { permissionMode: "ask" });
+  const before = new Map(browser.store);
+  state().setPermissionMode("full");
   assert.equal(state().permissionMode, "full");
+  assert.equal(state().bypassPermissions, true);
+  assert.equal(state().confirmToolCalls, false);
+  assert.equal(state().chatFullAccessPreviousMode, "ask");
+  assert.deepEqual(browser.store, before);
+
+  state().setActiveThreadId("chat-b");
+  state().applyThreadScopedSettings("chat-b", { permissionMode: "off" });
+  assert.equal(state().permissionMode, "off");
+  assert.equal(state().bypassPermissions, false);
   assert.equal(state().chatFullAccessPreviousMode, null);
+
+  state().setActiveThreadId("chat-a");
+  state().applyThreadScopedSettings("chat-a", { permissionMode: "ask", fullAccess: true });
+  assert.equal(state().permissionMode, "full");
+  assert.equal(state().chatFullAccessPreviousMode, "ask");
+});
+
+test("menu Full access on an unsent new chat stays draft-local and does not leak on navigation", async () => {
+  const { state } = await boot("chat-full-unsent-draft");
+  state().setActiveThreadId(null);
+  state().setPermissionMode("ask");
+  const before = new Map(browser.store);
+
+  state().setPermissionMode("full");
+  assert.equal(state().permissionMode, "full");
+  assert.equal(state().chatFullAccessPreviousMode, "ask");
+  assert.deepEqual(browser.store, before, "must never write installation-wide Full access");
+
+  // Navigating away to a saved chat revokes the unsent draft's Full access.
+  state().setActiveThreadId("chat-b");
+  assert.equal(state().permissionMode, "ask");
+  assert.equal(state().bypassPermissions, false);
+
+  // Returning to New Chat later does not revive the abandoned draft's Full access.
+  state().setActiveThreadId(null);
+  assert.equal(state().permissionMode, "ask");
+  assert.equal(state().bypassPermissions, false);
+});
+
+test("menu Full access on an unsent new chat promotes onto the created thread on first send", async () => {
+  const { state } = await boot("chat-full-unsent-promote");
+  state().setActiveThreadId(null);
+  state().setPermissionMode("ask");
+  state().setPermissionMode("full");
+
+  state().adoptDefaultThreadRun("new-thread-1");
+  state().setActiveThreadId("new-thread-1");
+  assert.equal(state().permissionMode, "full");
+  assert.equal(state().chatFullAccessPreviousMode, "ask");
+
+  state().setActiveThreadId("other-chat");
+  assert.equal(state().permissionMode, "ask");
+  state().setActiveThreadId("new-thread-1");
+  assert.equal(state().permissionMode, "full");
 });
 
 

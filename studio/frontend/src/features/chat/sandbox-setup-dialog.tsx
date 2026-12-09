@@ -35,7 +35,7 @@ import {
   startSandboxSetup,
 } from "./api/sandbox-capability";
 import { SANDBOX_SETUP_POLL_MS, sandboxSetupView } from "./sandbox-setup-state";
-import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { type SandboxLevel, useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 /** Mounted at the chat-page root so it outlives the menu that opened it. */
 export const useSandboxSetupDialogStore = create<{
@@ -53,25 +53,33 @@ const NOTE_CLASS = "text-xs leading-relaxed";
 export function SandboxSetupDialog({
   open,
   onOpenChange,
+  onSelectLevel,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Settings passes the installation default's setter; the composer keeps the open chat's. */
+  onSelectLevel?: (level: SandboxLevel) => void;
 }) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       {/* Mounted per opening, so every opening starts from a fresh check. */}
-      {open ? <SandboxSetupContent onOpenChange={onOpenChange} /> : null}
+      {open ? (
+        <SandboxSetupContent onOpenChange={onOpenChange} onSelectLevel={onSelectLevel} />
+      ) : null}
     </AlertDialog>
   );
 }
 
 function SandboxSetupContent({
   onOpenChange,
+  onSelectLevel,
 }: {
   onOpenChange: (open: boolean) => void;
+  onSelectLevel?: (level: SandboxLevel) => void;
 }) {
   const t = useT();
-  const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
+  const setChatSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
+  const setSandboxLevel = onSelectLevel ?? setChatSandboxLevel;
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
   const [capability, setCapability] = useState<SandboxCapability | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);

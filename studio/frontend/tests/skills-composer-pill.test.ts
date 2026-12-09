@@ -46,7 +46,7 @@ test("Skills switched off sends no skill tools, and ticking a skill switches it 
   const ADAPTER = await read("../src/features/chat/api/chat-adapter.ts");
   const API = await read("../src/features/chat/api/skills-api.ts");
   assert.match(ADAPTER, /useSkillsSwitchStore\.getState\(\)\.on === false \? \[\] : getSkillsSnapshot\(\)\.skills/);
-  assert.match(API, /if \(updated\.enabled\) \{\s*useSkillsSwitchStore\.getState\(\)\.setOn\(true\);/);
+  assert.match(API, /if \(updated\.enabled\) \{\s*setSwitchFromInstallationEdit\(true\);/);
 });
 
 test("an unset switch is pinned before a change can untick, delete or bulk-disable the last skill", async () => {

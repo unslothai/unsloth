@@ -136,7 +136,9 @@ test("an edit whose chat was never read is sent as a merge, not a replacement", 
   const merge = slice(store, "async function mergeThreadScopedSettingsIntoRow", "\n}");
   assert.match(merge, /stageThreadFields\(threadId, changes\)/);
   assert.match(merge, /settingsPatch: threadFieldsPayload\(sending\),/);
-  assert.doesNotMatch(merge, /settingsDefaults:/);
+  // Only caller-given defaults, which the server applies under stored keys, never over them.
+  assert.match(merge, /\.\.\.\(defaults \? \{ settingsDefaults: defaults \} : \{\}\)/);
+  assert.doesNotMatch(merge, /settingsDefaults: (?!defaults)/);
 });
 
 test("hydration does not overwrite a field whose edit is still held", () => {

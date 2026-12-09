@@ -206,17 +206,25 @@ test("reconciliation advances the queue epoch only when effort changes", async (
   assert.equal(store.getState().queuedSettingsEpoch, initial + 2);
 });
 
-test("an incoming thread keeps its own effort beneath an existing pin", async () => {
+// Updated for #21283: a saved thread's own reasoningEffort now outranks a per-model localStorage
+// pin on switch, without modifying the stored pin; switching back to New chat restores the pin.
+test("an incoming thread's saved effort wins over an existing model pin without clearing it", async () => {
   const runtime = await boot("switch-thread");
   const store = runtime.useChatRuntimeStore;
   remotePin(runtime, "high");
   store.getState().setActiveThreadId("other-thread");
   store.getState().applyThreadScopedSettings("other-thread", { reasoningEffort: "low" });
+  assert.equal(store.getState().reasoningEffort, "low");
+  assert.equal(pinnedReasoningEffort(MODEL, CAPS.reasoningEffortLevels), "high");
+  store.getState().setActiveThreadId(null);
+  store.getState().applyThreadScopedSettings(null, null);
   assert.equal(store.getState().reasoningEffort, "high");
   remotePin(runtime, null);
-  assert.equal(store.getState().reasoningEffort, "low");
+  assert.equal(store.getState().reasoningEffort, "medium");
 });
 
+// Updated for #21283: once pairing finishes with the thread's held edit ("low"), the thread owns
+// its reasoningEffort and beats the per-model pin; leaving back to New chat restores the pin.
 test("held effort edits survive a pin arriving before pairing completes", async (t) => {
   const runtime = await boot("held-edit", false);
   const store = runtime.useChatRuntimeStore;
@@ -227,9 +235,10 @@ test("held effort edits survive a pin arriving before pairing completes", async 
   t.mock.timers.tick(400);
   await runtime.awaitStartedThreadScopedSettingsWrites();
   assert.equal(threadRows.rows.get(THREAD)?.reasoningEffort, "low");
-  assert.equal(store.getState().reasoningEffort, "high");
+  assert.equal(store.getState().reasoningEffort, "low");
   store.getState().setActiveThreadId(null);
   store.getState().applyThreadScopedSettings(null, null);
+  assert.equal(store.getState().reasoningEffort, "high");
   remotePin(runtime, null);
   assert.equal(store.getState().reasoningEffort, "medium");
 });
@@ -525,4 +534,118 @@ test("deleting the selected connection preserves another chat's tool run", async
   assert.equal(after.toolLiveOutput[tool], "in progress");
   assert.equal(after.toolFullOutput["earlier-call"], "completed output");
   assert.equal(after.liveGenerationByThreadId[otherChat]?.compacting, true);
+});
+
+test("switching between chats isolates reasoningEnabled, reasoningEffort, preserveThinking, and fastMode across reload", async (t) => {
+  const chatA = "chat-a";
+  const chatB = "chat-b";
+  const legacyChat = "chat-legacy";
+  const runtime = await boot("per-chat-reasoning-fastmode", null);
+  const store = runtime.useChatRuntimeStore;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  store.setState({ preserveThinking: false, reasoningEnabled: true, reasoningEffort: "medium" });
+  store.getState().setParams({ ...store.getState().params, fastMode: false }, { persist: false });
+
+  threadRows.rows.set(chatA, {});
+  threadRows.rows.set(chatB, {});
+  threadRows.rows.set(legacyChat, { toolsEnabled: true });
+
+  // Chat A: thinking off, low effort, preserveThinking true, fastMode true
+  store.getState().setActiveThreadId(chatA);
+  store.getState().applyThreadScopedSettings(chatA, {});
+  store.getState().setReasoningEnabled(false);
+  store.getState().setReasoningEffort("low");
+  store.getState().setPreserveThinking(true);
+  store.getState().setParams({ ...store.getState().params, fastMode: true });
+  t.mock.timers.tick(400);
+  await runtime.awaitStartedThreadScopedSettingsWrites();
+
+  // Chat B: thinking on, high effort, preserveThinking false, fastMode false
+  store.getState().setActiveThreadId(chatB);
+  store.getState().applyThreadScopedSettings(chatB, {});
+  store.getState().setReasoningEnabled(true);
+  store.getState().setReasoningEffort("high");
+  store.getState().setPreserveThinking(false);
+  store.getState().setParams({ ...store.getState().params, fastMode: false });
+  t.mock.timers.tick(400);
+  await runtime.awaitStartedThreadScopedSettingsWrites();
+
+  // Switching back to Chat A restores Chat A without leaking Chat B or overwriting global defaults.
+  store.getState().setActiveThreadId(chatA);
+  store.getState().applyThreadScopedSettings(chatA, threadRows.rows.get(chatA) ?? null);
+  assert.equal(store.getState().reasoningEnabled, false);
+  assert.equal(store.getState().reasoningEffort, "low");
+  assert.equal(store.getState().preserveThinking, true);
+  assert.equal(store.getState().params.fastMode, true);
+  assert.equal(settingsHttp.puts.some((patch) => "preserveThinking" in patch), false);
+
+  // Legacy thread without preserveThinking / fastMode / reasoningEffort falls back to global defaults.
+  store.getState().setActiveThreadId(legacyChat);
+  store.getState().applyThreadScopedSettings(legacyChat, threadRows.rows.get(legacyChat) ?? null);
+  assert.equal(store.getState().reasoningEnabled, true);
+  assert.equal(store.getState().reasoningEffort, "medium");
+  assert.equal(store.getState().preserveThinking, false);
+  assert.equal(store.getState().params.fastMode, false);
+
+  // Simulated reload: fresh runtime instance hydrates global defaults and restores Chat A from saved row.
+  await runtime.flushPendingChatSettings();
+  await runtime.awaitStartedThreadScopedSettingsWrites();
+  const savedRows = new Map(threadRows.rows);
+  const reloaded = await import(`${runtimeUrl}?scenario=per-chat-reasoning-reload`) as RuntimeModule;
+  previousRuntime = reloaded;
+  threadRows.rows.clear();
+  for (const [id, row] of savedRows) threadRows.rows.set(id, { ...row });
+  settingsHttp.settings = {
+    rememberParamsPerModel: false,
+    reasoningEffort: "medium",
+    reasoningEnabled: true,
+    preserveThinking: false,
+    inferenceParams: { fastMode: false },
+  };
+  await reloaded.useChatRuntimeStore.getState().hydratePersistedSettings();
+  reloaded.useChatRuntimeStore.getState().setCheckpoint(MODEL, null);
+  reloaded.useChatRuntimeStore.setState({ ...CAPS });
+  reloaded.useChatRuntimeStore.getState().setActiveThreadId(chatA);
+  reloaded.useChatRuntimeStore.getState().applyThreadScopedSettings(chatA, threadRows.rows.get(chatA) ?? null);
+  assert.equal(reloaded.useChatRuntimeStore.getState().reasoningEnabled, false);
+  assert.equal(reloaded.useChatRuntimeStore.getState().reasoningEffort, "low");
+  assert.equal(reloaded.useChatRuntimeStore.getState().preserveThinking, true);
+  assert.equal(reloaded.useChatRuntimeStore.getState().params.fastMode, true);
+});
+
+test("saved thread reasoningEffort clamps unsupported levels and beats per-model effort and thinking pins without overwriting them", async () => {
+  const runtime = await boot("thread-beats-pins");
+  const store = runtime.useChatRuntimeStore;
+
+  // Persist both a per-model effort pin ("high") and a per-model thinking pin (false).
+  createModelReasoningEffortStore(storage).getState().setModelReasoningEffort(MODEL, "high");
+  useModelReasoningEffortStore.getState().syncFromStorage();
+  persistReasoningEnabled(MODEL, false);
+
+  // Saved thread with explicit reasoningEnabled: true and reasoningEffort: "xhigh" (clamped to "high" on ["low","medium","high"], or explicit "low" below).
+  store.getState().setActiveThreadId("saved-low");
+  store.getState().applyThreadScopedSettings("saved-low", {
+    reasoningEnabled: true,
+    reasoningEffort: "low",
+  });
+  assert.equal(store.getState().reasoningEnabled, true);
+  assert.equal(store.getState().reasoningEffort, "low");
+  assert.equal(pinnedReasoningEffort(MODEL, CAPS.reasoningEffortLevels), "high");
+  assert.equal(pinnedReasoningEnabled(MODEL), false);
+
+  // Unsupported effort on the active model ("xhigh" when only low|medium|high are offered) clamps cleanly while keeping "xhigh" on record.
+  store.getState().setActiveThreadId("saved-xhigh");
+  store.getState().applyThreadScopedSettings("saved-xhigh", {
+    reasoningEffort: "xhigh",
+  });
+  assert.equal(store.getState().reasoningEffort, "high");
+  assert.equal(runtime.threadScopedOverride("reasoningEffort"), "xhigh");
+
+  // Legacy thread without saved reasoning settings still falls back to the model pins.
+  store.getState().setActiveThreadId("legacy-no-reasoning");
+  store.getState().applyThreadScopedSettings("legacy-no-reasoning", {
+    toolsEnabled: true,
+  });
+  assert.equal(store.getState().reasoningEnabled, false);
+  assert.equal(store.getState().reasoningEffort, "high");
 });

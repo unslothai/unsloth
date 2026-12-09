@@ -225,3 +225,230 @@ test("a grant arriving after switching away keeps the left chat's flushed edits"
   assert.equal(threadRows.rows.get(CHAT)?.temperature, 1.2);
   assert.equal(threadRows.rows.get(CHAT)?.fullAccess, true);
 });
+
+test("menu Full access on one chat stays off another, survives restart, and never writes global Full access", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "ask" });
+  threadRows.rows.set(OTHER, { permissionMode: "off" });
+  browser.store.set("unsloth_chat_permission_mode", "auto");
+  browser.store.delete("unsloth_chat_full_access_saved");
+
+  const state = await start("menu-full-access-saved");
+  open(state, CHAT);
+  state().setPermissionMode("full");
+  await settle();
+
+  assert.equal(state().permissionMode, "full");
+  assert.equal(state().chatFullAccessPreviousMode, "ask");
+  assert.equal(threadRows.rows.get(CHAT)?.fullAccess, true);
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "ask");
+  assert.equal(browser.store.get("unsloth_chat_full_access_saved"), undefined);
+
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "off");
+  assert.equal(state().bypassPermissions, false);
+
+  const restarted = await start("menu-full-access-restarted");
+  open(restarted, CHAT);
+  assert.equal(restarted().permissionMode, "full");
+  assert.equal(restarted().chatFullAccessPreviousMode, "ask");
+  assert.equal(restarted().bypassPermissions, true);
+
+  restarted().setPermissionMode("ask");
+  await settle();
+  assert.equal(threadRows.rows.get(CHAT)?.fullAccess, false);
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "ask");
+});
+
+test("menu Full access in an unsent draft promotes on first message and never leaks on switch", async () => {
+  threadRows.reset();
+  threadRows.rows.set(OTHER, { permissionMode: "off" });
+  browser.store.set("unsloth_chat_permission_mode", "ask");
+  browser.store.delete("unsloth_chat_full_access_saved");
+
+  const state = await start("draft-full-access-promote");
+  state().setPermissionMode("ask");
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().setPermissionMode("full");
+  await settle();
+
+  assert.equal(state().permissionMode, "full");
+  assert.equal(browser.store.get("unsloth_chat_full_access_saved"), undefined);
+
+  state().adoptDefaultThreadRun("created-draft-thread");
+  state().setActiveThreadId("created-draft-thread");
+  state().applyThreadScopedSettings(
+    "created-draft-thread",
+    sanitizeThreadScopedSettings(threadRows.rows.get("created-draft-thread") ?? {}),
+  );
+  await settle();
+
+  assert.equal(threadRows.rows.get("created-draft-thread")?.fullAccess, true);
+  assert.equal(threadRows.rows.get("created-draft-thread")?.permissionMode, "ask");
+
+  // Leaving a separate unsent Full access draft must not leak into OTHER or a subsequent new chat.
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().setPermissionMode("full");
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "off");
+  assert.equal(state().bypassPermissions, false);
+  assert.equal(threadRows.rows.get(OTHER)?.fullAccess, undefined);
+
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().permissionMode, "ask");
+});
+
+test("sandboxLevel persists per chat, survives switch and reload, and falls back on legacy threads", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "ask", sandboxLevel: "high" });
+  threadRows.rows.set(OTHER, { permissionMode: "ask", sandboxLevel: "high" });
+  threadRows.rows.set("legacy-chat", { permissionMode: "ask" });
+  browser.store.set("unsloth_chat_sandbox_level", "high");
+
+  const state = await start("per-chat-sandbox-level");
+  open(state, CHAT);
+  state().setSandboxLevel("low");
+  await settle();
+
+  assert.equal(threadRows.rows.get(CHAT)?.sandboxLevel, "low");
+  assert.equal(browser.store.get("unsloth_chat_sandbox_level"), "high");
+
+  open(state, OTHER);
+  assert.equal(state().sandboxLevel, "high");
+
+  open(state, "legacy-chat");
+  assert.equal(state().sandboxLevel, "high");
+
+  // New unsent chats initialize from the installation-wide default.
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().sandboxLevel, "high");
+
+  const restarted = await start("per-chat-sandbox-level-restart");
+  open(restarted, CHAT);
+  assert.equal(restarted().sandboxLevel, "low");
+  open(restarted, "legacy-chat");
+  assert.equal(restarted().sandboxLevel, "high");
+});
+
+test("multi-account installs refuse and revoke menu-granted fullAccess back to the preserved mode", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off", fullAccess: true });
+  try {
+    setLoginMode("multi");
+    const state = await start("menu-grant-multi-revoke");
+    open(state, CHAT);
+    assert.equal(state().permissionMode, "off");
+    assert.equal(state().bypassPermissions, false);
+    await settle();
+    assert.equal(threadRows.rows.get(CHAT)?.fullAccess, false);
+  } finally {
+    setLoginMode("single", true);
+  }
+});
+
+test("multi-account installs refuse menu setPermissionMode('full') in memory on saved threads and drafts", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "ask" });
+  browser.store.set("unsloth_chat_permission_mode", "ask");
+  try {
+    setLoginMode("multi");
+    const state = await start("menu-grant-multi-in-memory-refusal");
+    open(state, CHAT);
+    state().setPermissionMode("full");
+    assert.equal(state().permissionMode, "ask");
+    assert.equal(state().bypassPermissions, false);
+    assert.equal(state().chatFullAccessDraft, false);
+    await settle();
+    assert.equal(threadRows.rows.get(CHAT)?.fullAccess, undefined);
+
+    state().setActiveThreadId(null);
+    state().applyThreadScopedSettings(null, null);
+    state().setPermissionMode("ask");
+    state().setPermissionMode("full");
+    assert.equal(state().permissionMode, "ask");
+    assert.equal(state().bypassPermissions, false);
+    assert.equal(state().chatFullAccessDraft, false);
+  } finally {
+    setLoginMode("single", true);
+  }
+});
+
+test("a chat saved without Full access stays out of an installation-wide Full access, and others keep it", async () => {
+  threadRows.reset();
+  threadRows.rows.set(OTHER, { permissionMode: "ask", fullAccess: false });
+  threadRows.rows.set(CHAT, { permissionMode: "auto" });
+  const state = await start("install-full-opt-out");
+  state().setDefaultPermissionMode("full");
+  await settle();
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "full");
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "ask");
+  assert.equal(state().bypassPermissions, false);
+  assert.equal(state().confirmToolCalls, true);
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "full", "the installation default applies again");
+  assert.equal(state().bypassPermissions, true);
+
+  open(state, OTHER);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().permissionMode, "full", "New chat gets the installation default back too");
+
+  const restarted = await start("install-full-opt-out-restart");
+  open(restarted, OTHER);
+  assert.equal(restarted().permissionMode, "ask", "after a restart too");
+  assert.equal(restarted().bypassPermissions, false);
+});
+
+test("Full access picked before a chat's row is read keeps that row's own level", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  threadRows.rows.set(OTHER, {});
+  const state = await start("pairing-grant");
+  state().setActiveThreadId(CHAT);
+  state.module.beginThreadScopedPairing(CHAT);
+  state().setPermissionMode("full");
+  state().setActiveThreadId(OTHER);
+  state.module.beginThreadScopedPairing(OTHER);
+  state().setPermissionMode("full");
+  await settle();
+  assert.equal(threadRows.rows.get(CHAT)?.fullAccess, true);
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "off");
+  assert.equal(threadRows.rows.get(OTHER)?.permissionMode, "auto", "a row without one records the level underneath");
+});
+
+test("Full access on an unsent New Chat does not erase the default level other chats fall back to", async () => {
+  threadRows.reset();
+  threadRows.rows.set(OTHER, { permissionMode: "off" });
+  const state = await start("draft-full-defaults");
+  state().setActiveThreadId(null);
+  state().setPermissionMode("full");
+  assert.equal(state().permissionMode, "full");
+  // The draft's first send creates its chat while Full access is still showing.
+  state().adoptDefaultThreadRun("created-from-draft");
+  state().setActiveThreadId("created-from-draft");
+  state().applyThreadScopedSettings("created-from-draft", null);
+  await settle();
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "off");
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().permissionMode, "auto", "New Chat is back on the installation's level");
+});
+
+test("a chat that left installation-wide Full access without a saved level stays out of it", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { toolsEnabled: true, fullAccess: false });
+  const state = await start("opted-out-no-level");
+  state().setDefaultPermissionMode("full");
+  assert.equal(state().permissionMode, "full");
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "auto");
+  assert.equal(state().bypassPermissions, false);
+  state().setDefaultPermissionMode("auto");
+});

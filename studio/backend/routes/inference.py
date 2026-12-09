@@ -6271,7 +6271,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, request_skill_policy
+
+    policy = request_skill_policy()
+    if policy is not None:
+        skills_enabled, skill_overrides = policy
+        if skills_enabled is False:
+            return []
+        if skill_overrides:
+            try:
+                return enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                return []
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
@@ -6285,6 +6297,73 @@ def _enabled_agent_skills() -> list[dict]:
             current = []
         _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
         return current
+
+
+async def _scoped_skill_iterator(
+    inner, skills_enabled: Optional[bool], skill_overrides: Optional[dict[str, bool]]
+):
+    from core.inference.skills import request_skills_scope
+
+    # Scope each await step individually so yield never suspends with _REQUEST_SKILL_POLICY active.
+    iterator = inner.__aiter__() if hasattr(inner, "__aiter__") else inner
+    pending_exc: Optional[BaseException] = None
+    try:
+        while True:
+            with request_skills_scope(skills_enabled, skill_overrides):
+                try:
+                    if pending_exc is not None:
+                        athrow = getattr(iterator, "athrow", None)
+                        exc = pending_exc
+                        pending_exc = None
+                        if callable(athrow):
+                            chunk = await athrow(exc)
+                        else:
+                            raise exc
+                    else:
+                        chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+            try:
+                yield chunk
+            except GeneratorExit:
+                return
+            except BaseException as exc:
+                pending_exc = exc
+    finally:
+        aclose = getattr(iterator, "aclose", None)
+        if callable(aclose):
+            with request_skills_scope(skills_enabled, skill_overrides):
+                await aclose()
+
+
+def _bind_response_skill_scope(response, payload):
+    if getattr(response, "_skill_scope_bound", False):
+        return response
+    skills_enabled = getattr(payload, "skills_enabled", None)
+    skill_overrides = getattr(payload, "skill_overrides", None)
+    if isinstance(response, StreamingResponse) and (
+        skills_enabled is not None or skill_overrides is not None
+    ):
+        response.body_iterator = _scoped_skill_iterator(
+            response.body_iterator,
+            skills_enabled,
+            skill_overrides,
+        )
+        response._skill_scope_bound = True
+    return response
+
+
+def _request_skill_scoped(fn):
+    """Bind the request's per-chat skill policy around a route, its streamed body included."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        from core.inference.skills import request_skills_scope
+        payload = kwargs["payload"] if "payload" in kwargs else args[0]
+        with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+            return _bind_response_skill_scope(await fn(*args, **kwargs), payload)
+
+    return wrapper
 
 
 def _skill_tool_tip(
@@ -35516,6 +35595,7 @@ async def openai_chat_completions(
     return response
 
 
+@_request_skill_scoped
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -48080,6 +48160,7 @@ def _count_chat_context_tokens(
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@_request_skill_scoped
 async def chat_count_tokens(
     payload: ChatCountTokensRequest,
     current_subject: str = Depends(get_current_subject),
@@ -48885,6 +48966,8 @@ async def _anthropic_messages_via_connection(
         "repetition_penalty": payload.repetition_penalty,
         "presence_penalty": payload.presence_penalty,
         "seed": payload.seed,
+        "skills_enabled": payload.skills_enabled,
+        "skill_overrides": payload.skill_overrides,
         "session_id": payload.session_id,
         "cancel_id": payload.cancel_id,
         "response_format": _anthropic_response_format(payload, require_llama_compatibility = False),
@@ -48926,6 +49009,7 @@ async def _anthropic_messages_via_connection(
 
 
 @router.post("/messages/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@_request_skill_scoped
 async def anthropic_count_tokens(
     payload: AnthropicMessagesRequest,
     request: Request,
@@ -49589,6 +49673,7 @@ async def _anthropic_in_process_messages(
 
 @router.post("/messages", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
+@_request_skill_scoped
 async def anthropic_messages(
     payload: AnthropicMessagesRequest,
     request: Request,

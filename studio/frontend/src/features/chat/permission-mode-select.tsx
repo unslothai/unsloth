@@ -415,7 +415,12 @@ export function usePermissionModeChoice() {
     loadDefaultPermissionMode,
     loadDefaultPermissionMode,
   );
-  const live = useChatRuntimeStore((s) => s.permissionMode);
+  // A chat's or draft's own Full access is not the installation's; an unsaved session-wide one is.
+  const live = useChatRuntimeStore((s) =>
+    s.permissionMode === "full" && (s.chatFullAccessPreviousMode !== null || s.chatFullAccessDraft)
+      ? saved
+      : s.permissionMode,
+  );
   const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
   const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -429,6 +434,7 @@ export function usePermissionModeChoice() {
       if (mode === "full") setConfirmOpen(true);
       else setPermissionMode(mode);
     },
+    confirmFullAccess: () => setPermissionMode("full"),
     confirmOpen,
     setConfirmOpen,
   };
@@ -524,9 +530,11 @@ export function FullAccessConfirmContent({
 export function FullAccessConfirmDialog({
   open,
   onOpenChange,
+  onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onConfirm?: () => void;
 }) {
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const { fullAccessAllowed } = useAccountPermissionMode();
@@ -536,7 +544,7 @@ export function FullAccessConfirmDialog({
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <FullAccessConfirmContent
         onConfirm={() => {
-          setPermissionMode("full");
+          (onConfirm ?? (() => setPermissionMode("full")))();
           onOpenChange(false);
         }}
         onClose={() => onOpenChange(false)}

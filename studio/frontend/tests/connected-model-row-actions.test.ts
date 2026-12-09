@@ -314,11 +314,11 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), /if \(!pinned && !pinHoldsLiveEffort\(\)\) return;/);
   assert.match(
     chatPage,
-    /current:\s*!pinnedEffort && pinHoldsLiveEffort\(\)\s*\? \(takeEffortDisplacedByPin\(\) \?\? store\.reasoningEffort\)\s*: store\.reasoningEffort,/,
+    /current:\s*adoptedEffort !== undefined\s*\? adoptedEffort\s*: !pinnedEffort && pinHoldsLiveEffort\(\)\s*\? \(takeEffortDisplacedByPin\(\) \?\? store\.reasoningEffort\)\s*: store\.reasoningEffort,/,
   );
   assert.match(
     chatPage,
-    /current:\s*!pinnedEffort && pinHoldsLiveEffort\(\)\s*\? \(takeEffortDisplacedByPin\(\) \?\? state\.reasoningEffort\)\s*: state\.reasoningEffort,/,
+    /current:\s*adoptedEffort !== undefined\s*\? adoptedEffort\s*: !pinnedEffort && pinHoldsLiveEffort\(\)\s*\? \(takeEffortDisplacedByPin\(\) \?\? state\.reasoningEffort\)\s*: state\.reasoningEffort,/,
   );
   assert.match(
     readSrc("features/chat/stores/chat-runtime-store.ts"),
@@ -336,11 +336,11 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   const statusApply = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
   assert.match(
     statusApply,
-    /const effortToClamp =\s*\(pinHoldsLiveEffort\(\) \? takeEffortDisplacedByPin\(\) : null\) \?\?\s*prevState\.reasoningEffort;/,
+    /const effortToClamp =\s*adoptedThreadEffort \?\?\s*\(pinHoldsLiveEffort\(\) \? takeEffortDisplacedByPin\(\) : null\) \?\?\s*prevState\.reasoningEffort;/,
   );
   assert.match(
     statusApply,
-    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel && !options\.adoptingExistingServerModel,\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*!options\.adoptingExistingServerModel &&\s*adoptedThreadEffort === undefined,\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   // parseInt stops at "e", so 1e5 read as 1.

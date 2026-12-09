@@ -174,7 +174,7 @@ test("a chat opened after Full access was picked still gets the code tools", asy
   (state().setActiveThreadId as (id: string) => void)("A");
   mod.beginThreadScopedPairing("A");
   (state().applyThreadScopedSettings as (id: string, s: null) => void)("A", null);
-  pick(state(), "full");
+  (state().setDefaultPermissionMode as (mode: string) => void)("full");
   assert.equal(on(), true);
 
   (state().setActiveThreadId as (id: string) => void)("B");
@@ -205,7 +205,7 @@ test("a Code click under Full access survives a chat switch too", async (t) => {
   (state().setActiveThreadId as (id: string) => void)("A");
   mod.beginThreadScopedPairing("A");
   (state().applyThreadScopedSettings as (id: string, s: null) => void)("A", null);
-  pick(state(), "full");
+  (state().setDefaultPermissionMode as (mode: string) => void)("full");
   clickCode(state(), false);
   assert.equal(on(), false);
 

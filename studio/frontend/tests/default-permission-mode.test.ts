@@ -113,7 +113,7 @@ test("Full access is kept for the next launch as a local flag over the mirrored 
   assert.equal(restarted().deepResearchEnabled, false);
 });
 
-test("Full access picked in the composer is also where the next launch starts", async () => {
+test("Full access picked in an unsent composer draft stays local and does not alter the next launch", async () => {
   threadRows.reset();
   browser.store.set(MODE_KEY, "auto");
   browser.store.delete(FULL_KEY);
@@ -122,8 +122,30 @@ test("Full access picked in the composer is also where the next launch starts", 
 
   state().setPermissionMode("full");
   await settle();
+  assert.equal(state().permissionMode, "full");
+  assert.equal(browser.store.get(FULL_KEY), undefined);
   const restarted = await load("composer-full-restart");
-  assert.equal(restarted().permissionMode, "full");
+  assert.equal(restarted().permissionMode, "auto");
+});
+
+test("Sandbox level picked in Settings updates the default for new chats and restarts", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { sandboxLevel: "high" });
+  browser.store.set("unsloth_chat_sandbox_level", "high");
+  const state = await load("settings-sandbox-level");
+  open(state, CHAT);
+  assert.equal(state().sandboxLevel, "high");
+
+  state().setDefaultSandboxLevel("low");
+  await settle();
+  assert.equal(state().sandboxLevel, "low");
+  assert.equal(threadRows.rows.get(CHAT)?.sandboxLevel, "low");
+  assert.equal(browser.store.get("unsloth_chat_sandbox_level"), "low");
+
+  open(state, null);
+  assert.equal(state().sandboxLevel, "low");
+  const restarted = await load("settings-sandbox-level-restart");
+  assert.equal(restarted().sandboxLevel, "low");
 });
 
 test("leaving Full access, by a pick or by Deep Research, starts the next launch on the level beneath", async () => {

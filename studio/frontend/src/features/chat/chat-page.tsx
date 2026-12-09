@@ -3442,11 +3442,28 @@ export function ChatPage({
   ]);
   // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
+  // Only a fresh pick takes model defaults; reloads and provider refreshes keep the chat's own values.
+  const pickedExternalCheckpointRef = useRef<{
+    checkpoint: string;
+    threadId: string | null;
+    applied: boolean;
+  } | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
+    // Held for every rerun of this pick (provider refresh, hydration); another chat or model ends it.
+    const pick = pickedExternalCheckpointRef.current;
+    const picked =
+      pick !== null &&
+      pick.checkpoint === inferenceCheckpoint &&
+      pick.threadId === useChatRuntimeStore.getState().activeThreadId;
+    if (pick !== null && !picked) pickedExternalCheckpointRef.current = null;
+    // After the pick's own run, a later rerun keeps what the user set since (Preserve thinking).
+    const pickRerun = picked && pick.applied;
+    if (picked) pick.applied = true;
+    const keepsChatValues = adopted || !picked;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -3463,18 +3480,24 @@ export function ChatPage({
     );
     const state = useChatRuntimeStore.getState();
     const effortLevels = reasoningCaps.reasoningEffortLevels;
+    const adoptedEffort = keepsChatValues
+      ? threadScopedOverride("reasoningEffort")
+      : undefined;
     // Resolve with the pin: without it a resync put the provider default over the pinned level.
-    const pinnedEffort = externalReasoningTakesEffort(reasoningCaps)
-      ? pinnedReasoningEffort(inferenceCheckpoint, effortLevels)
-      : null;
+    const pinnedEffort =
+      adoptedEffort === undefined && externalReasoningTakesEffort(reasoningCaps)
+        ? pinnedReasoningEffort(inferenceCheckpoint, effortLevels)
+        : null;
     const nextReasoningEffort = resolveExternalReasoningEffort({
       caps: reasoningCaps,
       providerType: provider?.providerType,
       apiType: provider?.apiType,
       current:
-        !pinnedEffort && pinHoldsLiveEffort()
-          ? (takeEffortDisplacedByPin() ?? state.reasoningEffort)
-          : state.reasoningEffort,
+        adoptedEffort !== undefined
+          ? adoptedEffort
+          : !pinnedEffort && pinHoldsLiveEffort()
+            ? (takeEffortDisplacedByPin() ?? state.reasoningEffort)
+            : state.reasoningEffort,
       pinned: pinnedEffort,
       restore: pinnedEffort === null,
     });
@@ -3557,6 +3580,11 @@ export function ChatPage({
         ? false
         : (storedToolsEnabled ?? searchOnByDefault)
       : false;
+    const adoptedPreserveThinking = keepsChatValues
+      ? threadScopedOverride("preserveThinking")
+      : pickRerun
+        ? state.preserveThinking
+        : undefined;
     useChatRuntimeStore.setState({
       supportsReasoning: reasoningCaps.supportsReasoning,
       reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
@@ -3572,9 +3600,11 @@ export function ChatPage({
           : true
         : adoptedThinking,
       supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
-      }),
+      preserveThinking:
+        adoptedPreserveThinking ??
+        resolvePreserveThinkingOnLoad({
+          supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
+        }),
       supportsTools: supportsStudioToolsHere,
       deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
         .deepResearchEnabled,
@@ -3645,8 +3675,15 @@ export function ChatPage({
   const activePinnedEffort = useModelReasoningEffortStore(
     (state) => state.effortByModel[inferenceCheckpoint],
   );
+  const appliedPinnedCheckpointRef = useRef(inferenceCheckpoint);
   const appliedPinnedEffort = useRef(activePinnedEffort);
   useEffect(() => {
+    // Switching checkpoints updates the store via checkpoint normalization, not cross-tab pin sync.
+    if (appliedPinnedCheckpointRef.current !== inferenceCheckpoint) {
+      appliedPinnedCheckpointRef.current = inferenceCheckpoint;
+      appliedPinnedEffort.current = activePinnedEffort;
+      return;
+    }
     if (appliedPinnedEffort.current === activePinnedEffort) return;
     appliedPinnedEffort.current = activePinnedEffort;
     const selection = parseExternalModelId(inferenceCheckpoint);
@@ -3700,13 +3737,15 @@ export function ChatPage({
     useChatRuntimeStore.setState(
       reasoningFieldsAfterCatalogRefresh(useChatRuntimeStore.getState(), caps),
     );
-    // After the levels: a pin applies only while the catalog calls it legal.
-    reconcilePinnedReasoningEffort({
-      checkpoint: inferenceCheckpoint,
-      caps,
-      providerType: provider?.providerType,
-      apiType: provider?.apiType,
-    });
+    // After the levels: a pin applies only when the chat has no effort of its own.
+    if (threadScopedOverride("reasoningEffort") === undefined) {
+      reconcilePinnedReasoningEffort({
+        checkpoint: inferenceCheckpoint,
+        caps,
+        providerType: provider?.providerType,
+        apiType: provider?.apiType,
+      });
+    }
   }, [modelCatalogChange, inferenceCheckpoint]);
   const canCompare = useMemo(() => {
     return Boolean(inferenceCheckpoint) && !isExternalModel;
@@ -4364,18 +4403,24 @@ export function ChatPage({
           },
         );
         const effortLevels = reasoningCaps.reasoningEffortLevels;
-        const pinnedEffort = externalReasoningTakesEffort(reasoningCaps)
-          ? pinnedReasoningEffort(value, effortLevels)
-          : null;
+        const adoptedEffort = meta?.adoptOnly
+          ? threadScopedOverride("reasoningEffort")
+          : undefined;
+        const pinnedEffort =
+          adoptedEffort === undefined && externalReasoningTakesEffort(reasoningCaps)
+            ? pinnedReasoningEffort(value, effortLevels)
+            : null;
         const nextReasoningEffort = resolveExternalReasoningEffort({
           caps: reasoningCaps,
           providerType: selectedProvider?.providerType,
           apiType: selectedProvider?.apiType,
           // An unpinned target resolves from the chat's own effort, not the outgoing model's pin.
           current:
-            !pinnedEffort && pinHoldsLiveEffort()
-              ? (takeEffortDisplacedByPin() ?? store.reasoningEffort)
-              : store.reasoningEffort,
+            adoptedEffort !== undefined
+              ? adoptedEffort
+              : !pinnedEffort && pinHoldsLiveEffort()
+                ? (takeEffortDisplacedByPin() ?? store.reasoningEffort)
+                : store.reasoningEffort,
           pinned: pinnedEffort,
           restore: meta?.adoptOnly === true,
         });
@@ -4418,6 +4463,10 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        pickedExternalCheckpointRef.current =
+          !meta?.adoptOnly && store.params.checkpoint !== value
+            ? { checkpoint: value, threadId: store.activeThreadId, applied: false }
+            : null;
         const adoptedThinking = meta?.adoptOnly
           ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
           : store.reasoningEnabled;
@@ -4458,7 +4507,10 @@ export function ChatPage({
             ? false
             : (storedToolsEnabled ?? searchOnByDefault)
           : false;
-        externalCapabilityPatch = {
+          const adoptedPreserveThinking = meta?.adoptOnly
+            ? threadScopedOverride("preserveThinking")
+            : undefined;
+          externalCapabilityPatch = {
           activeGgufVariant: null,
           ...loadedContextFields(null),
           activeNativePathToken: null,
@@ -4480,9 +4532,11 @@ export function ChatPage({
               : true
             : adoptedThinking,
           supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          }),
+          preserveThinking:
+            adoptedPreserveThinking ??
+            resolvePreserveThinkingOnLoad({
+              supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
+            }),
           supportsTools: supportsStudioToolsHere,
           supportsBuiltinWebSearch,
           supportsBuiltinCodeExecution,

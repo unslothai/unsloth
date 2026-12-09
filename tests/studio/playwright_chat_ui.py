@@ -578,12 +578,13 @@ def exercise_permission_mode_controls(page, shoot):
     if stored != "off":
         fail(f"Full access overwrote persisted mode with {stored!r}")
 
+    # Composer Full access belongs to this unsent chat; only Settings makes it the default.
     saved = page.evaluate("() => localStorage.getItem('unsloth_chat_full_access_saved')")
-    if saved != "true":
-        fail(f"Full access was not saved for the next launch: flag={saved!r}")
+    if saved == "true":
+        fail("composer Full access in an unsent chat became the default for every new chat")
 
     reload_and_wait_for_pill()
-    expect_mode("Full access")
+    expect_mode("Run automatically")
 
     # Without a sandbox: Run automatically applies at once, the Sandbox chip reads Low, and picking
     # High in its level picker opens the install popup, whose "Use Low sandbox" keeps Low.

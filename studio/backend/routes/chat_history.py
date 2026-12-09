@@ -39,6 +39,11 @@ from core.inference.llama_server_args import (
     PARALLEL_MIN,
 )
 from loggers import get_logger
+from core.inference.skills import (
+    MAX_SKILL_OVERRIDES,
+    is_valid_skill_name,
+    validate_skill_overrides,
+)
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import is_owner_context, via_api_key_context
@@ -156,6 +161,8 @@ class ChatThreadSettings(BaseModel):
     reasoningEffort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "max", "xhigh"]
     ] = None
+    preserveThinking: Optional[Annotated[bool, Field(strict = True)]] = None
+    fastMode: Optional[Annotated[bool, Field(strict = True)]] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
     imageToolsEnabled: Optional[bool] = None
@@ -166,6 +173,9 @@ class ChatThreadSettings(BaseModel):
     # Never "full": Full access granted to this chat is the separate flag below.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
     fullAccess: Optional[bool] = None
+    sandboxLevel: Optional[Literal["high", "low"]] = None
+    skillsOn: Optional[Annotated[bool, Field(strict = True)]] = None
+    skillOverrides: Optional[dict[str, Annotated[bool, Field(strict = True)]]] = None
     ragEnabled: Optional[bool] = None
     ragSource: Optional[
         Annotated[
@@ -196,6 +206,11 @@ class ChatThreadSettings(BaseModel):
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
     systemVariables: Optional[str] = None
+
+    @field_validator("skillOverrides")
+    @classmethod
+    def _valid_skill_overrides(cls, value: Optional[dict[str, bool]]) -> Optional[dict[str, bool]]:
+        return validate_skill_overrides(value, field_name = "skillOverrides")
 
 
 class ChatThread(BaseModel):
@@ -247,6 +262,21 @@ def thread_from_row(row: dict) -> ChatThread:
 def readable_thread_settings(settings: dict) -> Optional[dict]:
     """The part of a stored snapshot this build can validate, or None if none of it is."""
     known = {k: v for k, v in settings.items() if k in ChatThreadSettings.model_fields}
+    # Clean per-skill overrides entry-by-entry so one damaged entry does not drop valid ones.
+    if "skillOverrides" in known:
+        raw_overrides = known["skillOverrides"]
+        if raw_overrides is None:
+            pass
+        elif isinstance(raw_overrides, dict):
+            cleaned: dict[str, bool] = {}
+            for name, flag in raw_overrides.items():
+                if isinstance(flag, bool) and is_valid_skill_name(name):
+                    cleaned[name] = flag
+                    if len(cleaned) >= MAX_SKILL_OVERRIDES:
+                        break
+            known["skillOverrides"] = cleaned
+        else:
+            known.pop("skillOverrides", None)
     # Drop all fields pydantic names per retry; version gaps add several at once.
     for _ in range(len(known) + 1):
         try:

@@ -244,10 +244,13 @@ def _sanitize_request(
     _reject_unsupported_content_parts(request)
 
     # Message content is user data; scan every other persisted field for credentials.
+    # skill_overrides keys are validated skill names mapped to booleans, so `github-token` is not a secret.
     durable_config = {
         key: value
         for key, value in raw.items()
-        if key != "messages" and key not in _EXTERNAL_ROUTING_FIELDS and value is not None
+        if key not in {"messages", "skill_overrides"}
+        and key not in _EXTERNAL_ROUTING_FIELDS
+        and value is not None
     }
     message_envelopes = [
         {

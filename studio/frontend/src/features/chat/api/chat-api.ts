@@ -514,6 +514,8 @@ export async function countChatInputTokens(payload: {
   preserve_thinking?: boolean;
   enable_tools?: boolean;
   enabled_tools?: string[];
+  skills_enabled?: boolean;
+  skill_overrides?: Record<string, boolean>;
   mcp_enabled?: boolean;
   rag_scope?: Record<string, unknown>;
   auto_heal_tool_calls?: boolean;

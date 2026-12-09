@@ -30,6 +30,7 @@ const {
   codeToolsOn,
   withChatOwnedSettings,
   withLoadedModelOverrides,
+  activeThreadOwnsReasoningEffort,
   resolveToolsEnabledOnLoad,
 } = (await import("../src/features/chat/stores/chat-runtime-store.ts")) as unknown as {
   useChatRuntimeStore: {
@@ -38,7 +39,8 @@ const {
   };
   codeToolsOn: (state: StoreState) => boolean;
   withChatOwnedSettings: (state: StoreState) => StoreState;
-  withLoadedModelOverrides: (run: StoreState, live: StoreState) => StoreState;
+  withLoadedModelOverrides: (run: StoreState, live: StoreState, runOwnsEffort?: boolean) => StoreState;
+  activeThreadOwnsReasoningEffort: () => boolean;
   resolveToolsEnabledOnLoad: (supportsTools: boolean) => Record<string, boolean>;
 };
 
@@ -194,6 +196,7 @@ const selectRunRuntime = new Function(
   "queuedEmptyModelRuntime",
   "runtimeAtSend",
   "chatOwnedAtSend",
+  "runOwnsEffortAtSend",
   "resolvedThreadId",
   "withRunThreadScopedSettings",
   "withLoadedModelOverrides",
@@ -209,6 +212,7 @@ function runAfterWait(
   resolvedThreadId: string | undefined,
   overrides: (run: never, live: never) => unknown = (run) => run,
   chatOwned: unknown = atSend,
+  runOwnsEffort?: boolean,
 ) {
   return selectRunRuntime(
     { getState: () => live },
@@ -216,6 +220,7 @@ function runAfterWait(
     null,
     atSend,
     chatOwned,
+    runOwnsEffort,
     resolvedThreadId,
     withRunThreadScopedSettings,
     overrides,
@@ -260,11 +265,16 @@ test("the adapter keeps the sent chat's settings while the shown chat's settings
 
 test("the adapter takes its send-time settings before the model wait", () => {
   const capture = ADAPTER.indexOf(
-    "      const runtimeAtSend = runtime;\n      const chatOwnedAtSend = withChatOwnedSettings(runtime);",
+    "      const runtimeAtSend = runtime;",
+  );
+  // Only while the sending chat is still the paired one: another chat's globals are not this run's.
+  assert.match(
+    ADAPTER,
+    /const ownSettings =\s*useChatRuntimeStore\.getState\(\)\.activeThreadId === runtime\.activeThreadId;\s*const chatOwnedAtSend = ownSettings \? withChatOwnedSettings\(runtime\) : runtime;\s*const runOwnsEffortAtSend = ownSettings && activeThreadOwnsReasoningEffort\(\);/,
   );
   const wait = ADAPTER.indexOf("await waitForModelReady(abortSignal);", capture);
   assert.ok(capture >= 0, "runtimeAtSend is captured");
-  assert.ok(wait - capture < 400 && wait < selectionStart, "captured just before the wait");
+  assert.ok(wait - capture < 700 && wait < selectionStart, "captured just before the wait");
 });
 
 test("chat A's tools follow its choice, not the clamp the outgoing model left", () => {
@@ -338,9 +348,49 @@ test("chat A runs at its own effort, not the outgoing model's pin", () => {
   const run = (live: ReturnType<typeof chatState>) =>
     runAfterWait(live, atSend as never, "chat-a", withLoadedModelOverrides as never, chatOwned) as unknown as StoreState;
   assert.equal(run(loaded("unsloth/local-model", "high")).reasoningEffort, "low");
-  assert.equal(run(loaded("other-pinned-model", "medium")).reasoningEffort, "medium");
+  assert.equal(run(loaded("other-pinned-model", "medium")).reasoningEffort, "low");
   assert.equal(run(loaded("pinned-model", "low")).reasoningEffort, "high");
   store.setState({ modelLoading: false });
+});
+
+test("whether chat A's own effort beats a pin is read at send, not from the chat opened during the wait", () => {
+  const store = useChatRuntimeStore;
+  const apply = store.getState().applyThreadScopedSettings as (id: string, s: object) => void;
+  useModelReasoningEffortStore.setState({ effortByModel: { "pinned-model": "high" } });
+  const reasoning = {
+    supportsReasoning: true,
+    reasoningStyle: "reasoning_effort",
+    reasoningEffortLevels: ["low", "medium", "high"],
+  };
+  const runFor = (chatA: object, chatB: object) => {
+    store.setState({ settingsHydrated: true, modelLoading: false });
+    apply("chat-a", chatA);
+    store.setState({
+      ...reasoning,
+      params: { ...store.getState().params, checkpoint: "unsloth/local-model" },
+      reasoningEffort: "low",
+      modelLoading: true,
+    });
+    const atSend = store.getState();
+    const chatOwned = withChatOwnedSettings(atSend);
+    const ownsAtSend = activeThreadOwnsReasoningEffort();
+    apply("chat-b", chatB);
+    const live = {
+      ...store.getState(),
+      ...reasoning,
+      activeThreadId: "chat-b",
+      modelLoading: false,
+      reasoningEffort: "high",
+      params: { ...store.getState().params, checkpoint: "pinned-model" },
+    } as unknown as ReturnType<typeof chatState>;
+    const effort = (
+      runAfterWait(live, atSend as never, "chat-a", withLoadedModelOverrides as never, chatOwned, ownsAtSend) as unknown as StoreState
+    ).reasoningEffort;
+    store.setState({ modelLoading: false });
+    return effort;
+  };
+  assert.equal(runFor({ reasoningEffort: "low" }, {}), "low");
+  assert.equal(runFor({}, { reasoningEffort: "medium" }), "high");
 });
 
 test("chat A's Think on a new model is what that model's load set", () => {
