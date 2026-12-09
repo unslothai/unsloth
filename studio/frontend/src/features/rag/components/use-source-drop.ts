@@ -15,8 +15,11 @@ import {
   useState,
 } from "react";
 import {
+  SUPPORTED_LIBRARY_SOURCES_HINT,
   SUPPORTED_SOURCES_HINT,
+  isSupportedLibrarySourceName,
   isSupportedSourceName,
+  partitionLibrarySupported,
   partitionSupported,
 } from "./source-drop-policy";
 import { type RagUploadItem, uploadItemFromIntent } from "./use-rag-documents";
@@ -24,6 +27,7 @@ import { type RagUploadItem, uploadItemFromIntent } from "./use-rag-documents";
 export interface SourceDropOptions {
   onItems: (items: RagUploadItem[]) => void;
   disabledReason?: string;
+  allowMedia?: boolean;
 }
 
 export interface SourceDropProps {
@@ -46,30 +50,38 @@ function isFileDrag(event: ReactDragEvent): boolean {
 export function useSourceDrop({
   onItems,
   disabledReason,
+  allowMedia = false,
 }: SourceDropOptions): SourceDrop {
   const disabled = disabledReason !== undefined;
+  const isSupported = allowMedia
+    ? isSupportedLibrarySourceName
+    : isSupportedSourceName;
+  const partition = allowMedia ? partitionLibrarySupported : partitionSupported;
+  const supportedHint = allowMedia
+    ? SUPPORTED_LIBRARY_SOURCES_HINT
+    : SUPPORTED_SOURCES_HINT;
   // A native drop registers before upload() flips `uploading`, so it needs its own flag.
   const registering = useRef(false);
   // Count enter/leave pairs: children fire dragleave on the parent.
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
 
-  const reportUnsupported = useCallback((names: string[]) => {
-    if (names.length === 0) return;
-    toast.info(
-      names.length === 1
-        ? `Can't add ${names[0]}`
-        : `Can't add ${names.length} files`,
-      { description: SUPPORTED_SOURCES_HINT },
-    );
-  }, []);
+  const reportUnsupported = useCallback(
+    (names: string[]) => {
+      if (names.length === 0) return;
+      toast.info(
+        names.length === 1
+          ? `Can't add ${names[0]}`
+          : `Can't add ${names.length} files`,
+        { description: supportedHint },
+      );
+    },
+    [supportedHint],
+  );
 
   const addNativePaths = useCallback(
     async (paths: string[]) => {
-      const { supported, unsupported } = partitionSupported(
-        paths,
-        nativeFileName,
-      );
+      const { supported, unsupported } = partition(paths, nativeFileName);
       reportUnsupported(unsupported);
       if (supported.length === 0) return;
       registering.current = true;
@@ -93,7 +105,7 @@ export function useSourceDrop({
       }
       if (items.length > 0) onItems(items);
     },
-    [onItems, reportUnsupported],
+    [onItems, partition, reportUnsupported],
   );
 
   const refusal = useCallback(
@@ -149,16 +161,16 @@ export function useSourceDrop({
         toast.info(reason);
         return;
       }
-      void filesFromDrop(event.dataTransfer, isSupportedSourceName).then(
+      void filesFromDrop(event.dataTransfer, isSupported).then(
         ({ files, truncated, hadFolder }) => {
-          const { supported, unsupported } = partitionSupported(
+          const { supported, unsupported } = partition(
             files,
             (file) => file.name,
           );
           if (!hadFolder) reportUnsupported(unsupported);
           if (hadFolder && supported.length === 0) {
             toast.info("No supported files in that folder", {
-              description: SUPPORTED_SOURCES_HINT,
+              description: supportedHint,
             });
           }
           if (truncated > 0) {

@@ -13,6 +13,10 @@ import { DatasetFormatError, checkDatasetFormat } from "../api/datasets-api";
 import { getCachedSystemInfo } from "@/hooks/use-system";
 import { buildTrainingStartPayload } from "../api/mappers";
 import {
+  currentParallelRequestFields,
+  useTrainingParallelStore,
+} from "../stores/training-parallel-store";
+import {
   TrainingStartError,
   isTrainingStartOutcomeUnknownError,
   startTraining,
@@ -26,6 +30,7 @@ import { useTrainingRuntimeStore } from "../stores/training-runtime-store";
 import type { TrainingConfigState, TrainingConfigStore } from "../types/config";
 import type { CheckFormatResponse } from "../types/datasets";
 import { cacheLocalPathMatchesSelection } from "./cache-reference";
+import { offloadForLayout } from "./parallel-plan";
 import {
   createDatasetCacheUsabilityIdentity,
   trainingDatasetCacheRejections,
@@ -61,10 +66,14 @@ type AttemptPhase = "preflight" | "transport" | "finished";
 
 function captureTrainingStartInputs(config: TrainingConfigState) {
   // No hardware info: /api/system answering mid-start is not a user edit.
-  return createTrainingStartInputIdentity(
-    buildTrainingStartPayload(config, null),
-    config,
-  );
+  return {
+    ...createTrainingStartInputIdentity(
+      buildTrainingStartPayload(config, null),
+      config,
+    ),
+    // The user's GPU choice, not capabilities: a capabilities refresh is not an edit.
+    parallelOverride: useTrainingParallelStore.getState().override,
+  };
 }
 
 type TrainingStartInputs = ReturnType<typeof captureTrainingStartInputs>;
@@ -543,12 +552,25 @@ async function submitFreshTrainingRun(
     return attempt.cancel(translate(validation.errorKey));
   }
 
-  const payload = buildTrainingStartPayload(
+  const built = buildTrainingStartPayload(
     attempt.config,
     hfToken,
     getCachedSystemInfo(),
     usePlatformStore.getState().isCpuTrainingHost(),
   );
+  const parallelFields = currentParallelRequestFields();
+  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
+  const payload = {
+    ...built,
+    ...parallelFields,
+    ...(offloadLayers === built.offload_layers
+      ? {}
+      : {
+          offload_layers: offloadLayers,
+          offload_vram_gb: null,
+          offload_vram_gb_per_device: null,
+        }),
+  };
   if (!attempt.enterTransport()) {
     return false;
   }

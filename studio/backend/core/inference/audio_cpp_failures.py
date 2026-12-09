@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Known audio.cpp failures, named so clients can offer a fix; raw runtime text is only classified,
-never returned, and details go through sanitize_runtime_tail."""
+"""Known audio.cpp failures; raw text is classified, never returned; see sanitize_runtime_tail."""
 
 from __future__ import annotations
 
@@ -134,11 +133,10 @@ def attach_failure(exc: BaseException, failure: Optional[AudioCppFailure]) -> Ba
     return exc
 
 
-# GiB; resident = weights * per_weight + fixed. The generic lines are per-backend fallbacks for
-# unmeasured families; a lower CUDA line would run a held-out measured family out of memory.
+# Generic lines serve unmeasured families; a lower CUDA line would OOM a held-out measured one.
 _GENERIC_PROFILE = (2.5, 1.5)
 _VULKAN_GENERIC_PROFILE = (1.85, 4.5)
-# Peak keeps growing with the input, so no line fit to peaks holds: the CUDA fallback everywhere.
+# Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
 _UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
 # family -> (per_weight, fixed, largest package measured): audio.cpp v0.9.3 CUDA peak plus at least
 # 0.9 GiB, at default options and each family's generation cap; a raised token cap can exceed it.
@@ -160,6 +158,8 @@ _MEASURED_PROFILES = {
     # Steeper than the tightest fit so 0.6B Q8_0 (7.2 GB) stays loadable on an 8 GB card.
     "qwen3_tts": (1.5, 4.44, 4.3),
     "stable_audio": (1.5, 1.17, 5.5),
+    # Covers a 600-word script (about 3 min of audio, v0.9.6) on CUDA and Vulkan; longer can OOM.
+    "vibevoice": (1.84, 3.2, 9.86),
     # Kept from #16514 (whole-device peaks above these runs); also covers Vulkan, so no entry there.
     "voxcpm2": (2.2, 4.7, 8.9),
     "voxtral_tts": (1.0, 2.0, 7.5),
@@ -206,7 +206,6 @@ def _may_have_pre_ampere_nvidia_card() -> bool:
 
 
 def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
-    """Whether the placement check sizes an Auto load of ``audio_type`` with its estimate."""
     import utils.hardware as hardware
     from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
     from core.inference.audio_device import audio_load_runs_on_cpu
@@ -248,8 +247,7 @@ def smaller_variants(
     free_gb: Optional[float] = None,
     limit: int = 3,
 ) -> list[dict]:
-    """Variants with a lower estimate than the loaded one, largest first; only those that fit
-    ``free_gb``. Byte size alone is not enough: ACE-Step base is a few bytes under turbo."""
+    """Lower-estimate variants fitting free_gb, largest first; byte size misorders (ACE-Step)."""
     if model is None:
         return []
     from core.inference.audio_cpp_models import quant_label, resolve

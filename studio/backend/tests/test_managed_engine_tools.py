@@ -287,6 +287,25 @@ def test_a_tool_request_cap_is_fitted_to_the_window(native, monkeypatch, stream)
     assert requests[-1]["max_tokens"] == 2000 and len(counted) == counts
 
 
+@pytest.mark.parametrize("engine", ["tabbyapi", "strata"])
+def test_server_engines_keep_image_parts_with_client_tools(native, monkeypatch, engine):
+    backend, requests = native
+    backend.models["sf-model"].update(engine = engine, is_vision = True)
+    backend._managed_engine.engine = engine
+    monkeypatch.setattr(api, "_decode_and_resize_image", lambda *args: object())
+    image = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"},
+    }
+    messages = [
+        route_test.ChatMessage(role = "user", content = [{"type": "text", "text": "hi"}, image])
+    ]
+    run(route_test._request(messages = messages, tools = [route_test.LOOKUP_TOOL], enable_tools = False))
+
+    content = requests[-1]["messages"][-1]["content"]
+    assert isinstance(content, list) and image in content
+
+
 def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch):
     from core.inference import studio_tool_loop
 
@@ -316,7 +335,34 @@ def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch)
     assert api.active_generations.count() == 0
 
 
-def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
+def test_non_stream_tool_loop_rejects_empty_provider_error(native, monkeypatch):
+    from fastapi import HTTPException
+    from routes import managed_engine_chat
+
+    async def failed_stream(*args, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(managed_engine_chat, "stream_with_studio_tools", failed_stream)
+    payload = route_test._request(
+        stream = False, enable_tools = True, enabled_tools = ["python"], permission_mode = "off"
+    )
+    with pytest.raises(HTTPException) as exc:
+        run(payload)
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"error": {}}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, "", {}, {"message": "Engine connection lost."}, 503],
+    ids = ["done-only", "empty-string", "empty-object", "provider-error", "numeric-error"],
+)
+@pytest.mark.parametrize("monitor", [True, False], ids = ["monitored", "unmonitored"])
+def test_headerless_tool_stream_synthesizes_stop_only_on_success(
+    native, monkeypatch, error, monitor
+):
     from core.inference import studio_tool_loop
     from routes import managed_engine_chat
 
@@ -333,6 +379,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
                     "choices": [{"index": 0, "delta": {"content": "3973"}}],
                 }
             ]
+            if error is not None:
+                chunks.append({"error": error})
         else:
             call = '<tool_call>{"name": "python", "arguments": {"code": "print(3973)"}}</tool_call>'
             chunks = [
@@ -355,6 +403,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         lambda **kwargs: client(transport = httpx.MockTransport(handle), **kwargs),
     )
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **k: "3973")
+    if not monitor:
+        monkeypatch.setattr(api.api_monitor, "start", lambda **kwargs: "")
 
     class _Headerless(route_test._Request):
         headers: dict = {}
@@ -380,7 +430,10 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         for choice in event.get("choices", [])
         if choice.get("finish_reason")
     ]
-    assert finishes == ["stop"]
+    assert [event["error"] for event in result if "error" in event] == (
+        [error] if error is not None else []
+    )
+    assert finishes == (["stop"] if error in (None, "") else [])
 
 
 def test_run_automatically_streams_arm_the_no_sandbox_gate(native, monkeypatch):

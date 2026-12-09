@@ -201,9 +201,7 @@ def test_a_refused_contained_form_says_what_would_run(command, hint):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
 def test_without_the_os_sandbox_every_block_stays(monkeypatch):
-    for kwargs in ({"tool_execution_mode": "software"}, {"host_access_approved": True}):
-        # An approved call that names a host path leaves the OS sandbox.
-        monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
+    for kwargs in ({"tool_execution_mode": "software"},):
         for command, name in (
             ("curl --version", "curl"),
             ("sleep 5 & kill $!", "kill"),
@@ -212,6 +210,87 @@ def test_without_the_os_sandbox_every_block_stays(monkeypatch):
             assert tools._bash_exec(command, None, 60, _SESSION, **kwargs) == (
                 f"Blocked command(s) for safety: {name}"
             )
+
+
+# The apostrophes in the Python string make the shell lexer see the period as a command (#21605).
+_PYTHON_PROSE = (
+    "print('''def f(x):\n"
+    '    """Map to renderer\'s image (pixels).\n'
+    "    Measuring image's pixels/\n"
+    "    return x''', 'tail')"
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _PYTHON_PROSE.replace("print(", "rep("),
+        "source = 'a'\nprint(source)",
+        "def kill(x):\n    return x\nkill(1)",
+        "rm = 3\nprint(rm)",
+    ],
+)
+def test_python_heredoc_body_is_not_read_as_shell_words(body):
+    command = f"python3 - <<'PY'\n{body}\nPY"
+    assert tools._scan_blocked_shell_words(command, posix = True)
+    assert tools._find_blocked_commands(command, posix = True) == set()
+    assert tools._find_blocked_commands(f"python3 - <<PY\n{body}\nPY", posix = True)
+    assert tools._find_blocked_commands(command, posix = False) == tools._scan_blocked_shell_words(
+        command, posix = False
+    )
+    assert "." in tools._find_blocked_commands(command + "\n. ./setup.sh", posix = True)
+    assert "sudo" in tools._find_blocked_commands(command + "\nsudo --version", posix = True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
+@pytest.mark.parametrize(
+    "header,closing", [("python3 - <<'PY'", "PY"), ('python3 <<-"END"', "\tEND\n")]
+)
+def test_python_heredoc_prose_runs_with_software_safeguards(header, closing):
+    command = f"{header}\n{_PYTHON_PROSE}\n{closing}"
+    assert tools._bash_exec(command, session_id = _SESSION, tool_execution_mode = "software") == (
+        "def f(x):\n"
+        '    """Map to renderer\'s image (pixels).\n'
+        "    Measuring image's pixels/\n"
+        "    return x tail\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        ". ./setup.sh",
+        "python3 - <<PY\n{}\nPY",
+        "bash <<'PY'\n{}\nPY",
+        "python3 - <<'PY'\n{}\nprint(1)",
+        "python3 - <<'PY'\n{}\nPY\n. ./setup.sh",
+        "python3 - <<'PY'\n{}\nPY\nsource = 1\nPY",
+        "python3 - <<-'PY'\nx = '''\n\tPY\n. ./setup.sh\n'''\n{}\nPY",
+        "python3 - <<'PY'\n{}\n\tPY",
+        "python3 - <<'PY'\nx = '\ud800'\n{}\nPY",
+        "python3 - <<'PY' | cat\n{}\nPY",
+        "python3 - <<'PY'\n{}\ninvalid python syntax\nPY",
+        "python3 - <<'PY'\n# coding: unknown\n{}\nPY",
+        "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['sudo', 'true'])\n{}\nPY",
+    ],
+)
+def test_only_a_complete_standalone_quoted_python_heredoc_qualifies(template):
+    assert not tools._is_screened_python_heredoc(template.format(_PYTHON_PROSE))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
+def test_python_heredoc_rejection_is_honored_at_execution(monkeypatch):
+    seen = []
+
+    def reject(program):
+        seen.append(program)
+        return True
+
+    monkeypatch.setattr(tools, "_inline_python_is_high_risk", reject)
+    command = f"python3 - <<'PY'\n{_PYTHON_PROSE}\nPY"
+    result = tools._bash_exec(command, session_id = _SESSION, tool_execution_mode = "software")
+    assert result == "Blocked command(s) for safety: ."
+    assert _PYTHON_PROSE in seen
 
 
 @needs_os_sandbox

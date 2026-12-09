@@ -150,9 +150,6 @@ function stubFetch(handler: (url: string) => { status: number; body: unknown }) 
   return { urls, restore: () => setAuthFetchHandler(null) };
 }
 
-// Unlinking a folder deletes its job rows, and so does the terminal-job prune, so
-// a watcher can outlive the job it polls. Riding that 404 out through the retry
-// budget gates the composer for a minute on work that already ended.
 test("a cancelled folder job immediately releases the project gate", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const fetched = stubFetch(() => ({

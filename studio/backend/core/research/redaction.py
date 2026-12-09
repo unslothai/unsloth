@@ -17,7 +17,7 @@ _PROMPT_DELIMITER_TAGS = re.compile(
     r"|document_source_catalog|conversation_context_json|research_question"
     r"|approved_plan|untrusted_research_state_json|research_state_json"
     r"|untrusted_query_history_json|query_history_json"
-    r"|untrusted_synthesis_audit_json|synthesis_audit_json)\s*>",
+    r"|untrusted_synthesis_audit_json|synthesis_audit_json|user_attachments)\s*>",
     re.IGNORECASE,
 )
 # Escaped so evidence cannot move the report boundary; spelled out to avoid importing prompts.

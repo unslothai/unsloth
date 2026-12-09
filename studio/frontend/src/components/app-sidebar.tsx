@@ -153,6 +153,7 @@ import {
   TooltipContent,
   TooltipProvider,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -222,7 +223,10 @@ import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
+  customSectionUpdatedSortChoice,
+  discardUndoneSidebarPlacements,
   showsInRecents,
+  insertIdAt,
   moveIdBy,
   placeIdAt,
   projectOrderScope,
@@ -240,6 +244,7 @@ import {
   type SidebarOrganizeBy,
   type SidebarProjectSort,
 } from "@/features/chat/stores/sidebar-organization-store";
+import { useSidebarCollapseStore } from "@/features/chat/stores/sidebar-collapse-store";
 import type { ProjectRecord } from "@/features/chat/types";
 import {
   type ChatNavigationState,
@@ -328,6 +333,7 @@ import {
   useState,
   type ComponentProps,
   type ComponentType,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
@@ -338,6 +344,7 @@ import {
   type SidebarDragItem,
   type SidebarDropContext,
   type SidebarDropEffects,
+  type SidebarDropPlace,
   type SidebarDropPlan,
   type SidebarSection,
 } from "@/features/chat/lib/sidebar-drag";
@@ -379,6 +386,7 @@ type NavRowDef = {
   // Capability not yet measured: rendered with a spinner, neither enabled nor greyed.
   pending?: boolean;
   pendingTooltip?: string;
+  description?: string;
   // Greyed out but clickable: Train on an upgradable Chat only install opens the full install dialog.
   dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
@@ -993,6 +1001,28 @@ const MORE_DOTS_ICON: IconSvgElement = [
 ];
 const MORE_DOTS_NOTICE_ICON = withNoticeDot(MORE_DOTS_ICON);
 
+function MoreItemDescription({
+  description,
+  hint,
+  side,
+  children,
+}: {
+  description?: string;
+  hint?: string;
+  side: "left" | "right";
+  children: ReactElement;
+}) {
+  if (!description || hint) return children;
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipContent side={side} sideOffset={8} className="tooltip-compact">
+        {description}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function MoreMenuItem({
   icon,
   label,
@@ -1000,6 +1030,7 @@ function MoreMenuItem({
   disabled,
   dimmed,
   tooltip,
+  description,
   badge,
   spinner,
   newAction,
@@ -1012,6 +1043,7 @@ function MoreMenuItem({
   disabled?: boolean;
   dimmed?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   newAction?: NavRowDef["newAction"];
@@ -1019,6 +1051,7 @@ function MoreMenuItem({
   onIntent?: () => void;
 }) {
   return (
+    <MoreItemDescription description={description} hint={tooltip} side="right">
     <DropdownMenuItem
       disabled={disabled}
       // keep the tooltip while capability measurement leaves the row enabled.
@@ -1051,6 +1084,7 @@ function MoreMenuItem({
         </button>
       )}
     </DropdownMenuItem>
+    </MoreItemDescription>
   );
 }
 
@@ -1060,6 +1094,7 @@ type MediaMoreSubmenuProps<Id extends string> = {
   active: boolean;
   disabled?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   onIntent?: () => void;
@@ -1074,6 +1109,7 @@ function MediaMoreSubmenu<Id extends string>({
   active,
   disabled,
   tooltip,
+  description,
   badge,
   spinner,
   onIntent,
@@ -1090,6 +1126,8 @@ function MediaMoreSubmenu<Id extends string>({
 }) {
   return (
     <DropdownMenuSub>
+      {/* Left: the workflow submenu opens to the right. */}
+      <MoreItemDescription description={description} hint={tooltip} side="left">
       <DropdownMenuSubTrigger
         disabled={disabled}
         title={tooltip}
@@ -1110,6 +1148,7 @@ function MediaMoreSubmenu<Id extends string>({
           <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
         )}
       </DropdownMenuSubTrigger>
+      </MoreItemDescription>
       <DropdownMenuSubContent {...contentProps} className="sidebar-more-menu w-44 p-1">
         {tabs.map((tab) => (
           <DropdownMenuItem
@@ -1495,7 +1534,10 @@ export function AppSidebar() {
 
   const isChatRoute = pathname.startsWith("/chat");
   const isStudioRoute = pathname === "/studio" || pathname.startsWith("/studio/");
-  const [chatOpen, setChatOpen] = useState(true);
+  const collapsedKeys = useSidebarCollapseStore((state) => state.collapsedKeys);
+  const setSidebarOpen = useSidebarCollapseStore((state) => state.setOpen);
+  const chatOpen = !collapsedKeys.includes("recents");
+  const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1524,16 +1566,8 @@ export function AppSidebar() {
   const handleMoreTooltipOpenChange = useCallback((next: boolean) => {
     if (!(next && moreFocusReturning.current)) setMoreTooltipOpen(next);
   }, []);
-  const [runsOpen, setRunsOpen] = useState(true);
-
-  useEffect(() => {
-    if (!isChatRoute) return;
-    queueMicrotask(() => setChatOpen(true));
-  }, [isChatRoute]);
-  useEffect(() => {
-    if (!isStudioRoute) return;
-    queueMicrotask(() => setRunsOpen(true));
-  }, [isStudioRoute]);
+  const runsOpen = !collapsedKeys.includes("runs");
+  const setRunsOpen = (open: boolean) => setSidebarOpen("runs", open);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -1918,9 +1952,11 @@ export function AppSidebar() {
       ),
     [listedChatItems, pinnedIdSet, sectionByChatId, organizeBy],
   );
-  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const pinnedOpen = !collapsedKeys.includes("pinned");
+  const setPinnedOpen = (open: boolean) => setSidebarOpen("pinned", open);
   const pinnedPages = usePinnedPages();
-  const [projectsOpen, setProjectsOpen] = useState(true);
+  const projectsOpen = !collapsedKeys.includes("projects");
+  const setProjectsOpen = (open: boolean) => setSidebarOpen("projects", open);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
   const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
@@ -2030,19 +2066,19 @@ export function AppSidebar() {
     setProjectPageLimit((count) => count + SIDEBAR_PAGE_SIZE);
   }, []);
   // Default expanded; the row toggles this. Show-more reveals chats past the limit.
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const collapsedProjectIds = useMemo(() => {
+    const prefix = projectOrderScope("");
+    return new Set(
+      collapsedKeys
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
+  }, [collapsedKeys]);
   const [expandedChatProjectIds, setExpandedChatProjectIds] = useState<
     Set<string>
   >(() => new Set());
   const toggleProjectCollapsed = (id: string) =>
-    setCollapsedProjectIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSidebarOpen(projectOrderScope(id), collapsedProjectIds.has(id));
   const toggleProjectShowAll = (id: string) =>
     setExpandedChatProjectIds((prev) => {
       const next = new Set(prev);
@@ -2372,18 +2408,13 @@ export function AppSidebar() {
     }
     return map;
   }, [customSectionRows]);
-  const [collapsedSectionIds, setCollapsedSectionIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const collapsedSectionIds = useMemo(
+    () => new Set(collapsedKeys.map(customSectionIdOf).filter((id) => id !== null)),
+    [collapsedKeys],
   );
   const setCustomSectionOpen = useCallback((sectionId: string, open: boolean) => {
-    setCollapsedSectionIds((prev) => {
-      if (prev.has(sectionId) !== open) return prev;
-      const next = new Set(prev);
-      if (open) next.delete(sectionId);
-      else next.add(sectionId);
-      return next;
-    });
-  }, []);
+    setSidebarOpen(customSectionScope(sectionId), open);
+  }, [setSidebarOpen]);
   const customSectionProjectRecords = useMemo(
     () =>
       visibleCustomSections.flatMap((section) =>
@@ -2754,12 +2785,49 @@ export function AppSidebar() {
     selectRenderedChats();
   }, [selectAllPending, selectRenderedChats]);
 
-  const manualOrderWritesRef = useRef(new Map<string, number>());
+  const manualOrderWritesRef = useRef(new Map<string, {
+    placements: SidebarDropPlace[];
+    baseOrder: string[];
+    wasManual: boolean;
+    updatedSortChoice: number | null;
+  }>());
   const writeManualOrder = useCallback(
-    (scope: string, ids: string[]) => {
+    (scope: string, ids: string[], place?: SidebarDropPlace, restoreManual = true) => {
       const writes = manualOrderWritesRef.current;
-      const generation = (writes.get(scope) ?? 0) + 1;
-      writes.set(scope, generation);
+      const previous = writes.get(scope);
+      const placements = [...(previous?.placements ?? [])];
+      if (place) placements.push(place);
+      const state = useSidebarOrganizationStore.getState();
+      const section = customSectionIdOf(scope);
+      const write = {
+        placements,
+        baseOrder: previous?.baseOrder ?? state.manualOrder[scope] ?? [],
+        wasManual: previous?.wasManual ?? state.customSections.some(({ id, sort }) => id === section && sort === "manual"),
+        updatedSortChoice: section !== null && restoreManual ? customSectionUpdatedSortChoice(section) : null,
+      };
+      writes.set(scope, write);
+      const settle = (order: string[], current: string[]) => {
+        if (writes.get(scope) !== write) return;
+        const effective = write.wasManual && place && placements.length > 1
+          ? discardUndoneSidebarPlacements(write.baseOrder, ids, placements)
+          : placements;
+        const changed = current.length !== write.baseOrder.length ||
+          current.some((id, index) => id !== write.baseOrder[index]);
+        if (changed && effective.length && section !== null) {
+          order = applyManualOrder(order, current, (id) => id);
+          for (const { id, targetId, edge } of effective) {
+            order = insertIdAt(order, id, targetId, edge);
+          }
+        }
+        if (effective.length > 0 || placements.length === 0) setManualOrder(scope, order, effective);
+        if (effective.length > 0 && section !== null &&
+          write.updatedSortChoice === customSectionUpdatedSortChoice(section) &&
+          useSidebarOrganizationStore.getState().customSections.some(({ id, sort }) => id === section && sort === "updated")) {
+          setCustomSectionSort(section, "manual");
+        }
+        writes.delete(scope);
+        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
+      };
       const slot =
         scope === RECENTS_ORDER_SCOPE
           ? "recents"
@@ -2771,19 +2839,19 @@ export function AppSidebar() {
                 ? `folder:${scope.slice("project:".length)}`
                 : null;
       const query = slot ? chatRowSlots[slot]?.query : undefined;
+      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
       if (!slot || !query || !chatRowLists[slot]?.hasMore) {
-        setManualOrder(scope, ids);
-        setPendingManualOrder(({ [scope]: _superseded, ...rest }) => rest);
+        settle(ids, saved);
         return;
       }
-      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
+      if (section !== null && place?.unpinKind) {
+        const { unpinKind, ...placement } = place;
+        state.recordUnpinFilings(unpinKind, section, [place.id]);
+        // The delayed rank write must not file the row again after a newer edit.
+        placements[placements.length - 1] = placement;
+      }
       const shown = mergeManualOrderTail(ids, saved);
       setPendingManualOrder((pending) => ({ ...pending, [scope]: shown }));
-      const settle = (order: string[]) => {
-        if (writes.get(scope) !== generation) return;
-        setManualOrder(scope, order);
-        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
-      };
       // a partial order would rank every unloaded row ahead of the ones just arranged, so it is never
       // saved: a read that keeps failing leaves the saved order as it was
       const readAll = async () => {
@@ -2799,15 +2867,16 @@ export function AppSidebar() {
       void readAll()
         .then((all) => {
           const current = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
-          settle(settledManualOrder(ids, all, current));
+          settle(settledManualOrder(ids, all, current), current);
         })
         .catch(() => {
-          if (writes.get(scope) !== generation) return;
+          if (writes.get(scope) !== write) return;
+          writes.delete(scope);
           setPendingManualOrder(({ [scope]: _dropped, ...rest }) => rest);
           toast.error("Couldn't save the new order");
         });
     },
-    [setManualOrder, chatRowSlots, chatRowLists],
+    [setManualOrder, setCustomSectionSort, chatRowSlots, chatRowLists],
   );
 
   // Escape leaves a selection via a passive listener: dictation's Escape reads defaultPrevented first
@@ -3101,6 +3170,8 @@ export function AppSidebar() {
         writeManualOrder(
           order.scope,
           before ? landedOrder(order, before[order.scope]) : order.ids,
+          order.place,
+          !superseded,
         );
       }
       if (superseded) return;
@@ -3198,7 +3269,12 @@ export function AppSidebar() {
     const next = moveIdBy(orderedIds, item.id, delta);
     if (next === orderedIds) return;
     const resorts = sort !== undefined && sort.value !== "manual";
-    writeManualOrder(item.scope, next);
+    const targetId = orderedIds[next.indexOf(item.id)];
+    writeManualOrder(item.scope, next, {
+      id: item.id,
+      targetId,
+      edge: delta < 0 ? "top" : "bottom",
+    });
     if (resorts) {
       sort.set("manual");
       toast.info(t("shell.organize.switchedToManual"));
@@ -3378,6 +3454,7 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      description: t("shell.navigation.imagesDescription"),
       active: pathname === "/images" || pathname.startsWith("/images/"),
       onClick: () => {
         navigateFromRow({ to: "/images" });
@@ -3421,6 +3498,7 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
       disabled: videoDisabled,
       tooltip: videoDisabledHint,
@@ -3437,6 +3515,7 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      description: t("shell.navigation.audioDescription"),
       active: pathname === "/audio" || pathname.startsWith("/audio/"),
       onClick: () => {
         navigateFromRow({ to: "/audio" });
@@ -3466,6 +3545,7 @@ export function AppSidebar() {
     export: {
       icon: Download01Icon,
       label: t("shell.navigation.export"),
+      description: t("shell.navigation.exportDescription"),
       active: pathname === "/export" || pathname.startsWith("/export/"),
       spinner: exportInProgress,
       onClick: () => {
@@ -3534,7 +3614,6 @@ export function AppSidebar() {
     translate: {
       icon: AiTranslateIcon,
       label: t("shell.navigation.translate"),
-      badge: t("shell.navigation.newBadge"),
       active: pathname === "/translate",
       onClick: () => {
         navigateFromRow({ to: "/translate" });
@@ -4388,10 +4467,9 @@ export function AppSidebar() {
     if (chatIds.length === 0) return;
     setChatsSection(chatIds, sectionId);
     if (!sectionId) return;
-    setPinnedChats(
-      chatIds.filter((id) => pinnedIdSet.has(id)),
-      false,
-    );
+    const unpinned = chatIds.filter((id) => pinnedIdSet.has(id));
+    setPinnedChats(unpinned, false);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -4400,9 +4478,9 @@ export function AppSidebar() {
     if (projectIds.length === 0) return;
     setProjectsSection(projectIds, sectionId);
     if (!sectionId) return;
-    for (const id of projectIds) {
-      if (pinnedProjectIdSet.has(id)) toggleProjectPin(id);
-    }
+    const unpinned = projectIds.filter((id) => pinnedProjectIdSet.has(id));
+    for (const id of unpinned) toggleProjectPin(id);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("project", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -6045,9 +6123,9 @@ export function AppSidebar() {
                   >
                     {t("shell.navigation.search")}
                     {searchShortcutLabel && (
-                      <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+                      <ShortcutKbd>
                         {searchShortcutLabel}
-                      </kbd>
+                      </ShortcutKbd>
                     )}
                   </TooltipContent>
                 </Tooltip>
@@ -6218,9 +6296,16 @@ export function AppSidebar() {
                         : row.active
                     }
                     disabled={rowState.disabled}
-                    tooltip={rowState.tooltip}
+                    tooltip={
+                      rowState.tooltip ??
+                      (sidebarRowsLabelled ? row.description : undefined)
+                    }
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
-                    alwaysTooltip={rowState.pending || Boolean(row.dimmed)}
+                    alwaysTooltip={
+                      rowState.pending ||
+                      Boolean(row.dimmed) ||
+                      (sidebarRowsLabelled && Boolean(row.description))
+                    }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
@@ -6379,6 +6464,7 @@ export function AppSidebar() {
                             active: row.active,
                             disabled: rowState.disabled,
                             tooltip: rowState.tooltip,
+                            description: row.description,
                             spinner: rowState.spinner,
                             onIntent: row.onIntent,
                             onOpen: () => {
@@ -6420,6 +6506,7 @@ export function AppSidebar() {
                                 ? `${rowState.tooltip} Click to install it.`
                                 : rowState.tooltip
                             }
+                            description={row.description}
                             spinner={rowState.spinner}
                             newAction={row.newAction}
                             onSelect={row.onClick}
@@ -6859,11 +6946,6 @@ export function AppSidebar() {
                     >
                       <HugeiconsIcon icon={tab.icon} strokeWidth={1.75} className="size-icon" />
                       <span>{t(tab.labelKey)}</span>
-                      {settingsTabId === "appearance" && (
-                        <Badge variant="accent" className="-my-0.5 ml-auto">
-                          {t("shell.navigation.newBadge")}
-                        </Badge>
-                      )}
                     </DropdownMenuItem>
                   );
                 })}

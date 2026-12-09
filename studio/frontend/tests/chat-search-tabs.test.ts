@@ -13,6 +13,8 @@ import {
   recentRows,
   stepTab,
   tabStepForKey,
+  queryTokens,
+  selectVisibleChats,
 } from "../src/features/chat/utils/chat-search-tabs.ts";
 
 const DIALOG = await readFile(
@@ -100,7 +102,7 @@ test("Models lists every complete download the Hub knows of, plus the Library's 
 });
 
 test("Enter never runs a stale action or row, and a focused tab only switches", () => {
-  assert.ok(DIALOG.includes("haystackMatches(t(action.labelKey).toLowerCase(), queryTokens(query)),"));
+  assert.ok(DIALOG.includes("haystackMatches(foldSearchText(t(action.labelKey)), queryTokens(query)),"));
   // cmdk's root runs the highlighted row on Enter, so the tabs stop propagation.
   assert.match(DIALOG, /onClick=\{\(\) => switchTab\(entry\)\}[\s\S]{0,200}?if \(e\.key === "Enter"\) e\.stopPropagation\(\);/);
   assert.match(DIALOG, /value=\{moved && shownKeys\.has\(selected\) \? selected : firstKey\}/);
@@ -130,7 +132,7 @@ test("the compact height counts every kind, not only chats", () => {
 });
 
 test("model rows are searchable by the labels they show", () => {
-  assert.equal(DIALOG.match(/FORMAT_LABELS\[row\.modelFormat\] \?\? "",/g)?.length, 2);
+  assert.equal(DIALOG.match(/FORMAT_LABELS\[row\.modelFormat\],\n\s*\),/g)?.length, 2);
   assert.match(DIALOG, /t\(modelLabelKey\(entry\.item\) \?\? "library\.modelKind\.model"\)/);
   assert.doesNotMatch(DIALOG, /shell\.search\.fineTuned/);
 });
@@ -162,4 +164,25 @@ test("tab arrows leave IME composition alone", () => {
     DIALOG,
     /if \(isImeComposing\(event\.nativeEvent\)\) return;\n[^\n]*\n\s*const step = tabStepForKey/,
   );
+});
+
+test("chats matched only in replies follow the ones matched in the user's messages", () => {
+  const chats = [
+    { id: "reply", userSearchText: "how do i build a web api", searchText: "how do i build a web api use fastapi" },
+    { id: "user", userSearchText: "fastapi auth", searchText: "fastapi auth" },
+    { id: "none", userSearchText: "pasta", searchText: "pasta" },
+  ];
+  const [userHits, replyHits] = selectVisibleChats(chats, "FastAPI");
+  assert.deepEqual(userHits.map((c) => c.id), ["user"]);
+  assert.deepEqual(replyHits.map((c) => c.id), ["reply"]);
+  assert.deepEqual(selectVisibleChats(chats, "  ")[0], chats);
+});
+
+test("chat search ignores accents and word order", () => {
+  assert.deepEqual(queryTokens(" Café  NOTES "), ["cafe", "notes"]);
+  const [userHits] = selectVisibleChats(
+    [{ id: "a", userSearchText: "notes cafe", searchText: "notes cafe" }],
+    "café notes",
+  );
+  assert.equal(userHits.length, 1);
 });

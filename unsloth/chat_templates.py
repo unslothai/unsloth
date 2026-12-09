@@ -37,7 +37,7 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
 from .tokenizers_v1 import enable_tokenizers_v1
 try:
     from unsloth_zoo.dataset_utils import (
@@ -365,10 +365,10 @@ mistral_template = \
     "{{ bos_token }}"\
     "{% if messages[0]['role'] == 'system' %}"\
         "{% if messages[1]['role'] == 'user' %}"\
-            "{{ '[INST] ' + messages[0]['content'] + ' ' + messages[1]['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + messages[0]['content'] + '\n\n' + messages[1]['content'] + ' [/INST]' }}"\
             "{% set loop_messages = messages[2:] %}"\
         "{% else %}"\
-            "{{ '[INST] ' + messages[0]['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + messages[0]['content'] + ' [/INST]' }}"\
             "{% set loop_messages = messages[1:] %}"\
         "{% endif %}"\
     "{% else %}"\
@@ -376,9 +376,9 @@ mistral_template = \
     "{% endif %}"\
     "{% for message in loop_messages %}"\
         "{% if message['role'] == 'user' %}"\
-            "{{ '[INST] ' + message['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + message['content'] + ' [/INST]' }}"\
         "{% elif message['role'] == 'assistant' %}"\
-            "{{ message['content'] + eos_token }}"\
+            "{{ ' ' + message['content'] + eos_token }}"\
         "{% else %}"\
             "{{ raise_exception('Only user and assistant roles are supported!') }}"\
         "{% endif %}"\
@@ -617,6 +617,8 @@ phi3_template = \
     "{% endfor %}"\
     "{% if add_generation_prompt %}"\
         "{{ '<|assistant|>\n' }}"\
+    "{% else %}"\
+        "{{ eos_token }}"\
     "{% endif %}"
 
 # Ollama from https://www.ollama.com/library/phi3
@@ -3534,7 +3536,11 @@ extra_eos_tokens = None,
         if default_system_message is not None:
             full_system = _escape_jinja_literal(system_part.replace("{SYSTEM}", default_system_message))
             if "{SYSTEM}" in system_part:
-                modelfile += '\nSYSTEM "' + default_system_message + '"'
+                try:
+                    modelfile += "\n" + _format_ollama_system_line(default_system_message)
+                except ValueError as error:
+                    # Only the Ollama export loses the message; training with the Jinja template still works.
+                    logger.warning(f"{error} The Ollama Modelfile will not include it.")
             partial_system += "{% else %}"\
                 "{{ '" + full_system + "' }}"\
                 "{% set loop_messages = messages %}"\

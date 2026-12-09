@@ -1577,37 +1577,6 @@ def _ingest_folder_document(
     _worker_state.stop_event = stop_event
     document_id = None
     ingestion_job = None
-    try:
-        _check_running()
-        document_id, ingestion_job = ingestion.start_ingestion(
-            folder["scope"],
-            folder["scope_id"] if folder["scope_type"] == "knowledge_base" else None,
-            None,
-            relative_path,
-            snapshot,
-            project_id = folder["scope_id"] if folder["scope_type"] == "project" else None,
-            model_name = embedding_model,
-            content_hash = content_hash,
-            dedupe = False,
-            linked_folder_id = folder["id"],
-            linked_relative_path = relative_path,
-            background = False,
-            reuse_identical = not rebuild,
-        )
-        result = ingestion.get_job_status(ingestion_job)
-        if result is None:
-            raise RuntimeError("Ingestion job disappeared")
-        if result["status"] == "cancelled":
-            raise _SyncCancelled
-        if result["status"] != "completed":
-            raise RuntimeError(result.get("error") or "Ingestion failed")
-        _check_running()
-        return _IngestionResult(document_id, ingestion_job)
-    except Exception as exc:  # noqa: BLE001 - the coordinator classifies it
-        if is_cancel_requested(folder["id"]):
-            # The unlink cut the ingest short; that is not a file failure.
-            return _IngestionResult(document_id, ingestion_job, _SyncCancelled())
-        return _IngestionResult(document_id, ingestion_job, exc)
     with rag_db.reuse_connections():
         try:
             wait_while_chat_busy()

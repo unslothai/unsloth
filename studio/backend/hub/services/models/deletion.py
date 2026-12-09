@@ -10,6 +10,8 @@ from hub.services.models import account_access
 import asyncio
 import errno
 import inspect
+import os
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -98,6 +100,47 @@ def _blob_hash_from_path(blob: Path) -> Optional[str]:
     return name
 
 
+def _is_own_blob(blob: Optional[Path], repo_dir: Optional[Path]) -> bool:
+    """True only for a blob in the repo's own ``blobs`` folder, the only kind a variant delete may unlink. The scan follows snapshot links and sandboxed tool calls can write the hub cache, so a planted entry can name any host file as its blob."""
+    if not cache_inventory._is_real_cache_blob(blob, repo_dir):
+        return False
+    try:
+        # _is_real_cache_blob resolves ``blobs`` too, so a ``blobs`` that is itself a link to another folder passes it.
+        return (repo_dir / "blobs").resolve() == repo_dir.resolve() / "blobs"
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _own_blob_link(blob: Optional[Path], repo_dir: Optional[Path]) -> Optional[Path]:
+    """The repo's own ``blobs/<hash>`` entry for ``blob``: the scan's path itself, or, for a repo recovered from a
+    shared blob store (whose scan paths are fully resolved into the cache-wide store), the repo-local first hop
+    when it really leads to that same file. None when the blob is not the repo's to free."""
+    if blob is None or repo_dir is None:
+        return None
+    if _is_own_blob(blob, repo_dir):
+        return blob
+    blob_hash = _blob_hash_from_path(Path(blob))
+    if not blob_hash:
+        return None
+    local = repo_dir / "blobs" / blob_hash
+    try:
+        if _is_own_blob(local, repo_dir) and local.resolve() == Path(blob).resolve():
+            return local
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _is_own_snapshot_entry(snap: Path, repo_dir: Optional[Path]) -> bool:
+    """True only for an entry really kept under ``<repo_dir>/snapshots``. Behind a ``snapshots``, revision or variant folder that is a link it is another folder's own file (see :func:`_is_own_blob`); only the repo folder itself may sit behind a link."""
+    if repo_dir is None:
+        return False
+    try:
+        return snap.parent.resolve().is_relative_to(repo_dir.resolve() / "snapshots")
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _unlink_variant_blob(blob: Path, cache_dir: Optional[Path]) -> int:
     shared_target = None
     if shared_blob_target is not None:
@@ -124,9 +167,11 @@ def _path_exists_or_symlink(path: Path) -> bool:
         return False
 
 
-def _unlink_snapshot_entry(snap: Path) -> int:
-    """unlink a snapshot entry and its AppleDouble sidecar, counting only the entry."""
+def _unlink_snapshot_entry(snap: Path, repo_dir: Optional[Path]) -> int:
+    """unlink a snapshot entry and its AppleDouble sidecar, counting only the entry; one that is not the repo's own stays."""
     removed = 0
+    if not _is_own_snapshot_entry(snap, repo_dir):
+        return removed
     if _path_exists_or_symlink(snap):
         snap.unlink()
         removed += 1
@@ -202,7 +247,7 @@ def _remove_empty_variant_dirs(
         if not repo_path:
             continue
         snapshots = Path(repo_path) / "snapshots"
-        if not snapshots.is_dir():
+        if snapshots.is_symlink() or not snapshots.is_dir():
             continue
         try:
             snap_dirs = [s for s in snapshots.iterdir() if s.is_dir() and not s.is_symlink()]
@@ -247,7 +292,7 @@ def _remove_empty_snapshot_dirs(
         if not repo_path:
             continue
         snapshots = Path(repo_path) / "snapshots"
-        if not snapshots.is_dir():
+        if snapshots.is_symlink() or not snapshots.is_dir():
             continue
         try:
             snap_dirs = [s for s in snapshots.iterdir() if s.is_dir() and not s.is_symlink()]
@@ -429,7 +474,7 @@ def _delete_gguf_variant_from_repos(
 
         for snap, _blob, name in matched:
             try:
-                removed_snapshots += _unlink_snapshot_entry(snap)
+                removed_snapshots += _unlink_snapshot_entry(snap, repo_dir)
             except OSError as e:
                 failures.append(f"{name}: {e}")
 
@@ -451,7 +496,7 @@ def _delete_gguf_variant_from_repos(
             )
             for snap, _blob, name in companion_matches:
                 try:
-                    removed_snapshots += _unlink_snapshot_entry(snap)
+                    removed_snapshots += _unlink_snapshot_entry(snap, repo_dir)
                 except OSError as e:
                     failures.append(f"{name}: {e}")
 
@@ -461,6 +506,8 @@ def _delete_gguf_variant_from_repos(
             cache_dir = repo_dir.parent
         seen_blobs: set[Path] = set()
         for _snap, blob, name in [*matched, *companion_matches]:
+            # the scan's blob is wherever the snapshot link leads; only the repo's own blobs are this delete's to free.
+            blob = _own_blob_link(blob, repo_dir)
             if blob is None:
                 continue
             blob_hash = _blob_hash_from_path(blob)
@@ -587,6 +634,36 @@ def _delete_gguf_variant_from_repos(
     return {"status": "deleted", "repo_id": repo_id, "variant": variant}
 
 
+def _is_superseded_snapshot_file(
+    snap: Path,
+    repo_dir: Path,
+    commit: str,
+    published_revision: Optional[str],
+    keep_main_hashes: frozenset[str],
+) -> bool:
+    if not published_revision or not _is_own_snapshot_entry(snap, repo_dir):
+        return False
+    snapshots = repo_dir / "snapshots"
+    replacement = snapshots / published_revision / snap.relative_to(snapshots / commit)
+    try:
+        old = os.lstat(snap)
+        new = os.stat(replacement)
+    except OSError:
+        return False
+    if not stat.S_ISREG(old.st_mode) or os.path.samestat(old, new):
+        return False
+    if old.st_size != new.st_size:
+        return True
+    from hub.utils.snapshot_reuse import cached_file_digest, digest_kind
+
+    kinds = {kind for value in keep_main_hashes if (kind := digest_kind(value))}
+    for kind in sorted(kinds):
+        digest, _ = cached_file_digest(snap, kind)
+        if digest is None or digest in keep_main_hashes:
+            return False
+    return bool(kinds)
+
+
 def _has_unprotected_snapshot(
     hub_cache: Path, repo_id: str, protected_revisions: frozenset[str]
 ) -> bool:
@@ -624,12 +701,9 @@ def reclaim_replaced_gguf_variant(
     *,
     hub_cache: Optional[str | Path] = None,
     protected_revisions: frozenset[str] = frozenset(),
+    published_revision: Optional[str] = None,
 ) -> dict:
-    """Prune stale main-GGUF files for a variant after a replacement verified. Intentionally narrower than user-driven delete: it removes only same-variant main files whose local blob hash is not in *keep_main_hashes*, then unlinks their blobs only if no remaining snapshot references them. Shared companions and sibling variants are left intact.
-
-    A publication-protocol caller holds its lock throughout this call and passes
-    the published and in-flight commits as ``protected_revisions``.
-    """
+    """Prune superseded weights for one GGUF variant under the caller's publication lock."""
     if not keep_main_hashes:
         logger.info(
             "Skipping stale GGUF reclaim for %s [%s]: current main hashes unresolved",
@@ -748,22 +822,24 @@ def reclaim_replaced_gguf_variant(
                 continue
             if commit in protected_revisions:
                 continue
-            # prune confirmed stale blobs only; non-symlink snapshot files lack identifiable hashes.
-            blob_hash = (
-                _blob_hash_from_path(blob)
-                if cache_inventory._is_real_cache_blob(blob, repo_dir)
-                else None
-            )
+            own = _own_blob_link(blob, repo_dir)
+            if own is None:
+                if _is_superseded_snapshot_file(
+                    snap, repo_dir, commit, published_revision, keep_main_hashes
+                ):
+                    stale_matches.append((snap, None, name))
+                continue
+            blob_hash = _blob_hash_from_path(own)
             if blob_hash is None or blob_hash in keep_main_hashes:
                 continue
-            stale_matches.append((snap, blob, name))
+            stale_matches.append((snap, own, name))
 
         if not stale_matches:
             continue
 
         for snap, _blob, name in stale_matches:
             try:
-                removed_snapshots += _unlink_snapshot_entry(snap)
+                removed_snapshots += _unlink_snapshot_entry(snap, repo_dir)
             except OSError as e:
                 failures.append(f"{name}: {e}")
 
@@ -1471,7 +1547,9 @@ def _delete_cached_model_blocking(
             ]
             if not revision_hashes:
                 continue
-            delete_strategy = hf_cache.delete_revisions(*revision_hashes)
+            delete_strategy = hf_cache_scan.scan_of_repo(hf_cache, repo_info).delete_revisions(
+                *revision_hashes
+            )
             logger.info(
                 f"Deleting cached model {repo_id} from "
                 f"{getattr(hf_cache, 'cache_dir', '<unknown>')}: "

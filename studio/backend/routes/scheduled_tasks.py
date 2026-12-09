@@ -38,6 +38,8 @@ ReasoningEffort = Literal[
     "off", "lowest", "highest", "minimal", "low", "medium", "high", "xhigh", "max"
 ]
 ProjectId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
+McpServerId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
+McpServerIds = Annotated[list[McpServerId], Field(max_length = 64)]
 ThreadId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 # Fields an update may set back to null, unlike the rest, where null means unchanged.
 _CLEARABLE = ("model", "reasoningEffort", "projectId", "threadId")
@@ -59,6 +61,7 @@ class ScheduledTaskCreate(BaseModel):
     archiveSuccessful: bool = False
     projectId: Optional[ProjectId] = None
     webSearch: bool = False
+    mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[ThreadId] = None
 
 
@@ -78,6 +81,7 @@ class ScheduledTaskUpdate(BaseModel):
     archiveSuccessful: Optional[bool] = None
     projectId: Optional[ProjectId] = None
     webSearch: Optional[bool] = None
+    mcpServerIds: Optional[McpServerIds] = None
     threadId: Optional[ThreadId] = None
 
 
@@ -124,6 +128,7 @@ class ScheduledTask(BaseModel):
     archiveSuccessful: bool = False
     projectId: Optional[str] = None
     webSearch: bool = False
+    mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[str] = None
     status: Literal["active", "paused", "completed"]
     nextRunAt: Optional[int] = None
@@ -146,11 +151,33 @@ class ScheduledTaskActivity(BaseModel):
     nextRunAt: Optional[int] = None
 
 
-def _response(task: dict) -> dict:
+def _live_chats(tasks: list[dict]) -> set[str]:
+    from storage import studio_db
+
+    thread_ids = list({task["threadId"] for task in tasks if task.get("threadId")})
+    if not thread_ids:
+        return set()
+    conn = studio_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id FROM chat_threads WHERE COALESCE(pair_id, '') = '' AND id IN "
+            f"({', '.join('?' for _ in thread_ids)})",
+            thread_ids,
+        ).fetchall()
+    finally:
+        conn.close()
+    return {row["id"] for row in rows}
+
+
+def _response(task: dict, live_chats: Optional[set[str]] = None) -> dict:
     status = (
         "paused" if not task["enabled"] else "completed" if task["nextRunAt"] is None else "active"
     )
-    return {**task, "status": status}
+    if live_chats is None:
+        live_chats = _live_chats([task])
+    # Once its chat is deleted a task's runs open their own chats, as if it had none.
+    thread_id = task.get("threadId") if task.get("threadId") in live_chats else None
+    return {**task, "threadId": thread_id, "status": status}
 
 
 def _existing_project(project_id: Optional[str]) -> Optional[str]:
@@ -199,7 +226,9 @@ def _wake_scheduler(request: Request) -> None:
 
 @router.get("", response_model = ScheduledTaskList)
 def list_scheduled_tasks(current_subject: str = Depends(get_current_subject)):
-    return {"tasks": [_response(task) for task in db.list_tasks()], "now": db.now_ms()}
+    tasks = db.list_tasks()
+    live_chats = _live_chats(tasks)
+    return {"tasks": [_response(task, live_chats) for task in tasks], "now": db.now_ms()}
 
 
 @router.post("", status_code = 201, response_model = ScheduledTask)
@@ -227,6 +256,7 @@ def create_scheduled_task(
         "archiveSuccessful": payload.archiveSuccessful,
         "projectId": _existing_project(payload.projectId),
         "webSearch": payload.webSearch,
+        "mcpServerIds": list(dict.fromkeys(payload.mcpServerIds)),
         "threadId": _existing_chat(payload.threadId),
         "createdAt": now,
         "updatedAt": now,
@@ -274,6 +304,8 @@ def update_scheduled_task(
     changes.update(
         {key: getattr(payload, key) for key in _CLEARABLE if key in payload.model_fields_set}
     )
+    if "mcpServerIds" in changes:
+        changes["mcpServerIds"] = list(dict.fromkeys(changes["mcpServerIds"]))
     if changes.get("projectId") is not None:
         _existing_project(changes["projectId"])
     if changes.get("threadId") is not None:

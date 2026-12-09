@@ -361,9 +361,7 @@ def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
     assert (
         D.SPEED_UNSET_DITS
         == {
-            "Flux2Transformer2DModel",
             "Flux3Transformer2DModel",
-            "FluxTransformer2DModel",
             "QwenImage21Transformer2DModel",
             "ZImageTransformer2DModel",
         }
@@ -817,11 +815,61 @@ def test_rocm_auto_stays_off_elsewhere(monkeypatch):
     assert D.install(pipes[6], _TARGET) == 4
 
 
+def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
+    """gfx1151 primary + gfx1201 secondary: Wan is in gfx1151's Auto table only, so the secondary card is neither
+    raced nor routed; a DiT both tables list races on both cards."""
+    import sys
+
+    pipes = [_Pipe(_wan_dit()) for _ in range(2)]
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _selection(monkeypatch, secondaries = (1,))
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
+    archs = {0: "gfx1151", 1: "gfx1201"}
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index = 0, *a, **k: types.SimpleNamespace(gcnArchName = archs[int(index)]),
+    )
+    devices = []
+
+    def verdict(
+        device,
+        dtype,
+        heads,
+        head_dim,
+        incumbent = None,
+        incumbent_name = "native",
+        timed = True,
+    ):
+        devices.append(str(device))
+        return {"impl": "triton", "ok": True, "min_tokens": 0}
+
+    monkeypatch.setattr(I, "verdict", verdict)
+    wan = frozenset({"WanTransformer3DModel"})
+    monkeypatch.setattr(D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan})
+    assert D.install(pipes[0], _TARGET) == 4
+    assert set(devices) == {"cuda:0"}
+    assert {
+        tuple(m.processor._attention_backend.cards)
+        for m in D.routable_modules(pipes[0].transformer)
+    } == {(0,)}
+    devices.clear()
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan, ("gfx1201", sys.platform): wan}
+    )
+    assert D.install(pipes[1], _TARGET) == 4
+    assert set(devices) == {"cuda:0", "cuda:1"}
+
+
 def test_rocm_auto_table_is_the_measured_one():
-    """ROCM_AUTO_DITS as measured on gfx1151: Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows."""
+    """ROCM_AUTO_DITS as measured: gfx1151 Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows; gfx1201
+    Qwen-Image-2.1 on Linux."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
+        ("gfx1201", "linux"): {"QwenImage21Transformer2DModel"},
     }
 
 
@@ -1098,14 +1146,14 @@ def test_cuda_compiled_and_graphed_dispatch_call(monkeypatch):
 
 
 def test_auto_list_matches_the_measured_families():
-    """Qwen-Image-2.1, Wan 2.2, Z-Image-Turbo, MOSS-Image, FLUX.1, FLUX.2, HunyuanVideo-1.5 and FLUX.3 (strided
-    processors) race by default; LTX-2 (audio output) and Qwen-Image have a per-step error with the kernel above their
-    shipped INT8 weight error, so they route only on request."""
+    """Qwen-Image-2.1, Wan 2.2, Z-Image-Turbo, MOSS-Image, HunyuanVideo-1.5, FLUX.3 (strided processors) and Krea 2
+    (mask-free valid key prefix) race by default; LTX-2 (audio output) and Qwen-Image have a per-step error with the
+    kernel above their shipped INT8 weight error, and FLUX.1 / FLUX.2 LPIPS exceeds the kernel-swap floor, so they
+    route only on request."""
     assert D.AUTO_DITS == {
-        "Flux2Transformer2DModel",
         "Flux3Transformer2DModel",
+        "Krea2Transformer2DModel",
         "MOSSImageTransformer",
-        "FluxTransformer2DModel",
         "HunyuanVideo15Transformer3DModel",
         "QwenImage21Transformer2DModel",
         "WanTransformer3DModel",

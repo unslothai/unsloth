@@ -69,7 +69,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
 } from "@/features/chat/external-providers";
-import { useDeviceInventorySources } from "@/features/hub";
+import { useDeviceInventorySources, useInventoryVersion } from "@/features/hub";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
@@ -93,15 +93,16 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { StopIcon } from "@/lib/media-control-icons";
+import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { cn } from "@/lib/utils";
 import {
   AiTranslateIcon,
   ArrowLeft02Icon,
-  ArrowLeftRightIcon,
   Cancel01Icon,
   Download01Icon,
   ImageIcon,
@@ -116,6 +117,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -143,6 +145,7 @@ import {
   translateLanguageLabel,
   translateLanguagesFor,
   translateSpeechTag,
+  translateTranscriptionTag,
   translatesLanguage,
 } from "./languages";
 import {
@@ -150,6 +153,7 @@ import {
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   DEDICATED_TRANSLATE_MODELS,
+  type DedicatedTranslateModel,
   type DownloadedTranslateModel,
   downloadedQuant,
   downloadedTranslateModels,
@@ -158,6 +162,8 @@ import {
   dedicatedTranslateModel,
   formatModelBytes,
   isTranslateModelId,
+  offeredTranslateModelId,
+  offeredTranslateModels,
   translateInstruction,
   translateModelKey,
   translatePromptKind,
@@ -165,6 +171,7 @@ import {
 } from "./models";
 import {
   type TranslatePhase,
+  sharedCachedModelsListing,
   translateModelDownloaded,
 } from "./translate-runner";
 import {
@@ -348,8 +355,12 @@ const MODEL_NOTE: Record<
   (typeof DEDICATED_TRANSLATE_MODELS)[number]["id"],
   TranslationKey
 > = {
-  "hy-mt2-1.8b": "translate.model.fast",
-  "hy-mt2-7b": "translate.model.quality",
+  "hy-mt3-1.8b": "translate.model.fast",
+  "hy-mt3-7b": "translate.model.balanced",
+  "hy-mt3-30b-a3b": "translate.model.quality",
+  "hy-mt3-1.8b-fp8": "translate.model.fast",
+  "hy-mt3-7b-fp8": "translate.model.balanced",
+  "hy-mt3-30b-a3b-fp8": "translate.model.quality",
 };
 
 function LanguagePicker({
@@ -750,6 +761,7 @@ function OtherModelPicker({
         updatedAt: lora.updatedAt,
         source: lora.source,
         exportType: lora.exportType,
+        ggufBase: lora.ggufBase,
       })),
       ...chatLocalModelOptions(localRows),
     ],
@@ -819,18 +831,21 @@ function pickedModelName(id: string): string {
   return name.replace(/-GGUF$/i, "");
 }
 
-function ModelMenu({
+// Memoized: the page re-renders per keystroke/streamed frame and the picker renders every row.
+const ModelMenu = memo(function ModelMenu({
   value,
   custom,
   onChange,
   onPickCustom,
   downloaded,
+  offered,
 }: {
   value: TranslateModelId;
   custom: CustomTranslateModel | null;
   onChange: (id: TranslateModelId) => void;
   onPickCustom: (model: CustomTranslateModel) => void;
   downloaded: Downloaded;
+  offered: readonly DedicatedTranslateModel[];
 }) {
   const t = useT();
   const busy = useTranslateStore((state) => state.phase !== null);
@@ -943,8 +958,8 @@ function ModelMenu({
     const builtIn = DEDICATED_TRANSLATE_MODELS.find(
       (model) =>
         model.repo.toLowerCase() === id.toLowerCase() &&
-        (variant ?? model.variant).toLowerCase() ===
-          model.variant.toLowerCase(),
+        (variant ?? model.variant ?? "").toLowerCase() ===
+          (model.variant ?? "").toLowerCase(),
     );
     if (builtIn) {
       onChange(builtIn.id);
@@ -994,10 +1009,10 @@ function ModelMenu({
             type="button"
             aria-label={`${t("translate.model.label")}: ${label}`}
             title={t("translate.model.label")}
-            className="unsloth-thinking-pill composer-model-chip unsloth-model-selector-trigger max-w-56 pl-3.5 pr-3"
+            className="unsloth-thinking-pill composer-model-chip unsloth-model-selector-trigger h-[calc(40px*var(--ui-space-scale,1))] max-w-64"
           >
             {preparing && (
-              <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
+              <Spinner className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0" />
             )}
             <span className="unsloth-thinking-label composer-model-chip-name truncate">
               {label}
@@ -1005,7 +1020,7 @@ function ModelMenu({
             <HugeiconsIcon
               icon={ChevronDownStandardIcon}
               strokeWidth={1.75}
-              className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+              className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
             />
           </button>
         </DropdownMenuTrigger>
@@ -1035,7 +1050,7 @@ function ModelMenu({
             <DropdownMenuLabel>
               {t("translate.model.recommended")}
             </DropdownMenuLabel>
-            {DEDICATED_TRANSLATE_MODELS.map((model) => (
+            {offered.map((model) => (
               <DropdownMenuRadioItem
                 key={model.id}
                 value={model.id}
@@ -1146,7 +1161,7 @@ function ModelMenu({
       </DropdownMenu>
     </div>
   );
-}
+});
 
 function OptionRow({
   label,
@@ -1159,28 +1174,34 @@ function OptionRow({
 }) {
   const id = useId();
   return (
-    <div className="grid gap-2">
-      <FieldLabel
-        htmlFor={id}
-        className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-      >
-        {label}
+    <div className="flex items-start justify-between gap-4">
+      <div className="grid min-w-0 gap-2">
+        <FieldLabel
+          htmlFor={id}
+          className="text-ui-13 font-medium text-foreground"
+        >
+          {label}
+        </FieldLabel>
+        {description && <p className={HINT}>{description}</p>}
+      </div>
+      <div className="flex h-[1lh] shrink-0 items-center text-ui-13">
         {children(id)}
-      </FieldLabel>
-      {description && <p className={HINT}>{description}</p>}
+      </div>
     </div>
   );
 }
 
 function OptionsPopover() {
   const t = useT();
-  const { autoTranslate, saveHistory, showPrompt } = useTranslateStore(
-    useShallow((state) => ({
-      autoTranslate: state.prefs.autoTranslate,
-      saveHistory: state.prefs.saveHistory,
-      showPrompt: state.prefs.showPrompt,
-    })),
-  );
+  const { autoTranslate, saveHistory, showPrompt, keepNames } =
+    useTranslateStore(
+      useShallow((state) => ({
+        autoTranslate: state.prefs.autoTranslate,
+        saveHistory: state.prefs.saveHistory,
+        showPrompt: state.prefs.showPrompt,
+        keepNames: state.prefs.keepNames,
+      })),
+    );
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   return (
     <Popover>
@@ -1191,9 +1212,9 @@ function OptionsPopover() {
           size="icon"
           title={t("translate.options.label")}
           aria-label={t("translate.options.label")}
-          className={ICON_ACTION}
+          className={cn(ICON_ACTION, "size-[calc(36px*var(--ui-space-scale,1))]")}
         >
-          <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+          <HugeiconsIcon icon={Settings01Icon} className="size-5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={4} className="w-80 gap-5">
@@ -1235,6 +1256,18 @@ function OptionsPopover() {
             />
           )}
         </OptionRow>
+        <OptionRow
+          label={t("translate.options.keepNames")}
+          description={t("translate.options.keepNamesDescription")}
+        >
+          {(id) => (
+            <Switch
+              id={id}
+              checked={keepNames}
+              onCheckedChange={(checked) => setPrefs({ keepNames: checked })}
+            />
+          )}
+        </OptionRow>
       </PopoverContent>
     </Popover>
   );
@@ -1272,6 +1305,7 @@ export function TranslatePage() {
       })),
     );
   const attempt = useTranslateStore((state) => state.attempt);
+  const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
   const {
     setSource,
     setPrefs,
@@ -1296,6 +1330,44 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  const gpu = useGpuInfo();
+  const offeredModels = useMemo(
+    () => offeredTranslateModels(gpu.checkpointQuantFormats),
+    [gpu.checkpointQuantFormats],
+  );
+  // Only once system info has arrived: until then no device reports FP8.
+  useEffect(() => {
+    if (!gpu.backend) return;
+    const offered = offeredTranslateModelId(
+      prefs.modelId,
+      gpu.checkpointQuantFormats,
+    );
+    if (offered !== prefs.modelId) setPrefs({ modelId: offered });
+  }, [gpu.backend, gpu.checkpointQuantFormats, prefs.modelId, setPrefs]);
+  const pickTranslateModel = useCallback(
+    (modelId: TranslateModelId) => setPrefs({ modelId }),
+    [setPrefs],
+  );
+  const pickCustomTranslateModel = useCallback(
+    (customModel: CustomTranslateModel) =>
+      setPrefs({ modelId: CUSTOM_TRANSLATE_MODEL, customModel }),
+    [setPrefs],
+  );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
   // Names a downloaded subtitle file after the one it came from.
@@ -1367,20 +1439,25 @@ export function TranslatePage() {
   useEffect(() => {
     downloadedRef.current = downloaded;
   }, [downloaded]);
+  // A download finished or a model deleted elsewhere (Hub page, another tab) changes the disk.
+  const inventoryVersion = useInventoryVersion();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `inventoryVersion` is the trigger, not an input.
   useEffect(() => {
     if (busy) return;
     const abort = new AbortController();
-    for (const model of DEDICATED_TRANSLATE_MODELS) {
+    const cachedModels = sharedCachedModelsListing(abort.signal);
+    for (const model of offeredModels) {
       // After every run: the disk shows a finished download, so the Hub is asked only before it is known missing.
       void translateModelDownloaded(model, abort.signal, {
         remote: downloadedRef.current[model.id] !== false,
+        cachedModels,
       }).then((onDisk) => {
         if (onDisk === null || abort.signal.aborted) return;
         setDownloaded((prev) => ({ ...prev, [model.id]: onDisk }));
       });
     }
     return () => abort.abort();
-  }, [busy]);
+  }, [busy, offeredModels, inventoryVersion]);
 
   useEffect(() => {
     if (!prefs.autoTranslate || busy || !canTranslate) return;
@@ -1393,6 +1470,7 @@ export function TranslatePage() {
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
       attempt.tone === prefs.tone &&
+      attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
       attempt.modelKey === modelKey
     ) {
@@ -1449,11 +1527,15 @@ export function TranslatePage() {
     const controller = new AbortController();
     audioAbort.current = controller;
     setReadingFile(file.name);
-    const before = useTranslateStore.getState().source;
+    const { source: before, prefs: importPrefs } = useTranslateStore.getState();
     // A video's transcript becomes subtitles when the model times its segments.
     const video = !isAudioAttachmentFile(file);
     try {
-      const text = await transcribeAudioFile(file, controller.signal, t, video);
+      const language =
+        importPrefs.from === AUTO_SOURCE
+          ? ""
+          : translateTranscriptionTag(importPrefs.from);
+      const text = await transcribeAudioFile(file, controller.signal, t, language, video);
       if (text && useTranslateStore.getState().source === before) {
         loadText(text, video ? file.name : null);
       }
@@ -1657,14 +1739,14 @@ export function TranslatePage() {
       {...dragHandlers}
       className="translate-page mx-auto flex w-full max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
             {t("translate.title")}
           </h1>
           <Badge
             variant="secondary"
-            className="h-6 -translate-y-0.5 px-2.5 pt-1.5 pb-0.5 text-ui-12 text-muted-foreground"
+            className="h-6 -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
           >
             {t("shell.beta")}
           </Badge>
@@ -1673,11 +1755,10 @@ export function TranslatePage() {
           <ModelMenu
             value={prefs.modelId}
             custom={prefs.customModel}
-            onChange={(modelId) => setPrefs({ modelId })}
-            onPickCustom={(customModel) =>
-              setPrefs({ modelId: CUSTOM_TRANSLATE_MODEL, customModel })
-            }
+            onChange={pickTranslateModel}
+            onPickCustom={pickCustomTranslateModel}
             downloaded={downloaded}
+            offered={offeredModels}
           />
           <OptionsPopover />
         </div>
@@ -1686,14 +1767,15 @@ export function TranslatePage() {
       <div className="grid gap-2">
         <div className="relative grid grid-cols-1 gap-x-3 gap-y-3 md:grid-cols-2">
           <IconAction
-            icon={ArrowLeftRightIcon}
             label={
               canSwap ? t("translate.swap") : t("translate.swapNeedsSource")
             }
             disabled={!canSwap || busy}
             onClick={() => swap(detected)}
-            className="absolute start-1/2 top-0 z-10 -translate-x-1/2 max-md:hidden rtl:translate-x-1/2"
-          />
+            className="absolute start-1/2 top-0 z-10 size-[calc(40px*var(--ui-space-scale,1))] -translate-x-1/2 max-md:hidden rtl:translate-x-1/2"
+          >
+            <SwapArrowsIcon className="size-5.5 -translate-x-[0.5px]" />
+          </IconAction>
           <section
             aria-label={t("translate.sourceLabel")}
             className="relative flex min-w-0 flex-col gap-3"
@@ -1886,14 +1968,15 @@ export function TranslatePage() {
               className="md:ps-6"
             >
               <IconAction
-                icon={ArrowLeftRightIcon}
                 label={
                   canSwap ? t("translate.swap") : t("translate.swapNeedsSource")
                 }
                 disabled={!canSwap || busy}
                 onClick={() => swap(detected)}
-                className="ms-auto md:hidden"
-              />
+                className="ms-auto size-[calc(40px*var(--ui-space-scale,1))] md:hidden"
+              >
+                <SwapArrowsIcon className="size-5.5 -translate-x-[0.5px]" />
+              </IconAction>
             </LanguageTabs>
             <div
               className={cn(
@@ -2030,6 +2113,11 @@ export function TranslatePage() {
             ) : output !== "" && stale ? (
               <p className="text-muted-foreground">{t("translate.stale")}</p>
             ) : null}
+            <p role="status" className="text-muted-foreground">
+              {result !== null && output !== "" && historyUnsaved
+                ? t("translate.history.notSaved")
+                : null}
+            </p>
           </div>
         </div>
       </div>

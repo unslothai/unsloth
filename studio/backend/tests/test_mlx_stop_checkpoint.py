@@ -3,6 +3,8 @@
 
 """Regression tests for MLX stop-and-save checkpoint handling."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import queue
@@ -12,6 +14,7 @@ import types
 from pathlib import Path
 
 import numpy as np
+import pytest
 from safetensors.numpy import save_file
 
 
@@ -74,9 +77,16 @@ def test_later_cancel_overrides_inflight_mlx_save_stop():
 
 
 class _FakeTrainer:
-    def __init__(self, step: int):
+    def __init__(
+        self,
+        step: int,
+        save_total_limit: int = 2,
+        best_step: int | None = None,
+    ):
         self._global_step = step
         self._train_loss_history = []
+        self.args = types.SimpleNamespace(save_total_limit = save_total_limit)
+        self.state = types.SimpleNamespace(best_global_step = best_step)
         self.model = object()
 
 
@@ -108,11 +118,21 @@ def test_write_mlx_stop_checkpoint_returns_true_when_current_step_checkpoint_exi
     assert worker._write_mlx_stop_checkpoint(_FakeTrainer(step = 5), object(), out) is True
 
 
-def test_write_mlx_stop_checkpoint_writes_current_step_when_only_older_checkpoint_exists(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "limit,best_step,existing_steps,expected_steps",
+    [
+        (2, None, (2, 5), (5, 10)),
+        (0, None, (2, 5), (2, 5, 10)),
+        (1, 2, (2, 5), (2, 10)),
+        (1, None, (2, 5, 20), (10,)),
+    ],
+)
+def test_write_mlx_stop_checkpoint_respects_retention(
+    tmp_path, monkeypatch, limit, best_step, existing_steps, expected_steps
 ):
     out = tmp_path / "outputs" / "run_x"
-    _write_checkpoint(out, 5)
+    for step in existing_steps:
+        _write_checkpoint(out, step)
 
     saved_steps: list[int] = []
 
@@ -134,9 +154,13 @@ def test_write_mlx_stop_checkpoint_writes_current_step_when_only_older_checkpoin
     )
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.utils", fake_utils)
 
-    assert worker._write_mlx_stop_checkpoint(_FakeTrainer(step = 10), object(), out) is True
+    trainer = _FakeTrainer(step = 10, save_total_limit = limit, best_step = best_step)
+    assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
     assert saved_steps == [10]
-    assert (out / "checkpoint-10" / "trainer_state.json").is_file()
+    assert worker._mlx_has_checkpoint_at_step(out, 10)
+    assert {path.name for path in out.iterdir()} == {
+        f"checkpoint-{step}" for step in expected_steps
+    }
 
 
 def test_write_mlx_stop_checkpoint_returns_false_without_optimizer(tmp_path):
@@ -165,7 +189,8 @@ def test_write_mlx_stop_checkpoint_ignores_stale_checkpoint_without_optimizer(tm
 
 def test_write_mlx_stop_checkpoint_returns_false_when_save_fails(tmp_path, monkeypatch):
     out = tmp_path / "outputs" / "run_x"
-    out.mkdir(parents = True)
+    _write_checkpoint(out, 2)
+    _write_checkpoint(out, 4)
 
     def _boom(*_args, **_kwargs):
         raise RuntimeError("save failed")
@@ -177,4 +202,7 @@ def test_write_mlx_stop_checkpoint_returns_false_when_save_fails(tmp_path, monke
     )
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.utils", fake_utils)
 
-    assert worker._write_mlx_stop_checkpoint(_FakeTrainer(step = 5), object(), out) is False
+    trainer = _FakeTrainer(step = 5, save_total_limit = 1)
+    assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is False
+    assert worker._mlx_has_checkpoint_at_step(out, 2)
+    assert worker._mlx_has_checkpoint_at_step(out, 4)

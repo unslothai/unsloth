@@ -27,6 +27,8 @@ from core.inference.diffusion_families import detect_family  # noqa: E402
 from core.inference.sd_cpp_args import SdCppModelFiles  # noqa: E402
 from core.inference.sd_cpp_server import SdCppServer  # noqa: E402
 
+_FOLD_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD"
+
 _TINY = dict(
     block_out_channels = (32, 32),
     down_block_types = ("DownEncoderBlock2D",) * 2,
@@ -40,6 +42,7 @@ _TINY = dict(
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
     monkeypatch.delenv(tv.ENV, raising = False)
+    monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
     tv._CACHE.clear()
     tv.STATS.update(decoded = 0, fallback = 0)
@@ -115,6 +118,71 @@ def test_decode_rejects_a_short_or_misshapen_latent(tmp_path):
         tv.decode([((1, 32, 2, 2), b"\0" * 8)], path)
     with pytest.raises(ValueError):
         tv.decode([((1, 30, 2, 2), b"\0" * 480)], path)
+
+
+def _upsamplers(vae):
+    return [u for b in vae.decoder.up_blocks for u in (b.upsamplers or ())]
+
+
+def _raw_decode(vae, latent):
+    with torch.inference_mode():
+        return vae.decode(latent.contiguous(memory_format = torch.channels_last), return_dict = False)[
+            0
+        ]
+
+
+def test_x86_cpu_decoder_folds_its_upsamplers_with_an_nchw_weight(tmp_path, monkeypatch):
+    _vae, path = _tiny_vae_file(tmp_path)
+    folded = tv._load_decoder(path)
+    ups = _upsamplers(folded)
+    assert ups and all(isinstance(u, torch.nn.ConvTranspose2d) for u in ups)
+    for u in ups:
+        assert u.weight.is_contiguous() and tuple(u.stride) == (2, 2) and tuple(u.padding) == (1, 1)
+        assert not u.weight.requires_grad and u.weight.device.type == "cpu"
+    tv._CACHE.clear()
+    monkeypatch.setenv(_FOLD_ENV, "0")
+    stock = tv._load_decoder(path)
+    assert stock is not folded and all(type(u).__name__ == "Upsample2D" for u in _upsamplers(stock))
+    torch.manual_seed(2)
+    z = torch.randn(1, _TINY["latent_channels"], 12, 10)
+    a, b = _raw_decode(folded, z), _raw_decode(stock, z)
+    assert a.shape == b.shape == (1, 3, 24, 20)
+    # Same bound as the CUDA fold's fp32 tests: taps summed in fp32, one rounding.
+    assert (a - b).abs().max().item() < 1e-5
+
+
+@pytest.mark.parametrize(
+    "machine, fold_env, folds",
+    [
+        ("x86_64", None, True),
+        ("AMD64", None, True),
+        ("x86_64", "0", False),
+        ("x86_64", "off", False),
+        ("aarch64", None, False),
+        ("arm64", None, False),
+        ("aarch64", "1", True),
+    ],
+)
+def test_fold_gate_is_x86_64_with_a_kill_switch(tmp_path, monkeypatch, machine, fold_env, folds):
+    monkeypatch.setattr(tv.platform, "machine", lambda: machine)
+    monkeypatch.setenv(tv.ENV, "1")
+    if fold_env is not None:
+        monkeypatch.setenv(_FOLD_ENV, fold_env)
+    _vae, path = _tiny_vae_file(tmp_path)
+    ups = _upsamplers(tv._load_decoder(path))
+    assert all(isinstance(u, torch.nn.ConvTranspose2d) == folds for u in ups)
+
+
+def test_cuda_strip_gate_is_unchanged_on_cpu_tensors():
+    from core.inference import diffusion_vae_strips as strips
+    assert strips._fold_on(torch.zeros(1, 4, 2, 2)) is False
+
+
+def test_a_non_finite_fold_keeps_the_stock_upsampler(tmp_path, monkeypatch):
+    _vae, path = _tiny_vae_file(tmp_path)
+    monkeypatch.setattr(torch, "isfinite", lambda t: torch.zeros(t.shape, dtype = torch.bool))
+    ups = _upsamplers(tv._load_decoder(path))
+    assert ups and all(type(u).__name__ == "Upsample2D" for u in ups)
 
 
 def _state(

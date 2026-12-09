@@ -24,6 +24,8 @@ const originals = loadWithStubs<typeof import("../src/features/chat/attachment-o
         return { sha256: SHA, sizeBytes: 3 };
       },
     },
+    "@/lib/audio-utils": {},
+    "@/lib/base64-bytes": {},
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;

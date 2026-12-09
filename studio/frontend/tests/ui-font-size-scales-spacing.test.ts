@@ -298,7 +298,7 @@ test("the plain stylesheets' controls follow the scale", () => {
 test("a scaled minimum never outgrows its own cap", () => {
   // CSS lets min win over max, so a scaled minimum must be capped too.
   for (const [file, cap] of [
-    ["features/chat/chat-settings-sheet.tsx", "48dvh"],
+    ["features/chat/components/system-prompt-editor-dialog.tsx", "48dvh"],
     ["features/model-picker/components/chat-template-editor-dialog.tsx", "50dvh"],
   ] as const) {
     assert.ok(

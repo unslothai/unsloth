@@ -33,6 +33,7 @@ import {
   useTrainingRuntimeStore,
 } from "@/features/training";
 import { useGpuUtilization } from "@/hooks";
+import type { RunParallelInfo } from "@/features/training/types/parallel";
 import type { GpuUtilization } from "@/hooks/use-gpu-utilization";
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -62,6 +63,7 @@ import {
   sessionStepsPerSecond,
 } from "./progress-section-lib";
 import type { RunConfigOverride } from "./run-config-override";
+import { RankMemoryStrip, RunParallelChip } from "./run-parallel";
 
 type ConfigGroup = {
   section: string;
@@ -142,6 +144,15 @@ export function ProgressSection({
       )
       : Math.round(data.progressPercent);
 
+  const isDrafter = data.phase === "training_drafter";
+  // Older status APIs retain the last training counters while saving the drafter.
+  const drafter = data.message.endsWith(": saving") ? null : data.drafterProgress;
+  const drafterCompleted = drafter?.completed_prompts ?? drafter?.step;
+  const drafterTotal = drafter?.total_prompts ?? drafter?.total_steps;
+  const drafterPercent = drafterCompleted != null && drafterTotal != null && drafterTotal > 0
+    ? Math.min(100, Math.floor((drafterCompleted / drafterTotal) * 100))
+    : null;
+
   const elapsed = data.elapsedSeconds;
   const sessionStartStep = data.sessionStartStep ?? 0;
   const derivedEta =
@@ -177,6 +188,7 @@ export function ProgressSection({
     !data.isTrainingRunning &&
     !!exportRunName &&
     !data.resumedLater &&
+    data.artifactsAvailable !== false &&
     (data.phase === "completed" || data.phase === "stopped");
   const canExportGguf = hasFinishedOutput && !data.isDecision;
   const canUseInDecisionApi = hasFinishedOutput && !!data.isDecision && isOwner;
@@ -234,7 +246,8 @@ export function ProgressSection({
   // On Mac the MLX backend runs CUDA optimizers as AdamW.
   const effectiveOptimizer =
     platformDeviceType === "mac" &&
-    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
+    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
       ? "adamw"
       : cfgOptimizerType;
   const optimizerLabel =
@@ -328,7 +341,7 @@ export function ProgressSection({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-full px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
+              className={`rounded-full border border-transparent px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
             >
               {t(phaseLabelKeys[data.phase])}
             </span>
@@ -337,34 +350,56 @@ export function ProgressSection({
                 {data.projectName}
               </span>
             )}
-            <span className="text-ui-10 tabular-nums text-muted-foreground">
-              {t("studio.progress.epoch", {
-                value: formatNumber(data.currentEpoch, 2),
-              })}
-            </span>
-            <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
-              {t("studio.progress.percentComplete", { percent: pct })}
-            </span>
+            {data.parallel && <RunParallelChip parallel={data.parallel} />}
+            {!isDrafter && (
+              <>
+                <span className="text-ui-10 tabular-nums text-muted-foreground">
+                  {t("studio.progress.epoch", {
+                    value: formatNumber(data.currentEpoch, 2),
+                  })}
+                </span>
+                <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
+                  {t("studio.progress.percentComplete", { percent: pct })}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-col gap-2">
             <div className="flex justify-between text-xs text-muted-foreground">
-              <span>
-                {t("studio.progress.stepProgress", {
-                  current: data.currentStep,
-                  total: data.totalSteps || "--",
-                })}
-              </span>
-              <span>{pct}%</span>
+              {isDrafter ? (
+                <>
+                  <span />
+                  <span aria-hidden="true" className="font-medium tabular-nums text-foreground">
+                    {drafterPercent !== null ? `${drafterPercent}%` : "\u00a0"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t("studio.progress.stepProgress", {
+                      current: data.currentStep,
+                      total: data.totalSteps || "--",
+                    })}
+                  </span>
+                  <span>{pct}%</span>
+                </>
+              )}
             </div>
-            <Progress value={pct} className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]" />
+            <Progress
+              aria-label={isDrafter ? data.message : t("studio.progress.title")}
+              value={isDrafter ? drafterPercent : pct}
+              indeterminate={isDrafter && drafterPercent === null}
+              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+            />
           </div>
 
-          {!isHistorical && (
+          {(!isHistorical || hasFinishedOutput) && (
             <MilestoneCallout
               showCompletedHint={showCompletedHint}
-              showHalfwayHint={showHalfwayHint}
+              showHalfwayHint={!isHistorical && showHalfwayHint}
               onCompareInChat={handleCompareInChat}
+              exportRunName={hasFinishedOutput ? exportRunName : null}
             />
           )}
 
@@ -396,23 +431,27 @@ export function ProgressSection({
           <div
             className={cn(
               "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
-              data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5",
+              !isDrafter && (data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5"),
             )}
           >
-            <MetricStat
-              label={t("studio.progress.loss")}
-              valueClassName="text-2xl font-bold tracking-tight"
-            >
-              {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
-            </MetricStat>
-            <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
-            <MetricStat label={t("studio.progress.gradNorm")}>
-              {formatNumber(stoppedGradNorm, 3)}
-            </MetricStat>
-            {data.projectName && (
-              <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
-                {data.projectName}
-              </MetricStat>
+            {!isDrafter && (
+              <>
+                <MetricStat
+                  label={t("studio.progress.loss")}
+                  valueClassName="text-2xl font-bold tracking-tight"
+                >
+                  {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
+                </MetricStat>
+                <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
+                <MetricStat label={t("studio.progress.gradNorm")}>
+                  {formatNumber(stoppedGradNorm, 3)}
+                </MetricStat>
+                {data.projectName && (
+                  <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
+                    {data.projectName}
+                  </MetricStat>
+                )}
+              </>
             )}
             <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
               {data.modelName || "--"}
@@ -424,24 +463,31 @@ export function ProgressSection({
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
-            {!isHistorical && (
-              <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
-            )}
-            <span>
-              {stepsPerSecond == null
-                ? t("studio.progress.noStepsPerSecond")
-                : t("studio.progress.stepsPerSecond", {
-                  value: stepsPerSecond.toFixed(2),
-                })}
-            </span>
-            {data.currentNumTokens != null && (
-              <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+            {!isDrafter && (
+              <>
+                {!isHistorical && (
+                  <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
+                )}
+                <span>
+                  {stepsPerSecond == null
+                    ? t("studio.progress.noStepsPerSecond")
+                    : t("studio.progress.stepsPerSecond", {
+                      value: stepsPerSecond.toFixed(2),
+                    })}
+                </span>
+                {data.currentNumTokens != null && (
+                  <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+                )}
+              </>
             )}
           </div>
         </div>
 
         {!isHistorical && (
-          <LiveGpuPanel isTrainingRunning={data.isTrainingRunning} />
+          <LiveGpuPanel
+            isTrainingRunning={data.isTrainingRunning}
+            parallel={data.parallel ?? null}
+          />
         )}
       </div>
     </SectionCard>
@@ -450,11 +496,14 @@ export function ProgressSection({
 
 function LiveGpuPanel({
   isTrainingRunning,
+  parallel,
 }: {
   isTrainingRunning: boolean;
+  parallel: RunParallelInfo | null;
 }): ReactElement {
   const t = useT();
-  const [selectedGpu, setSelectedGpu] = useState(0);
+  // null: follow the run's first GPU until the user picks one.
+  const [selectedGpu, setSelectedGpu] = useState<number | null>(null);
   const gpuData = useGpuUtilization(isTrainingRunning);
   const gpus: GpuUtilization[] =
     Array.isArray(gpuData?.devices) && gpuData.devices.length > 0
@@ -464,7 +513,11 @@ function LiveGpuPanel({
         : [];
 
   const gpuCount = gpus.length;
-  const selectedGpuIndex = selectedGpu >= 0 && selectedGpu < gpuCount ? selectedGpu : 0;
+  const runGpu = parallel?.gpuIds.length
+    ? gpus.findIndex((device) => device.index === parallel.gpuIds[0])
+    : -1;
+  const wanted = selectedGpu ?? Math.max(runGpu, 0);
+  const selectedGpuIndex = wanted >= 0 && wanted < gpuCount ? wanted : 0;
   const currentGpu: Partial<GpuUtilization> = gpus[selectedGpuIndex] || {};
 
   return (
@@ -499,6 +552,7 @@ function LiveGpuPanel({
           {t("studio.progress.live")}
         </span>
       </div>
+      {parallel && <RankMemoryStrip parallel={parallel} devices={gpus} />}
       <div className="grid grid-cols-2 gap-2.5">
         <GpuStat
           label={t("studio.progress.utilization")}
@@ -717,10 +771,12 @@ function MilestoneCallout({
   showCompletedHint,
   showHalfwayHint,
   onCompareInChat,
+  exportRunName,
 }: {
   showCompletedHint: boolean;
   showHalfwayHint: boolean;
   onCompareInChat: () => Promise<void>;
+  exportRunName: string | null;
 }): ReactElement | null {
   const t = useT();
   if (!(showHalfwayHint || showCompletedHint)) {
@@ -759,7 +815,12 @@ function MilestoneCallout({
             {t("studio.training.compareInChat")}
           </Button>
           <Button asChild={true} size="xs" variant="outline">
-            <Link to="/export">{t("studio.training.exportModel")}</Link>
+            <Link
+              to="/export"
+              search={exportRunName ? { run: exportRunName } : {}}
+            >
+              {t("studio.training.exportModel")}
+            </Link>
           </Button>
         </div>
       )}

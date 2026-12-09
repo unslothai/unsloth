@@ -49,14 +49,16 @@ class GgufVariantPlan:
         return next((t for t in self.engram_tables if found and t.path == found.filename), None)
 
     def with_engram(self, precision: Optional[str]) -> "GgufVariantPlan":
-        """Swap the quant's table shard for the standalone file; unchanged if same size, absent or
-        unknown."""
+        """Swap the quant's table shard for the standalone file, or add the file to a single-file
+        quant, which carries its table; unchanged if same size, absent or unknown."""
         table = self.engram_table(precision)
         shard = self.engram_shard
-        if table is None or shard is None or table.size == shard.size:
+        if table is None or (shard is not None and table.size == shard.size):
+            return self
+        if shard is None and len(self.main_filenames) != 1:
             return self
         # Any standalone table already swapped in goes too, so a plan never fetches two.
-        dropped = {shard.path, *(t.path for t in self.engram_tables)}
+        dropped = {*(t.path for t in self.engram_tables), *((shard.path,) if shard else ())}
         expected = tuple(f for f in self.expected_files if f.path not in dropped) + (table,)
         return replace(
             self,
@@ -65,6 +67,19 @@ class GgufVariantPlan:
             # shards' before a transport resumes. The shard's hash stays: dropping it would let a
             # stale-copy reclaim treat a cached built-in table as foreign.
             main_hashes = self.main_hashes | ({table.sha256} if table.sha256 else set()),
+            required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
+            expected_files = expected,
+            download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),
+        )
+
+    def without_engram_tables(self) -> "GgufVariantPlan":
+        dropped = {t.path for t in self.engram_tables}
+        expected = tuple(f for f in self.expected_files if f.path not in dropped)
+        if len(expected) == len(self.expected_files):
+            return self
+        return replace(
+            self,
+            target_filenames = tuple(f.path for f in expected),
             required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
             expected_files = expected,
             download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),

@@ -213,9 +213,29 @@ def test_model_unload_restores_the_process_global_patch(monkeypatch):
     fake = lambda *a, **k: None  # noqa: E731
     fake.__unsloth_q21_fused__ = True
     qf._STATE["stock"] = (qmod, sentinel)
+    qf._STATE["installed"] = fake
     monkeypatch.setattr(qmod, qf._PREPARE, fake)
     d._uninstall_fused_dit_patches()
     assert getattr(qmod, qf._PREPARE) is sentinel
+
+
+def test_restore_leaves_a_later_wrapper_that_copied_the_marker(monkeypatch):
+    import functools
+
+    stock = getattr(qmod, qf._PREPARE)
+    monkeypatch.setattr(qmod, qf._PREPARE, stock)  # so monkeypatch's undo restores the stock helper
+    monkeypatch.setattr(qf, "_STATE", {})
+    assert qf._patch_prepare(None, "qkrope")
+    ours = getattr(qmod, qf._PREPARE)
+
+    @functools.wraps(ours)
+    def theirs(*a, **k):
+        return ours(*a, **k)
+
+    monkeypatch.setattr(qmod, qf._PREPARE, theirs)
+    assert getattr(theirs, "__unsloth_q21_fused__", False)
+    qf.release_prepare("qkrope")
+    assert getattr(qmod, qf._PREPARE) is theirs
 
 
 def _gemm_path_ready() -> bool:

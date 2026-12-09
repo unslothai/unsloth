@@ -73,7 +73,7 @@ export interface IndexJob {
 }
 
 export interface JobEvent {
-  type: "progress" | "complete" | "error" | "cancelled";
+  type: "progress" | "complete" | "error";
   stage?: string | null;
   progress?: number | null;
   error?: string | null;

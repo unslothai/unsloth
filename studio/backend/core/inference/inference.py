@@ -44,6 +44,8 @@ from core.inference.model_ids import is_deepseek_ocr
 from core.inference.lfm3_conv_fallback import disable_lfm3_triton_conv_where_unsupported
 from core.inference.chat_eos import (
     chat_eos_repair,
+    merge_chat_eos_ids,
+    post_tool_suppress_ids,
     resolve_chat_turn_end_eos_ids_using,
 )
 from core.inference.chat_template_helpers import (
@@ -503,6 +505,7 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         timeout: float = 0.2,
         cancel_event = None,
         in_reasoning: bool = False,
+        continued: bool = False,
         **decode_kwargs,
     ):
         decode_kwargs["skip_special_tokens"] = False
@@ -512,7 +515,9 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         super().__init__(
             stream_tokenizer, skip_prompt = skip_prompt, timeout = timeout, **decode_kwargs
         )
-        self._normalizer = make_reasoning_normalizer(markers, in_reasoning = in_reasoning)
+        self._normalizer = make_reasoning_normalizer(
+            markers, in_reasoning = in_reasoning, continued = continued
+        )
         self._cancel_event = cancel_event
         self._aborted = False
 
@@ -1206,6 +1211,7 @@ class InferenceBackend:
         gen = getattr(model, "generation_config", None)
         if gen is None:
             return
+        info["chat_turn_end_eos_ids"] = merge_chat_eos_ids(gen.eos_token_id, turn_end_ids)
         repaired = chat_eos_repair(gen.eos_token_id, turn_end_ids)
         if repaired is None:
             return
@@ -1987,6 +1993,7 @@ class InferenceBackend:
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
+            replays_reasoning_content,
         )
 
         _model_info = self.models.get(self.active_model_name) or {}
@@ -1995,6 +2002,9 @@ class InferenceBackend:
 
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
+            split_reasoning_content = replays_reasoning_content(
+                _model_info.get("tokenizer"), _model_info, tools, _mapped_tpl
+            ),
             renderable_tools = renderable_tool_catalog(
                 tools,
                 _model_info.get("tokenizer"),
@@ -2215,8 +2225,6 @@ class InferenceBackend:
         else:
             template_messages = messages
         reasoning_channel_markers_resolved = False
-        add_special_tokens = True
-        bos_probe = None
         try:
             if not (hasattr(tokenizer, "chat_template") and tokenizer.chat_template):
                 raise ValueError(
@@ -2281,9 +2289,6 @@ class InferenceBackend:
             formatted_prompt = render_result.prompt
             reasoning_channel_markers = render_result.reasoning_channel_markers
             reasoning_channel_markers_resolved = True
-            # suppress the tokenizer's BOS only when the template already emitted one.
-            bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-            add_special_tokens = bos_probe is None
 
             logger.debug(f"Formatted prompt: {formatted_prompt[:200]}...")
         except Exception as e:
@@ -2293,6 +2298,10 @@ class InferenceBackend:
             )
             reasoning_channel_markers = None
             reasoning_channel_markers_resolved = True
+
+        # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        add_special_tokens = bos_probe is None
 
         yield from self.generate_stream(
             formatted_prompt,
@@ -2427,6 +2436,7 @@ class InferenceBackend:
 
         # Scans back so a continuation ending in an assistant partial still prompts from the user turn.
         from core.inference.chat_template_helpers import (
+            coalesce_consecutive_user_turns,
             last_user_text,
             messages_have_tool_history,
             messages_with_attached_image,
@@ -2445,7 +2455,10 @@ class InferenceBackend:
         user_message = last_user_text(messages)
         continue_partial = trailing_assistant_text(messages) if continue_final_message else None
 
-        if not user_message:
+        # A picture sent after its question is merged into that question below, so needs no prompt.
+        if not user_message and not (
+            attached and last_user_text(coalesce_consecutive_user_turns(messages))
+        ):
             user_message = "Describe this image." if attached else "Hello"
 
         if attached:
@@ -2470,6 +2483,8 @@ class InferenceBackend:
                 attached = pixels_in_marker_order(
                     vision_messages, _prior_markers, list(images or []), image
                 )
+            # After the markers: the route's image_ordinal counts the turns as sent.
+            vision_messages = coalesce_consecutive_user_turns(vision_messages, join_text_seam = True)
             if bool(tools) or has_tool_history or folded_system:
                 # The conversation the LAST render used, not the no-tools probe's (#10092).
                 rendered_with: dict = {"messages": vision_messages}
@@ -3157,6 +3172,7 @@ class InferenceBackend:
                 timeout = timeout,
                 cancel_event = cancel_event,
                 in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
+                continued = continued,
             )
         stream_tokenizer = NativeToolTokenDecoder(tokenizer) if preserve_tool_tokens else tokenizer
         return IncrementalTextIteratorStreamer(
@@ -3366,13 +3382,18 @@ class InferenceBackend:
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 do_sample = temperature > 0,
-                # Resolved once at load (chat_template-derived turn-end tokens).
+                # Resolved once at load: checkpoint stops plus chat_template-derived turn-end tokens.
                 eos_token_id = model_info.get("chat_turn_end_eos_ids") or tokenizer.eos_token_id,
                 pad_token_id = tokenizer.eos_token_id
                 if tokenizer.pad_token_id is None
                 else tokenizer.pad_token_id,
             )
             active_stop_token_ids = self._generation_stop_token_ids(model, generation_kwargs)
+            suppress_ids = post_tool_suppress_ids(tokenizer, prompt, active_stop_token_ids)
+            if suppress_ids:
+                gen_config = getattr(model, "generation_config", None)
+                own = getattr(gen_config, "begin_suppress_tokens", None) or ()
+                generation_kwargs["begin_suppress_tokens"] = sorted({*own, *suppress_ids})
             # Presence penalty (GGUF parity); prompt_len excludes prompt tokens.
             _pp = _make_presence_penalty_processor(presence_penalty, prompt_len)
             timer = GenerationTimer()
@@ -3791,20 +3812,14 @@ class InferenceBackend:
             ) -> torch.FloatTensor:
                 if self.penalty_last_n == 0 or self.penalty == 1.0:
                     return scores
-                batch_size, seq_len = input_ids.shape
-                vocab_size = scores.shape[-1]
-                for b in range(batch_size):
-                    start_index = max(0, seq_len - self.penalty_last_n)
-                    window_indices = input_ids[b, start_index:]
-                    if window_indices.numel() == 0:
-                        continue
-                    for token_id in set(window_indices.tolist()):
-                        if token_id >= vocab_size:
-                            continue
-                        logit = scores[b, token_id]
-                        scores[b, token_id] = (
-                            logit * self.penalty if logit <= 0 else logit / self.penalty
-                        )
+                window = input_ids[:, -self.penalty_last_n :]
+                rows, positions = torch.where(window < scores.shape[-1])
+                tokens = window[rows, positions]
+                # Gather before writing so a repeated token gets the penalty only once.
+                logits = scores[rows, tokens]
+                scores[rows, tokens] = torch.where(
+                    logits <= 0, logits * self.penalty, logits / self.penalty
+                )
                 return scores
 
         generation_utils.RepetitionPenaltyLogitsProcessor = RepetitionPenaltyLogitsProcessorPatch
@@ -3874,6 +3889,14 @@ class InferenceBackend:
             if role in ["system", "user", "assistant"] and (
                 content.strip() or has_reasoning_content
             ):
+                if role == last_role == "user":
+                    # Merged: skipping the later turn would answer the previous message.
+                    previous = chat_messages[-1]
+                    previous["content"] += f"\n\n{content}"
+                    if previous.get("name") != (msg.get("name") or None):
+                        previous.pop("name", None)
+                    continue
+
                 if role == last_role:
                     logger.debug(f"Skipping consecutive {role} message to maintain alternation")
                     continue
