@@ -40,9 +40,17 @@ import {
   normalizeEscapedInlineMath,
 } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
+import { mathSafeRemendOptions } from "@/lib/math-safe-remend";
 import { withDataImageSupport } from "@/lib/markdown-data-images";
 import { downloadFile, isDownloadCancelled, urlToBlob } from "@/lib/native-files";
-import { backendPathUrl, desktopSignedMediaPath, protectedBackendPath } from "@/lib/api-base";
+import {
+  backendPathUrl,
+  desktopSignedMediaPath,
+  isBackendRouteUrl,
+  isSignedGalleryMediaUrl,
+  protectedBackendMediaPath,
+  protectedBackendPath,
+} from "@/lib/api-base";
 import { openLink } from "@/lib/open-link";
 import { videoMimeForName } from "@/lib/video-utils";
 import { safeMarkdownUrl } from "@/lib/safe-markdown-url";
@@ -103,8 +111,10 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
+import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
+import { rehypeChatSnippets } from "./chat-snippet-target";
 import { spellLines } from "./reasoning-code-colour";
 import { useThinkingCodeColour } from "./use-thinking-code-colour";
 import { withMathBlockMarker } from "./math-block-marker";
@@ -127,6 +137,7 @@ import {
   markdownSandboxImageSrc,
   markdownSandboxVideoSrc,
   sandboxFileForHref,
+  sandboxFilePath,
   sandboxSessionIdFor,
   sandboxVideoFileForSrc,
   sandboxSessionInSrc,
@@ -146,6 +157,7 @@ import {
   FINISHED_TEXT_REMEND,
   IncrementalMarkdownCache,
   LITERAL_LINK_REMEND,
+  SETTLED_FRAGMENT_REMEND,
   hasIncompleteLinkRepair,
   markdownRenderKey,
   parseMarkdownIntoRenderableBlocks,
@@ -239,24 +251,31 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
-  const file = src
-    ? (markdownSandboxImageSrc(src, {
+  const sandboxPath = src
+    ? markdownSandboxImageSrc(src, {
         threadId: remoteId ?? activeThreadId ?? undefined,
         projectId,
-      }) ??
-      desktopSignedMediaPath(src) ??
-      protectedBackendPath(src))
+      })
     : null;
+  const file =
+    sandboxPath ??
+    (src ? desktopSignedMediaPath(src) ?? protectedBackendMediaPath(src) : null);
+  // Any other backend route stays unloaded: a plain <img> would still send its query to that route.
+  const otherBackendRoute =
+    file === null && src != null && isBackendRouteUrl(src) && !isSignedGalleryMediaUrl(src);
   const sandbox = useSandboxImage(file);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   // A sandbox src stays absent, never raw, until the authed fetch produces a blob.
   const resolved =
     file === null
-      ? src
+      ? otherBackendRoute
+        ? undefined
+        : src
       : sandbox.state.status === "loaded"
         ? sandbox.state.url
         : undefined;
   const failedNow =
+    otherBackendRoute ||
     (resolved != null && failedSrc === resolved) ||
     (file !== null && sandbox.state.status === "failed");
   const sized = dom.width != null || dom.height != null;
@@ -281,6 +300,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
   return (
     <span
       data-streamdown="image-wrapper"
+      data-chat-sandbox-path={sandboxPath ?? undefined}
       className="group relative my-4 inline-block"
     >
       <img
@@ -358,7 +378,12 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
 function SandboxVideo({ url, label }: { url: string; label: string }) {
   const { ref, state } = useSandboxImage<HTMLSpanElement>(url, videoMimeForName(url.split(/[?#]/)[0]));
   return (
-    <span ref={ref} data-streamdown="video-wrapper" className="my-4 block max-w-full">
+    <span
+      ref={ref}
+      data-streamdown="video-wrapper"
+      data-chat-sandbox-path={url}
+      className="my-4 block max-w-full"
+    >
       {state.status === "failed" ? (
         <span className="text-xs text-muted-foreground">Video not available</span>
       ) : state.status === "loaded" ? (
@@ -555,6 +580,7 @@ function SandboxFileLink({
             openFile();
           }}
           {...dom}
+          data-chat-sandbox-path={sandboxFilePath(sessionId, file)}
         >
           {children}
         </a>
@@ -583,6 +609,12 @@ const STREAMDOWN_COMPONENTS = {
   img: MarkdownMedia,
   table: MarkdownTable,
 };
+const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
+const FINISHED_TEXT_STREAMDOWN_REMEND =
+  mathSafeRemendOptions(FINISHED_TEXT_REMEND);
+const LITERAL_LINK_STREAMDOWN_REMEND =
+  mathSafeRemendOptions(LITERAL_LINK_REMEND);
+
 const STREAMDOWN_ALLOWED_TAGS = {
   [SEARCH_IMAGE_TAG]: ["token"],
 } satisfies NonNullable<StreamdownProps["allowedTags"]>;
@@ -643,40 +675,6 @@ function mermaidSourceOf(blockContent: string, found: MermaidFence): string | nu
     return source.length > 0 ? source : null;
   }
   return null;
-}
-
-function getCodeFilename(language: string | null) {
-  const extByLanguage: Record<string, string> = {
-    bash: "sh",
-    "c++": "cpp",
-    csharp: "cs",
-    javascript: "js",
-    js: "js",
-    json: "json",
-    jsx: "jsx",
-    markdown: "md",
-    md: "md",
-    python: "py",
-    py: "py",
-    ruby: "rb",
-    rust: "rs",
-    shell: "sh",
-    sh: "sh",
-    sql: "sql",
-    ts: "ts",
-    tsx: "tsx",
-    typescript: "ts",
-    svg: "svg",
-    yaml: "yml",
-    yml: "yml",
-  };
-
-  const normalized = language?.toLowerCase();
-  const fallbackExt = normalized?.replace(/[^a-z0-9]+/g, "-");
-  const ext = normalized
-    ? extByLanguage[normalized] || fallbackExt || "txt"
-    : "txt";
-  return `snippet.${ext}`;
 }
 
 const UNSAFE_SVG_RE =
@@ -1602,9 +1600,11 @@ type MarkdownTextRendererProps = {
   messageTextKey: string;
   precedingText: string;
   cut?: boolean;
+  settledFragment?: boolean;
   searchImagesKey: string;
   statusType: string;
   text: string;
+  filePartIndex?: number;
 };
 
 function MarkdownTextRenderer({
@@ -1614,9 +1614,11 @@ function MarkdownTextRenderer({
   messageTextKey,
   precedingText,
   cut = !isStreaming,
+  settledFragment = false,
   searchImagesKey,
   statusType,
   text,
+  filePartIndex,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -1631,6 +1633,7 @@ function MarkdownTextRenderer({
       withDataImageSupport(STREAMDOWN_ALLOWED_TAGS, [
         [rehypeSandboxImages, { threadId, projectId }],
         rehypeAutoDirection,
+        rehypeChatSnippets,
       ]),
     [threadId, projectId],
   );
@@ -1706,17 +1709,19 @@ function MarkdownTextRenderer({
       value={messageHasRenderableRenderHtmlTool}
     >
       <SearchImagesContext.Provider value={searchImages}>
-        <div data-status={statusType} className="min-w-0 max-w-full">
+        <div data-status={statusType} data-chat-text-part={filePartIndex} className="min-w-0 max-w-full">
           <Streamdown
             key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxScopeKey}:${cut}`}
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={
-              !cut
-                ? FINISHED_TEXT_REMEND
-                : hasIncompleteLinkRepair(processedText)
-                  ? LITERAL_LINK_REMEND
-                  : undefined
+              settledFragment
+                ? SETTLED_FRAGMENT_REMEND
+                : !cut
+                  ? FINISHED_TEXT_STREAMDOWN_REMEND
+                  : hasIncompleteLinkRepair(processedText)
+                    ? LITERAL_LINK_STREAMDOWN_REMEND
+                    : DEFAULT_STREAMDOWN_REMEND
             }
             parseMarkdownIntoBlocksFn={
               incrementalRender?.parseMarkdownIntoBlocks ??
@@ -1751,7 +1756,7 @@ const MarkdownTextImpl = () => {
   const partIndex =
     aui.part.source === "message" && aui.part.query.type === "index"
       ? aui.part.query.index
-      : 0;
+      : undefined;
   // Streamdown only extends parsed blocks, so key per message; the cache generation covers edits
   // that drop retained blocks without changing the tail.
   const messageId = useAuiState(({ message }) => message.id);
@@ -1763,7 +1768,7 @@ const MarkdownTextImpl = () => {
     allowSearchImages ? partsSearchImagesSignature(message.parts) : "",
   );
   const precedingText = useAuiState(({ message }) =>
-    allowSearchImages ? partsPrecedingText(message.parts, partIndex) : "",
+    allowSearchImages ? partsPrecedingText(message.parts, partIndex ?? 0) : "",
   );
   const messageTextKey = useAuiState(({ message }) =>
     allowSearchImages && partsSearchImagesSignature(message.parts) !== ""
@@ -1775,7 +1780,7 @@ const MarkdownTextImpl = () => {
     ({ message }) =>
       message.status?.type !== "running" &&
       !!readIncompleteInfo(message.metadata) &&
-      !message.parts.slice(partIndex + 1).some((part) => part.type === "text"),
+      !message.parts.slice((partIndex ?? 0) + 1).some((part) => part.type === "text"),
   );
 
   return (
@@ -1783,6 +1788,7 @@ const MarkdownTextImpl = () => {
       isStreaming={status.type === "running"}
       messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
       messageId={messageId}
+      filePartIndex={allowSearchImages ? partIndex : undefined}
       messageTextKey={messageTextKey}
       precedingText={precedingText}
       cut={cut}
@@ -1807,6 +1813,7 @@ const MarkdownTextSourceImpl = ({
   streaming,
 }: MarkdownTextSourceProps) => (
   <MarkdownTextRenderer
+    settledFragment={!streaming}
     isStreaming={streaming}
     messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
     messageId={messageId}

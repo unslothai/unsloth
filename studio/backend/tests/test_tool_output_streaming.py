@@ -581,8 +581,13 @@ def test_bash_exec_invalid_utf8_identical_with_streaming():
     assert streamed == baseline
     assert not baseline.startswith("Execution error")
     assert "ok" in baseline and "bad" in baseline
-    assert "�" in baseline
-    assert "".join(chunks) == "ok�bad\n"
+    if sys.platform == "win32":
+        from utils.child_stdio import _oem_codec
+        invalid = b"\xff".decode(_oem_codec(), "replace")
+    else:
+        invalid = "�"
+    assert invalid in baseline
+    assert "".join(chunks) == f"ok{invalid}bad\n"
 
 
 @pytest.mark.skipif(

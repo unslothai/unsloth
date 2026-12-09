@@ -4,14 +4,6 @@
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -41,7 +33,6 @@ import {
 } from "@/components/ui/sheet";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -66,7 +57,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
-import { BracesIcon, Edit03Icon, LinkSquare02Icon, PanelRightIcon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, LinkSquare02Icon, PanelRightIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
@@ -81,6 +72,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
+import {
+  SystemPromptEditorDialog,
+  type SystemPromptEditorDraft,
+  type SystemPromptEditorValue,
+} from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import {
@@ -124,6 +120,8 @@ import {
   subscribeModelCatalog,
 } from "./provider-capabilities";
 import {
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
   useChatRuntimeStore,
@@ -147,30 +145,8 @@ const CHAT_SETTINGS_DOCKED_WIDTH_VAR = "--studio-chat-settings-docked-width";
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
 
-const PROMPT_VARIABLE_PATTERN = /{{\s*[a-zA-Z_$][a-zA-Z0-9_$.-]*\s*}}/;
-
 function canUseStorage(): boolean {
   return typeof window !== "undefined";
-}
-
-function getPromptVariablesError(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return null;
-    }
-  } catch {
-    return 'Use valid JSON, for example { "env": "staging" }.';
-  }
-  return "Variables must be a JSON object.";
-}
-
-function hasPromptVariableSyntax(prompt: string): boolean {
-  return PROMPT_VARIABLE_PATTERN.test(prompt);
 }
 
 export function ParamSlider({
@@ -455,6 +431,8 @@ function specFallbackMessage({
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return `This model fits in VRAM but its ${drafter} drafter does not, so Auto kept your context window and turned ${drafter} off for this load. Choose ${drafter} in Settings to force it, at a smaller context.`;
+    case "drafter_moe_spill":
+      return `Part of this model's experts already run from system RAM, and the ${drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned ${drafter} off for this load. Choose ${drafter} in Settings to force it.`;
     case "runtime_error":
       return `${drafter} could not start for this model, so it is running without speculative decoding. Lowering the context length or Parallel Slots can give it room.`;
     case "drafter_unloadable":
@@ -653,7 +631,9 @@ export function ChatSettingsPanel({
     const result = await applyLlamaUpdate();
     if (result.ok) {
       const reloadHint = result.reloadRequired
-        ? ` Reload your model to enable ${speculativeDrafterLabel}.`
+        ? /reloaded/i.test(result.message ?? "")
+          ? " Your model was reloaded."
+          : ` Reload your model to enable ${speculativeDrafterLabel}.`
         : "";
       toast.success(
         `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,
@@ -697,13 +677,22 @@ export function ChatSettingsPanel({
   const activePreset = useChatRuntimeStore((s) => s.activePreset);
   const setActivePreset = useChatRuntimeStore((s) => s.setActivePreset);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
+  const threadScopedSettingsPending = useChatRuntimeStore(
+    (s) => s.threadScopedSettingsPending,
+  );
 
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
-  const [systemPromptDraft, setSystemPromptDraft] = useState("");
-  const [systemVariablesDraft, setSystemVariablesDraft] = useState("");
-  const [systemVariablesOpen, setSystemVariablesOpen] = useState(false);
+  const systemPromptInherited = useChatRuntimeStore(
+    (s) =>
+      systemPromptEditorOpen &&
+      !s.threadScopedSettingsPending &&
+      inheritedSystemPrompt() !== undefined,
+  );
+  // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
+  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
+    useState<SystemPromptEditorDraft | null>(null);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -837,12 +826,8 @@ export function ChatSettingsPanel({
       }),
     [activePreset, hasUnsavedPresetChanges, presetNameInput, presets],
   );
-  const systemVariablesError = getPromptVariablesError(systemVariablesDraft);
   const currentSystemPrompt = params.systemPrompt ?? "";
   const currentSystemVariables = params.systemVariables ?? "";
-  const systemPromptEditorDirty =
-    systemPromptDraft !== currentSystemPrompt ||
-    systemVariablesDraft !== currentSystemVariables;
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
@@ -975,6 +960,7 @@ export function ChatSettingsPanel({
       setParams(applyPresetParamsWithinCurrentLimits(p), {
         minPChoiceEdited: true,
         fromPreset: true,
+        pinsSampling: getPresetSource(name) === "custom",
       });
       if (p.loadConfig) {
         applyPresetLoadConfig(p.loadConfig);
@@ -1018,7 +1004,7 @@ export function ChatSettingsPanel({
     ];
     setCustomPresets(merged);
     // As a pick does: drop the hand edits filed under the loaded model, or Default replays them.
-    setParams(saved, { fromPreset: true });
+    setParams(saved, { fromPreset: true, pinsSampling: true });
     setActivePreset(saveName);
     setActivePresetSource("custom");
     setPresetNameInput(saveName);
@@ -1053,34 +1039,39 @@ export function ChatSettingsPanel({
     }
   }
 
+  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
+
   function openSystemPromptEditor() {
-    setSystemPromptDraft(currentSystemPrompt);
-    setSystemVariablesDraft(currentSystemVariables);
-    setSystemVariablesOpen(
-      currentSystemVariables.trim().length > 0 ||
-        hasPromptVariableSyntax(currentSystemPrompt),
-    );
+    setSystemPromptEditorDraft(null);
+    const state = useChatRuntimeStore.getState();
+    editorContext.current = {
+      epoch: state.activeThreadEpoch,
+      checkpoint: state.params.checkpoint,
+      prompt: currentSystemPrompt,
+    };
     setSystemPromptEditorOpen(true);
   }
 
-  function saveSystemPromptEditor() {
-    if (systemVariablesError) {
-      toast.error("Fix prompt variables before saving", {
-        description: systemVariablesError,
-      });
-      return;
+  async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
+    const context = editorContext.current;
+    function currentParams() {
+      const state = useChatRuntimeStore.getState();
+      if (state.activeThreadEpoch !== context.epoch || state.params.checkpoint !== context.checkpoint ||
+          (state.params.systemPrompt ?? "") !== context.prompt) {
+        throw new Error("The chat or prompt changed. Reopen the editor before saving.");
+      }
+      return state.params;
     }
-    const nextParams = {
-      ...params,
-      systemPrompt: systemPromptDraft,
-      systemVariables: systemVariablesDraft.trim(),
-    };
+    if (clearDefault) {
+      currentParams();
+      await clearInheritedSystemPrompt(context.prompt);
+    }
+    const nextParams = { ...currentParams(), ...value };
     const nextSource = isSamePresetConfig(activePresetBaseline, nextParams)
       ? getPresetSource(activePreset)
       : "modified";
     setActivePresetSource(nextSource);
     setParams(nextParams);
-    setSystemPromptEditorOpen(false);
   }
 
   useEffect(() => {
@@ -1651,25 +1642,29 @@ export function ChatSettingsPanel({
                 info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."
               />
             ) : null}
-            <ParamSlider
-              label="Max Tokens"
-              value={params.maxTokens}
-              min={
-                isExternalModel
-                  ? getExternalMinOutputTokens(externalProviderType)
-                  : MAX_TOKENS_MIN
-              }
-              max={maxTokensMax}
-              step={64}
-              onChange={set("maxTokens")}
-              format={(v) =>
-                (!isExternalModel || maxTokensUnboundedAtMax) &&
-                v >= maxTokensMax
-                  ? "Max"
-                  : undefined
-              }
-              info="Maximum number of tokens to generate per response. Generation stops at this limit or when the model emits an end-of-sequence token."
-            />
+            {externalProviderType !== "github_copilot" ? (
+              <ParamSlider
+                label="Max Tokens"
+                value={params.maxTokens}
+                min={
+                  isExternalModel
+                    ? getExternalMinOutputTokens(externalProviderType)
+                    : MAX_TOKENS_MIN
+                }
+                max={maxTokensMax}
+                step={64}
+                onChange={set("maxTokens")}
+                format={(v) =>
+                  (!isExternalModel || maxTokensUnboundedAtMax) &&
+                  v >= maxTokensMax
+                    ? "Max"
+                    : undefined
+                }
+                info="Maximum number of tokens to generate per response. Generation stops at this limit or when the model emits an end-of-sequence token."
+              />
+            ) : (
+              <p className="text-xs text-muted-foreground">Copilot manages response length.</p>
+            )}
             {showSeed ? (
               <div className="flex min-h-8 items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -1764,153 +1759,21 @@ export function ChatSettingsPanel({
       </div>
       </div>
       </div>
-      <Dialog
+      <SystemPromptEditorDialog
         open={systemPromptEditorOpen}
-        onOpenChange={(nextOpen) => {
-          setSystemPromptEditorOpen(nextOpen);
-        }}
-      >
-        <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Edit System Prompt</DialogTitle>
-            <DialogDescription>
-              This prompt is part of the current configuration and saves with
-              the preset.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-0.5 px-0.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-ui-11 font-medium">Prompt editor</div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSystemVariablesOpen((open) => !open)}
-                  className="h-7 gap-1.5 rounded-full px-2.5 text-ui-11 text-muted-foreground"
-                  aria-expanded={systemVariablesOpen}
-                >
-                  <HugeiconsIcon icon={BracesIcon} className="size-3.5" />
-                  Variables
-                  <HugeiconsIcon
-                    icon={ChevronDownStandardIcon}
-                    className={cn(
-                      "size-3.5 transition-transform",
-                      systemVariablesOpen && "rotate-180",
-                    )}
-                  />
-                </Button>
-              </div>
-              <p className="text-ui-11 text-muted-foreground">
-                Use this for longer edits. Save writes back to the active
-                configuration only. Insert variables with {"{{ env }}"}.
-              </p>
-            </div>
-            {systemVariablesOpen ? (
-              <div className="space-y-2 px-0.5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="text-ui-11 font-medium">
-                      Prompt variables
-                    </div>
-                    <p className="text-ui-11 text-muted-foreground">
-                      Define values as JSON below, then use each key in your
-                      prompt, like {"{{ env }}"}.
-                    </p>
-                  </div>
-                  <div className="flex flex-col items-end gap-1">
-                    <span className="text-ui-10 text-muted-foreground">
-                      Built-in, fill in automatically
-                    </span>
-                    <div className="flex flex-wrap justify-end gap-1">
-                      {["{{$date}}", "{{$time}}", "{{$now}}"].map((token) => (
-                        <span
-                          key={token}
-                          title={`${token} is replaced automatically when you send`}
-                          className="rounded-full bg-muted px-2 py-0.5 font-mono text-ui-10 text-muted-foreground"
-                        >
-                          {token}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                <Textarea
-                  value={systemVariablesDraft}
-                  onChange={(event) =>
-                    setSystemVariablesDraft(event.target.value)
-                  }
-                  placeholder='{ "env": "staging", "version": "v2.3.1" }'
-                  fieldSizing="fixed"
-                  className={cn(
-                    "min-h-24 font-mono text-xs leading-5 corner-squircle focus-visible:ring-0",
-                    systemVariablesError &&
-                      "ring-1 ring-destructive focus-visible:ring-destructive",
-                  )}
-                  rows={5}
-                  aria-label="Prompt variables JSON"
-                  aria-invalid={Boolean(systemVariablesError)}
-                />
-                {systemVariablesError ? (
-                  <p className="px-1 text-ui-11 text-destructive">
-                    {systemVariablesError}
-                  </p>
-                ) : (
-                  <p className="px-1 text-ui-11 text-muted-foreground">
-                    Names you don&apos;t define are left unchanged, so a stray
-                    {" {{ typo }} "}stays visible in the prompt.
-                  </p>
-                )}
-              </div>
-            ) : null}
-            {/* Squircle on the wrapper: Chrome leaves a scroll area's own
-                corners square. */}
-            <div className="corner-squircle overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:focus-within:border-transparent">
-              <Textarea
-                value={systemPromptDraft}
-                onChange={(event) => setSystemPromptDraft(event.target.value)}
-                placeholder="You are a helpful assistant..."
-                fieldSizing="fixed"
-                className="min-h-[min(calc(20rem*var(--ui-space-scale,1)),48dvh)] max-h-[48dvh] overflow-y-auto rounded-none border-0 text-sm leading-6 focus-visible:ring-0"
-                rows={14}
-              />
-            </div>
-          </div>
-          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setSystemPromptDraft("")}
-              disabled={systemPromptDraft.length === 0}
-              className="text-muted-foreground"
-            >
-              Reset
-            </Button>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setSystemPromptDraft(currentSystemPrompt);
-                  setSystemVariablesDraft(currentSystemVariables);
-                  setSystemPromptEditorOpen(false);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                onClick={saveSystemPromptEditor}
-                disabled={
-                  !systemPromptEditorDirty || Boolean(systemVariablesError)
-                }
-              >
-                Save
-              </Button>
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onOpenChange={setSystemPromptEditorOpen}
+        systemPrompt={currentSystemPrompt}
+        systemVariables={currentSystemVariables}
+        onSave={saveSystemPromptEditor}
+        clearLabel="Clear"
+        canClearDefault={systemPromptInherited}
+        saveDisabled={!settingsHydrated || threadScopedSettingsPending}
+        draft={systemPromptEditorDraft}
+        onDraftChange={setSystemPromptEditorDraft}
+        title="Edit System Prompt"
+        description="This prompt is part of the current configuration and saves with the preset."
+        helperText="Changes take effect when you save. Insert variables with {{ env }}."
+      />
     </>
   );
 

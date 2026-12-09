@@ -63,6 +63,25 @@ test("the view splits the window into the counted parts and what is left", () =>
   assert.equal(view.prompt, null);
 });
 
+test("subdivides inclusive memory and tool totals without charging deferred tools", () => {
+  const view = deriveContextView({
+    input_tokens: 4000,
+    context_length: 16000,
+    breakdown: {
+      ...breakdown, memory_tokens: 210, skill_tokens: 150, mcp_tokens: 320,
+      mcp_names: ["mcp__docs__lookup"], tool_names: ["python", "mcp__docs__lookup"],
+      mcp_servers: ["Docs"], deferred_mcp_names: ["mcp__docs__scan"],
+    },
+  }, null)!;
+  assert.deepEqual(view.segments.map(({ key, tokens }) => [key, tokens]), [
+    ["system", 190], ["memory", 210], ["skills", 150], ["tools", 1130], ["mcp", 320], ["messages", 2000],
+  ]);
+  assert.deepEqual(view.segments.find(s => s.key === "tools")?.names, ["python"]);
+  assert.deepEqual(view.mcpServers, ["Docs"]);
+  assert.deepEqual(view.deferredMcp, ["mcp__docs__scan"]);
+  assert.equal(view.segments.reduce((total, row) => total + row.tokens, 0), view.used);
+});
+
 test("the view's fallback window, overfull cap, and missing parts", () => {
   const fallback = deriveContextView(
     { input_tokens: 4000, breakdown, compaction_budget: null },
@@ -152,7 +171,7 @@ function loadCount(
         }),
         buildLocalTokenCountReasoning: () => ({}),
         messagesContainImage: () => false,
-        findLatestUserAudioBase64: () => undefined,
+        hasUncountableChatAudio: () => false,
         findLatestUserVideoBase64: () => undefined,
         ...media,
       },
@@ -288,7 +307,7 @@ const compacted = [
 
 for (const [name, media, loadedIsGguf, branch] of [
   ["an image", { messagesContainImage: () => true }, true, []],
-  ["audio", { findLatestUserAudioBase64: () => "UklGRg==" }, true, []],
+  ["audio", { hasUncountableChatAudio: () => true }, true, []],
   ["video", { findLatestUserVideoBase64: () => "AAAAIGZ0eXA=" }, true, []],
   ["a compacted chat off GGUF", {}, false, compacted],
 ] as const) {
@@ -307,8 +326,8 @@ test("/context counts a chat whose only audio is a clip still in the composer", 
     state,
     { input_tokens: 348 },
     {
-      findLatestUserAudioBase64: (_branch: unknown, pending = true) =>
-        pending ? "UklGRg==" : undefined,
+      hasUncountableChatAudio: (_branch: unknown, pending = true) =>
+        pending,
     },
   );
   await module.countContext([], "t1", () => []);
@@ -357,11 +376,10 @@ test("the card shows only in the thread that asked, until a message lands after 
   assert.equal(shownContextReport(null, "pane-a", branch, "A"), null);
 });
 
-test("an empty chat or an API model gets a toast instead of a report", () => {
+test("an API model gets a toast instead of a report, and a new chat is counted", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const branch = thread.slice(thread.indexOf("isContextCommand(composerText)"));
-  for (const key of ["context.emptyChat", "context.apiNoBreakdown"]) {
-    const gate = branch.indexOf(`translate("${key}")`);
-    assert.ok(gate > 0 && gate < branch.indexOf("showContext("), key);
-  }
+  const gate = branch.indexOf('translate("context.apiNoBreakdown")');
+  assert.ok(gate > 0 && gate < branch.indexOf("showContext("));
+  assert.doesNotMatch(branch, /translate\("context\.emptyChat"\)/);
 });

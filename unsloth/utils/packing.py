@@ -22,7 +22,7 @@ import os
 import sys
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -331,6 +331,14 @@ def _install_host_lengths_carry() -> None:
     accelerate_data_loader.send_to_device = send_to_device
 
 
+def _install_packed_router_aux_mask(model) -> None:
+    try:
+        from ..models.moe_router_aux import install_packed_router_aux_mask
+        install_packed_router_aux_mask(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
+
+
 def enable_sample_packing(
     model,
     trainer,
@@ -350,6 +358,7 @@ def enable_sample_packing(
         return
     _enable_hf_packed_attention(model, trainer)
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -392,6 +401,7 @@ def enable_padding_free_metadata(model, trainer):
         return
     # Before the already-wrapped return: a reused collator's new trainer still needs scoping.
     _scope_flash_attention_impl(model, trainer)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -509,7 +519,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
@@ -535,31 +545,176 @@ def _stateful_mixer_kind(module) -> Optional[str]:
 _PACKING_BOUNDARY_BLIND_MODULES = (
     "DeepseekV4CSACompressor",
     "DeepseekV4HCACompressor",
-    # DeepSeek-V4.1 port: engram n-grams hash across the whole row; the compressor pools row-wide token counts.
-    "DeepseekV41NgramHashState",
-    "DeepseekV41Compressor",
     "ZayaCCAProjection",
     "RecurrentGemmaRglru",
 )
 _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
     "deepseek_v4",
-    "deepseek_v41",
-    "deepseek_v41_text",
     "zaya",
     "recurrent_gemma",
 )
+# DeepSeek-V4.1: the engram n-gram hash and the compressors run over the whole row they get. Unsloth's native port
+# (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
+# _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
+_PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+
+
+def packs_rows_per_document(model) -> bool:
+    """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
+    n-gram hash then sees one document only). Off under GRPO routing replay: its per-token route table follows the
+    input layout, not the relaid-out rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str) or _routing_replay_requested():
+        return False
+    try:
+        return any(
+            getattr(m, "_unsloth_packed_rows_per_document", False) is True for m in modules()
+        )
+    except Exception:
+        return False
+
+
+def _routing_replay_requested() -> bool:
+    return any(
+        os.environ.get(name, "0") == "1"
+        for name in ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+    )
+
+
+def _native_deepseek_v41_loads() -> bool:
+    # A model given by name loads through the native port unless transformers ships its own deepseek_v41.
+    if _routing_replay_requested():
+        return False
+    try:
+        from ..models.deepseek_v41 import transformers_has_deepseek_v41
+    except Exception:
+        return False
+    try:
+        return not transformers_has_deepseek_v41()
+    except Exception:
+        return False
+
+
+# A relayout forward always holds this many documents at full width: a padding-free batch of a usual per-device
+# batch size stays one forward (every forward reads the touched expert weights again), like its padded batch would.
+RELAYOUT_MIN_ROWS = 8
+
+
+def _ranks_run_collectives() -> bool:
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:
+        return True
+
+
+def splits_rows_per_document(model, model_types = ()) -> bool:
+    """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
+    if callable(getattr(model, "modules", None)) and not isinstance(model, str):
+        return packs_rows_per_document(model)
+    return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
+        _native_deepseek_v41_loads()
+    )
+
+
+@lru_cache(maxsize = None)
+def _packer_keeps_document_lengths(strategy) -> bool:
+    # Behaviour, not version: legacy TRL packers and the "wrapped" strategy drop document lengths.
+    try:
+        from datasets import Dataset
+        from trl.data_utils import pack_dataset
+
+        rows = Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5, 6]]})
+        if strategy is None:
+            packed = pack_dataset(rows, 8)
+        else:
+            packed = pack_dataset(rows, 8, strategy = strategy)
+        return any(name in packed.column_names for name in ("seq_lengths", "position_ids"))
+    except Exception:
+        return False
+
+
+def set_relayout_min_rows(model, dataset_packed) -> None:
+    """Dataset-packed rows are full already: cap every relayout forward at the input's tokens (min_rows 1), else a
+    long document beside short ones would widen to RELAYOUT_MIN_ROWS full-width rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return
+    for module in modules():
+        if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+            if dataset_packed:
+                module._unsloth_relayout_min_rows = 1
+            else:
+                module.__dict__.pop("_unsloth_relayout_min_rows", None)
+
+
+def per_document_packing_blocker(config) -> Optional[str]:
+    """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
+    packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
+    document of a batch goes into one relayout forward, so packed rows of short documents would pad past memory.
+    Padding-free batches stay bounded (the documents of one device batch)."""
+    try:
+        world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
+    except ValueError:
+        world = 1
+    if world > 1 or _ranks_run_collectives():
+        return "multi-GPU training relayouts every packed document in one forward"
+    if not _packer_keeps_document_lengths(getattr(config, "packing_strategy", None)):
+        return "the dataset packer keeps no document lengths"
+    return None
+
+
+def relayout_groups(
+    lengths,
+    budget,
+    min_rows = RELAYOUT_MIN_ROWS,
+):
+    """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
+    max(budget, min_rows * its longest) tokens, kept in input order inside a group (routing replay and the
+    expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
+    every batch under torch.distributed: ranks with other document lengths would run another number of forwards
+    and desync the expert all-to-all / FSDP all-gathers."""
+    if _ranks_run_collectives():
+        return [list(range(len(lengths)))] if lengths else []
+    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
+    groups, group, width = [], [], 0
+    for k in order:
+        if group and width * (len(group) + 1) > max(budget, min_rows * width):
+            groups.append(group)
+            group = []
+        if not group:
+            width = lengths[k]
+        group.append(k)
+    if group:
+        groups.append(group)
+    return [sorted(g) for g in groups]
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     modules = getattr(model, "modules", None)
-    if callable(modules) and not isinstance(model, str):
+    instance = callable(modules) and not isinstance(model, str)
+    per_document = None
+    if instance:
         for module in modules():
             name = type(module).__name__
             if name in _PACKING_BOUNDARY_BLIND_MODULES:
                 return name
+            if name in _PER_DOCUMENT_ROW_MODULES:
+                if per_document is None:
+                    per_document = packs_rows_per_document(model)
+                if not per_document:
+                    return name
     for model_type in model_types or ():
         if model_type in _PACKING_BOUNDARY_BLIND_MODEL_TYPES:
             return model_type
+        if model_type in _PER_DOCUMENT_ROW_MODEL_TYPES:
+            if per_document is None:
+                per_document = (
+                    packs_rows_per_document(model) if instance else _native_deepseek_v41_loads()
+                )
+            if not per_document:
+                return model_type
     return None
 
 
@@ -576,6 +731,30 @@ def _iter_stateful_mixers(model):
         found.append((module, kind))
         owned.update(id(m) for m in module.modules())
     return found
+
+
+def _position_blind_mask_builder(model) -> Optional[str]:
+    """Name of the class whose forward calls a position_ids-blind `_update_causal_mask`, else None."""
+    modules = list(model.modules())
+    if not any(type(m).__name__.endswith("Attention") for m in modules):
+        return None
+    for module in modules:
+        cls = type(module)
+        builder = getattr(cls, "_update_causal_mask", None)
+        if not callable(builder):
+            continue
+        try:
+            if "position_ids" in inspect.signature(builder).parameters:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            source = inspect.getsource(cls.forward)
+        except (OSError, TypeError):
+            source = None  # unreadable forward: assume it calls the builder
+        if source is None or "_update_causal_mask(" in source:
+            return cls.__name__
+    return None
 
 
 def _callable_accepts_named_seq_idx(fn) -> Optional[str]:
@@ -1274,11 +1453,12 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
+            return conv_orig(hidden_states, past_key_values, **kwargs)
         output = _ple_gapped_call(
             conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
@@ -1286,10 +1466,10 @@ def _wrap_ple_boundaries(module) -> None:
         return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
         output = _ple_gapped_call(
             embedding_orig,
@@ -1567,6 +1747,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     unsupported = sorted({type(m).__name__ for m, kind in mixers if kind == "unsupported"})
     if unsupported:
         return _hybrid_reject(f"no varlen kernel path for {unsupported}")
+    blind = _position_blind_mask_builder(model)
+    if blind is not None:
+        import transformers
+        return _hybrid_reject(
+            f"{blind} builds its attention mask without position_ids on transformers "
+            f"{transformers.__version__}, so packed documents would attend to each other "
+            "(transformers >= 5.2.0 builds a per-document mask)"
+        )
     gated_delta_modules = [m for m, kind in mixers if kind in ("gated_delta", "gated_delta_qkv")]
     mamba2_modules = [m for m, kind in mixers if kind == "ssd"]
     short_conv_modules = [m for m, kind in mixers if kind == "short_conv"]
@@ -1756,6 +1944,25 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             _install_mamba2_mask_clear(ns, _active_mixer_varlen, classes)
             _install_mamba2_seq_idx_fallbacks(ns)
 
+    def _restore_varlen_on_backward(out, modules, varlen):
+        if isinstance(out, torch.Tensor):
+            values = (out,)
+        elif isinstance(out, dict):
+            values = tuple(out.values())
+        elif isinstance(out, (tuple, list)):
+            values = tuple(out)
+        else:
+            return
+
+        def _hook(grad):
+            for module in modules:
+                module.__dict__["_unsloth_varlen"] = varlen
+            return None
+
+        for value in values:
+            if isinstance(value, torch.Tensor) and value.requires_grad:
+                value.register_hook(_hook)
+
     # Refresh the boundary stash on the outermost forward, once per step and outside gradient-checkpoint
     # recompute so it stays valid for recomputed inner forwards.
     if not getattr(model, "_unsloth_varlen_forward_wrapped", False):
@@ -1815,13 +2022,18 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 _PACKED[0] = outer
                 for module, stash in zip(hybrid_modules, saved or ()):
                     module.__dict__["_unsloth_varlen"] = stash
+            if torch.is_grad_enabled():
+                # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
+                _restore_varlen_on_backward(out, hybrid_modules, varlen)
             # Handshake: on the first packed forward every module must have hit its boundary kernels.
+            # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
-                model._unsloth_varlen_handshake_done = True
                 missing = [
                     type(m).__name__ for m in hybrid_modules if not _hybrid_varlen_dispatched(m)
                 ]
-                if missing:
+                if not missing:
+                    model._unsloth_varlen_handshake_done = True
+                else:
                     for m in hybrid_modules:
                         m._unsloth_varlen = None
                     _hybrid_reject("varlen kernels not dispatched (dispatch changed?)")
@@ -1851,12 +2063,57 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         model.forward = types.MethodType(forward_with_varlen, model)
         model._unsloth_varlen_forward_wrapped = True
 
+    _install_compression_mask_varlen(model)
     _wrap_generate_clears_varlen(model, hybrid_modules)
     model._unsloth_hybrid_opt_in_device = (
         None if torch_varlen_only else _hybrid_opt_in_device(hybrid_modules)
     )
     HYBRID_PACKING_STATS["patched"] += 1
     return True
+
+
+@lru_cache(maxsize = None)
+def _builds_compression_mask(cls) -> bool:
+    try:
+        source = inspect.getsource(cls.forward)
+    except (OSError, TypeError):
+        return False
+    return "create_compression_mask(" in source
+
+
+def _install_compression_mask_varlen(model) -> None:
+    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
+    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
+    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    for module in model.modules():
+        if getattr(module, "_unsloth_compression_varlen_hook", False):
+            continue
+        if not _builds_compression_mask(type(module)):
+            continue
+
+        def pre_hook(mod, args, kwargs):
+            varlen = _PACKED[0]
+            if varlen is None or kwargs.get("cu_seq_lens_q") is not None:
+                return None
+            embeds = kwargs.get("inputs_embeds")
+            ids = kwargs.get("input_ids")
+            if ids is None and args:
+                ids = args[0]
+            row = embeds if embeds is not None else ids
+            if not isinstance(row, torch.Tensor) or row.shape[0] != 1:
+                return None
+            cu_seqlens = varlen[0].to(row.device)
+            total = row.shape[1]
+            if int(cu_seqlens[-1]) > total:
+                return None
+            if int(cu_seqlens[-1]) < total:
+                # A pad_to_multiple_of tail is its own segment.
+                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_full((1,), total)])
+            kwargs["cu_seq_lens_q"] = cu_seqlens
+            return args, kwargs
+
+        module.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        module._unsloth_compression_varlen_hook = True
 
 
 def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:
@@ -2204,16 +2461,21 @@ def packed_block_mask(
     sliding_window: Optional[int] = None,
     is_causal: bool = True,
 ) -> torch.Tensor:
-    """Additive (length, length) mask of one packed segment: causal and / or sliding window."""
-    block = torch.zeros((length, length), dtype = dtype, device = device)
+    """Additive (length, length) mask of one packed segment: causal and / or sliding window.
+
+    q attends k when k <= q (causal) and q - k < sliding_window (only once length > sliding_window).
+    One in-place bool band keeps the transient at 1 byte per element on top of the result.
+    """
+    windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
+    if not is_causal and not windowed:
+        return torch.zeros((length, length), dtype = dtype, device = device)
+    allowed = torch.ones((length, length), dtype = torch.bool, device = device)
     if is_causal:
-        upper = torch.triu(torch.ones((length, length), device = device), diagonal = 1).bool()
-        block = block.masked_fill(upper, float("-inf"))
-    if sliding_window is not None and sliding_window > 0 and length > sliding_window:
-        idx = torch.arange(length, device = device)
-        dist = idx.unsqueeze(1) - idx.unsqueeze(0)
-        block = block.masked_fill(dist >= sliding_window, float("-inf"))
-    return block
+        allowed.tril_(0)
+    if windowed:
+        allowed.triu_(1 - sliding_window)
+    block = torch.full((length, length), float("-inf"), dtype = dtype, device = device)
+    return block.masked_fill_(allowed, 0.0)
 
 
 def packed_segment_lengths(
@@ -2386,4 +2648,9 @@ __all__ = [
     "mask_packed_boundary_labels",
     "clear_packed_caches",
     "packing_boundary_blocker",
+    "packs_rows_per_document",
+    "relayout_groups",
+    "per_document_packing_blocker",
+    "splits_rows_per_document",
+    "set_relayout_min_rows",
 ]

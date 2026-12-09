@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { InferenceEngineId } from "@/lib/managed-engine";
+
 export type MinPMode = "server-default" | "custom";
 
 export interface InferenceParams {
@@ -9,7 +11,7 @@ export interface InferenceParams {
   engineKvCacheDtype?: "auto" | "fp8" | "turboquant";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   /** Default engine only: quantize an unquantized Hugging Face checkpoint to 4 bits on load. Unset means on. */
   loadIn4bit?: boolean;
   temperature: number;
@@ -50,8 +52,7 @@ export function modelReadsSamplingSeed(
   if (activeModel?.isAudio && !activeModel.hasAudioInput) {
     return false;
   }
-  // The transformers backend declares no `seed` kwarg, so worker.py drops it.
-  // SGLang ignores it unless launched with --enable-deterministic-inference.
+  // SGLang needs --enable-deterministic-inference for seed; transformers has no seed kwarg.
   return (
     activeModel?.isGguf === true ||
     activeModel?.isMlx === true ||
@@ -115,4 +116,6 @@ export interface ChatLoraSummary {
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;
+  ggufBase?: string | null;
+  ggufAdapter?: string | null;
 }

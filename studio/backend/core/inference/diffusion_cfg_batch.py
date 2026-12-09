@@ -14,15 +14,15 @@ import sys
 import time
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 CFG_BATCH_ENV = "UNSLOTH_DIFFUSION_CFG_BATCH"
 COMPILED_RESIDENT_ENV = "UNSLOTH_DIFFUSION_CFG_BATCH_COMPILED"
 # 0: any graph a paired call compiles turns pairing off for the load, the first render included
 CFG_PAIR_COMPILE_WARMUP_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_COMPILE_WARMUP"
 
-# FLUX.3 pairs CFG branches only when both prompts fit one 80-token window (padding would change its
-# output); diffusers 0.42.1 pipelines; a shorter negative stays plain;
-# test_diffusion_cfg_batch_policy pins each class to one table.
+# FLUX.3 pairs CFG only when both prompts fit one 80-token window (padding changes its output);
+# diffusers 0.42.1 pipelines; a shorter negative stays plain; see test_diffusion_cfg_batch_policy.
 STATELESS_CLASSES = frozenset(
     {
         "Flux2Transformer2DModel",
@@ -74,8 +74,7 @@ _PADDED_TEXT = (
 # compiled once, in the shape's warm-up render; later prompts of that shape compile nothing.
 COMPILED_RESIDENT_CLASSES = frozenset({"WanTransformer3DModel"})
 
-# Measured slower batched than two calls: (class, card-name substring, "eager" | "compiled") -> measurement. Only
-# these keep two calls under the default; =force still batches them.
+# Measured slower batched: (class, card name, eager|compiled) stay two calls unless =force.
 MEASURED_SLOWER: dict[tuple[str, str, str], str] = {}
 
 _MEASURED_FRACTION = 0.92
@@ -243,9 +242,10 @@ def _foreign_layer(module: Any) -> Optional[str]:
 
 def per_call_scaled(module: Any) -> Optional[str]:
     """A layer whose activation global scale comes from each call's amax: a doubled batch shares one scale across both
-    branches, so it is not the same computation. ComfyUI's dynamic NVFP4 linear and torchao's NVFP4 tensor do this;
-    Studio's own NVFP4 linear freezes its activation scale (``a_gsf``), and per-row scaling (Studio's fp8 / int8) is
-    per token, so both are unaffected."""
+    branches, so it is not the same computation. ComfyUI's dynamic NVFP4 linear and torchao's NVFP4 tensor do this, as
+    does a torchao ``Float8Tensor`` / ``Int8Tensor`` whose activation granularity is ``PerTensor``. Studio's own NVFP4
+    linear freezes its activation scale (``a_gsf``), and per-row scaling (Studio's fp8 / int8) is per token, so both
+    are unaffected."""
     for name, sub in module.named_modules():
         cls = type(sub).__name__
         upper = cls.upper()
@@ -254,8 +254,13 @@ def per_call_scaled(module: Any) -> Optional[str]:
         if "NVFP4" in upper and "a_gsf" not in sub._buffers and "input_scale" not in sub._buffers:
             return f"{name}: {cls} (no frozen activation scale)"
         for pname, p in sub.named_parameters(recurse = False):
-            if type(p).__name__ == "NVFP4Tensor":
+            kind = type(p).__name__
+            if kind == "NVFP4Tensor":
                 return f"{name}.{pname}: NVFP4Tensor"
+            if kind in ("Float8Tensor", "Int8Tensor"):
+                act = getattr(p, "act_quant_kwargs", None)
+                if type(getattr(act, "granularity", None)).__name__ == "PerTensor":
+                    return f"{name}.{pname}: {kind} (PerTensor activation scale)"
     return None
 
 
@@ -316,15 +321,15 @@ def cfg_pair_decline(
     *,
     offload_policy: Optional[str] = None,
     graphs: bool = True,
+    expert: Optional[str] = None,
 ) -> Optional[str]:
-    """Why guidance branches cannot pair per streamed block, else None. ``graphs=False`` ignores armed CUDA graphs."""
     from .diffusion_cfg_pair import pair_decline
 
     torch = _torch()
-    denoiser = getattr(pipe, "transformer", None)
+    denoiser = getattr(pipe, expert or "transformer", None)
     if not isinstance(denoiser, torch.nn.Module):
         return "no DiT denoiser"
-    if getattr(pipe, "transformer_2", None) is not None:
+    if expert is None and getattr(pipe, "transformer_2", None) is not None:
         return "two-expert denoiser"
     if getattr(denoiser, "_compiled_call_impl", None) is not None:
         return "denoiser is compiled whole"
@@ -337,7 +342,29 @@ def cfg_pair_decline(
     foreign = _foreign_layer(denoiser)
     if foreign is not None:
         return foreign
-    return pair_decline(denoiser, denoiser.forward)
+    return pair_decline(denoiser, denoiser.forward, expert = expert is not None)
+
+
+def cfg_pair_decline_before_placement(pipe: Any) -> Optional[str]:
+    """``cfg_pair_decline(pipe, graphs = False)`` for a streamed placement, asked before the offload hooks exist:
+    only the checks the placement does not decide (None = the branches would pair once a block streams)."""
+    from .diffusion_cfg_pair import pair_decline
+
+    torch = _torch()
+    denoiser = getattr(pipe, "transformer", None)
+    if not isinstance(denoiser, torch.nn.Module):
+        return "no DiT denoiser"
+    if getattr(pipe, "transformer_2", None) is not None:
+        return "two-expert denoiser"
+    if getattr(denoiser, "_compiled_call_impl", None) is not None:
+        return "denoiser is compiled whole"
+    foreign = _foreign_layer(denoiser)
+    if foreign is not None:
+        return foreign
+    return pair_decline(denoiser, denoiser.forward, placed = False)
+
+
+EXPERT_ATTRS = ("transformer", "transformer_2")
 
 
 def _usable_free_mib(device: Any) -> Optional[int]:
@@ -547,9 +574,7 @@ class CfgBatchRouter:
     ) -> None:
         self.module_ref = weakref.ref(module)
         # Under Dynamo tracing: pass straight through (no graph breaks, no doubled-shape recompile).
-        self._is_compiling = getattr(getattr(_torch(), "compiler", None), "is_compiling", None) or (
-            lambda: False
-        )
+        self._is_compiling = _thread_compiling
         self.orig_forward = module.forward
         self._mirror_signature()
         self.had_override = "forward" in module.__dict__
@@ -585,6 +610,8 @@ class CfgBatchRouter:
         self.identity: Optional[str] = (
             None  # the load's verdict-store identity (None: verdicts stay per load)
         )
+        # per render: False when the current step runs one branch by design (a guidance interval ended)
+        self.guided_step: Optional[Any] = None
 
     def _reset_step(self) -> None:
         self.branch = 0
@@ -636,6 +663,7 @@ class CfgBatchRouter:
         self.prev_calls = 0
         self.render_off = None
         self.render_checked = False
+        self.guided_step = None
         self._reset_step()
         for shape in self.shapes.values():
             shape.render_steps = 0
@@ -724,8 +752,7 @@ class CfgBatchRouter:
                 for shape in self.shapes.values():
                     if shape.judged and not shape.compiled_at_trial and shape.off is None:
                         if rejudge:
-                            # compiled after an eager render (the deferred profile): this render is the shape's
-                            # compile warm-up, so its batch-2 graph is compiled here, once
+                            # Compiled after eager: this warm-up render compiles batch-2 once.
                             shape.judged = False
                         else:
                             self._shape_off(
@@ -738,6 +765,9 @@ class CfgBatchRouter:
             self.branch += 1
         else:
             self._new_step(args, kwargs, latent)
+            if self.guided_step is not None and not self._guided():
+                # no second branch is coming: nothing to batch, and its absence is not a miss
+                return self._plain(args, kwargs)
         shape = self.shape
         if self.branch == 0 and self.paired is not None:
             # the first plain pair records the second call's template
@@ -809,6 +839,12 @@ class CfgBatchRouter:
             return out
         self.disable("more than two denoiser calls per step")
         return self._plain(args, kwargs)
+
+    def _guided(self) -> bool:
+        try:
+            return bool(self.guided_step())
+        except Exception:  # noqa: BLE001 - unknown: treat the step as guided, as without a probe
+            return True
 
     def _untimed_mode(self) -> bool:
         """No timing trial: an offloaded denoiser batches whenever the doubled call fits (it saves one weight upload
@@ -905,8 +941,7 @@ class CfgBatchRouter:
         torch = _torch()
         if getattr(latent.device, "type", None) != "cuda":
             return self._plain(args, kwargs)
-        # never reset the peak counters (other measurements own them); a call that stayed under an
-        # earlier peak leaves its activations unknown
+        # Never reset peak counters (shared); under an earlier peak, activations are unknown.
         base = torch.cuda.memory_allocated(latent.device)
         before = torch.cuda.max_memory_allocated(latent.device)
         out = self._plain(args, kwargs)
@@ -1408,7 +1443,9 @@ def split_output(
     raise _NotBatchable(f"output type {type(out).__name__}")
 
 
-_ROUTERS: "weakref.WeakKeyDictionary[Any, CfgBatchRouter]" = weakref.WeakKeyDictionary()
+_ROUTERS: "weakref.WeakKeyDictionary[Any, Any]" = (
+    weakref.WeakKeyDictionary()
+)  # CfgBatchRouter, or CfgExpertRouters for a two-expert denoiser
 
 
 def install_cfg_batch(
@@ -1435,6 +1472,91 @@ def install_cfg_batch(
         return f"{type(exc).__name__}: {exc}"
 
 
+class CfgExpertRouters:
+    """One pairing CfgBatchRouter per streamed expert; each sees only its own calls, so its first step is plain."""
+
+    def __init__(self, routers: dict, declined: dict) -> None:
+        self.routers = routers
+        self.declined = declined
+
+    @property
+    def guided_step(self) -> Any:
+        return next(iter(self.routers.values())).guided_step
+
+    @guided_step.setter
+    def guided_step(self, probe: Any) -> None:
+        for router in self.routers.values():
+            router.guided_step = probe
+
+    def end_render(self) -> None:
+        for router in self.routers.values():
+            router.end_render()
+
+    def describe(self) -> dict[str, Any]:
+        experts = {name: router.describe() for name, router in self.routers.items()}
+        stats = {
+            key: sum(int(e.get(key) or 0) for e in experts.values())
+            for key in ("batched_steps", "paired_steps", "hits", "misses", "plain_calls")
+        }
+        return {
+            "armed_for": "two-expert denoiser: "
+            + "; ".join(f"{name}: {router.reason}" for name, router in self.routers.items()),
+            "mode": "expert",
+            "disabled_reason": next(
+                (e["disabled_reason"] for e in experts.values() if e.get("disabled_reason")), None
+            ),
+            "experts": experts,
+            "declined": dict(self.declined),
+            **stats,
+        }
+
+    def uninstall(self) -> None:
+        for router in self.routers.values():
+            _restore_forward(router)
+
+
+def _install_expert_pairs(
+    pipe: Any,
+    *,
+    offload_policy: str,
+    logger: Any = None,
+) -> Optional[str]:
+    from .diffusion_cfg_pair import PairedForward
+
+    if getattr(pipe, "transformer", None) is getattr(pipe, "transformer_2", None):
+        return "two-expert denoiser shares one module"
+    routers: dict = {}
+    declined: dict = {}
+    for attr in EXPERT_ATTRS:
+        why = cfg_pair_decline(pipe, offload_policy = offload_policy, expert = attr)
+        if why is not None:
+            declined[attr] = why
+            continue
+        denoiser = getattr(pipe, attr)
+        router = CfgBatchRouter(
+            denoiser,
+            reason = f"offloaded expert ({offload_policy}): both branches run each streamed block",
+            logger = logger,
+        )
+        router.offloaded = True
+        router.paired = PairedForward(denoiser, expert = True)
+        routers[attr] = router
+    if not routers:
+        return "two-expert denoiser (" + "; ".join(f"{a}: {w}" for a, w in declined.items()) + ")"
+    group = CfgExpertRouters(routers, declined)
+    try:
+        _ROUTERS[pipe] = group
+    except TypeError:
+        return "pipeline cannot be tracked (not weak-referenceable)"
+    for attr, router in routers.items():
+        getattr(pipe, attr).__dict__["forward"] = router
+    if logger is not None:
+        logger.info("diffusion.cfg_batch: armed per expert (%s)", group.describe()["armed_for"])
+        for attr, why in declined.items():
+            logger.info("diffusion.cfg_batch: %s not armed (%s)", attr, why)
+    return None
+
+
 def _install(
     pipe: Any,
     *,
@@ -1443,6 +1565,13 @@ def _install(
     transformer_quant: Optional[str] = None,
     logger: Any = None,
 ) -> Optional[str]:
+    if getattr(pipe, "transformer_2", None) is not None:
+        expert_reason = _install_expert_pairs(pipe, offload_policy = offload_policy, logger = logger)
+        if expert_reason is None:
+            return None
+        if logger is not None:
+            logger.info("diffusion.cfg_pair: not armed (%s)", expert_reason)
+        # neither expert pairs: the single-denoiser path below still declines a two-expert pipeline
     if cfg_pair_decline(pipe, offload_policy = offload_policy) is None:
         from .diffusion_cfg_pair import PairedForward
 
@@ -1494,13 +1623,21 @@ def _arm(pipe: Any, denoiser: Any, router: CfgBatchRouter, logger: Any) -> Optio
     return None
 
 
-def router_for(pipe: Any) -> Optional[CfgBatchRouter]:
+def router_for(pipe: Any) -> Any:
     if pipe is None:
         return None
     try:
         return _ROUTERS.get(pipe)
     except TypeError:
         return None
+
+
+def set_guided_step_probe(pipe: Any, probe: Optional[Any]) -> None:
+    """For this render: ``probe()`` says whether the current step runs the unconditional branch (None = every
+    step does). Cleared by ``end_render``."""
+    router = router_for(pipe)
+    if router is not None:
+        router.guided_step = probe
 
 
 def end_cfg_batch_render(pipe: Any) -> None:
@@ -1530,6 +1667,13 @@ def uninstall_cfg_batch(pipe: Any) -> None:
     except TypeError:
         pass
     router.end_render()
+    if isinstance(router, CfgExpertRouters):
+        router.uninstall()
+        return
+    _restore_forward(router)
+
+
+def _restore_forward(router: CfgBatchRouter) -> None:
     module = router.module_ref()
     if module is not None and module.__dict__.get("forward") is router:
         if router.had_override:

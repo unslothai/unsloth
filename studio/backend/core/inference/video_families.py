@@ -200,7 +200,6 @@ class VideoFamily:
     pipeline_class: str
     transformer_class: str
     base_repo: str
-    # Pipeline kwarg carrying the guidance value.
     cfg_kwarg: str = "guidance_scale"
     # The pipe attribute holding the denoiser (all current video families are DiTs).
     denoiser_attr: str = "transformer"
@@ -240,6 +239,8 @@ class VideoFamily:
     bf16_components_gb: Optional[tuple[float, float, float]] = None
     # true when the DiT compiles cleanly with regional torch.compile (declares _repeated_blocks)
     supports_torch_compile: bool = True
+    # Default tier leaves TF32 off so the family's fp32 layers stay strict (UNSLOTH_DIFFUSION_TF32=1 overrides).
+    strict_fp32: bool = False
     # CUDA-graph capture: only for one forward per step, no CFG and no step cache.
     supports_cuda_graph: bool = False
     # Opt-in to the capture when the denoiser is offloaded: the replay then records the onloads too (set from an A/B).
@@ -311,10 +312,8 @@ class VideoFamily:
     # Fixed __call__ kwargs per request; keys missing from the pipeline signature are skipped.
     call_kwargs: tuple[tuple[str, object], ...] = field(default_factory = tuple)
     default_audio_flow_shift: Optional[float] = None
-    # First/last-frame conditioning: the request may carry keyframe images.
     supports_keyframes: bool = False
-    # True: a keyframe keeps the chosen (or default) canvas instead of a source-aspect one, as MiniMax-H3's reference
-    # workflow does; the page then selects "Match source" only when asked.
+    # True: a keyframe keeps the chosen or default canvas, not source-aspect (as MiniMax-H3 does).
     keyframes_keep_canvas: bool = False
     # The page's Default preset size (a preset), when it is not resolution_presets[0]; requests without a size still
     # take resolution_presets[0].
@@ -566,6 +565,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             # per-family range measured); declared so /diffusion/info never advertises a sure 400
             train_scheme_deny = frozenset({"fp8", "mxfp8"}),
             auto_static_skip = (("minimaxai/minimax-h3", (("max", 2), ("steps", 30))),),
+            # Fitted on H3's own VAE; the modular loop's video scheduler.step feeds its packed rows.
+            preview_factors = "minimax_h3",
         ),
         pipeline_class = "ModularPipeline",
         transformer_class = "MiniMaxH3Transformer3DModel",
@@ -598,10 +599,15 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         duration_presets = (5.0, 10.0, 14.4),
         # Decimal GB resident estimates: transformer, Qwen3-VL conditioner, video+audio VAEs.
         bf16_components_gb = (66.3, 66.8, 11.1),
+        # fp32 proj_in / time_embedder / proj_out (video + audio): TF32 moved their velocity further from fp32.
+        strict_fp32 = True,
         # Regionally compilable; dynamic=True traces once. Engage only when resident (slower under offload).
         supports_torch_compile = True,
         # Near-equal inductor norm-reduction configs rendered different clips per fresh process for one seed.
         filter_reduction_configs = True,
+        # The conditioner's Qwen3-VL Conv3d patch embed reads every reference clip / keyframe: cudnn.benchmark's
+        # per-process algorithm pick moved its output (G4: two clip families per seed), so the denoiser diverged.
+        cudnn_benchmark = False,
         # CUDA graph declined: no measurable win (GPU-bound) for ~8 GB extra memory and 31 s capture.
         supports_cuda_graph = False,
         # Streamed, H3's prequant groups onload through diffusers' stream path, which waits on the host per group: a
@@ -713,8 +719,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         cudnn_benchmark = False,
         filter_reduction_configs = True,
     ),
-    # LTX-2 (diffusers >= 0.39): Gemma3-12B encoder is stored fp32 on the hub, ~49 GB download, ~24
-    # GB resident as bf16
+    # diffusers >= 0.39: Gemma3-12B encoder is fp32 on hub (~49 GB), ~24 GB resident as bf16.
     VideoFamily(
         name = "ltx-2",
         trainable = True,
@@ -747,8 +752,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         gguf_repo = "unsloth/LTX-2.3-GGUF",
         # pre-cast Gemma3-12B TE (fp32 ~49 GB on the hub, pre-cast ~13.2 GB): the biggest download win
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/LTX-2-FP8"),),
-        # fp8 by default. ComfyUI's LTX-2 / LTX-2.3 workflow templates (video_ltx2_t2v.json, video_ltx2_3_t2v.json) load
-        # gemma_3_12B_it_fp4_mixed; the hosted layerwise fp8 file is the nearest scheme we serve.
+        # fp8 default; ComfyUI uses gemma_3_12B_it_fp4_mixed; hosted layerwise fp8 is nearest.
         te_quant_auto = "fp8",
         # Hosted 2.3 DISTILLED DiT, used only by the 2.3 single-file assembly. fp8 only: LTX-2.3-INT8.pt predates the int8 excludes.
         # Keyed on the 2.0 base so 2.3 never resolves it. fp8 only: LTX-2-INT8.safetensors predates
@@ -774,8 +778,9 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         label = "Wan2.2 TI2V 5B",
         profile = FamilyProfile(
             scheme_deny = _NVFP4_GATE_FAILED,
-            # Image AUTO rule: INT8 1.18x faster than bf16 (RTX PRO 6000, both resident, compiled), so INT8.
-            auto_prequant_when_resident = frozenset({"int8"}),
+            # No auto_prequant_when_resident: Auto keeps bf16 where the DiT stays resident. Re-gate 2026-11-24 (RTX PRO
+            # 6000, Studio defaults, 8 clips): INT8 weights 0.213 mean / 0.376 max LPIPS vs bf16 (bf16 A/A 0.000), CI
+            # upper 0.289 against the 0.05 video bar, for 1.22x. INT8 stays where bf16 does not fit and on request.
             untiled_vae = UntiledVae(bytes_per_latent_pixel = 2.5 * 2**20, output_scale = (16, 4)),
             preview_factors = "wan22_5b",
             auto_static_skip = (
@@ -837,9 +842,10 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (10.0, 11.4, 2.8),
         vae_force_fp32 = True,
         cudnn_benchmark = False,
-        # gfx1151: fresh processes rendered one seed into up to 4 clips (two reduction kernels benchmark R0_BLOCK 2048
-        # vs 4096 per process); with the filter every process matched bitwise. NVIDIA was already bit-exact.
-        filter_reduction_configs_archs = ("gfx1151",),
+        # Two reduction kernels benchmark R0_BLOCK 2048 vs 4096 per process with a cold inductor cache: gfx1151 fresh
+        # processes rendered one seed into up to 4 clips, and L4 (sm89) fresh Studio homes diverged at step 0 while
+        # a kept home repeated. With the filter every process matches bitwise.
+        filter_reduction_configs = True,
         # Streamed: faster than eager with bit-identical latents; two replays per step (CFG), one graph per shape.
         offload_cuda_graph = True,
         # UMT5 keeps its overflowing `wo` in fp32 itself; the VAE stays fp32 (vae_force_fp32).
@@ -859,16 +865,17 @@ _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
         name = "wan2.2-t2v-a14b",
         profile = FamilyProfile(
-            # Auto leads with nvfp4 only after a passing accuracy-gate record; none exists yet, so
-            # int8.
+            # Auto leads with nvfp4 only after an accuracy-gate pass; none yet, so int8.
             auto_prefer = AutoPrefer(
                 floor = (10, 0),
                 schemes = ("nvfp4", "int8", "fp8", "mxfp8"),
                 gated = True,
                 backend = "flashinfer",
             ),
-            # Same rule: INT8 1.12x faster than bf16 (peak 52.4 vs 80.5 GB), so INT8 even when bf16 is resident.
-            auto_prequant_when_resident = frozenset({"int8"}),
+            # No auto_prequant_when_resident: Auto keeps bf16 where the DiT stays resident. Re-gate 2026-11-28 (A100 80GB,
+            # Studio defaults, 17 frames, 24 clips): INT8 weights 0.296 mean / 0.451 max LPIPS vs bf16, 0.116 above a
+            # bf16 attention-kernel swap (CI 0.082 to 0.149, margin 0.01), for 1.27x per step. INT8 stays where bf16
+            # does not fit and on request.
             untiled_vae = _WAN21_VAE_UNTILED,
         ),
         comfy_flow_shift = 5.0,  # ComfyUI ModelSamplingSD3 5 (T2V-A14B template)
@@ -913,6 +920,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # bf16-RESIDENT: each expert ~28.6 GB bf16 (ships fp32), ~57.2 for both.
         bf16_components_gb = (57.2, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Both experts stay finite in plain float16: a T4 keeps fp16 (57 GB) instead of the 114 GB fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -980,6 +989,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         ui_default_resolution = (832, 480),
         bf16_components_gb = (28.6, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Same blocks as one A14B expert, finite in float16: a T4 keeps fp16, not the fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -1030,9 +1041,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         ui_default_resolution = (848, 480),
         # DiT fp32 on disk (32.0 to 16.6 bf16); VAE 4.7 to 2.4; Qwen2.5-VL TE bf16 14.0 + ByT5 0.8
         bf16_components_gb = (16.6, 14.8, 2.4),
-        # Qwen2.5-VL-7B text tower pre-cast fp8 (ByT5 stays dense: glyph rendering). fp8 by default, as ComfyUI's
-        # HunyuanVideo-1.5 template (video_hunyuan_video_1.5_720p_t2v.json) loads qwen_2.5_vl_7b_fp8_scaled. The tensors are Qwen/Qwen2.5-VL-7B-Instruct's
-        # language model unchanged (Apache-2.0), and the 480p and 720p repacks ship the same bytes.
+        # Qwen2.5-VL text tower pre-cast fp8 (ByT5 stays dense for glyphs); ComfyUI's template loads
+        # qwen_2.5_vl_7b_fp8_scaled; unchanged Instruct LM (Apache-2.0) in both repacks.
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/HunyuanVideo-1.5-FP8"),),
         te_quant_auto = "fp8",
         # Only the Qwen tower: the ByT5 glyph encoder (text_encoder_2) stays dense under the default.
@@ -1076,9 +1086,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # The pipeline's own size when none is given: the 16:9 bucket of target_size 960.
         ui_default_resolution = (1280, 720),
         bf16_components_gb = (16.6, 14.8, 2.4),
-        # Qwen2.5-VL-7B text tower pre-cast fp8 (ByT5 stays dense: glyph rendering). fp8 by default, as ComfyUI's
-        # HunyuanVideo-1.5 template (video_hunyuan_video_1.5_720p_t2v.json) loads qwen_2.5_vl_7b_fp8_scaled. The tensors are Qwen/Qwen2.5-VL-7B-Instruct's
-        # language model unchanged (Apache-2.0), and the 480p and 720p repacks ship the same bytes.
+        # Qwen2.5-VL text tower pre-cast fp8 (ByT5 stays dense for glyphs); ComfyUI's template loads
+        # qwen_2.5_vl_7b_fp8_scaled; unchanged Instruct LM (Apache-2.0) in both repacks.
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/HunyuanVideo-1.5-FP8"),),
         te_quant_auto = "fp8",
         # Only the Qwen tower: the ByT5 glyph encoder (text_encoder_2) stays dense under the default.
@@ -1655,8 +1664,7 @@ def validate_video_request_shape(
     validate_video_fps(fam, fps)
     presets = tuple((int(w), int(h)) for w, h in fam.resolution_presets)
     if presets and (width is not None or height is not None):
-        # A half-specified request resolves against the default preset, as generate() does. Keyed on None, not
-        # falsiness: an explicit 0 is refused rather than replaced (the request model bounds it at 32 anyway).
+        # Half-given size uses the default preset; keyed on None, so an explicit 0 is refused.
         want_w = presets[0][0] if width is None else int(width)
         want_h = presets[0][1] if height is None else int(height)
         if (want_w, want_h) not in presets:
@@ -1929,8 +1937,7 @@ _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),
-    # MiniMax-H3 PDD baked checkpoints: ComfyUI's recipe is 8 Euler steps on the simple schedule at CFG 1 (shifts 12 / 3
-    # are the family defaults). Its head bank was distilled for that partition.
+    # PDD baked: ComfyUI's 8 Euler steps, CFG 1, simple schedule; head bank distilled for this.
     ("pdd", 8, 1.0),
     ("distilled", 8, 1.0),
     # Wan2.1 14B FusionX merge (CausVid / AccVideo distilled): its card asks for CFG 1 and 8-10 steps.
@@ -1988,8 +1995,7 @@ _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:
-    """The first identifier naming a variant decides (selected file before repo); unnamed means distilled, which is
-    what the Diffusers pack's default ``transformer/`` and the reference workflow ship."""
+    """First identifier naming a variant decides (file before repo); unnamed means distilled."""
     for identifier in identifiers:
         leaf = _ltx_leaf(identifier).lower()
         if _LTX25_DISTILLED.search(leaf):

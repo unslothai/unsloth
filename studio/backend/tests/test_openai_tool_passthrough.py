@@ -81,6 +81,7 @@ from routes.inference import (
     _OPENAI_COMPAT_STREAM_STALL_TIMEOUT_ENV,
     _set_or_prepend_system_message,
     _strip_provider_synthetic_tool_history,
+    _tool_results_in_call_order,
     openai_completions,
     openai_embeddings,
     openai_chat_completions,
@@ -167,6 +168,19 @@ class TestFriendlyUpstreamError:
         )
         assert "compile a grammar" in exc.detail
         assert "llama-server error:" in _openai_passthrough_error(500, "disk full").detail
+
+    def test_passthrough_paths_show_the_server_message_not_its_json_body(self):
+        from routes.inference import _anthropic_upstream_error, _openai_passthrough_error
+
+        message = "Failed to initialize samplers: penalty_repeat must be finite and greater than 0"
+        raw = json.dumps(
+            {"error": {"code": 400, "message": message, "type": "invalid_request_error"}}
+        )
+        expected = f"llama-server error: {message}"
+        assert _openai_passthrough_error(400, raw).detail == expected
+        assert _anthropic_upstream_error(raw) == expected
+        long_raw = json.dumps({"error": {"code": 400, "message": "x" * 800}})
+        assert _friendly_upstream_error(long_raw) == "llama-server error: " + "x" * 500
 
     def test_anthropic_upstream_error_rewords_context_overflow(self):
         from routes.inference import _anthropic_upstream_error
@@ -4427,7 +4441,7 @@ class TestGgufVisionMessages:
         assert all(self._PNG_B64 not in str(m.get("content")) for m in priced)
 
     def test_a_mixed_catalog_provider_still_forwards_an_attached_image(self):
-        """The MCP gate says no on openrouter and huggingface, so it must not strip an attached image."""
+        """The MCP gate says no for these unlisted models, so it must not strip an attached image."""
         from core.inference.providers import get_provider_info
         from routes.inference import _build_external_messages, _external_takes_mcp_images
 
@@ -4445,7 +4459,7 @@ class TestGgufVisionMessages:
         ]
 
         for provider, model in (
-            ("openrouter", "openai/gpt-4o"),
+            ("openrouter", "some/unlisted-model"),
             ("huggingface", "Qwen/Qwen2.5-VL-7B-Instruct"),
             ("mistral", "pixtral-large-latest"),
             ("qwen", "qwen-vl-max"),
@@ -4483,7 +4497,7 @@ class TestGgufVisionMessages:
             vision,
             provider_type = "openrouter",
             promote_mcp_images = _external_takes_mcp_images(
-                "openrouter", vision, "openai/gpt-4o", info
+                "openrouter", vision, "some/unlisted-model", info
             ),
         )
 
@@ -10649,6 +10663,32 @@ class TestMergeUserContent:
             {"type": "text", "text": "and this?"},
         ]
 
+    def test_text_parts_meeting_at_the_seam_join_only_when_asked(self):
+        img, receipt = {"type": "image"}, {"type": "text", "text": "receipt."}
+        joined = _merge_user_content([img, receipt], "Total?", join_text_seam = True)
+        assert joined == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+        kept = _merge_user_content([img, receipt], "Total?")
+        assert kept == [img, receipt, {"type": "text", "text": "Total?"}]
+
+    @pytest.mark.parametrize(
+        "note",
+        [
+            " ",
+            "Images returned by the tool call above: (1 of 2)",
+            "Images returned by earlier tool calls in this conversation:",
+        ],
+    )
+    def test_an_empty_or_tool_note_part_is_not_joined(self, note):
+        text, img = {"type": "text", "text": note}, {"type": "image"}
+        assert _merge_user_content([img, text], "Total?", join_text_seam = True)[-2:] == [
+            text,
+            {"type": "text", "text": "Total?"},
+        ]
+        assert _merge_user_content("Look.", [text, img], join_text_seam = True)[:2] == [
+            {"type": "text", "text": "Look."},
+            text,
+        ]
+
 
 class TestCoalesceConsecutiveUserTurns:
     def test_merges_two_string_user_turns(self):
@@ -11927,3 +11967,154 @@ def test_mlx_completion_reports_logprobs_in_llama_server_shape(monkeypatch):
     for off in ({}, {"logprobs": 0}, {"logprobs": False}):
         plain, out = _run_mlx_completion(monkeypatch, {"prompt": [1, 2], **off})
         assert "n_probs" not in plain.call[1] and out["choices"][0]["logprobs"] is None
+
+
+def _weather_turn(*result_ids, call_ids = ("call_paris", "call_london")):
+    cities = {
+        "call_paris": ("Paris", "12 C and rainy"),
+        "call_london": ("London", "1 C and snowy"),
+        "call_oslo": ("Oslo", "6 C and cloudy"),
+        "call_london_update": ("London", "4 C and clear"),
+        "call_paris_update": ("Paris", "15 C and windy"),
+    }
+    return ChatCompletionRequest(
+        messages = [
+            {"role": "user", "content": "Weather in Paris and London?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": json.dumps({"city": cities[call_id][0]}),
+                        },
+                    }
+                    for call_id in call_ids
+                ],
+            },
+            *[
+                {"role": "tool", "tool_call_id": call_id, "content": cities[call_id][1]}
+                for call_id in result_ids
+            ],
+        ],
+        tools = [
+            {
+                "type": "function",
+                "function": {"name": "get_weather", "parameters": {"type": "object"}},
+            }
+        ],
+    )
+
+
+def _tool_results(messages):
+    return [
+        (message["tool_call_id"], message["content"])
+        for message in messages
+        if message["role"] == "tool"
+    ]
+
+
+@pytest.mark.parametrize("call_count", [2, 3])
+@pytest.mark.parametrize(
+    "follow_up_ids",
+    [
+        pytest.param(("call_london_update", "call_paris_update"), id = "distinct-ids"),
+        pytest.param(("call_london", "call_paris"), id = "reused-ids"),
+    ],
+)
+def test_parallel_tool_results_reach_the_model_in_call_order(call_count, follow_up_ids):
+    in_order = [
+        ("call_paris", "12 C and rainy"),
+        ("call_london", "1 C and snowy"),
+        ("call_oslo", "6 C and cloudy"),
+    ][:call_count]
+    call_ids = tuple(call_id for call_id, _ in in_order)
+    update_ids = ("call_london_update", "call_paris_update")
+    follow_up = _weather_turn(*reversed(update_ids), call_ids = update_ids)
+    follow_up.messages[0].content = "Can you check London and Paris again?"
+    for call, result, call_id in zip(
+        follow_up.messages[1].tool_calls, reversed(follow_up.messages[2:]), follow_up_ids
+    ):
+        call["id"] = call_id
+        result.tool_call_id = call_id
+    expected = [
+        ("user", "Weather in Paris and London?", None, ()),
+        ("assistant", "", None, call_ids),
+        *(("tool", content, call_id, ()) for call_id, content in in_order),
+        ("user", "Can you check London and Paris again?", None, ()),
+        ("assistant", "", None, follow_up_ids),
+        ("tool", "4 C and clear", follow_up_ids[0], ()),
+        ("tool", "15 C and windy", follow_up_ids[1], ()),
+    ]
+    for arrival in (call_ids, call_ids[1:] + call_ids[:1]):
+        req = _weather_turn(*arrival, call_ids = call_ids)
+        req.messages.extend(follow_up.messages)
+        body = _build_openai_passthrough_body(req, backend_ctx = 4096)
+        gguf, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
+        _, standard_local, _ = _extract_content_parts(req.messages)
+        for messages in (body["messages"], gguf, standard_local):
+            assert [
+                (
+                    message["role"],
+                    message.get("content") or "",
+                    message.get("tool_call_id"),
+                    tuple(call["id"] for call in message.get("tool_calls", ())),
+                )
+                for message in messages
+            ] == expected
+
+
+def test_a_partial_tool_result_batch_keeps_its_order():
+    req = _weather_turn(
+        "call_oslo", "call_london", call_ids = ("call_paris", "call_london", "call_oslo")
+    )
+    body = _build_openai_passthrough_body(req, backend_ctx = 4096)
+
+    assert _tool_results(body["messages"]) == [
+        ("call_oslo", "6 C and cloudy"),
+        ("call_london", "1 C and snowy"),
+    ]
+
+
+@pytest.mark.parametrize("bad_id", [["call_paris"], {"id": "call_paris"}])
+def test_non_string_tool_call_id_does_not_break_local_request_building(bad_id):
+    raw = _weather_turn("call_london", "call_paris").model_dump()
+    raw["messages"][1]["tool_calls"][0]["id"] = bad_id
+    req = ChatCompletionRequest.model_validate(raw)
+
+    body = _build_openai_passthrough_body(req, backend_ctx = 4096)
+
+    assert body["messages"][1]["tool_calls"][0]["id"] == bad_id
+    assert _tool_results(body["messages"]) == [
+        ("call_london", "1 C and snowy"),
+        ("call_paris", "12 C and rainy"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "calls, result_ids, interleave",
+    [
+        pytest.param([{}, {"id": "b"}], ["b", None], False, id = "missing-ids"),
+        pytest.param([None, {"id": "b"}], ["b", None], False, id = "non-dict-call"),
+        pytest.param([{"id": ""}, {"id": "b"}], ["b", ""], False, id = "empty-ids"),
+        pytest.param([{"id": "a"}, {"id": "a"}], ["b", "a"], False, id = "duplicate-calls"),
+        pytest.param([{"id": "a"}, {"id": "a"}], ["a", "a"], False, id = "duplicate-results"),
+        pytest.param([{"id": "a"}, {"id": "b"}], ["b", "c"], False, id = "unknown-result"),
+        pytest.param([{"id": "a"}], ["a"], False, id = "single-call"),
+        pytest.param([{"id": "a"}, {"id": "b"}], ["b", "a"], True, id = "interleaved-user"),
+    ],
+)
+def test_ambiguous_parallel_tool_results_stay_in_arrival_order(calls, result_ids, interleave):
+    messages = [{"role": "assistant", "tool_calls": calls}]
+    for index, call_id in enumerate(result_ids):
+        if interleave and index:
+            messages.append({"role": "user", "content": "Another question"})
+        message = {"role": "tool", "content": f"Result {index}"}
+        if call_id is not None:
+            message["tool_call_id"] = call_id
+        messages.append(message)
+
+    assert _tool_results_in_call_order(messages) == messages

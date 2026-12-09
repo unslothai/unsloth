@@ -169,49 +169,62 @@ def _assert_component_grid(pipe: Any) -> None:
         )
 
 
-def _load_conditioners(cfg, device):
-    """Loads only the named conditioning components, not the transformer; omit workflow=, which prunes the block graph statically and cannot be undone."""
+def _load_conditioners(
+    cfg,
+    device,
+    *,
+    text = True,
+    vaes = True,
+    pipe = None,
+):
+    """Loads only the named halves (text, vaes), not the transformer; omit workflow=, which prunes
+    the block graph and cannot be undone; pipe adds to a pipeline an earlier call opened."""
     import torch
-    from diffusers import ModularPipeline
 
     from core.inference.diffusion import hub_cache_dir
 
     # Pin the cache dir: diffusers falls back to an import-time hub default, and this subprocess lacks the cache wrapper, so components get re-downloaded.
     cache_dir = hub_cache_dir()
-    pipe = ModularPipeline.from_pretrained(cfg.base_model, token = cfg.hf_token, cache_dir = cache_dir)
+    if pipe is None:
+        from diffusers import ModularPipeline
+        pipe = ModularPipeline.from_pretrained(
+            cfg.base_model, token = cfg.hf_token, cache_dir = cache_dir
+        )
     from core.inference.diffusion_component_fetch import load_components_strict
 
     # load_components swallows per-component failures (a missing token, a full disk); the strict call raises them.
     auth = {"token": cfg.hf_token} if cfg.hf_token else {}
-    load_components_strict(
-        pipe,
-        names = [n for n in _H3_TEXT_COMPONENTS if n != "text_encoder"],
-        torch_dtype = torch.bfloat16,
-        cache_dir = cache_dir,
-        **auth,
-    )
-    te_config = _read_layers_config(pipe, cache_dir, auth)
-    load_components_strict(
-        pipe,
-        names = ["text_encoder"],
-        torch_dtype = torch.bfloat16,
-        cache_dir = cache_dir,
-        **({"config": te_config} if te_config is not None else {}),
-        **auth,
-    )
-    if te_config is not None:
-        _finish_read_layers(pipe.text_encoder)
-    # Moved before the VAEs load, so the host never holds both; the VAEs move after it is freed (_train_h3).
-    pipe.text_encoder.to(device)
-    load_components_strict(
-        pipe,
-        names = list(_H3_VAE_COMPONENTS),
-        torch_dtype = torch.float32,
-        cache_dir = cache_dir,
-        **auth,
-    )
-    _drop_vae_decoders(pipe)
-    _assert_component_grid(pipe)
+    if text:
+        load_components_strict(
+            pipe,
+            names = [n for n in _H3_TEXT_COMPONENTS if n != "text_encoder"],
+            torch_dtype = torch.bfloat16,
+            cache_dir = cache_dir,
+            **auth,
+        )
+        te_config = _read_layers_config(pipe, cache_dir, auth)
+        load_components_strict(
+            pipe,
+            names = ["text_encoder"],
+            torch_dtype = torch.bfloat16,
+            cache_dir = cache_dir,
+            **({"config": te_config} if te_config is not None else {}),
+            **auth,
+        )
+        if te_config is not None:
+            _finish_read_layers(pipe.text_encoder)
+        # Moved before the VAEs load, so the host never holds both; the VAEs move after it is freed (_train_h3).
+        pipe.text_encoder.to(device)
+    if vaes:
+        load_components_strict(
+            pipe,
+            names = list(_H3_VAE_COMPONENTS),
+            torch_dtype = torch.float32,
+            cache_dir = cache_dir,
+            **auth,
+        )
+        _drop_vae_decoders(pipe)
+        _assert_component_grid(pipe)
     return pipe
 
 
@@ -243,8 +256,7 @@ def _read_layers_config(pipe, cache_dir, auth) -> Any:
 
 
 def _finish_read_layers(encoder) -> None:
-    """A pass-through 51st slot keeps hidden_states[50] the raw output of the 50th layer, not the post-norm one; the
-    norm and the LM head never feed it, so they go before the move to the device."""
+    """Pass-through 51st slot keeps hidden_states[50] raw; norm and lm_head go before the move."""
     import torch
 
     from core.inference.video_minimax_h3_te import _terminator_layer_class
@@ -319,9 +331,8 @@ class _HiddenStateReached(Exception):
 
 
 def _early_exit_hidden_state(encoder, layer: int, kwargs: dict) -> Any:
-    """hidden_states[layer] is the raw output of decoder layer ``layer - 1`` (index 0 is the embeddings), so capture
-    it there and stop: layers past it and the final norm never run, and the other 64 states are never kept. Text-only
-    input, so no deepstack visual rows are added between layers. None (run the full encoder) on any surprise."""
+    """hidden_states[layer] is the raw output of decoder layer layer-1 (0 is embeddings), so capture
+    and stop there; text-only, so no deepstack rows; None (full encoder) on any surprise."""
     import torch
 
     text_model = getattr(getattr(encoder, "model", None), "language_model", None)
@@ -618,8 +629,7 @@ def _open_h3_cache(cfg, on_event):
 
 
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
-    """Everything that changes a clip's (video mean, video std, audio) entry: canvas, frame count, fps, the audio
-    layout, and the clip's own bytes. None (uncached) when there is no cache or the clip cannot be read."""
+    """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
     if pcache is None:
         return None
     try:
@@ -688,9 +698,8 @@ def _prepare_h3_conditioning(
     num_frames: int,
     num_audio_latents: int,
 ):
-    """Returns (caption_embeds, per-clip (video_a, video_b, audio)), or None on stop; a warm
-    persistent cache serves both without loading conditioner or VAEs (misses are encoded and
-    written back); loads and encodes are RNG-isolated so warm and cold runs match."""
+    """Returns (caption_embeds, per-clip (video_a, video_b, audio)) or None on stop; warm cache
+    skips conditioner/VAE loads, misses written back; RNG-isolated so warm and cold runs match."""
     import torch
 
     from core.training.diffusion_samples import isolated_sampling
@@ -729,11 +738,13 @@ def _prepare_h3_conditioning(
         )
         return caption_embeds, cache
 
-    # Phase 1: conditioning. The 63 GiB Qwen3-VL conditioner is resident here and nowhere else.
+    # Phase 1: conditioning. The 63 GiB Qwen3-VL conditioner is resident here and nowhere else, and only when a
+    # caption missed: a clip-only edit loads the VAE encoders alone, a caption-only edit the conditioner alone.
+    text_loaded = len(caption_embeds) < len(to_encode)
+    vaes_loaded = len(clip_entries) < len(clip_paths)
     with isolated_sampling(device, False):
-        pipe = _load_conditioners(cfg, device)
-        # The load can move the revision (a first run read "unresolved", or the fetch pulled a newer snapshot):
-        # what was served under the old namespace is dropped and everything is read and written under the new one.
+        pipe = _load_conditioners(cfg, device, text = text_loaded, vaes = vaes_loaded)
+        # A load can move the revision; what was served under the old namespace is dropped.
         if pcache is not None:
             fresh = _open_h3_cache(cfg, on_event)
             if fresh is not None and fresh.family != pcache.family:
@@ -746,6 +757,10 @@ def _prepare_h3_conditioning(
                         caption_embeds[cap] = hit[0]
         for cap in to_encode:
             if cap not in caption_embeds:
+                if not text_loaded:
+                    # Only a namespace the load moved to can miss a caption the first lookup served.
+                    pipe = _load_conditioners(cfg, device, text = True, vaes = False, pipe = pipe)
+                    text_loaded = True
                 caption_embeds[cap] = _encode_prompt(pipe, cap, device)
                 if pcache is not None:
                     _cache_put(pcache, pcache.text_key(cap), (caption_embeds[cap],))
@@ -773,6 +788,15 @@ def _prepare_h3_conditioning(
             # A namespace the load moved to may already hold this clip.
             hit = _cache_get(pcache, key)
             entry = tuple(hit) if hit is not None else None
+        if entry is None and not vaes_loaded:
+            # The VAEs were skipped (every clip hit) until a namespace the load moved to missed one.
+            with isolated_sampling(device, False):
+                pipe = _load_conditioners(cfg, device, text = False, vaes = True, pipe = pipe)
+            vaes_loaded = True
+            for attr in _H3_VAE_COMPONENTS:
+                module = getattr(pipe, attr, None)
+                if module is not None:
+                    module.to(device)
         if entry is None:
             frames, waveform = decode_clip(
                 path,
@@ -807,6 +831,17 @@ def _prepare_h3_conditioning(
     return caption_embeds, cache
 
 
+def _compile_h3_transformer(transformer, cfg, device, on_event, base_precision) -> bool:
+    """int8 stays eager: this base is torchao weight-only (cannot trace); ``_should_compile`` answers for DiT's W8A8."""
+    if base_precision == "int8":
+        return False
+    from core.training.diffusion_dit_trainer import _maybe_compile_transformer
+
+    return _maybe_compile_transformer(
+        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
+    )
+
+
 def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _save_on_stop):
     import torch
     import torch.nn.functional as F
@@ -820,7 +855,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         _dynamo_compile_counters,
         _int8_quantize_base,
         _make_optimizer,
-        _maybe_compile_transformer,
     )
 
     out_dir = Path(cfg.output_dir).expanduser()
@@ -830,8 +864,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
     latent_frames = h3_video_latent_frames(num_frames)
     num_audio_latents = h3_audio_latent_count(num_frames)
 
-    # Phases 1 and 2: caption embeddings and clip latents, served from the persistent cache when warm.
-    # One canvas from the FIRST clip's aspect ratio; other clips are cover-cropped onto it.
+    # Phases 1-2 use the persistent cache if warm; canvas from first clip, rest cover-cropped.
     width, height = _dataset_canvas(clip_paths[0], cfg.resolution)
     latent_h, latent_w = height // H3_SPATIAL_COMPRESSION, width // H3_SPATIAL_COMPRESSION
     prepared = _prepare_h3_conditioning(
@@ -903,10 +936,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         lora_params = [p for p in transformer.parameters() if p.requires_grad]
 
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
-    # dynamic=True keeps one graph per block across caption lengths; int8 stays eager like the DiT families.
-    compiled = _maybe_compile_transformer(
-        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
-    )
+    compiled = _compile_h3_transformer(transformer, cfg, device, on_event, base_precision)
     optimizer = _make_optimizer(lora_params, cfg.learning_rate)
     lr_sched = get_scheduler(
         cfg.lr_scheduler,

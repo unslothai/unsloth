@@ -10,7 +10,8 @@ it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses a
 
 Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
 the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
-(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``. AUTO is never changed and
+(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
+the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO is never changed and
 weight-only families keep the dense shards. Only the target card's measured archs take the route
 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
@@ -22,8 +23,7 @@ from typing import Any, Optional
 
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
 
-# gfx archs where the hosted W8A8 read was measured on hardware (gfx1151, Linux AMD CI). The RDNA W8A8 kernels accept
-# every gfx11xx / gfx12xx card, but no other arch has a speed or quality number, so they keep the at-load build.
+# Hosted W8A8 measured only on gfx1151; other gfx11xx/gfx12xx cards keep the at-load build.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
 
 
@@ -58,15 +58,28 @@ def _hosted_convrot_file(fam: Any) -> Optional[str]:
     return str(spec.filename)
 
 
+def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
+    try:
+        from .diffusion_native_quant import int8_rotation_group
+        from .diffusion_transformer_quant import int8_convrot_enabled
+        return (
+            fam is not None
+            and _hosted_convrot_file(fam) is not None
+            and int8_convrot_enabled(getattr(fam, "name", None))
+            and int(int8_rotation_group() or 0) > 0
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _is_convrot_safetensors(name: Any) -> bool:
     # The torchao-layout ConvRot build only: not a plain / pickled int8 file, nor its alternate-layout twin.
     return str(name or "").lower().endswith("-convrot.safetensors")
 
 
 def rocm_convrot_source(source: Any) -> Any:
-    """``source`` narrowed to its int8 ConvRot safetensors names, or None. The planner's header probe and the
-    loader's resolver both use it, so a mirror or cache holding only the plain int8 file cannot make the plan pick
-    the ConvRot file while the load resolves (and refuses) the plain one. Never raises."""
+    """``source`` narrowed to its int8 ConvRot safetensors names, or None; shared by planner and
+    loader so a plain-only mirror cannot split them. Never raises."""
     try:
         if getattr(source, "kind", None) != "repo":
             return None
@@ -87,19 +100,48 @@ def rocm_convrot_source(source: Any) -> Any:
         return None
 
 
+def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
+    """``native_convrot_read`` for an int8 seed on a ROCm card (no torchao dense path: the hosted file is read by the
+    native reader), inactive for every other target or scheme. Never raises."""
+    from .diffusion_prequant import native_convrot_read
+
+    try:
+        from .diffusion_transformer_quant import (
+            TQ_INT8,
+            dense_transformer_supported,
+            normalize_transformer_quant,
+        )
+        active = (
+            target is not None
+            and getattr(target, "device", None) == "cuda"
+            and normalize_transformer_quant(scheme) == TQ_INT8
+            and not dense_transformer_supported(target)
+        )
+    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao answer
+        active = False
+    return native_convrot_read(active)
+
+
+def _compile_answer_known(target: Any) -> bool:
+    try:
+        from .diffusion_rocm_compile import rocm_block_compile_known
+        return rocm_block_compile_known(getattr(target, "ordinal", None)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: Any) -> Optional[str]:
-    """Why an EXPLICIT int8 image request on this ROCm RDNA card reads the hosted int8 ConvRot DiT as native W8A8,
-    else None (the dense shards are quantised at load, as before). Host-level only: the caller still requires a
-    resident ``pipeline`` load on a compiling speed tier. Never raises."""
+    """Reason an explicit int8 request on this ROCm RDNA card reads the hosted ConvRot DiT as native
+    W8A8, else None; callers still need a resident compiling-tier pipeline. Never raises."""
     try:
         if fam is None or not rocm_image_hosted_int8_enabled():
             return None
         from .diffusion_transformer_quant import (
             TQ_INT8,
-            int8_convrot_enabled,
             native_int8_act,
             normalize_transformer_quant,
             rdna_auto_w8a8_reason,
+            rdna_eager_w8a8_reason,
             rdna_explicit_int8_reason,
             rdna_explicit_w8a8_reason,
         )
@@ -107,16 +149,21 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         if normalize_transformer_quant(requested) != TQ_INT8:
             return None
         name = getattr(fam, "name", None)
-        if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
+        if not rocm_image_hosted_int8_family_ok(fam):
             return None
-        if rdna_explicit_int8_reason(target, name) is None:
+        # An unprobed card tries the eager tier first: asking the compiled one would run the compile probe on an
+        # eager load (speed_mode eager). Linux never takes the eager tier, so it still asks the compiled one.
+        known = _compile_answer_known(target)
+        compiled = known and rdna_explicit_int8_reason(target, name) is not None
+        eager = None if compiled else rdna_eager_w8a8_reason(target, name)
+        if eager is None and not known:
+            compiled = rdna_explicit_int8_reason(target, name) is not None
+        if not compiled and eager is None:
             return None
         if not _target_arch_measured(target):
             return None
-        from .diffusion_native_quant import int8_rotation_group
-
-        if int(int8_rotation_group() or 0) <= 0:
-            return None
+        if not compiled:
+            return eager
         return (
             rdna_explicit_w8a8_reason(target, name)
             or rdna_auto_w8a8_reason(target, name)
@@ -136,9 +183,14 @@ def load_rocm_hosted_transformer(
     cache_dir: Optional[str] = None,
     local_files_only: bool = False,
     logger: Any = None,
+    compute_dtype: Any = None,
+    config_source: Optional[str] = None,
+    tag: str = "diffusion.rocm_hosted_int8",
 ) -> Any:
     """The native W8A8 denoiser read from ``source``'s hosted int8 ConvRot file, or None (the caller restores the
-    dense shards). Never raises."""
+    dense shards). ``compute_dtype``: see ``load_native_from_hosted`` (float16 on an fp16-only CUDA card).
+    ``config_source``: where the transformer config is read (default ``base_repo``). Raises only an allocation
+    failure."""
     try:
         from .diffusion_families import pinned_revision_kwargs
         from .diffusion_native_cache import native_spec
@@ -150,23 +202,28 @@ def load_rocm_hosted_transformer(
         if convrot is None:
             if logger is not None:
                 logger.info(
-                    "diffusion.rocm_hosted_int8: %s offers no int8 ConvRot safetensors build",
+                    "%s: %s offers no int8 ConvRot safetensors build",
+                    tag,
                     getattr(source, "location", None),
                 )
             return None
-        path = _resolve_checkpoint_path(
-            convrot,
-            hf_token,
-            cache_dir,
-            local_files_only = local_files_only,
-            scheme = TQ_INT8,
-            logger = logger,
-        )
+        from .diffusion_prequant import native_convrot_read
+
+        with native_convrot_read():
+            path = _resolve_checkpoint_path(
+                convrot,
+                hf_token,
+                cache_dir,
+                local_files_only = local_files_only,
+                scheme = TQ_INT8,
+                logger = logger,
+            )
         base_name = os.path.basename(str(path or "")).lower()
         if not _is_convrot_safetensors(base_name):
             if path is not None and logger is not None:
                 logger.info(
-                    "diffusion.rocm_hosted_int8: %s is not an int8 ConvRot safetensors build",
+                    "%s: %s is not an int8 ConvRot safetensors build",
+                    tag,
                     base_name,
                 )
             return None
@@ -174,7 +231,7 @@ def load_rocm_hosted_transformer(
         module = load_native_from_hosted(
             path,
             transformer_cls,
-            base_repo,
+            config_source or base_repo,
             spec = native_spec(TQ_INT8, name, act_int8 = True),
             family = name,
             component = "transformer",
@@ -182,12 +239,17 @@ def load_rocm_hosted_transformer(
                 "token": hf_token,
                 "cache_dir": cache_dir,
                 "local_files_only": local_files_only,
-                **pinned_revision_kwargs(base_repo),
+                **(
+                    {}
+                    if config_source and os.path.isdir(str(config_source))
+                    else pinned_revision_kwargs(config_source or base_repo)
+                ),
             },
             base = base_repo,
             logger = logger,
-            tag = "diffusion.rocm_hosted_int8",
+            tag = tag,
             keep_fp32 = True,
+            compute_dtype = compute_dtype,
         )
         if module is None:
             return None
@@ -197,6 +259,9 @@ def load_rocm_hosted_transformer(
             pass
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        from .diffusion_native_hosted import raise_if_allocation_failure
+
+        raise_if_allocation_failure(exc)
         if logger is not None:
-            logger.warning("diffusion.rocm_hosted_int8: hosted read skipped (%s)", exc)
+            logger.warning("%s: hosted read skipped (%s)", tag, exc)
         return None

@@ -4,9 +4,11 @@
 import { AdvancedGpuSlider } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
+import { ArrowTurnBackwardIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
+import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
   cachedStagedDims,
@@ -75,6 +77,7 @@ import {
   distributeByWeight,
   rebalanceSplit,
 } from "@/features/chat/stores/chat-runtime-store";
+import { useIsAccountOwner } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import {
   dropVramBudgetRetry,
@@ -150,6 +153,7 @@ import {
   mlxOffloadModePatch,
   mlxOffloadSliderValue,
   resolveReclaimableMemoryCredit,
+  residentPlacementGpuIds,
 } from "../model-config/memory-fit";
 import {
   resolveResidentEstimateRequest,
@@ -171,6 +175,14 @@ import {
   parseExtraArgs,
   sanitizeStoredExtraArgs,
 } from "../model-config/llama-extra-args";
+import {
+  attachedLoraAdapters,
+  loraAdapterChoices,
+  loraAdapterLabel,
+  loraAdapterPathPlaceholder,
+  withLoraAdapter,
+  withoutLoraAdapter,
+} from "../model-config/lora-adapter-args";
 import {
   useDefaultChatTemplate,
   useModelMaxPositionEmbeddings,
@@ -252,10 +264,11 @@ import {
   sameEngramPrecision,
   withoutManagedEngineForVariant,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, listGgufVariants } from "@/features/hub";
+import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
+  isNpuOnnxModel,
   refreshNpuModels,
   useNpuCatalogStore,
   useNpuDisplayName,
@@ -271,7 +284,6 @@ import {
 } from "../sharing";
 import { ChatTemplateEditorDialog } from "./chat-template-editor-dialog";
 import { MemoryEstimateRow } from "./memory-estimate-row";
-import { LoadedPlacementRow } from "./loaded-placement-row";
 import type { ModelPickTarget } from "./model-selector/types";
 import type { ModelConfigFocus } from "../model-config/model-config-handoff";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
@@ -294,8 +306,13 @@ const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
 
-// Mirrors the backend's Auto default once GPU-only placement is impossible.
-const AUTO_OFFLOAD_CONTEXT_LENGTH = 8192;
+// Bare number: "auto (2048)" overflows the 84px field.
+function autoFieldProps(served: number | null | undefined) {
+  return served != null
+    ? { placeholder: String(served), title: `Auto: ${served} in use` }
+    : { placeholder: "auto" };
+}
+
 const KV_CACHE_DTYPE_DEFAULT = "f16";
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
@@ -588,7 +605,7 @@ function GgufContextLengthSetting({
   stacked = false,
 }: {
   value: number;
-  autoValue: number;
+  autoValue: number | null;
   min: number;
   max: number;
   nativeContextLength: number | null;
@@ -670,7 +687,7 @@ function GgufContextLengthSetting({
         thumbValueText={(v) =>
           !(isMaxPosition(v) && value === 0)
             ? `${(isMaxPosition(v) ? max : v).toLocaleString()} tokens`
-            : activeLoadedContext != null
+            : activeLoadedContext != null && autoValue != null
               ? `Auto, currently ${autoValue.toLocaleString()} tokens`
               : "Auto"
         }
@@ -681,12 +698,14 @@ function GgufContextLengthSetting({
       {stacked ? reset : null}
       <NumericValueInput
         ref={inputRef}
-        value={isAuto ? autoValue : shown}
+        value={isAuto ? (autoValue ?? 0) : shown}
         min={min}
         max={max}
         step={1}
         onChange={onChange}
         displayValue={isAuto ? "Auto" : undefined}
+        emptyOnFocus={isAuto && autoValue == null}
+        placeholder={isAuto ? "Auto" : undefined}
         ariaLabel="Context"
         className={NUMBER_INPUT_CLASS}
         fixedWidth={true}
@@ -746,7 +765,6 @@ function VramBudgetRow() {
   return <VramBudgetControl modelLoading={modelLoading} />;
 }
 
-// --tensor-split is set per GPU row but not persisted per model.
 function GpuMemorySettings({
   config,
   update,
@@ -957,7 +975,7 @@ function GpuMemorySettings({
               {showSplit &&
                 (splitIsPercent
                   ? " The number beside each is its share of every layer, in percent (--tensor-split)."
-                  : " The number beside each is how many of the GPU Layers it holds (--tensor-split).")}
+                  : " The numbers set the relative layer split (--tensor-split). Max Memory Usage shows the resulting placement when available.")}
             </InfoHint>
             {showSplit && splitIsCustom && (
               <button
@@ -975,11 +993,17 @@ function GpuMemorySettings({
                 key={d.index}
                 className="flex items-center justify-between gap-3"
               >
-                <span className="min-w-0 truncate text-ui-12 text-muted-foreground">
+                <span className="min-w-0 break-words text-ui-12 text-muted-foreground">
                   GPU {d.index}: {d.name}
                   {d.memoryTotalGb
                     ? ` · ${Math.round(d.memoryTotalGb)} GiB`
                     : ""}
+                  {(d.pcieLinkWidth || d.pcieLinkGen) ? (
+                    <span className="whitespace-nowrap">
+                      {" · PCIe"}{d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}
+                      {d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}
+                    </span>
+                  ) : null}
                 </span>
                 {showSplit && isGpuChecked(d.index) && (
                   <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -993,14 +1017,14 @@ function GpuMemorySettings({
                       ariaLabel={
                         splitIsPercent
                           ? `Share of each layer on GPU ${d.index}, percent`
-                          : `Layers on GPU ${d.index}`
+                          : `Layer split weight for GPU ${d.index}`
                       }
                       className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0"
                       fixedWidth={true}
                       size={4}
                     />
                     <span className="w-[3.25em] text-ui-12 text-muted-foreground">
-                      {splitIsPercent ? "%" : "layers"}
+                      {splitIsPercent ? "%" : "share"}
                     </span>
                   </div>
                 )}
@@ -1410,11 +1434,13 @@ function ParallelSlotsRow({
   update,
   hint,
   focusOnMount = false,
+  served = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   hint: string;
   focusOnMount?: boolean;
+  served?: number | null;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1441,7 +1467,7 @@ function ParallelSlotsRow({
         max={N_PARALLEL_MAX}
         step={1}
         value={config.nParallel ?? ""}
-        placeholder="auto"
+        {...autoFieldProps(served)}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -2058,10 +2084,6 @@ type EngramTableListing = {
   supported: boolean | null;
 };
 
-function formatTableSize(bytes: number): string {
-  return `${(bytes / 1e9).toFixed(1)} GB`;
-}
-
 /** Tables the repo publishes for this quant, or null when it publishes none (the row then hides). */
 function useEngramTables(source: EngramTableSource | null): EngramTableListing | null {
   const [listing, setListing] = useState<EngramTableListing | null>(null);
@@ -2125,13 +2147,13 @@ function EngramTableRow({
       ? "This llama.cpp build cannot load a separate table, so the next load fails. Update llama.cpp, or pick the built-in table."
       : "Swapping the table needs a newer llama.cpp. Update it to choose another precision.";
   } else if (swapped && table && !table.downloaded) {
-    note = `The next load downloads the ${table.precision} table (${formatTableSize(table.size_bytes)}).`;
+    note = `The next load downloads the ${table.precision} table (${formatBytes(table.size_bytes)}).`;
     if (!ownReady && ownTable) {
-      note += ` The built-in ${own} table (${formatTableSize(ownTable.size_bytes)}) is not needed.`;
+      note += ` The built-in ${own} table (${formatBytes(ownTable.size_bytes)}) is not needed.`;
     }
   } else if (!swapped && quantDownloaded && !ownReady && ownTable) {
     // On disk with another table in place of its own.
-    note = `The next load downloads the built-in ${own} table (${formatTableSize(ownTable.size_bytes)}).`;
+    note = `The next load downloads the built-in ${own} table (${formatBytes(ownTable.size_bytes)}).`;
   }
   return (
     <div className="space-y-1">
@@ -2172,7 +2194,7 @@ function EngramTableRow({
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span>{t.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
-                      {formatTableSize(t.size_bytes)}
+                      {formatBytes(t.size_bytes)}
                       {builtIn ? " · built-in" : downloaded ? " · downloaded" : ""}
                     </span>
                   </span>
@@ -2208,6 +2230,7 @@ function GgufAdvancedSettings({
   draftKey,
   focusParallelSlots,
   engramSource,
+  served,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
@@ -2225,6 +2248,12 @@ function GgufAdvancedSettings({
   onExtraArgsLoadableChange: (loadable: boolean) => void;
   draftKey: string;
   focusParallelSlots: boolean;
+  /** Null unless this page is the loaded model. */
+  served: {
+    parallelSlots: number | null;
+    nBatch: number | null;
+    nUbatch: number | null;
+  } | null;
 }) {
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
@@ -2428,6 +2457,7 @@ function GgufAdvancedSettings({
         update={update}
         hint={GGUF_PARALLEL_HINT}
         focusOnMount={focusParallelSlots}
+        served={served?.parallelSlots}
       />
 
       {!isDiffusion && (
@@ -2446,7 +2476,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nBatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nBatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2494,7 +2524,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nUbatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nUbatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2645,6 +2675,159 @@ function GgufAdvancedSettings({
         </AdvancedGroup>
       )}
     </>
+  );
+}
+
+// A Select value no adapter path can equal.
+const OTHER_LORA_PATH = "__other_lora_path__";
+
+const LORA_ADAPTER_HINT = "A LoRA adapter GGUF from this base model, applied with --lora.";
+
+/** Edits the same extra args the load sends, so reload and saved settings follow. */
+function LoraAdapterRow({
+  config,
+  update,
+}: {
+  config: PerModelConfig;
+  update: (patch: Partial<PerModelConfig>) => void;
+}) {
+  const loras = useChatRuntimeStore((s) => s.loras);
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
+  const attached = attachedLoraAdapters(config.llamaExtraArgs);
+  const attachedPaths = new Set(attached.map((a) => a.path));
+  const available = choices.filter((c) => !attachedPaths.has(c.path));
+  const [pathDraft, setPathDraft] = useState("");
+  const [pickEpoch, setPickEpoch] = useState(0);
+  // The dropdown's "Other path to LoRA" swaps it for the path field.
+  const [otherOpen, setOtherOpen] = useState(false);
+  const hasChoices = choices.length > 0;
+  // Nothing left to pick from: the field stands in for the dropdown, whose only entry would be this one.
+  const pathMode = available.length === 0 || otherOpen;
+  const pathPlaceholder = hasChoices ? "Other path to LoRA" : "Path to LoRA";
+  const attach = (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      return;
+    }
+    update({ llamaExtraArgs: withLoraAdapter(config.llamaExtraArgs, trimmed) });
+  };
+  const attachDraft = () => {
+    attach(pathDraft);
+    setPathDraft("");
+    setOtherOpen(false);
+  };
+  return (
+    <div className="space-y-2" data-lora-adapter-row="">
+      <div className={`${ROW_CLASS} gap-2`}>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className={LABEL_CLASS_WRAP}>LoRA Adapter</span>
+          <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
+        </div>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+          {pathMode ? (
+            <>
+              <input
+                type="text"
+                value={pathDraft}
+                spellCheck={false}
+                // The dropdown's last entry opens this field, so a focus here is always a request to type.
+                autoFocus={otherOpen}
+                placeholder={pathPlaceholder}
+                title={loraAdapterPathPlaceholder(deviceType)}
+                aria-label="LoRA adapter GGUF path"
+                onChange={(event) => setPathDraft(event.target.value)}
+                onBlur={() => {
+                  if (!pathDraft.trim()) {
+                    setOtherOpen(false);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    attachDraft();
+                  } else if (event.key === "Escape" && hasChoices) {
+                    event.preventDefault();
+                    setPathDraft("");
+                    setOtherOpen(false);
+                  }
+                }}
+                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+              />
+              {pathDraft.trim() ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={attachDraft}
+                >
+                  Attach
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <Select
+              key={pickEpoch}
+              onValueChange={(value) => {
+                if (value === OTHER_LORA_PATH) {
+                  setOtherOpen(true);
+                } else {
+                  attach(value);
+                }
+                setPickEpoch((epoch) => epoch + 1);
+              }}
+            >
+              <SelectTrigger
+                animateRadius={false}
+                icon={ChevronDownStandardIcon}
+                iconClassName="size-3.5"
+                className={SELECT_TRIGGER_CLASS}
+                aria-label="Add a LoRA adapter GGUF"
+              >
+                <SelectValue placeholder="Add adapter" />
+              </SelectTrigger>
+              <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
+                {available.map((choice) => (
+                  <SelectItem key={choice.path} value={choice.path} title={choice.path}>
+                    {choice.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={OTHER_LORA_PATH}>Other path to LoRA</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </div>
+      {attached.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Attached LoRA adapters">
+          {attached.map((adapter) => (
+            <li
+              key={`${adapter.start}:${adapter.path}`}
+              title={adapter.path}
+              data-attached-lora=""
+              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-primary/10 py-0.5 pl-2.5 pr-1 text-ui-12 text-primary"
+            >
+              <span className="min-w-0 truncate">
+                {loraAdapterLabel(adapter.path)}
+                {adapter.scale != null ? ` x${adapter.scale}` : ""}
+              </span>
+              <button
+                type="button"
+                aria-label={`Detach ${loraAdapterLabel(adapter.path)}`}
+                className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-primary/15"
+                onClick={() =>
+                  update({
+                    llamaExtraArgs: withoutLoraAdapter(config.llamaExtraArgs, adapter.path),
+                  })
+                }
+              >
+                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -2845,6 +3028,14 @@ export function ModelConfigPage({
   const loadedGpuIds = useChatRuntimeStore((s) => s.loadedGpuIds);
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
+  const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
+  const loadedIsDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
+  const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
+  const loadedEffectiveNUbatch = useChatRuntimeStore(
+    (s) => s.loadedEffectiveNUbatch,
+  );
+  const loadedSplitRatio = useChatRuntimeStore((s) => s.loadedSplitRatio);
   const residentModelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residentEstimateSettings = useChatRuntimeStore(
     useShallow(selectResidentEstimateSettings),
@@ -2877,11 +3068,15 @@ export function ModelConfigPage({
     (s) => s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
-  const hasCheckpointVariant = Boolean(target.ggufVariant);
+  const hasCheckpointVariant = !target.isGguf && Boolean(target.ggufVariant);
   const targetIsNpu = isNpuModelId(target.id);
   const npuName = useNpuDisplayName(targetIsNpu ? target.id : null);
   const npuCatalogVision = useNpuCatalogStore(
     (s) => s.models?.some((m) => m.model_path === target.id && m.supports_vision) ?? false,
+  );
+  // ONNX Runtime GenAI serves it, so FastFlowLM's settings would do nothing.
+  const npuCatalogOnnx = useNpuCatalogStore(
+    (s) => s.models?.some((m) => m.model_path === target.id && isNpuOnnxModel(m)) ?? false,
   );
   // List the catalog here too: a chat opened straight onto an NPU model needs its vision flag.
   const npuCatalogListed = useNpuCatalogStore((s) => s.models != null);
@@ -3088,7 +3283,12 @@ export function ModelConfigPage({
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
   // Opened to change one field: show its section for this visit, leaving the saved switch alone.
   const [revealForFocus, setRevealForFocus] = useState(focusField != null);
-  const showAdvanced =
+  const onManagedEngine = ggufOnManagedEngine(
+    target.isGguf,
+    configState.engine,
+  );
+  const isAccountOwner = useIsAccountOwner();
+  const advancedExpanded =
     revealForFocus ||
     (advancedPreference ??
       (autoOpenAdvanced ||
@@ -3098,6 +3298,7 @@ export function ModelConfigPage({
         autoOpenForMlxFastVerify ||
         autoOpenForMlxOffload ||
         autoOpenForNpuFlm));
+  const showAdvanced = advancedExpanded && !onManagedEngine;
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -3499,8 +3700,8 @@ export function ModelConfigPage({
       config.selectedGpuIds != null ||
       config.nBatch != null ||
       config.nUbatch != null);
-  const gpuIndexKind =
-    pinnableGpuContext(gpuDevices, resolvedIsDiffusion).indexKind ?? null;
+  const gpuSelectionContext = pinnableGpuContext(gpuDevices, resolvedIsDiffusion);
+  const gpuIndexKind = gpuSelectionContext.indexKind ?? null;
   const handleSharedConfigEdit = () => {
     cancelRunConfigImportForEdit(draftKey);
     setImportedConfig(null);
@@ -3551,6 +3752,9 @@ export function ModelConfigPage({
     ? withoutUnsupportedDiffusionSettings(rawBaseline, gpuIndexKind)
     : rawBaseline;
   const targetIsMlx = servedByMlx;
+  const localMlxCheckpoint =
+    targetIsMlx && !target.meta.isLora && looksLikeLocalPath(target.meta.loadId || target.id);
+  const weightPrecisionLabel = localMlxCheckpoint ? "Use saved precision" : "Load in 4-bit";
   const pinsContextLength = targetIsMlx || targetIsNpu;
   const atBaseline = perModelConfigsEqual(config, baseline, {
     followGlobal: true,
@@ -3620,16 +3824,20 @@ export function ModelConfigPage({
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
       isAppleUnifiedMemory,
-      classifiedIsDiffusion,
+      classifiedIsDiffusion:
+        classifiedIsDiffusion ?? (isActiveModel && loadedIsDiffusion === false ? false : undefined),
       managedEngine: (configState.engine ?? "auto") !== "auto",
     })
       ? {
           modelPath: target.id,
+          loadIn4bit: localMlxCheckpoint
+            ? !runtimeConfig.mlxPreserveDtype && runtimeConfig.loadIn4bit !== false
+            : undefined,
           ggufVariant: target.ggufVariant ?? null,
           hfToken: hfToken || null,
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
-          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? null),
+          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           cacheTypeKv: runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
             ? null
@@ -3637,7 +3845,8 @@ export function ModelConfigPage({
           mlxKvQuant: runtimeConfig.mlxKvQuant ?? null,
           mlxPleOffload: targetIsMlx ? (runtimeConfig.mlxPleOffload ?? null) : null,
           mlxExpertOffload: targetIsMlx ? (runtimeConfig.mlxExpertOffload ?? null) : null,
-          nParallel: runtimeConfig.nParallel,
+          nParallel:
+            runtimeConfig.nParallel ?? (activeLoadedContext != null ? loadedParallelSlots : null),
           nBatch: runtimeConfig.nBatch,
           nUbatch: runtimeConfig.nUbatch,
           ctxCheckpoints: runtimeConfig.ctxCheckpoints ?? null,
@@ -3663,10 +3872,16 @@ export function ModelConfigPage({
               : null,
           nCpuMoe: runtimeConfig.nCpuMoe ?? null,
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
+          tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
         }
       : null;
-  const memoryEstimate = useMemoryEstimate(memoryEstimateRequest);
+  const estimateGpuDevices = gpuSelectionContext.indexKind
+    ? gpuSelectionContext.devices ?? []
+    : [];
+  const memoryEstimate = useMemoryEstimate(memoryEstimateRequest, {
+    gpuDevices: target.isGguf ? estimateGpuDevices : undefined,
+  });
   // The header probe gates the request; hold the row's place while it runs.
   const estimateAwaitingProbe =
     memoryEstimateRequest == null &&
@@ -3723,6 +3938,9 @@ export function ModelConfigPage({
     residentContext,
     targetIsMlx && !residentModelLoading
       ? {
+          loadIn4bit: localMlxCheckpoint
+            ? loadedConfig?.mlxPreserveDtype ? false : loadedConfig?.loadIn4bit
+            : undefined,
           kvQuant: loadedMlxKvQuantRequested ?? null,
           pleOffload: loadedMlxPleOffload,
           expertOffload: loadedMlxExpertOffload,
@@ -4512,26 +4730,31 @@ export function ModelConfigPage({
         remember={remember}
         hasSavedSettings={savedRemember}
       />
-      <div className="space-y-5">
-        {!target.isGguf && !hasCheckpointVariant && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={config.engine ?? "auto"} onChange={engine => update(engineSelection(engine))} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
-        )}
+      <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
         {/* LoRA adapters keep the precision they were trained in, so they get no switch. */}
-        {!target.isGguf && !targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (config.engine ?? "auto") === "auto" && (
+        {!target.isGguf &&
+          (!targetIsMlx || localMlxCheckpoint) &&
+          !targetIsNpu &&
+          !classifiedIsDiffusion &&
+          !target.meta.isLora &&
+          !target.meta.audioType &&
+          (config.engine ?? "auto") === "auto" && (
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Load in 4-bit</span>
+              <span className={LABEL_CLASS}>{weightPrecisionLabel}</span>
               <InfoHint>
-                Quantizes the model to 4 bits as it loads, using about a quarter
-                of the memory. Turn it off to run the model in 16-bit, the same
-                precision as a 16-bit LoRA or full fine-tune.
+                {localMlxCheckpoint
+                  ? "Load dense FP16 or BF16 weights at their saved precision. This can use more memory than the default 4-bit load."
+                  : "Quantizes the model to 4 bits as it loads, using about a quarter of the memory. Turn it off to run the model in 16-bit, the same precision as a 16-bit LoRA or full fine-tune."}
               </InfoHint>
             </div>
             <Switch
               className="shrink-0"
-              aria-label="Load in 4-bit"
-              checked={config.loadIn4bit !== false}
-              onCheckedChange={(checked) => update({ loadIn4bit: checked })}
+              aria-label={weightPrecisionLabel}
+              checked={localMlxCheckpoint ? config.mlxPreserveDtype === true : config.loadIn4bit !== false}
+              onCheckedChange={(checked) =>
+                update(localMlxCheckpoint ? { mlxPreserveDtype: checked } : { loadIn4bit: checked })
+              }
             />
           </div>
         )}
@@ -4542,11 +4765,26 @@ export function ModelConfigPage({
             once it is loaded.
           </p>
         ) : null}
-        {(memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
+        {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}
             loading={memoryEstimate.loading || estimateAwaitingProbe}
             stale={memoryEstimate.stale}
+            gpuDevices={estimateGpuDevices}
+            residentGpuIds={residentPlacementGpuIds({
+              isActiveModel,
+              loadedCpuFallback,
+              loadedGpuLayers,
+              loadedGpuIds,
+              loadedGpuIndexKind,
+              loadedSplitRatio,
+              gpuIndexKind,
+            })}
+            placementMode={
+              target.isGguf && (pinnedGpuIds ?? gpuSelectionContext.ids ?? []).length > 1
+                ? memoryBudgetGovernsLaunch ? "auto" : "manual"
+                : undefined
+            }
             gpuCapacityGb={memoryGpuCapacityGb}
             totalCapacityGb={memoryTotalCapacityGb}
             systemRamCapacityGb={inferenceGpu.systemRamTotalGb}
@@ -4562,25 +4800,20 @@ export function ModelConfigPage({
             reclaimableGpuBytes={reclaimableCredit.gpuBytes}
             expanded={memoryBreakdownOpen}
             onExpandedChange={setMemoryBreakdownOpen}
+            loaded={isActiveModel && target.isGguf === true}
           />
         )}
-        {isActiveModel && target.isGguf && !audioRuntimeGguf ? (
-          // The same pool the estimate above names: "Unified" on Apple Silicon, "Shared" on other one-pool machines.
-          <LoadedPlacementRow
-            pool={singleMemoryPool ? (isAppleUnifiedMemory ? "unified" : "shared") : null}
-          />
-        ) : null}
         {target.isGguf && !audioRuntimeGguf && (
           <>
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
-              autoValue={Math.min(
-                Math.max(
-                  activeLoadedContext ?? AUTO_OFFLOAD_CONTEXT_LENGTH,
-                  minContext,
-                ),
-                maxContext,
-              )}
+              // Only a loaded model's fitted context is known; before a load Auto has no number yet
+              // (the backend fits it at load time), so the editor stays "Auto" instead of a guess.
+              autoValue={
+                activeLoadedContext != null
+                  ? Math.min(Math.max(activeLoadedContext, minContext), maxContext)
+                  : null
+              }
               min={minContext}
               max={maxContext}
               nativeContextLength={nativeContextLength}
@@ -4619,8 +4852,13 @@ export function ModelConfigPage({
               }
             />
 
+            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
+            {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
+              <LoraAdapterRow config={config} update={update} />
+            )}
+
             <AdvancedSettingsToggle
-              checked={showAdvanced}
+              checked={advancedExpanded}
               onCheckedChange={toggleAdvanced}
             />
 
@@ -4641,9 +4879,20 @@ export function ModelConfigPage({
                 draftKey={draftKey}
                 onExtraArgsLoadableChange={setExtraArgsLoadable}
                 focusParallelSlots={focusField === "parallelSlots"}
+                served={
+                  isActiveModel
+                    ? {
+                        parallelSlots:
+                          loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
+                        nUbatch:
+                          loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
+                      }
+                    : null
+                }
                 engramSource={
                   target.ggufVariant
-                    ? { repoId: target.id, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
+                    ? { repoId: configId, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
                     : null
                 }
               />
@@ -4691,7 +4940,12 @@ export function ModelConfigPage({
               onCheckedChange={toggleAdvanced}
             />
             {showAdvanced &&
-              (targetIsNpu ? (
+              (targetIsNpu && npuCatalogOnnx ? (
+                <p className="text-ui-12 text-muted-foreground">
+                  AMD&apos;s ONNX Runtime GenAI runs this model. It has no
+                  advanced settings here.
+                </p>
+              ) : targetIsNpu ? (
                 <NpuAdvancedSettings
                   config={config}
                   update={update}
@@ -4732,6 +4986,9 @@ export function ModelConfigPage({
                 />
               ))}
           </>
+        )}
+        {!hasCheckpointVariant && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update(engineSelection(engine))} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
         )}
       </div>
 

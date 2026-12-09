@@ -662,6 +662,16 @@ class TestInstallShNoTorchFlag:
         assert "No GPU detected" in self.source, "CPU hint message not found in install.sh"
         assert "--no-torch" in self.source, "--no-torch suggestion not found in CPU hint"
 
+    def test_skip_torch_substep_names_the_chat_only_install(self):
+        """#21554: Desktop's Chat only box sets UNSLOTH_NO_TORCH; the substep must say so, not
+        "--no-torch or Intel Mac", and keep the Intel Mac wording for that case."""
+        assert "--no-torch or Intel Mac" not in self.source
+        assert 'substep "skipping PyTorch (Intel Mac x86_64)."' in self.source
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in self.source
+        ps1 = (self.install_sh.parent / "install.ps1").read_text(encoding = "utf-8")
+        assert "--no-torch flag set" not in ps1
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in ps1
+
     def test_no_torch_flag_parsing_subprocess(self):
         """--no-torch flag sets _NO_TORCH_FLAG=true (subprocess test)."""
         script = textwrap.dedent("""\

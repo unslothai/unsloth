@@ -4,6 +4,11 @@
 import { normalizeTensorSplit } from "@/hooks/gpu-tensor-split";
 import type { GpuIndexKind } from "@/hooks/use-gpu-info";
 import {
+  type InferenceEngineId,
+  isManagedEngineId,
+  isStackEngine,
+} from "../../../lib/managed-engine.ts";
+import {
   cachedRepoConfigId,
   ggufVariantFromStorageKey,
   isStandaloneGgufPath,
@@ -28,7 +33,7 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8" | "turboquant";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
@@ -38,6 +43,7 @@ export interface PerModelConfig {
   mlxInt8Prefill?: boolean;
   mlxAnePrefill?: boolean;
   mlxFastVerify?: boolean;
+  mlxPreserveDtype?: boolean;
   /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlxPleOffload?: MlxOffload;
   mlxExpertOffload?: MlxOffload;
@@ -95,6 +101,7 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   mlxInt8Prefill: false,
   mlxAnePrefill: false,
   mlxFastVerify: false,
+  mlxPreserveDtype: false,
   mlxPleOffload: null,
   mlxExpertOffload: null,
   npuPowerMode: null,
@@ -286,6 +293,8 @@ export function loadedContextFields(resp: {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   parallel_slots?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   mlx_context_budget?: number | null;
 } | null): {
   loadedContextLength: number | null;
@@ -296,6 +305,8 @@ export function loadedContextFields(resp: {
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
+  loadedEffectiveNBatch: number | null;
+  loadedEffectiveNUbatch: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
 } {
@@ -309,6 +320,8 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -332,6 +345,8 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -350,6 +365,8 @@ export function loadedContextFields(resp: {
       ? false
       : (resp.context_unbounded_when_batched ?? false),
     loadedParallelSlots: resp.parallel_slots ?? null,
+    loadedEffectiveNBatch: isGguf ? (resp.effective_n_batch ?? null) : null,
+    loadedEffectiveNUbatch: isGguf ? (resp.effective_n_ubatch ?? null) : null,
     loadedNpuContextFit: resp.is_npu ? (resp.npu_context_fit ?? null) : null,
     loadedContextBudget: isGguf ? null : (resp.mlx_context_budget ?? null),
   };
@@ -516,7 +533,8 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
 // v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio. v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
-const STORAGE_SCHEMA_VERSION = 16;
+const STORAGE_SCHEMA_VERSION = 17;
+const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
 const PRE_ENGRAM_SCHEMA_VERSION = 14;
 const PRE_MLX_FAST_VERIFY_SCHEMA_VERSION = 13;
@@ -570,6 +588,7 @@ const STORED_CONFIG_FIELDS = new Set([
   "mlxInt8Prefill",
   "mlxAnePrefill",
   "mlxFastVerify",
+  "mlxPreserveDtype",
   "mlxPleOffload",
   "mlxExpertOffload",
   "npuPowerMode",
@@ -1183,26 +1202,25 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     partial.specDraftModel.trim().length <= 1024
       ? partial.specDraftModel.trim()
       : null;
+  const engine = isManagedEngineId(partial.engine) ? partial.engine : "auto";
+  const stackOptions = engine === "auto" || isStackEngine(engine);
   return {
-    engineParallelism: partial.engineParallelism === "pipeline" || partial.engineParallelism === "data"
+    engineParallelism: stackOptions && (partial.engineParallelism === "pipeline" || partial.engineParallelism === "data")
       ? partial.engineParallelism : "tensor",
-    enginePrecision: ["bf16", "fp16", "int4", "int8", "fp8"].includes(
+    enginePrecision: stackOptions && ["bf16", "fp16", "int4", "int8", "fp8"].includes(
       partial.enginePrecision ?? "",
     )
       ? partial.enginePrecision
       : "auto",
-    engine:
-      partial.engine === "vllm" || partial.engine === "sglang"
-        ? partial.engine
-        : "auto",
+    engine,
     engineKvCacheDtype:
-      partial.engineKvCacheDtype === "fp8" || partial.engineKvCacheDtype === "turboquant"
+      stackOptions && (partial.engineKvCacheDtype === "fp8" || partial.engineKvCacheDtype === "turboquant")
         ? partial.engineKvCacheDtype
         : "auto",
-    engineSeed: normalizeEngineSeed(partial.engineSeed),
-    engineGpuMemoryUtilization: normalizeEngineGpuMemoryUtilization(
-      partial.engineGpuMemoryUtilization,
-    ),
+    engineSeed: stackOptions ? normalizeEngineSeed(partial.engineSeed) : null,
+    engineGpuMemoryUtilization: stackOptions
+      ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
+      : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1215,6 +1233,7 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     mlxInt8Prefill: partial.mlxInt8Prefill === true,
     mlxAnePrefill: partial.mlxAnePrefill === true,
     mlxFastVerify: partial.mlxFastVerify === true,
+    mlxPreserveDtype: partial.mlxPreserveDtype === true,
     mlxPleOffload: normalizeMlxOffload(partial.mlxPleOffload),
     mlxExpertOffload: normalizeMlxOffload(partial.mlxExpertOffload),
     npuPowerMode: normalizeNpuPowerMode(partial.npuPowerMode),
@@ -1305,12 +1324,15 @@ function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
   // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
+  if (normalized.mlxPreserveDtype) {
+    return STORAGE_SCHEMA_VERSION;
+  }
   if (
     normalized.npuPowerMode != null ||
     normalized.npuPrefillChunkLen != null ||
     normalized.npuImgPreResize != null
   ) {
-    return STORAGE_SCHEMA_VERSION;
+    return PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION;
   }
   if (normalized.engramPrecision != null) {
     return PRE_NPU_FLM_SCHEMA_VERSION;
@@ -1517,6 +1539,7 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     !config.mlxInt8Prefill &&
     !config.mlxAnePrefill &&
     !config.mlxFastVerify &&
+    !config.mlxPreserveDtype &&
     config.mlxPleOffload == null &&
     config.mlxExpertOffload == null &&
     config.npuPowerMode == null &&

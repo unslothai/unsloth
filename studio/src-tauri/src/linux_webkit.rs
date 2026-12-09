@@ -57,11 +57,18 @@ const DISABLE_COMPOSITING_SETTING: &str = "UNSLOTH_WEBKIT_DISABLE_COMPOSITING";
 // The variables we set, so a relaunch (process::restart keeps env) tells ours from an operator's.
 const APPLIED_WORKAROUND: &str = "UNSLOTH_WEBKIT_RENDERER_WORKAROUND";
 const FORCE_SHARED_MEMORY_MIN_VERSION: (u32, u32) = (2, 44);
+// WebKit reads only the value "1": no monitor in the UI process, no handler in the web process.
+const DISABLE_MEMORY_PRESSURE_MONITOR: &str = "WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR";
+// Marks DISABLE_MEMORY_PRESSURE_MONITOR as ours.
+const APPLIED_MEMORY_PRESSURE_WORKAROUND: &str = "UNSLOTH_WEBKIT_MEMORY_PRESSURE_WORKAROUND";
+// 2.54.0 added a VM-wide microtask call cache that outlives the compiled code WebKit deletes
+// under memory pressure; fixed in 2.55.1 (WebKit 319570@main).
+const STALE_MICROTASK_CACHE_VERSIONS: std::ops::Range<(u32, u32, u32)> = (2, 54, 0)..(2, 55, 1);
 // Proprietary and open nvidia modules publish this; nouveau does not and is unaffected.
 const NVIDIA_DRIVER_VERSION_PATH: &str = "/proc/driver/nvidia/version";
-// Composited WebKit leaked a sync_file per frame on 580.173.02 and 580.178.04 (#10214, #10795),
-// not on 610.43.02 or 615.71.09. Older or unreadable branches keep compositing off.
-const NVIDIA_COMPOSITING_MIN_BRANCH: u32 = 610;
+// Composited WebKit leaks a sync_file per frame on every tested 580 driver, open or proprietary
+// (#10214, #10795); 590, 595, 610 and 615 do not. Older or unreadable branches stay off.
+const NVIDIA_COMPOSITING_MIN_BRANCH: u32 = 590;
 
 const NVIDIA_REASON: &str = "NVIDIA driver loaded (no Wayland session)";
 const NVIDIA_APPIMAGE_X11_REASON: &str = "NVIDIA driver loaded (AppImage on X11)";
@@ -76,7 +83,7 @@ const COMPOSITING_FORCED_REASON: &str = "compositing workaround requested by the
 const GPU_OFF_REASON: &str = "GPU rendering off (setting)";
 const GPU_ON_REASON: &str = "GPU rendering on (setting)";
 const GPU_ON_OLD_NVIDIA_REASON: &str =
-    "GPU rendering on (setting), held off: NVIDIA drivers before 610 leak with compositing on X11";
+    "GPU rendering on (setting), held off: NVIDIA drivers before 590 leak with compositing on X11";
 const GPU_UNSAFE_REASON: &str = "GPU rendering crashed at launch on this host before";
 const NVIDIA_WAYLAND_GPU_REASON: &str = "NVIDIA driver loaded (Wayland session, WebKitGTK 2.54.2+)";
 const FORCE_DMABUF_REASON: &str = "DMA-BUF renderer requested by the environment (Wayland session)";
@@ -723,6 +730,56 @@ fn claim(variables: &'static [&'static str]) {
     std::env::set_var(APPLIED_WORKAROUND, variables.join(","));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressureMonitor {
+    Disabled,
+    Operator,
+    WebKitDefault,
+}
+
+impl MemoryPressureMonitor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled (WebKitGTK 2.54 crashes after dropping compiled code)",
+            Self::Operator => "operator override",
+            Self::WebKitDefault => "WebKit default",
+        }
+    }
+}
+
+fn memory_pressure_monitor_plan(
+    operator_set: bool,
+    webkit_version: (u32, u32, u32),
+) -> MemoryPressureMonitor {
+    if operator_set {
+        MemoryPressureMonitor::Operator
+    } else if STALE_MICROTASK_CACHE_VERSIONS.contains(&webkit_version) {
+        MemoryPressureMonitor::Disabled
+    } else {
+        MemoryPressureMonitor::WebKitDefault
+    }
+}
+
+/// Must run before GTK initialization.
+pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
+    let ours = std::env::var_os(APPLIED_MEMORY_PRESSURE_WORKAROUND).is_some();
+    let operator_set = !ours && std::env::var_os(DISABLE_MEMORY_PRESSURE_MONITOR).is_some();
+    let plan = memory_pressure_monitor_plan(operator_set, runtime_webkit_version());
+    match plan {
+        MemoryPressureMonitor::Disabled => {
+            std::env::set_var(DISABLE_MEMORY_PRESSURE_MONITOR, "1");
+            std::env::set_var(APPLIED_MEMORY_PRESSURE_WORKAROUND, "1");
+        }
+        MemoryPressureMonitor::WebKitDefault if ours => {
+            // A relaunch onto a fixed WebKit (process::restart keeps env) drops our value.
+            std::env::remove_var(DISABLE_MEMORY_PRESSURE_MONITOR);
+            std::env::remove_var(APPLIED_MEMORY_PRESSURE_WORKAROUND);
+        }
+        MemoryPressureMonitor::WebKitDefault | MemoryPressureMonitor::Operator => {}
+    }
+    plan
+}
+
 /// Must run before GTK initialization. `unsafe_flag` gets the runtime WebKitGTK version and
 /// whether the session is Wayland, and says whether an earlier GPU launch crashed on this host.
 pub fn configure_renderer(
@@ -976,7 +1033,7 @@ mod tests {
         let composited = RenderingWorkaround::ForceSharedMemoryOnNvidia;
         let appimage: &[(&str, &str)] = &[(APPIMAGE, "/tmp/Unsloth.AppImage"), (X11_DISPLAY, ":0")];
         let native: &[(&str, &str)] = &[(X11_DISPLAY, ":0")];
-        for branch in [610, 615, 700] {
+        for branch in [590, 595, 610, 615, 700] {
             assert_eq!(
                 plan_on_nvidia_branch(appimage, branch),
                 RenderingPlan::Apply(
@@ -1049,7 +1106,7 @@ mod tests {
     #[test]
     fn older_or_unreadable_nvidia_branches_keep_compositing_off_everywhere() {
         let native: &[(&str, &str)] = &[(X11_DISPLAY, ":0")];
-        for branch in [0, 470, 580, 595, 609] {
+        for branch in [0, 470, 580, 589] {
             assert_eq!(
                 plan_on_nvidia_branch(native, branch),
                 RenderingPlan::Apply(
@@ -1089,12 +1146,12 @@ mod tests {
             };
             for vars in [X11_HOST, appimage_x11] {
                 assert_eq!(
-                    plan(vars, 595, GpuRendering::Auto),
+                    plan(vars, 580, GpuRendering::Auto),
                     expected,
                     "Auto {version:?}"
                 );
                 assert_eq!(
-                    plan(vars, 595, GpuRendering::On),
+                    plan(vars, 580, GpuRendering::On),
                     expected,
                     "On {version:?}"
                 );
@@ -2249,7 +2306,7 @@ mod tests {
         let appimage_x11: &[(&str, &str)] =
             &[(APPIMAGE, "/tmp/Unsloth.AppImage"), (X11_DISPLAY, ":0")];
         for vars in [X11_HOST, appimage_x11] {
-            for branch in [0, 580, 609] {
+            for branch in [0, 580, 589] {
                 assert_eq!(
                     plan_with_setting_on_branch(
                         vars,
@@ -2274,7 +2331,7 @@ mod tests {
             old_nvidia_driver_warning(Some(0), false).as_deref(),
             Some("unknown")
         );
-        assert_eq!(old_nvidia_driver_warning(Some(610), false), None);
+        assert_eq!(old_nvidia_driver_warning(Some(590), false), None);
         assert_eq!(old_nvidia_driver_warning(Some(580), true), None);
         assert_eq!(old_nvidia_driver_warning(None, false), None);
     }
@@ -2619,7 +2676,7 @@ mod tests {
             (2, 54, 1),
             WEBKIT_2_54,
         ] {
-            for branch in [0, 580, 609, 610, 615] {
+            for branch in [0, 580, 589, 590, 595, 615] {
                 for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off] {
                     let inputs = gpu(setting, false);
                     let plan =
@@ -2637,7 +2694,7 @@ mod tests {
                     );
                     assert_eq!(
                         cpu_painting,
-                        branch < 610 || setting == GpuRendering::Off,
+                        branch < 590 || setting == GpuRendering::Off,
                         "WebKit {version:?}, NVIDIA {branch}, {setting:?}"
                     );
                 }
@@ -2886,6 +2943,38 @@ mod tests {
             assert!(
                 !smooth_scrolling_with(false, off(value).as_deref()),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_memory_pressure_monitor_is_off_only_on_the_affected_webkit() {
+        for (version, expected) in [
+            (WEBKIT_BUNDLED, MemoryPressureMonitor::WebKitDefault),
+            ((2, 52, 3), MemoryPressureMonitor::WebKitDefault),
+            (WEBKIT_2_53, MemoryPressureMonitor::WebKitDefault),
+            ((2, 54, 0), MemoryPressureMonitor::Disabled),
+            (WEBKIT_2_54, MemoryPressureMonitor::Disabled),
+            ((2, 54, 4), MemoryPressureMonitor::Disabled),
+            ((2, 55, 0), MemoryPressureMonitor::Disabled),
+            ((2, 55, 1), MemoryPressureMonitor::WebKitDefault),
+            ((2, 56, 0), MemoryPressureMonitor::WebKitDefault),
+        ] {
+            assert_eq!(
+                memory_pressure_monitor_plan(false, version),
+                expected,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operators_memory_pressure_value_stands_on_every_webkit() {
+        for version in [WEBKIT_BUNDLED, WEBKIT_2_54, (2, 56, 0)] {
+            assert_eq!(
+                memory_pressure_monitor_plan(true, version),
+                MemoryPressureMonitor::Operator,
+                "{version:?}"
             );
         }
     }

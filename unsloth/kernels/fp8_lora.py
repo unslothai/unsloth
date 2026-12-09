@@ -30,8 +30,24 @@ from typing import Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
+
 __all__ = [
     "FP8_LORA_STATS",
+    "FP8_LORA_STATS_VERSION",
     "Fp8LoRABaseState",
     "fp8_lora_fwd",
     "fp8_lora_dgrad",
@@ -49,7 +65,22 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
-FP8_LORA_STATS = {"fwd": 0, "dgrad": 0, "dgrad_16bit": 0, "fwd_16bit": 0, "quantize": 0}
+# Bump when counter meanings change; 2 = every 16-bit fallback path counts both GEMMs.
+FP8_LORA_STATS_VERSION = 2
+FP8_LORA_STATS = {
+    "fwd": 0,
+    "dgrad": 0,
+    "dgrad_16bit": 0,
+    "fwd_16bit": 0,
+    "quantize": 0,
+    "transpose_opaque": 0,
+}
+
+
+def _count_dgrad_16bit(grad):
+    _count(
+        "dgrad_16bit"
+    )  # compiled autograd traces hooks: a raw increment would recompile every step
 
 
 def reset_fp8_lora_stats():
@@ -80,11 +111,92 @@ def scaling_for_class(gpu_class) -> str:
 def _scaling_for(device):
     gpu_class = None
     try:
-        if device.type == "cuda" and torch.version.hip is None:
+        if device.type == "cuda" and not is_rocm_torch(torch):
             gpu_class = "sm120" if torch.cuda.get_device_capability(device)[0] >= 12 else "other"
     except Exception:
         pass
     return scaling_for_class(gpu_class)
+
+
+def _is_oom(exc) -> bool:
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
+def _cuda_context_ok(device) -> bool:
+    """After a failed probe GEMM: surface any error it left (synchronize), let a kernel launch check read and so
+    reset the last CUDA error, then confirm the context still runs work."""
+    if device.type != "cuda":
+        return True
+    try:
+        torch.cuda.synchronize(device)
+    except Exception:
+        pass
+    try:
+        return float(torch.ones(1, device = device).add_(1).item()) == 2.0
+    except Exception:
+        return False
+
+
+_ROWWISE_UNSUPPORTED = set()  # devices whose torch build has no row-wise _scaled_mm
+_ROWWISE_PROBED = {}
+# Devices whose tensorwise fp8 _scaled_mm fails too: no verdict, not re-probed.
+_TENSORWISE_MISSING = set()
+
+
+def _note_rowwise_unsupported(device):
+    if device not in _ROWWISE_UNSUPPORTED:
+        _ROWWISE_UNSUPPORTED.add(device)
+        print(
+            f"Unsloth: this torch build has no row-wise fp8 _scaled_mm on {device}; row-scaled fp8 "
+            "GEMMs run on the tensorwise kernel there, with the scales applied in float32."
+        )
+
+
+def _probe_gemm(x, scale_a, scale_b):
+    out = _scaled_mm(x, x.t(), scale_a, scale_b, torch.bfloat16, False)
+    return bool((out == x.shape[1]).all())
+
+
+def rowwise_supported(device) -> bool:
+    """False when this device's tensorwise fp8 _scaled_mm runs and the row-wise one does not: any failure counts
+    ("Rowwise scaling is not currently supported on your device" on the Windows wheels, cuBLASLt
+    CUBLAS_STATUS_NOT_SUPPORTED on older ones, a wrong answer). One small GEMM pair per device, cached. No verdict
+    (True) when tensorwise fails too (cached per device, so it is not re-run), and not cached on out of memory or
+    when the context is broken afterwards. ROCm runs the same real probe: builds and GPUs without these fp8 GEMMs
+    (gfx1151, or fnuz-only MI300) fail its tensorwise GEMM and give no verdict, so the answer always comes from
+    the device."""
+    device = torch.device(device)
+    if device in _ROWWISE_UNSUPPORTED:
+        return False
+    verdict = _ROWWISE_PROBED.get(device)
+    if verdict is not None:
+        return verdict
+    if device in _TENSORWISE_MISSING:
+        return True
+    try:
+        x = torch.ones((64, 128), device = device).to(E4M3)
+        one = torch.ones((), device = device, dtype = torch.float32)
+        if not _probe_gemm(x, one, one):
+            _TENSORWISE_MISSING.add(device)
+            return True
+        rows = torch.ones((64, 1), device = device, dtype = torch.float32)
+    except Exception as exc:  # no tensorwise fp8 GEMM either: nothing proven
+        if _cuda_context_ok(device) and not _is_oom(exc):
+            _TENSORWISE_MISSING.add(device)
+        return True
+    try:
+        verdict = _probe_gemm(x, rows, rows.t())
+    except Exception as exc:
+        if _is_oom(exc):
+            return True
+        verdict = False
+    if not verdict:
+        if not _cuda_context_ok(device):
+            return True
+        _note_rowwise_unsupported(device)
+    _ROWWISE_PROBED[device] = verdict
+    return verdict
 
 
 def _env_dgrad():
@@ -145,7 +257,18 @@ def _launch(
 _MULTI_GPU = torch.cuda.is_available() and torch.cuda.device_count() > 1
 
 
-if triton is not None:
+if triton is not None and _ROCM:
+
+    @triton.jit
+    def _cast_fp8_rn(x, IS_E5M2: tl.constexpr):  # fp8 format, per recipe
+        # AMD: no PTX. The callers clamp to the format's max first, so round-to-nearest-even is all that is left
+        # (OCP e4m3fn / e5m2, which gfx12 converts natively).
+        if IS_E5M2:
+            return x.to(tl.float8e5, fp_downcast_rounding = "rtne")
+        else:
+            return x.to(tl.float8e4nv, fp_downcast_rounding = "rtne")
+
+elif triton is not None:
 
     @triton.jit
     def _cast_fp8_rn(x, IS_E5M2: tl.constexpr):  # fp8 format, per recipe
@@ -170,6 +293,9 @@ if triton is not None:
                 pack = 1,
             )
             return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+
+
+if triton is not None:
 
     @triton.jit
     def _fp8_tensorwise_cast_kernel(
@@ -353,25 +479,44 @@ _ROWWISE_BF16_ONLY = set()
 
 
 def _rowwise_ok(dtype, device) -> bool:
-    return dtype != torch.float16 or device not in _ROWWISE_BF16_ONLY
+    return (
+        dtype != torch.float16 or device not in _ROWWISE_BF16_ONLY or device in _ROWWISE_UNSUPPORTED
+    )
+
+
+def _unit_scale_mm(a, b, scale_a, scale_b, dtype, fast_accum):
+    """A row-scaled GEMM on the tensorwise kernel (torch builds without the row-wise one, the Windows wheels): unit
+    scales and float32 out, as fp8_lora_accum runs it, then both scales in float32, rounded once to dtype."""
+    one = torch.ones((), device = a.device, dtype = torch.float32)
+    raw = _scaled_mm(a, b, one, one, torch.float32, fast_accum)
+    return raw.mul_(scale_a).mul_(scale_b).to(dtype)
 
 
 def _rowwise_scaled_mm(a, b, scale_a, scale_b, dtype, fast_accum):
-    """None for fp16 when this device's rowwise GEMM refuses float32 out: bf16 would round 65504 to an inf."""
+    """None for fp16 when this device's rowwise GEMM refuses float32 out: bf16 would round 65504 to an inf. Without
+    a row-wise kernel at all, the unit-scale tensorwise GEMM keeps the row scaling."""
+    if a.device in _ROWWISE_UNSUPPORTED:
+        return _unit_scale_mm(a, b, scale_a, scale_b, dtype, fast_accum)
     out_dtype = _out_dtype(dtype)
-    if out_dtype == torch.float32 and a.device not in _ROWWISE_BF16_ONLY:
-        try:
-            return _scaled_mm(a, b, scale_a, scale_b, out_dtype, fast_accum)
-        except (RuntimeError, ValueError) as exc:
-            if str(exc) not in (
-                "Only bf16 high precision output types are supported for row-wise scaling.",
-                "Only bf16 and fp16 high precision output types are supported for row-wise scaling.",
-            ):
-                raise
-            _ROWWISE_BF16_ONLY.add(a.device)
-    if dtype == torch.float16:
-        return None
-    return _scaled_mm(a, b, scale_a, scale_b, torch.bfloat16, fast_accum)
+    try:
+        if out_dtype == torch.float32 and a.device not in _ROWWISE_BF16_ONLY:
+            try:
+                return _scaled_mm(a, b, scale_a, scale_b, out_dtype, fast_accum)
+            except (RuntimeError, ValueError) as exc:
+                if str(exc) not in (
+                    "Only bf16 high precision output types are supported for row-wise scaling.",
+                    "Only bf16 and fp16 high precision output types are supported for row-wise scaling.",
+                ):
+                    raise
+                _ROWWISE_BF16_ONLY.add(a.device)
+        if dtype == torch.float16:
+            return None
+        return _scaled_mm(a, b, scale_a, scale_b, torch.bfloat16, fast_accum)
+    except (RuntimeError, NotImplementedError):
+        # Never swallowed here: only the isolated probe can say the row-wise kernel is missing.
+        if rowwise_supported(a.device):
+            raise
+        return _unit_scale_mm(a, b, scale_a, scale_b, dtype, fast_accum)
 
 
 def _weight_scale(w_inv):
@@ -416,6 +561,18 @@ def _opaque_under_compile(name, fake):
         return fn
 
     return decorator
+
+
+def _transpose_fake(w8):
+    return w8.new_empty((w8.shape[1], w8.shape[0]))
+
+
+@_opaque_under_compile("fp8_transpose_square", _transpose_fake)
+def fp8_transpose_opaque(w8: torch.Tensor) -> torch.Tensor:
+    _count("transpose_opaque")
+    out = fp8_transpose(w8)
+    # Must not alias the input: .t().contiguous() of an [n, 1] tensor is a view.
+    return out.clone() if out.data_ptr() == w8.data_ptr() and out.numel() else out
 
 
 def _fwd_fake(x, w8, w_inv):
@@ -503,7 +660,7 @@ if triton is not None:
 
 
 def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
-    if triton is None or not raw.is_cuda or torch.version.hip is not None:
+    if triton is None or not raw.is_cuda or _ROCM:
         return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
     out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():
@@ -747,7 +904,7 @@ class Fp8LoRABaseState:
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
         if not self._use_fp8(X2):
-            _count("fwd_16bit")
+            _count("dgrad_16bit" if _is_transposed(W) else "fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
         elif _is_transposed(W):
             result = self.dgrad(X2, W.t())
@@ -767,6 +924,7 @@ class Fp8LoRABaseState:
     ):
         backward = _is_transposed(W)
         if not self._use_fp8(X) or (backward and _DGRAD_DTYPE is None):
+            _count("dgrad_16bit" if backward else "fwd_16bit")
             delta = X.new_empty((X.shape[0], Bt.shape[1]))
             delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))
@@ -780,6 +938,7 @@ class Fp8LoRABaseState:
 
     def dgrad_accum(self, dY, W, delta):
         if _DGRAD_DTYPE is None or not self._use_fp8(dY):
+            _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
         w8, transposed = self._dgrad_weight()
         return fp8_lora_accum(
@@ -836,16 +995,48 @@ class _Fp8FrozenLinear(torch.autograd.Function):
         return dx.view(*shape[:-1], dx.shape[-1]), None, None, None, None, None
 
 
+def _autocast_dtype_for(x):
+    """The dtype autocast casts `x` to here (fp32 / fp16 / bf16 inputs only, as aten does), else None."""
+    if x.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+        return None
+    device = x.device.type
+    try:
+        if not torch.is_autocast_enabled(device):
+            return None
+        return torch.get_autocast_dtype(device)
+    except TypeError:  # torch < 2.4: no device argument
+        if device == "cpu":
+            return torch.get_autocast_cpu_dtype() if torch.is_autocast_cpu_enabled() else None
+        return torch.get_autocast_gpu_dtype() if torch.is_autocast_enabled() else None
+
+
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    dtype = _autocast_dtype_for(x)  # what F.linear would compute in, at any row count
+    if dtype is not None and x.dtype != dtype:
+        x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
-        _count("fwd_16bit")
         if state is not None and state.offloaded:
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
             else:
                 weight = state._dense(weight)
+        counting = not _compiling()
+        if (
+            counting
+            and x.requires_grad
+            and torch.is_grad_enabled()
+            and not x.is_inference()
+            and not torch.jit.is_tracing()
+        ):
+            # Hook fires only if autograd runs the input-gradient GEMM (not bias-only grads or discarded recomputes)
+            x = x.view_as(x)
+            x.register_hook(_count_dgrad_16bit)
+        if counting:
+            FP8_LORA_STATS["fwd_16bit"] += (
+                1  # before the GEMM: checkpoint recompute may stop right after it
+            )
         return torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
     state.refresh(weight)
     # Tensorwise: one scale serves both GEMMs (Dynamo rejects the same tensor passed twice to apply).

@@ -22,6 +22,7 @@ import {
 import { normalizeCustomReasoningConfig } from "./custom-reasoning";
 import {
   modelsDevCatalogFetchedAt,
+  providerLiveCatalogKey,
   providerModelCatalogFetchedAt,
   setModelsDevCatalog,
   setProviderModelCatalog,
@@ -46,6 +47,7 @@ import {
   learnCatalogModelCapabilities,
   loadNewModelChecksAt,
   newModelCheckOf,
+  parseExternalModelId,
   type NewModelCheckInterval,
   saveNewModelCheckAt,
   LEGACY_CUSTOM_PROVIDER_TYPE,
@@ -62,6 +64,7 @@ import {
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   providerSavesInFlight,
   useExternalProvidersStore,
@@ -234,6 +237,7 @@ export async function syncExternalProvidersFromBackend(
   existingProviders: ExternalProviderConfig[],
   isCurrent?: () => boolean,
 ): Promise<ExternalProviderConfig[]> {
+  const selected = parseExternalModelId(useChatRuntimeStore.getState().params.checkpoint);
   const [registryRows, loadedConfigRows] = await Promise.all([
     listProviderRegistry(),
     listProviderConfigs(),
@@ -260,6 +264,11 @@ export async function syncExternalProvidersFromBackend(
 
   if (isCurrent && !isCurrent()) return existingProviders;
   pruneExternalProviderApiKeys(loadedConfigRows.map((config) => config.id));
+  // Check the full server list, including switched-off connections. The selection can
+  // outlive the provider in local storage if it was deleted before this tab opened.
+  if (selected && !loadedConfigRows.some((config) => config.id === selected.providerId)) {
+    clearDeletedProviderSelection(selected.providerId);
+  }
 
   const existingById = new Map<string, ExternalProviderConfig>();
   // Switched-off rows first, so a row in both lists keeps the caller's copy.
@@ -352,6 +361,7 @@ export async function syncExternalProvidersFromBackend(
         ...connectionApiFields(config.api_type),
         models: resolvedModels,
         availableModels: resolvedAvailableModels,
+        manualModels: config.manual_models ?? [],
         maxOutputTokens: config.max_output_tokens ?? undefined,
         autoCompactTokens: config.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
@@ -365,6 +375,8 @@ export async function syncExternalProvidersFromBackend(
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
+        requestUsage:
+          config.provider_type === "custom" ? config.request_usage === true : undefined,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,
@@ -545,7 +557,7 @@ async function listForNewModels(
     baseUrl: provider.baseUrl || null,
     extraHeaders: provider.extraHeaders,
   });
-  learnCatalogModelCapabilities(provider.providerType, listed);
+  learnCatalogModelCapabilities(provider.providerType, listed, provider.baseUrl);
   learnModelDisplayNames(provider.providerType, listed);
   const listedIds = pruneProviderModelIds(provider.providerType, [
     ...new Set(listed.map((model) => model.id.trim()).filter((id) => id.length > 0)),
@@ -634,18 +646,6 @@ async function tickNewlyListedModels(
 }
 
 const MODEL_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
-// Only the provider's own endpoint may write the per-type live catalog, not a gateway.
-const MODEL_CATALOG_PROVIDER_BASE_URLS: Record<string, string> = {
-  openrouter: "https://openrouter.ai/api/v1",
-};
-
-function usesProviderCatalogEndpoint(provider: ExternalProviderConfig): boolean {
-  const expected = MODEL_CATALOG_PROVIDER_BASE_URLS[provider.providerType];
-  if (!expected) return false;
-  const baseUrl = (provider.baseUrl ?? "").trim().replace(/\/+$/, "").toLowerCase();
-  return baseUrl === "" || baseUrl === expected;
-}
-
 let modelsDevRefresh: Promise<ModelCatalogResponse> | null = null;
 
 export async function refreshModelsDevCatalog(isCurrent?: () => boolean): Promise<boolean> {
@@ -675,8 +675,9 @@ export async function refreshProviderModelCatalogs(
   if (isCurrent && !isCurrent()) return;
   for (const provider of providers) {
     const providerType = provider.providerType;
-    if (!usesProviderCatalogEndpoint(provider)) continue;
-    const fetchedAt = providerModelCatalogFetchedAt(providerType);
+    if (providerType !== "openrouter") continue;
+    const catalogKey = providerLiveCatalogKey(providerType, provider);
+    const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
     try {
       const models = await listProviderModelCapabilities({
@@ -685,7 +686,7 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(providerType, models);
+      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }

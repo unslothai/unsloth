@@ -192,6 +192,16 @@ def test_new_receiver_resends_everything():
     assert len(other.loaded) == full
 
 
+def test_server_mode_non_main_rank_has_no_client():
+    # TRL sets vllm_client on the main process only; under DDP the other ranks must not touch it.
+    model = _tiny_llama_lora()
+    trainer, engine = _merged_trainer(model, "server")
+    del trainer.vllm_client
+    trainer.accelerator.is_main_process = False
+    _patched_method()(trainer)
+    assert engine.loaded == [] and engine.resets == 0
+
+
 def test_unfrozen_or_edited_frozen_weight_is_sent():
     model = _tiny_llama_lora()
     trainer, engine = _merged_trainer(model)
@@ -337,3 +347,58 @@ def test_trl_028_colocate_sharded_sends_everything():
     for _ in range(2):
         _unsloth_vllm_sync_colocate(generation, engine)
     assert len(engine.loaded) == 8
+
+
+@pytest.fixture
+def single_rank_mesh():
+    dist = pytest.importorskip("torch.distributed")
+    if not dist.is_available():
+        pytest.skip(
+            reason = "this torch build has no torch.distributed: DTensor shards cannot be built"
+        )
+    tensor_api = pytest.importorskip("torch.distributed.tensor")
+    created = not dist.is_initialized()
+    if created:
+        from tests._rendezvous_port import free_port
+        dist.init_process_group(
+            "gloo", init_method = f"tcp://127.0.0.1:{free_port()}", rank = 0, world_size = 1
+        )
+    from torch.distributed.device_mesh import init_device_mesh
+
+    try:
+        yield tensor_api, init_device_mesh("cpu", (1,))
+    finally:
+        if created:
+            dist.destroy_process_group()
+
+
+def test_trl_028_colocate_native_fsdp2_gathers_dtensors(single_rank_mesh):
+    from unsloth.models.rl_replacements import _unsloth_vllm_sync_colocate
+
+    tensor_api, mesh = single_rank_mesh
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    for layer in model:
+        for name, param in list(layer.named_parameters()):
+            setattr(
+                layer,
+                name,
+                torch.nn.Parameter(
+                    tensor_api.distribute_tensor(param.detach(), mesh, [tensor_api.Shard(0)])
+                ),
+            )
+    generation, engine = _generation(model)
+    got = []
+    load_weights = engine.load_weights
+
+    def recording_load(weights):
+        weights = list(weights)
+        got.extend(type(t) for _, t in weights)
+        load_weights(weights)
+
+    engine.load_weights = recording_load
+    _unsloth_vllm_sync_colocate(generation, engine)
+    assert len(got) == 4
+    assert not any(issubclass(t, tensor_api.DTensor) for t in got), got
+    for name, tensor in engine.state.items():
+        assert torch.equal(tensor, generation.full[name].full_tensor())

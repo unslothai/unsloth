@@ -49,7 +49,11 @@ import {
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
-import { usePalette, useTheme } from "@/features/settings/stores/theme-store";
+import {
+  syncBrowserThemeColor,
+  usePalette,
+  useTheme,
+} from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
@@ -98,6 +102,7 @@ import {
   type WindowSizeBounds,
   calculateCenteredPosition,
   calculateFirstAppWindowSize,
+  calculateOnScreenRect,
   constrainWindowSize,
   fitWindowSize,
 } from "./window-layout";
@@ -285,6 +290,52 @@ async function placeWindow(
   await win.setPosition(new PhysicalPosition(position.x, position.y));
 }
 
+async function keepWindowOnScreen(
+  win: TauriWindow,
+  { availableMonitors, PhysicalPosition, PhysicalSize }: WindowModule,
+  { monitor }: MeasuredWindowLayout<TauriMonitor>,
+  isCurrent: WindowLayoutGuard,
+): Promise<void> {
+  if (!monitor) return;
+  const [maximized, fullscreen, minimized] = await Promise.all([
+    win.isMaximized(),
+    win.isFullscreen(),
+    win.isMinimized(),
+  ]);
+  if (!isCurrent() || maximized || fullscreen || minimized) return;
+
+  const [position, outerSize, innerSize, monitors] = await Promise.all([
+    win.outerPosition(),
+    win.outerSize(),
+    win.innerSize(),
+    availableMonitors(),
+  ]);
+  if (!isCurrent()) return;
+  const screens = monitors.length > 0 ? monitors : [monitor];
+  const next = calculateOnScreenRect(
+    { position, size: outerSize },
+    screens.map((screen) => ({ position: screen.position, size: screen.size })),
+    monitor.workArea,
+    monitor.scaleFactor,
+  );
+  if (!next) return;
+
+  // Tauri sizes the inner rectangle but positions the outer one.
+  if (
+    next.size.width !== outerSize.width ||
+    next.size.height !== outerSize.height
+  ) {
+    await win.setSize(
+      new PhysicalSize(
+        Math.max(1, innerSize.width - (outerSize.width - next.size.width)),
+        Math.max(1, innerSize.height - (outerSize.height - next.size.height)),
+      ),
+    );
+    if (!isCurrent()) return;
+  }
+  await win.setPosition(new PhysicalPosition(next.position.x, next.position.y));
+}
+
 function windowPixelRatioSource(): PixelRatioSource | null {
   if (
     typeof window === "undefined" ||
@@ -466,6 +517,8 @@ async function applyAppWindowLayout(
           bounds,
           requestedSize,
         ),
+      keepOnScreen: (current) =>
+        keepWindowOnScreen(win, windowModule, current, isCurrent),
       isCurrent,
     });
 
@@ -548,6 +601,7 @@ function TauriUpdateLayer({
       status={update.status}
       logs={update.logs}
       progress={update.progress}
+      withEngines={update.withEngines}
       error={update.error}
       onRetry={update.retryUpdate}
       onSkipRestart={update.skipAndRestart}
@@ -1159,6 +1213,7 @@ function AppearanceCustomizationEffect() {
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
   useEffect(() => {
     applyCustomizationToDocument(customization, resolved, palette);
+    syncBrowserThemeColor();
   }, [customization, resolved, palette]);
   useEffect(() => {
     if (!isTauri) return;

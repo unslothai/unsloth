@@ -16,11 +16,17 @@ from core.research.redaction import _escape_link_destination
 # unrolling avoids catastrophic backtracking on unclosed [Document: that would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
 _MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)\]\((https?://)", re.IGNORECASE)
-_SOURCES_HEADING = re.compile(
-    r"^(?:#{1,6}\s+|\*\*)?"
-    r"(?:Sources?|References?|Bibliography|Works\s+Cited|Source\s+List)"
-    r"(?:\*\*)?\s*$",
+_SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
+_SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)
+_HEADING = re.compile(
+    rf"^ {{0,3}}(?:(?P<atx>#{{1,6}})[ \t]+(?P<title>\S[^\r\n]*)"
+    rf"|(?:\*\*(?P<bold>[^*\r\n]+)\*\*|(?P<bare>{_SOURCE_TITLE}))[ \t]*)\r?$",
     re.IGNORECASE | re.MULTILINE,
+)
+_SOURCE_ENTRY_PREFIX = re.compile(r"^(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)]|\[\^?\d+\]:?)[ \t]+)?")
+_SOURCE_LINK = re.compile(
+    r"(?:\[[^\]]+\]\(https?://[^\s<>\x00]+\)|<https?://[^\s<>\x00]+>|https?://[^\s<>\x00]+)[.,]?",
+    re.IGNORECASE,
 )
 _NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
@@ -184,15 +190,54 @@ def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(restore, text)
 
 
+def _is_source_list(body: str) -> bool:
+    has_reference = False
+    for line in body.splitlines():
+        text = line.strip()
+        if not text or _HEADING.fullmatch(line):
+            continue
+        entry = _SOURCE_ENTRY_PREFIX.sub("", text).removeprefix("**").removesuffix("**")
+        if not (_SOURCE_LINK.fullmatch(entry) or _DOCUMENT_CITATION.fullmatch(entry)):
+            return False
+        has_reference = True
+    return has_reference
+
+
+def _strip_source_lists(report: str) -> str:
+    pieces = []
+    cursor = 0
+    for heading in _HEADING.finditer(report):
+        if heading.start() < cursor:
+            continue
+        rank = len(heading["atx"] or "")
+        title = (heading["title"] or heading["bold"] or heading["bare"]).strip()
+        if rank:
+            title = re.sub(r"(?<!\S)#+$", "", title).rstrip()
+        if not _SOURCES_HEADING.fullmatch(title.removeprefix("**").removesuffix("**")):
+            continue
+        # Standalone bold labels have no Markdown heading rank.
+        end = next(
+            (
+                match.start()
+                for match in _HEADING.finditer(report, heading.end())
+                if not rank or len(match["atx"] or "") <= rank
+            ),
+            len(report),
+        )
+        if end == len(report) or _is_source_list(report[heading.end() : end]):
+            pieces.append(report[cursor : heading.start()])
+            cursor = end
+    pieces.append(report[cursor:])
+    return "".join(pieces)
+
+
 def _validate_masked_sources(report: str, sources: list[dict], placeholders: dict[str, str]) -> str:
     source_by_url = {
         str(source.get("url") or ""): source for source in sources if source.get("url")
     }
     source_urls = list(source_by_url)
 
-    heading = _SOURCES_HEADING.search(report)
-    if heading:
-        report = report[: heading.start()]
+    report = _strip_source_lists(report)
 
     def catalog_url(url: str) -> str | None:
         # The scheme is case-insensitive; the catalog spells it in lower case.
