@@ -83,7 +83,7 @@ def _remote_handler(peer_handshake):
                 self.send_body(200, b'{"resolved":true}', "application/json")
                 return
             frames = _FRAMES if body.get("enable_tools") else _FRAMES[3:]
-            # Raw U+2028 in the stream: a splitlines-style reader would break the frame there.
+            # Raw U+2028: a splitlines-style reader would split the frame there.
             self.send_sse(frames, prefix = ": tool-heartbeat\n\n", ensure_ascii = False)
 
     return _Remote

@@ -40945,7 +40945,6 @@ _SANDBOX_MEDIA_TYPES = {
 
 
 def _chat_keeps_local_state(payload) -> bool:
-    """Files or compaction state that only this machine holds keep the chat on its tool loop."""
     return _sandbox_has_user_files(payload.session_id) or _thread_has_saved_compaction(
         payload.thread_id
     )

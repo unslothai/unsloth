@@ -21,7 +21,7 @@ HANDSHAKE_OBJECT = "unsloth.instance.capabilities"
 
 _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
-# Past the peer's own 20 s deadline for fetching a cold thumbnail from the web.
+# Past the peer's own 20 s deadline for a cold thumbnail fetch.
 _THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
 _REMOTE_FILE_TIMEOUT = httpx.Timeout(60.0, connect = 5.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -91,12 +91,12 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
 
 
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
-    # exclude_unset: a schema default sent as explicit would override the peer's model recommendations.
+    # exclude_unset: an explicit schema default would override the peer's model recommendations.
     body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
     body = {k: v for k, v in body.items() if not k.startswith("_") and k not in _LOCAL_ONLY_FIELDS}
     body["model"] = model
     if payload.permission_mode == "off" and not getattr(payload, "_off_confirm_opt_out", False):
-        # The validator's False would reach the peer as an explicit opt-out of the no-sandbox gate.
+        # The validator's False would reach the peer as an explicit no-sandbox opt-out.
         body.pop("confirm_tool_calls", None)
     enabled = body.get("enabled_tools")
     if isinstance(enabled, list):
@@ -188,7 +188,7 @@ async def stream_remote_chat(
         if response.status_code != 200:
             text = (await response.aread()).decode("utf-8", "replace")
             raise RemoteUnslothError(_error_message(response.status_code, text))
-        # Comment lines carry the tool heartbeats that keep a durable run's lease alive.
+        # ':' lines are the tool heartbeats that keep a durable run's lease alive.
         async for line in aiter_sse_lines(response):
             if line.startswith(("data:", ":")):
                 yield line
@@ -277,7 +277,7 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 
 
-# follow_redirects=False: a peer must not redirect our Authorization header to another host.
+# follow_redirects=False: never send our Authorization header to a redirect target.
 def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
     kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
     if json_body is not None:
@@ -336,7 +336,7 @@ async def fetch_remote_sandbox_file(
         or ".." in filename.split("/")
     ):
         return None
-    # The query form: a session id holding "/" would be split by the peer's router in the path.
+    # The query form: a "/" in the session id would be split by the peer's path router.
     path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
     for base_url, headers in reversed(list(_remote_sessions[account_id][session_id].items())):
         try:
@@ -358,7 +358,7 @@ async def fetch_remote_sandbox_file(
 async def fetch_remote_search_image(
     http: httpx.AsyncClient, image_id: str, account_id: str
 ) -> Optional[bytes]:
-    """Callers validate ``image_id`` first; only this account's own peers are asked."""
+    """Callers validate ``image_id`` first."""
     peers: dict[str, dict] = {}
     for session_peers in reversed(list(_remote_sessions.get(account_id, {}).values())):
         for base_url, headers in reversed(list(session_peers.items())):
