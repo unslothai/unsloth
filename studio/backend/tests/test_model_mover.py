@@ -402,7 +402,9 @@ def test_move_file_collision_is_atomic_same_device_and_cross_device(move_env, mo
     assert not leftover_staging
 
 
-def test_concurrent_moves_into_same_destination_return_409_without_overwriting(move_env, monkeypatch):
+def test_concurrent_moves_into_same_destination_return_409_without_overwriting(
+    move_env, monkeypatch
+):
     folder_a = move_env["folder_a"]
     folder_b = move_env["folder_b"]
     folder_c = move_env["tmp_path"] / "custom_c"
