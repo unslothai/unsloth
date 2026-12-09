@@ -115,6 +115,7 @@ _QUERY_CREDENTIAL = re.compile(
     |(?<!(?<![a-z])pre[\s_-])(?<!(?<![a-z])post[\s_-])(?<!(?<![a-z])non[\s_-])
     (?<!(?<![a-z])prior[\s_-])authorization
     |(?<!(?<![A-Za-z0-9])design[\s_-])(?<!(?<![A-Za-z0-9])cancellation[\s_-])
+    (?<!(?<![A-Za-z0-9])unexpected[\s_-])
     (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])
     (?<!(?<![A-Za-z0-9])(?:image|audio|video)[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
@@ -142,6 +143,7 @@ _QUERY_CREDENTIAL_SUFFIXES = (
 _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
     "designtoken",
     "cancellationtoken",
+    "unexpectedtoken",
     "padtoken",
     "eostoken",
     "bostoken",
@@ -210,7 +212,7 @@ _HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"])*)')
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
 _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _SPACED_PUBLIC_LABEL = re.compile(
-    r"(?i)(?<![a-z0-9])(pre|post|non|prior|design|cancellation)[ \t]+(authorization|token)(?=\s*[:=])"
+    r"(?i)(?<![a-z0-9])(pre|post|non|prior|design|cancellation|unexpected)[ \t]+(authorization|token)(?=\s*[:=])"
 )
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
@@ -430,7 +432,8 @@ def _has_credential_label(text: str) -> bool:
 _AUTHORITY_START = re.compile(r"//|%2f%2f")
 # Literal delimiters only: an encoded "%2F" inside a password does not end its authority.
 # A shell escape ("\\$") stays in the authority; an escaped quote still ends it.
-_AUTHORITY = re.compile(r"""(?:[^/?#\s"'`”’<>\\]|\\[^\s"'/]|'(?![\s,;:}\])]*(?:[,;}\])\s]|$)))*""")
+# "#" stays in: a raw "#" inside a pasted password must not end it before its "@".
+_AUTHORITY = re.compile(r"""(?:[^/?\s"'`”’<>\\]|\\[^\s"'/]|'(?![\s,;:}\])]*(?:[,;}\])\s]|$)))*""")
 
 
 def _authorities(token: str) -> list[str]:
