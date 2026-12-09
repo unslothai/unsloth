@@ -455,7 +455,7 @@ export function ModelsPage() {
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
   const servesMlx = usePlatformStore((s) =>
-    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference, "auto"),
   );
   const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });

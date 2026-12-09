@@ -248,7 +248,8 @@ def test_darwin_has_no_managed_engine_logs(monkeypatch, engine_name):
     monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda _: [0])
     monkeypatch.setattr(managed_engine, "_mig_rows", lambda _: [])
     monkeypatch.setattr(engine_install.platform, "system", lambda: "Darwin")
-    with pytest.raises(ValueError, match = "require Linux"):
+    monkeypatch.setattr(engine_install.platform, "machine", lambda: "x86_64")
+    with pytest.raises(ValueError, match = "requires an Apple Silicon Mac|requires an NVIDIA GPU"):
         managed_engine.validate_load(engine_name, SimpleNamespace(gpu_ids = None))
     assert not any(source.family == engine_name for source in debug_log_sources.list_sources())
 
