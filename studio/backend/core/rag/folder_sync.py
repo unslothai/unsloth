@@ -271,12 +271,9 @@ def _disk_saturated() -> bool:
 def _wait_for_periodic_tick(stop_event: threading.Event) -> None:
     """Sleep until the next rescan; a timer tick waits out a saturated disk, for at most the cap.
 
-    Each rescan opens rag.db connections, and each one loads sqlite-vec: CPython calls
-    sqlite3_load_extension (dlopen) with the GIL held. Under a model download the loader's pages are
-    evicted between ticks, faulting them back in waits behind the download's writeback for tens of
-    seconds, and every other thread, the event loop included, waits for the GIL. An explicit wake
-    (a sync request, retirement, stop) is never held, and a held tick only runs later: no folder
-    change is skipped.
+    Each rescan loads sqlite-vec, and CPython's load_extension (dlopen) keeps the GIL: a page fault
+    behind a download's writeback there froze every thread for tens of seconds. Explicit wakes are
+    never held; a held tick only runs later.
     """
     cap = config.FOLDER_SYNC_MAX_DEFER_S
     if cap > 0:
