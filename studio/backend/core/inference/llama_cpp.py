@@ -795,6 +795,22 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
     return any(marker in text for marker in _GPU_DEVICE_LOST_MARKERS)
 
 
+class _SinceEpochCancelEvent:
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
+
+    __slots__ = ("_backend", "_epoch", "_request")
+
+    def __init__(self, backend, epoch: int, request: Optional[threading.Event]):
+        self._backend = backend
+        self._epoch = epoch
+        self._request = request
+
+    def is_set(self) -> bool:
+        if self._request is not None and self._request.is_set():
+            return True
+        return self._backend._unload_epoch != self._epoch and self._backend._cancel_event.is_set()
+
+
 class _CombinedCancelEvent:
     __slots__ = ("_events",)
 
@@ -6750,6 +6766,36 @@ _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
+# DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
+# RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
+# (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
+# The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
+# Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+_DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
+_DFLASH_DRAFT_N_MAX_SPILLED = 3
+_DFLASH_DRAFT_N_MAX_FALLBACK = 3
+
+
+def _dflash_block_size(path: Optional[str]) -> Optional[int]:
+    """dflash.block_size from the drafter header, None when unreadable."""
+    if not path:
+        return None
+    try:
+        from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+        value = read_gguf_ints(str(path), {"dflash.block_size"}).get("dflash.block_size")
+        return int(value) if value else None
+    except Exception:
+        return None
+
+
+def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: bool) -> int:
+    n = (
+        _DFLASH_DRAFT_N_MAX_SPILLED
+        if spilled
+        else _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+    )
+    block = _dflash_block_size(path)
+    return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
@@ -9108,6 +9154,11 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
+# Fewer decode threads than this and a spilled head's verify rows cost more host expert work than the drafts save.
+# MTP n1 vs no drafting, Qwen4-35B-A3B UD-Q4_K_XL, Studio's 16 GB plan with the expert cache: Kaggle T4 (2 threads)
+# -7% d0 / -12% 16K; RTX 5060 Ti on an EPYC host +8% / -2% at 23 threads, -3% / -11% held to 2. DFlash2 n3 did not
+# move with the thread count there (+26% / +8% at both), so only embedded MTP stands down.
+_SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
 def _moe_cache_share_admits(
@@ -9146,6 +9197,18 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     else:
         floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
     return resident_share is not None and resident_share < floor
+
+
+def _spill_mtp_host_too_weak(
+    resident_share: Optional[float], decode_threads: Optional[int]
+) -> bool:
+    """Whether the host has too few decode threads for a spilled MoE head to draft; unpriceable = no."""
+    return (
+        resident_share is not None
+        and resident_share < 1.0
+        and decode_threads is not None
+        and decode_threads < _SPILLED_MOE_MTP_MIN_DECODE_THREADS
+    )
 
 
 def _moe_spill_raise_keeps_experts(
@@ -13831,6 +13894,10 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        kind = self._mtp_draft_gpu_backend(binary)
+        return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -29204,6 +29271,7 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        _load_entry_epoch = self._unload_epoch
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -29236,7 +29304,8 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
-                    cancel_event = download_cancel_event,
+                    # Not download_cancel_event: the clear below has not consumed a prior unload yet.
+                    cancel_event = _SinceEpochCancelEvent(self, _load_entry_epoch, load_cancel_event),
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
@@ -31142,9 +31211,16 @@ class LlamaCppBackend:
                             extra_args = extra_args,
                         )
                         # _detected_gpus, not gpus: manual empties gpus but still uses the GPU draft depth.
+                        # DFlash prices its resident depth, the deepest it launches at (_resolved_draft_n_max).
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
                             if _mtp_effective == "dspark"
+                            else _dflash_default_draft_n_max(
+                                mtp_draft_path,
+                                backend = self._dflash_draft_gpu_backend(binary),
+                                spilled = False,
+                            )
+                            if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -37282,12 +37358,17 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(
-                        _spill_mtp_share,
-                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                        cached = bool(
-                            _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                        ),
+                    and (
+                        _spill_mtp_below_floor(
+                            _spill_mtp_share,
+                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                            cached = bool(
+                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                            ),
+                        )
+                        or _spill_mtp_host_too_weak(
+                            _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                        )
                     )
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
@@ -42269,6 +42350,14 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
+            if self._spec_drafter_kind == "dflash" and gpus:
+                # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
+                # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
+                return _dflash_default_draft_n_max(
+                    dflash_draft_path,
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
+                )
             if (
                 split_across_gpus
                 and self._spec_drafter_kind == "mtp"

@@ -78,16 +78,92 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
             all_labels.append(labels)
         return {"labels": all_labels}
 
+    return _map_labels(trainer, mask)
+
+
+def _split_columns(dataset):
+    if dataset is None:
+        return ()
+    columns = (
+        next(iter(dataset), {})
+        if is_streaming_dataset(dataset)
+        else getattr(dataset, "column_names", None)
+    )
+    return columns or ()
+
+
+def _map_labels(trainer, mask):
     for name in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, name, None)
-        columns = (
-            next(iter(dataset), {})
-            if is_streaming_dataset(dataset)
-            else getattr(dataset, "column_names", None)
-        )
-        if "labels" in (columns or ()):
+        if "labels" in _split_columns(dataset):
             setattr(trainer, name, dataset.map(mask, batched = True))
     return trainer
+
+
+def _train_role_headers(trainer, header_ids, names):
+    """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
+    width, first = len(header_ids), header_ids[0]
+
+    def mask(batch):
+        all_labels = []
+        for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+            input_ids, labels = list(input_ids), list(labels)
+            i, stop = -1, len(input_ids) - width
+            while True:
+                try:
+                    i = input_ids.index(first, i + 1, stop)
+                except ValueError:
+                    break
+                # Only a header opening a trained reply: the reply's first token (or its tag) is trained.
+                if (
+                    labels[i] == -100
+                    and input_ids[i : i + width] == header_ids
+                    and any(label != -100 for label in labels[i + 1 : i + width + 1])
+                ):
+                    labels[i : i + width] = input_ids[i : i + width]
+            all_labels.append(labels)
+        return {"labels": all_labels}
+
+    for name in names:
+        setattr(trainer, name, getattr(trainer, name).map(mask, batched = True))
+    return trainer
+
+
+def _leading_special(text, specials):
+    return next((s for s in specials if text.startswith(s)), "")
+
+
+def _emitted_header(probe, response):
+    """The part of the response marker the model writes itself, from its role token on, else ""."""
+    header = (probe or {}).get("emitted_header") or ""
+    role = _leading_special(header, probe["specials"]) if header.strip() else ""
+    if not role:
+        return ""
+    # Role-only markers stop at the role token, so thinking and tool-call replies get it too.
+    start = response.find(role) if response else -1
+    return response[start:].rstrip(" \t") if start >= 0 else header
+
+
+def _emitted_header_ids(
+    probe,
+    inner,
+    response = None,
+):
+    """Token ids of the reply header the model must generate itself, else None.
+
+    A template whose generation prompt renders nothing (Inkling 2's GGUF template) ends the
+    prompt at the user turn's end, so the model writes ``<|message_model|><|content_text|>``
+    itself; masked, a fine-tune learns only ``<|end_message|>`` -> end-of-sequence and replies
+    with an empty message.
+    """
+    header = _emitted_header(probe, response)
+    if not header:
+        return None
+    try:
+        ids = list(inner(header, add_special_tokens = False)["input_ids"])
+    except Exception:
+        return None
+    return ids or None
 
 
 _PROBE_SYSTEM = "Probe system note Kq7"
@@ -176,6 +252,7 @@ def build_marker_probe(processor, inner):
     tail = text[a2[1] :]
     eot = tail.strip()
     header = ""
+    emitted_header = ""
     try:
         prompt_off = render_tok.apply_chat_template(messages[:-1], tokenize = False)
         prompt_on = render_tok.apply_chat_template(
@@ -183,6 +260,9 @@ def build_marker_probe(processor, inner):
         )
         if prompt_on.startswith(prompt_off):
             header = prompt_on[len(prompt_off) :].strip()
+        if isinstance(prompt_on, str) and prompt_on == prompt_off and text.startswith(prompt_on):
+            # The model writes everything between the prompt and the reply text itself.
+            emitted_header = text[len(prompt_on) : a2[0]].strip(" \t")
     except Exception:
         header = ""
     return {
@@ -197,6 +277,7 @@ def build_marker_probe(processor, inner):
         "instruction_gap": text[a1[1] : u2[0]],
         "response_gap": text[u2[1] : a2[0]],
         "header": header,
+        "emitted_header": emitted_header,
         "specials": _special_texts(inner),
     }
 
@@ -279,19 +360,33 @@ def marker_problems(processor, probe, instruction, response):
     return problems
 
 
+def _only_specials(text, specials):
+    while text:
+        token = next((s for s in specials if text.startswith(s)), None)
+        if token is None:
+            return False
+        text = text[len(token) :]
+    return True
+
+
 def _role_only(instruction, response, probe):
     """Strip a content tag both markers share: the generation prompt stops at the role token."""
     header = probe["header"] if probe else ""
+    if probe and not header:
+        # No generation prompt: the role token opens the header the model writes itself.
+        header = _leading_special(probe.get("emitted_header") or "", probe["specials"])
+        start = response.find(header) if header else -1
+        if start > 0 and _only_specials(response[:start], probe["specials"]):
+            # Glued markers open with the previous turn's end, which the role-only pair leaves out.
+            response = response[start:]
+            eot = probe.get("eot") or ""
+            if eot and instruction.startswith(eot) and instruction != eot:
+                instruction = instruction[len(eot) :]
     if not header or not response.startswith(header) or response == header:
         return None
     tag = response[len(header) :]
-    specials = probe["specials"]
-    rest = tag
-    while rest:
-        token = next((s for s in specials if rest.startswith(s)), None)
-        if token is None:
-            return None
-        rest = rest[len(token) :]
+    if not _only_specials(tag, probe["specials"]):
+        return None
     if not instruction.endswith(tag) or not instruction[: -len(tag)].strip():
         return None
     return instruction[: -len(tag)], header
@@ -426,12 +521,43 @@ def apply_completion_masking(
 
     def apply(instruction, response, message):
         notify("info", message)
-        return train_fn(
+        header_ids = _emitted_header_ids(probe, inner, response)
+        if type(trainer).__name__ == "MLXTrainer":
+            header_ids = None
+        # Labels a split brought with it stay as given: only completion masking may have hidden the header.
+        labelled = (
+            {
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if "labels" in _split_columns(getattr(trainer, name, None))
+            }
+            if header_ids
+            else set()
+        )
+        masked = train_fn(
             trainer,
             instruction_part = instruction,
             response_part = response,
             **kwargs,
-        ), True
+        )
+        # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
+        targets = (
+            [
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if name not in labelled and "labels" in _split_columns(getattr(masked, name, None))
+            ]
+            if header_ids
+            else []
+        )
+        if targets:
+            masked = _train_role_headers(masked, header_ids, targets)
+            notify(
+                "info",
+                f"The chat template adds no generation prompt, so the reply header "
+                f"{_emitted_header(probe, response)!r} the model writes itself is trained too",
+            )
+        return masked, True
 
     auto_instruction = auto_response = None
     try:

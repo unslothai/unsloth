@@ -174,7 +174,6 @@ import type {
   SelectedModelView,
 } from "./types";
 
-const NO_SEARCH_FILTERS: ModelSearchFilters = {};
 const UNSLOTH_UPLOADER: readonly HubUploader[] = ["unsloth"];
 
 const ALL_MODELS_VIEW_STORAGE_KEY = "unsloth.hub.allModelsView";
@@ -1017,14 +1016,14 @@ export function ModelsPage() {
     uploaderPick ?? (debouncedQuery.trim() ? HUB_UPLOADERS : UNSLOTH_UPLOADER);
   const ownerScope =
     uploaders.length === 1 && uploaders[0] === "unsloth" ? "unsloth" : "all";
-  // The publisher and config.json lookups are Hugging Face endpoints.
+  // The organization lookup is Hugging Face only.
   const searchFilters = useMemo(
     () =>
-      hubSource === "modelscope"
-        ? NO_SEARCH_FILTERS
-        : ownerScope === "all" && uploaders.length < HUB_UPLOADERS.length
-          ? { ...storedSearchFilters, uploaders: [...uploaders] }
-          : storedSearchFilters,
+      hubSource !== "modelscope" &&
+      ownerScope === "all" &&
+      uploaders.length < HUB_UPLOADERS.length
+        ? { ...storedSearchFilters, uploaders: [...uploaders] }
+        : storedSearchFilters,
     [hubSource, ownerScope, uploaders, storedSearchFilters],
   );
   const hasSearchFilters = hasModelSearchFilters(searchFilters);
@@ -1062,14 +1061,8 @@ export function ModelsPage() {
 
   const requestedSort: HfSortKey =
     isFeedMode && liveListChannel ? liveListChannel.sort : sortBy;
-  // ModelScope has neither a creation-date sort nor trending; its closest is last modified.
   const effectiveSort: HfSortKey =
-    hubSource === "modelscope" &&
-    (requestedSort === "createdAt" || requestedSort === "fresh")
-      ? "lastModified"
-      : isDatasetMode && requestedSort === "fresh"
-        ? "createdAt"
-        : requestedSort;
+    isDatasetMode && requestedSort === "fresh" ? "createdAt" : requestedSort;
   const effectiveDirection: HfSortDirection = isFeedMode ? "desc" : direction;
   // The format dropdown always filters the visible list, including the feed's "Latest" list, so
   // the default (Recommended) hides unrunnable checkpoints and picking a format changes the rows.
@@ -1498,7 +1491,6 @@ export function ModelsPage() {
         deferredCapabilityFilters,
         deferredDatasetModalities,
         searchFilters,
-        // ModelScope drops searchFilters, but the dataset rows are filtered here either way.
         minRows,
         maxRows,
         inventoryCapabilities,
